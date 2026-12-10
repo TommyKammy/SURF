@@ -1,0 +1,222 @@
+/**
+ * Stage 5 operations report screen.
+ *
+ * GET /api/v1/reports already returns the persisted SLA snapshot, MTTR and
+ * category/group/assignee breakdowns. The reporting component is lazy-loaded
+ * only for this route; the filter values are converted to ISO timestamps and
+ * sent back through the normal HTTP API.
+ */
+import { api, closeDetail, notify, setHash, showDetail, state } from '../core.js';
+import { categories, escape as e, t } from '../ui.js';
+import { localizeOperations } from '../operations-labels.js';
+import { header } from '../views/common.js';
+
+let uiPromise;
+let optionsPromise;
+
+function reportUi() {
+  uiPromise ??= import('../governance-ui.js');
+  return uiPromise;
+}
+
+function isAbort(error) {
+  return state.signal.aborted || error?.name === 'AbortError';
+}
+
+function localInput(value) {
+  if (!value) return '';
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime()) || parsed.getUTCFullYear() > 9000) return '';
+  const pad = (number) => String(number).padStart(2, '0');
+  return `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+}
+
+function iso(value) {
+  if (!value) return '';
+  const parsed = new Date(value);
+  return Number.isFinite(parsed.getTime()) ? parsed.toISOString() : '';
+}
+
+async function loadOptions(signal) {
+  if (!optionsPromise) {
+    optionsPromise = api('assignment-options', { signal }).catch((error) => {
+      if (isAbort(error) || error.status === 401) throw error;
+      return { groups: [], agents: [] };
+    });
+  }
+  return optionsPromise;
+}
+
+function select(name, label, entries, selected, valueKey, labelKey) {
+  return `<label>${e(t(label))}<select name="${e(name)}">
+    <option value="">${e(t('すべて'))}</option>
+    ${entries.map((entry) => `<option value="${e(entry[valueKey])}" ${String(entry[valueKey]) === String(selected) ? 'selected' : ''} data-no-i18n>${e(entry[labelKey] ?? entry[valueKey])}</option>`).join('')}
+  </select></label>`;
+}
+
+export function slices(report) {
+  return [
+    ...(report.byAssignee ?? []).map((row) => ({
+      kind: 'assignee', id: 'assignee:' + (row.assignee_id ?? ''), label: row.assignee_name ?? t('未割当'), row,
+      filter: row.assignee_id ? { assigneeId: row.assignee_id } : {},
+    })),
+    ...(report.byGroup ?? []).map((row) => ({
+      kind: 'group', id: 'group:' + (row.group_id ?? ''), label: row.group_name ?? t('未割当'), row,
+      filter: row.group_id ? { groupId: row.group_id } : {},
+    })),
+    ...(report.byCategory ?? []).map((row) => ({
+      kind: 'category', id: 'category:' + (row.category ?? ''), label: t(categories[row.category] ?? row.category), row,
+      filter: row.category ? { category: row.category } : {},
+    })),
+  ];
+}
+
+const reportFilterKeys = [['group_id', 'groupId'], ['assignee_id', 'assigneeId'], ['category', 'category']];
+
+/**
+ * Build the canonical report query from the filters the API actually applied.
+ * The unassigned bucket has no query representation in GET /reports (an empty
+ * assigneeId means "all"), so it deliberately has no drilldown link.
+ */
+export function sliceFilterHash(report, slice) {
+  const selected = Object.entries(slice.filter ?? {}).find(([, value]) => value);
+  if (!selected) return '';
+  const search = new URLSearchParams();
+  for (const key of ['from', 'to']) if (report.filters?.[key]) search.set(key, report.filters[key]);
+  for (const [source, target] of reportFilterKeys) {
+    const value = report.filters?.[source];
+    if (value) search.set(target, value);
+  }
+  search.set(selected[0], selected[1]);
+  return '#reports' + (search.size ? '?' + search : '');
+}
+
+function achievementText(target) {
+  return Number(target?.denominator ?? 0) > 0
+    ? `${Number(target?.achievement_percent ?? 0)}%`
+    : t('母数0件');
+}
+
+export function sliceDetail(report, slice) {
+  const row = slice.row;
+  const first = row.first_response ?? {};
+  const resolution = row.resolution ?? {};
+  const drilldown = sliceFilterHash(report, slice);
+  return `<div class="report-slice">
+    <p class="muted">${e(t('集計期間'))}: ${e(report.filters?.from ?? '')} 〜 ${e(report.filters?.to ?? '')}</p>
+    <dl class="props">
+      <dt>${e(t('対象件数'))}</dt><dd>${e(row.count ?? row.target_count ?? 0)}</dd>
+      <dt>${e(t('解決件数'))}</dt><dd>${e(row.resolved_count ?? 0)}</dd>
+      <dt>${e(t('未解決'))}</dt><dd>${e(row.unresolved_count ?? 0)}</dd>
+      <dt>${e(t('MTTR'))}</dt><dd>${row.mttr_hours == null ? '—' : e(row.mttr_hours) + ' ' + e(t('時間'))}</dd>
+      <dt>${e(t('初回応答 SLA'))}</dt><dd>${e(first.met ?? 0)} / ${e(first.denominator ?? 0)} (${e(achievementText(first))})</dd>
+      <dt>${e(t('解決 SLA'))}</dt><dd>${e(resolution.met ?? 0)} / ${e(resolution.denominator ?? 0)} (${e(achievementText(resolution))})</dd>
+    </dl>
+    ${drilldown ? `<a class="button secondary" href="${e(drilldown)}">${e(t('この条件で集計'))}</a>` : ''}
+  </div>`;
+}
+
+export function sliceList(report) {
+  const rows = slices(report);
+  if (!rows.length) return '';
+  return `<section class="card padded list"><h2>${e(t('担当・グループ・カテゴリ別の内訳'))}</h2>
+    ${rows.map((slice) => `<button type="button" class="row operation-row" data-open="${e(slice.id)}" data-row-id="${e(slice.id)}">
+      <span class="normal" aria-hidden="true">◇</span>
+      <span class="operation-info"><strong>${e(slice.label)}</strong>
+        <span class="operation-state">${e(slice.row.count ?? slice.row.target_count ?? 0)}${e(t('件'))}</span>
+        <small>${e(t('初回応答'))} ${e(achievementText(slice.row.first_response))} · ${e(t('解決'))} ${e(achievementText(slice.row.resolution))} · ${e(t('MTTR'))} ${slice.row.mttr_hours == null ? '—' : e(slice.row.mttr_hours) + ' ' + e(t('時間'))}</small>
+      </span></button>`).join('')}
+  </section>`;
+}
+
+function filterForm(params, options) {
+  return `<form id="report-filters" class="filters" aria-label="${e(t('レポートの条件'))}">
+    <label>${e(t('開始'))}<input type="datetime-local" name="from" value="${e(localInput(params.get('from')))}"></label>
+    <label>${e(t('終了'))}<input type="datetime-local" name="to" value="${e(localInput(params.get('to')))}"></label>
+    ${select('groupId', '担当グループ', options.groups ?? [], params.get('groupId'), 'id', 'name')}
+    ${select('assigneeId', '担当者', options.agents ?? [], params.get('assigneeId'), 'id', 'name')}
+    <label>${e(t('カテゴリ'))}<select name="category"><option value="">${e(t('すべて'))}</option>
+      ${Object.entries(categories).map(([key, label]) => `<option value="${e(key)}" ${params.get('category') === key ? 'selected' : ''}>${e(t(label))}</option>`).join('')}
+    </select></label>
+    <button class="button secondary" type="submit">${e(t('集計する'))}</button>
+    <a class="button secondary" href="#reports">${e(t('条件を解除'))}</a>
+  </form>`;
+}
+
+export async function render() {
+  const { params, signal } = state;
+  let options;
+  try {
+    options = await loadOptions(signal);
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error.status === 401) throw error;
+    options = { groups: [], agents: [] };
+  }
+  const search = new URLSearchParams();
+  for (const key of ['from', 'to', 'groupId', 'assigneeId', 'category']) {
+    if (params.get(key)) search.set(key, params.get(key));
+  }
+  let report;
+  try {
+    report = await api('reports' + (search.size ? '?' + search : ''), { signal });
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error.status === 401) throw error;
+    notify(error.message);
+    return header('レポート', '閲覧できるチケットの集計です。') + filterForm(params, options);
+  }
+  if (signal.aborted) return null;
+  const ui = await reportUi();
+  if (signal.aborted) return null;
+  const id = params.get('id');
+  if (id) {
+    const slice = slices(report).find((entry) => entry.id === id);
+    if (slice) {
+      showDetail({
+        label: t('運用・レポート'),
+        id: slice.id,
+        title: slice.label,
+        body: sliceDetail(report, slice),
+      });
+    } else {
+      showDetail({
+        label: t('運用・レポート'), id, title: t('集計の内訳'),
+        body: `<div class="card padded"><p>${e(t('この内訳は現在の集計条件に含まれていません。'))}</p></div>`,
+      });
+    }
+  } else {
+    closeDetail(false);
+  }
+  return header('運用・レポート', 'SLA達成率、母数、平均解決時間を期間・担当グループ・担当者別に確認します。') +
+    filterForm(params, options) +
+    ui.renderOperationsReport(report) +
+    sliceList(report);
+}
+
+export function submitForm(form, values) {
+  if (form.id !== 'report-filters') return false;
+  const search = new URLSearchParams();
+  const from = iso(values.from);
+  const to = iso(values.to);
+  if (from) search.set('from', from);
+  if (to) search.set('to', to);
+  for (const key of ['groupId', 'assigneeId', 'category']) {
+    if (values[key]) search.set(key, values[key]);
+  }
+  setHash('#reports' + (search.size ? '?' + search : ''));
+  return true;
+}
+
+export function dispose() {
+  optionsPromise = null;
+}
+
+export function mount() {
+  localizeOperations(document.querySelector('#main'));
+  localizeOperations(document.querySelector('#item-detail'));
+}
+
+export const reportsRoute = Object.freeze({
+  hashes: ['#reports', '#reports?from=', '#reports?groupId='],
+});

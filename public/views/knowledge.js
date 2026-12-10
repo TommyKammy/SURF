@@ -1,0 +1,220 @@
+import { escape as e, icon, markdown, options, number, t, visibility } from '../ui.js';
+import { empty, errorSlot, header } from './common.js';
+import { articleLinks } from './lists.js';
+
+export { articleLinks };
+
+const field = (label, inner) => `<label>${e(t(label))}${inner}</label>`;
+const select = (name, entries, value, placeholder) => `<select name="${name}">${options(entries, value, placeholder ? t(placeholder) : undefined)}</select>`;
+const richEntry = () => `<div class="rich-entry" data-rich-entry>
+  <button type="button" class="button secondary" data-action="rich-draft">${e(t('リッチ編集を開く'))}</button>
+  <span class="muted">${e(t('保存形式は従来のMarkdownのままです。選択時だけ読み込みます。'))}</span>
+</div>`;
+
+const draftStatus = {
+  draft: '下書き', in_review: 'レビュー待ち', changes_requested: '差し戻し', approved: '公開済み',
+};
+
+function draftBadge(status) {
+  const kind = status === 'approved' ? 'resolved' : status === 'in_review' ? 'pending' : status === 'changes_requested' ? 'rejected' : 'open';
+  return `<span class="badge ${kind}"><i></i>${e(t(draftStatus[status] ?? status))}</span>`;
+}
+
+function draftLinks(drafts, selectedId = '', reviewMode = false) {
+  if (!drafts.length) return empty(t(reviewMode ? 'レビュー待ちの下書きはありません。' : '下書きはありません。'));
+  const mode = reviewMode ? 'reviews' : 'drafts';
+  return `<ul class="article-links draft-links">${drafts.map((draft) => {
+    const articleDraft = draft.kind === 'article';
+    const href = articleDraft
+      ? `#edit/${e(draft.id)}`
+      : `#knowledge?mode=${mode}&draft=${e(draft.id)}`;
+    return `<li data-row-id="${e(draft.id)}" class="${draft.id === selectedId ? 'selected' : ''}">
+    <a href="${href}">
+      <span class="book-icon">${icon('book')}</span>
+      <span><strong>${e(draft.title)}</strong>
+        <small>${e(draft.category)} · ${e(t('版'))} ${e(draft.version)}${articleDraft ? ` · ${e(t('記事管理'))}` : ''}${articleDraft && !draft.published_version ? ` · ${e(t('未公開'))}` : ''}${articleDraft && draft.published_version ? ` · ${e(t('公開版'))} v${e(draft.published_version)}` : ''}${draft.reviewer ? ` · ${e(t('レビュー担当'))}: ${e(draft.reviewer)}` : ''}${draft.source_number ? ` · #${e(draft.source_number)}` : ''}</small></span>
+      ${draftBadge(draft.status)}
+    </a></li>`;
+  }).join('')}</ul>`;
+}
+
+function modeHref(mode, params) {
+  const search = new URLSearchParams();
+  for (const key of ['q', 'category']) if (params.get(key)) search.set(key, params.get(key));
+  if (mode !== 'published') search.set('mode', mode);
+  return '#knowledge' + (search.size ? '?' + search : '');
+}
+
+function articleManagementLinks(articles, selectedId = '') {
+  if (!articles.length) return empty(t('該当する記事はありません。'));
+  return `<ul class="article-links">${articles.map((article) => `<li data-row-id="${e(article.id)}" class="${article.id === selectedId ? 'selected' : ''}"><a href="#edit/${e(article.id)}"><span class="book-icon">${icon('book')}</span><span><strong>${e(article.title)}</strong>
+    <small>${e(article.category)} · v${e(article.version)} · ${article.published_version === article.version ? e(t('公開中')) : e(t('下書き'))}${article.published_version && article.published_version !== article.version ? ' / v' + e(article.published_version) + ' ' + e(t('公開中')) : ''}</small></span>${icon('chevron')}</a></li>`).join('')}</ul>`;
+}
+
+export function listItems(mode, items, selectedId = '', context = {}) {
+  if (mode === 'drafts') return draftLinks(items ?? [], selectedId);
+  if (mode === 'reviews') return draftLinks(items ?? [], selectedId, true);
+  if (mode === 'edit') return articleManagementLinks(items ?? [], selectedId);
+  return articleLinks(items ?? [], selectedId);
+}
+
+export function loadMoreButton(nextCursor) {
+  if (!nextCursor) return '';
+  return `<div class="list-more"><button type="button" class="button secondary" data-action="load-more" data-cursor="${e(nextCursor)}">${e(t('続きを表示'))}</button></div>`;
+}
+
+export function knowledge(params, articles, admin, edit, truncated, selectedId = '', context = {}) {
+  const mode = context.mode ?? (edit ? 'edit' : 'published');
+  const staff = context.staff === true;
+  const tabs = [['published', '公開記事']];
+  if (admin) tabs.push(['edit', '記事管理']);
+  if (staff) tabs.push(['drafts', '下書き'], ['reviews', 'レビュー待ち']);
+  const create = admin
+    ? `<button class="button primary" data-action="new-article">${icon('plus')} ${e(t('記事を作成'))}</button>`
+    : staff && mode === 'drafts'
+      ? `<button class="button primary" data-action="new-draft">${icon('plus')} ${e(t('下書きを作成'))}</button>`
+      : '';
+  const items = mode === 'drafts' ? context.drafts ?? []
+    : mode === 'reviews' ? context.reviews ?? []
+      : articles;
+  const list = listItems(mode, items, context.selectedDraftId || selectedId, context);
+  return `${header('ナレッジベース', 'IT に関する手順やよくある質問を検索できます。', create)}
+    <nav class="tabs" aria-label="${e(t('ナレッジ'))}">${tabs.map(([value, label]) =>
+      `<a href="${e(modeHref(value, params))}" ${mode === value ? 'aria-current="page"' : ''}>${e(t(label))}</a>`).join('')}</nav>
+    <section class="card">
+      <form id="kb-filters" class="filters"><input type="hidden" name="mode" value="${e(mode)}">
+      <label>${e(t('検索'))}<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="120" value="${e(params.get('q'))}" placeholder="${e(t('記事を検索'))}" aria-label="${e(t('記事を検索'))}"></span></label>
+      <label>${e(t('カテゴリ'))}<input name="category" maxlength="80" value="${e(params.get('category'))}" placeholder="${e(t('例：IT/ネットワーク'))}"></label>
+      <button class="button secondary">${e(t('検索'))}</button></form>
+      <div data-knowledge-list>${list}${loadMoreButton(context.nextCursor)}</div>
+    </section>`;
+}
+
+function articleTools(article, context) {
+  if (!context.staff) return `<div class="tools"><a class="button secondary" href="#tickets?new=1">${e(t('起票フォームへ'))}</a></div>`;
+  return `<div class="tools">
+    <button type="button" class="button secondary" data-action="cite-version" data-article="${e(article.id)}" data-version="${e(article.version)}" data-title="${e(article.title)}">${e(t('この版を返信に引用'))}</button>
+    <button type="button" class="button secondary" data-action="draft-from-article" data-article="${e(article.id)}">${e(t('この記事の下書きを作成'))}</button>
+    <a class="button secondary" href="#tickets?new=1">${e(t('起票フォームへ'))}</a>
+  </div>`;
+}
+
+export function articleView(article, admin, context = {}) {
+  return `<a class="back" href="#knowledge">‹ ${e(t('ナレッジ一覧'))}</a>
+  ${header(e(article.title), `${e(article.category)} · ${e(t(visibility[article.visibility]))} · v${e(article.version)}${context.fixed ? ' · ' + e(t('固定版')) : ''}`,
+    admin && !context.fixed ? `<a class="button secondary" href="#edit/${e(article.id)}">${e(t('記事を編集'))}</a>` : '')}
+  <section class="card padded article">${articleTools(article, context)}<div class="markdown">${markdown(article.body)}</div>
+    ${context.fixed ? '' : feedbackForm(article)}</section>`;
+}
+
+export function articlePanel(article, admin, context = {}) {
+  return `<div class="article-panel">
+    <p class="detail-meta">${e(article.category)} · ${e(t(visibility[article.visibility]))} · v${e(article.version)}${context.fixed ? ' · ' + e(t('固定版')) : ''}</p>
+    ${admin && !context.fixed ? `<p><a class="button secondary" href="#edit/${e(article.id)}">${e(t('記事を編集'))}</a></p>` : ''}
+    ${articleTools(article, context)}
+    <div class="markdown">${markdown(article.body)}</div>
+    ${context.fixed ? '' : feedbackForm(article)}
+  </div>`;
+}
+
+function feedbackForm(article) {
+  return `<form id="feedback" class="feedback"><strong>${e(t('この記事は役に立ちましたか？'))}</strong>
+    <button name="helpful" value="yes" class="button secondary" aria-pressed="${article.helpful === 1}">${e(t('はい'))}</button>
+    <button name="helpful" value="no" class="button secondary" aria-pressed="${article.helpful === 0}">${e(t('いいえ'))}</button>${errorSlot}</form>`;
+}
+
+function reviewerOptions(reviewers, selected) {
+  return `<option value="">${e(t('選択してください'))}</option>${reviewers.map((reviewer) =>
+    `<option value="${e(reviewer.id)}" ${reviewer.id === selected ? 'selected' : ''}>${e(reviewer.name)}（${e(reviewer.role === 'admin' ? t('管理者') : t('担当者'))}）</option>`).join('')}`;
+}
+
+export function draftPanel(draft, context = {}) {
+  const user = context.user;
+  const editable = draft.author_id === user?.id && ['draft', 'changes_requested'].includes(draft.status);
+  const article = context.article;
+  const source = draft.source_ticket_id
+    ? `<p>${e(t('起点チケット'))}: <a href="#ticket/${e(draft.source_ticket_id)}">#${e(draft.source_number ?? '')} ${e(draft.source_title ?? '')}</a></p>`
+    : '';
+  const stale = draft.stale ? `<div class="impact-box">${e(t('公開版が更新されています。保存時に内容を確認してください。'))}</div>` : '';
+  const metadata = `<p class="detail-meta">${draftBadge(draft.status)}<span>${e(draft.category)}</span><span>${e(t('版'))} ${e(draft.version)}</span>${draft.reviewer ? `<span>${e(t('レビュー担当'))}: ${e(draft.reviewer)}</span>` : ''}</p>`;
+  const content = editable
+    ? `<form id="draft-save" class="form-stack">
+        ${field('タイトル', `<input name="title" maxlength="140" required value="${e(draft.title)}">`)}
+        <div class="form-grid">
+          ${field('カテゴリ', `<input name="category" maxlength="80" required value="${e(draft.category)}" placeholder="${e(t('例：IT/アカウント'))}">`)}
+          ${field('公開範囲', select('visibility', visibility, draft.visibility))}
+        </div>
+        <label id="department-row" ${draft.visibility !== 'department' ? 'hidden' : ''}>${e(t('対象部署'))}<input name="department" maxlength="80" value="${e(draft.department ?? '')}" placeholder="${e(t('例：総務'))}"></label>
+        ${richEntry()}
+        ${field('本文（Markdown）', `<textarea name="body" maxlength="10000" rows="12" required>${e(draft.body)}</textarea>`)}
+        <details><summary>${e(t('プレビュー'))}</summary><div id="markdown-preview" class="markdown">${markdown(draft.body)}</div></details>
+        ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('下書きを保存'))}</button></div>
+      </form>`
+    : `<section class="card padded"><h3>${e(draft.title)}</h3><div class="markdown">${markdown(draft.body)}</div></section>`;
+  const submit = editable ? `<form id="draft-submit" class="form-stack">
+      <h3>${e(t('レビューを依頼'))}</h3>
+      <label>${e(t('レビュー担当'))}<select name="reviewerId" required>${reviewerOptions(context.reviewers ?? [], draft.reviewer_id)}</select></label>
+      ${field('依頼メモ', `<textarea name="note" rows="3" maxlength="2000">${e(draft.review_note ?? '')}</textarea>`)}
+      ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('レビューを依頼'))}</button></div>
+    </form>` : '';
+  const review = draft.can_review ? `<form id="draft-review" class="form-stack">
+      <h3>${e(t('レビュー'))}</h3>
+      <label>${e(t('判断'))}<select name="decision" required><option value="">${e(t('選択してください'))}</option>
+        <option value="approve">${e(t('承認して公開'))}</option><option value="return">${e(t('差し戻し'))}</option></select></label>
+      ${field('レビューコメント', `<textarea name="note" rows="3" maxlength="2000">${e(draft.review_note ?? '')}</textarea>`)}
+      <div class="form-grid">
+        ${field('公開範囲', select('visibility', visibility, draft.visibility))}
+        ${field('対象部署', `<input name="department" maxlength="80" value="${e(draft.department ?? '')}" placeholder="${e(t('例：総務'))}">`)}
+      </div>
+      ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('判断を確定'))}</button></div>
+    </form>` : '';
+  const published = draft.status === 'approved' && article
+    ? `<p><a class="button secondary" href="#knowledge?id=${e(article.id)}">${e(t('公開版を開く'))}</a></p>`
+    : '';
+  return `<div class="draft-panel">${metadata}${stale}${source}${content}${submit}${review}${published}</div>`;
+}
+
+export function newDraftForm() {
+  return `<form id="draft-create" class="form-stack">
+    ${field('タイトル', '<input name="title" maxlength="140" required>')}
+    <div class="form-grid">
+      ${field('カテゴリ', `<input name="category" maxlength="80" required placeholder="${e(t('例：IT/アカウント'))}">`)}
+      ${field('公開範囲', select('visibility', visibility, 'company'))}
+    </div>
+    <label id="department-row" hidden>${e(t('対象部署'))}<input name="department" maxlength="80" placeholder="${e(t('例：総務'))}"></label>
+    ${field('本文（Markdown）', '<textarea name="body" maxlength="10000" rows="10" required></textarea>')}
+    ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
+      <button class="button primary">${e(t('下書きを作成'))}</button></div>
+  </form>`;
+}
+
+export function citationTargetForm(tickets) {
+  return `<form id="citation-target" class="form-stack">
+    <p class="muted">${e(t('引用する記事版を、返信するチケットへ引き継ぎます。'))}</p>
+    <label>${e(t('チケット'))}<select name="ticketId" required>
+      <option value="">${e(t('選択してください'))}</option>
+      ${tickets.map((ticket) => `<option value="${e(ticket.id)}">${number(ticket.number, ticket.kind)} ${e(ticket.title)}</option>`).join('')}
+    </select></label>
+    ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
+      <button class="button primary">${e(t('返信フォームへ'))}</button></div>
+  </form>`;
+}
+
+export function articleEditor(article = {}, { rich = true } = {}) {
+  return `<form id="save-article" class="form-stack">
+    ${field('タイトル', `<input name="title" maxlength="140" required value="${e(article.title)}">`)}
+    <div class="form-grid">
+      ${field('カテゴリ', `<input name="category" maxlength="80" required value="${e(article.category)}" placeholder="${e(t('例：IT/アカウント'))}">`)}
+      ${field('公開範囲', select('visibility', visibility, article.visibility ?? 'company'))}
+    </div>
+    <label id="department-row" ${article.visibility !== 'department' ? 'hidden' : ''}>${e(t('対象部署'))}<input name="department" maxlength="80" value="${e(article.department)}" placeholder="${e(t('例：総務'))}"></label>
+    ${rich ? richEntry() : ''}
+    ${field('本文（Markdown）', `<textarea name="body" maxlength="10000" rows="12" required>${e(article.body)}</textarea>`)}
+    <details><summary>${e(t('プレビュー'))}</summary><div id="markdown-preview" class="markdown">${markdown(article.body ?? '')}</div></details>
+    ${errorSlot}<div class="form-actions">
+      ${article.published_version ? `<button name="publication" value="unpublish" class="button secondary">${e(t('公開を取り下げる'))}</button>` : ''}
+      <button name="publication" value="draft" class="button secondary">${e(t('下書き保存'))}</button>
+      <button name="publication" value="publish" class="button primary">${e(t('公開する'))}</button>
+    </div>
+  </form>`;
+}

@@ -1,0 +1,98 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { start } from './runtime.mjs';
+
+const port = Number(process.env.SURF_PORT ?? 8794);
+// 0 asks the OS for a free loopback port. Tests use it to avoid racing another
+// local Worker for a port they released a moment earlier; the printed URL is
+// the actual bound address.
+if (!Number.isInteger(port) || port < 0 || port > 65535 || (port > 0 && port < 1024)) {
+  throw new Error('SURF_PORT は 0（自動割当）または 1024〜65535 で指定してください。');
+}
+
+const interval = Number(process.env.SURF_OPERATIONS_INTERVAL_MS ?? process.env.SURF_DELIVERY_INTERVAL_MS ?? 60000);
+if (!Number.isFinite(interval) || interval < 1000) {
+  throw new Error('SURF_OPERATIONS_INTERVAL_MS は 1000 以上で指定してください。');
+}
+const runnerEnabled = !['0', 'false', 'off', 'no'].includes(
+  String(process.env.SURF_OPERATIONS_RUNNER ?? '').toLowerCase(),
+);
+const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL('../.local/data', import.meta.url));
+const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
+
+const { mf, url } = await start({ port, persist });
+let child = null;
+let restartTimer = null;
+let stopping = false;
+
+function scheduleRestart() {
+  if (stopping) return;
+  restartTimer = setTimeout(launch, 2000);
+  restartTimer.unref?.();
+}
+
+function launch() {
+  restartTimer = null;
+  if (!runnerEnabled || stopping) return;
+  const processHandle = spawn(process.execPath, [
+    runner, '--url', url.origin, '--interval', String(interval),
+  ], { stdio: 'inherit', env: process.env });
+  child = processHandle;
+  let finished = false;
+  const finish = (reason) => {
+    if (finished) return;
+    finished = true;
+    if (child === processHandle) child = null;
+    if (!stopping) {
+      console.error(`[operations-runner] ${reason}。2秒後に再起動します。`);
+      scheduleRestart();
+    }
+  };
+  processHandle.once('error', (error) => finish(`起動できません: ${error.message}`));
+  processHandle.once('exit', (code, signal) => finish(
+    `終了しました (code=${code ?? '-'}, signal=${signal ?? '-'})`,
+  ));
+}
+
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  if (restartTimer) {
+    clearTimeout(restartTimer);
+    restartTimer = null;
+  }
+  const processHandle = child;
+  if (processHandle && processHandle.exitCode === null && processHandle.signalCode === null) {
+    processHandle.kill('SIGTERM');
+    await Promise.race([
+      new Promise((resolve) => processHandle.once('exit', resolve)),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    if (processHandle.exitCode === null && processHandle.signalCode === null) {
+      processHandle.kill('SIGKILL');
+    }
+  }
+  await mf.dispose();
+  process.exit(0);
+}
+
+console.log(`SURF ITSM  |  ${url.origin}  |  ローカルデモ`);
+console.log(runnerEnabled
+  ? `自動処理    |  SLA期限スキャン + 模擬配送/承認済み作業  |  ${interval}ms`
+  : '自動処理    |  SURF_OPERATIONS_RUNNER により停止中');
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  // Miniflare's exit-hook installs its own SIGTERM listener that exits with
+  // 128+15 before an async shutdown can finish. This entry point owns the
+  // process lifecycle, so replace those listeners and close the Worker and the
+  // operations runner explicitly.
+  process.removeAllListeners(signal);
+  process.once(signal, () => {
+    shutdown().catch((error) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exit(1);
+    });
+  });
+}
+
+launch();

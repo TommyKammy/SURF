@@ -1,0 +1,309 @@
+import { approvalInitial, approvalTransition, decisions, type RequestState } from './approval-state.js';
+import { normalizeCatalogAnswers, parseCatalogFields } from './catalog-schema.js';
+import { choice, conflict, field, HttpError, integer, json, jsonInput, missing } from './http.js';
+import { activeActor, commit, committed, rows, statement, visibleTicket, type Context } from './store.js';
+import { insertTicket } from './tickets.js';
+import {
+  isRuntimeRevision,
+  runtimeFormView,
+  runtimeRequestAction,
+  runtimeRequestCreate,
+  runtimeRequestListData,
+  runtimeRequestRead,
+} from './workflow-runtime.js';
+
+interface CatalogRevision {
+  item_id: string;
+  revision: number;
+  title: string;
+  summary: string;
+  fields_json: string;
+  form_json: string | null;
+  workflow_json: string | null;
+  state_definition_json: string | null;
+  workflow_digest: string | null;
+  content_digest: string | null;
+  ticket_category: string;
+  fulfillment_group_id: string;
+  workflow_revision: number;
+  restored_from: number | null;
+}
+
+interface RequestRow extends CatalogRevision {
+  id: string;
+  requester_id: string;
+  requester_name: string;
+  state: RequestState;
+  version: number;
+  content_version: number;
+  updated_at: string;
+  answers_json: string;
+  own_request: number;
+  can_decide: number;
+  visible_ticket_id: string | null;
+  visible_ticket_number: number | null;
+}
+
+interface ApprovalRow {
+  step: 'manager' | 'owner';
+  content_version: number;
+  decision: typeof decisions[number];
+  reason: string;
+  decided_at: string;
+  actor: string;
+}
+
+const managerAuthority = `(r.manager_id = u.id AND u.active = 1 AND u.role IN ('agent','admin'))`;
+const ownerAuthority = `EXISTS (SELECT 1 FROM catalog_owners o
+  WHERE o.item_id = r.item_id AND o.approver_id = u.id AND u.id = r.owner_id)`;
+const staff = "u.role IN ('agent','admin')";
+const decide = `(${staff} AND ((r.state = 'manager' AND ${managerAuthority})
+  OR (r.state = 'owner' AND ${ownerAuthority})))`;
+const visible = `(r.requester_id = u.id OR u.role = 'admin' OR (${staff} AND (
+  ${managerAuthority} OR (${ownerAuthority} AND (r.state = 'owner' OR EXISTS (
+    SELECT 1 FROM catalog_approvals a WHERE a.request_id = r.id AND a.content_version = r.content_version
+    AND a.step = 'owner' AND a.actor_id = u.id
+  )))
+)))`;
+
+function form(row: CatalogRevision) {
+  return parseCatalogFields(row.fields_json);
+}
+
+export function catalogList(ctx: Context) {
+  return rows(statement(ctx, `SELECT v.item_id,v.revision,v.title,v.summary,g.name AS fulfillment_group
+    FROM catalog_items i JOIN catalog_revisions v ON v.item_id = i.item_id AND v.revision = i.current_revision
+    JOIN support_groups g ON g.id = v.fulfillment_group_id AND g.active = 1 JOIN users u ON ${activeActor}
+    ORDER BY v.item_id`, ctx.actor.id)).then((items) => json({ items }));
+}
+
+export async function catalogRead(ctx: Context, item: string) {
+  const row = await currentCatalog(ctx, item);
+  if (isRuntimeRevision(row)) {
+    const view = await runtimeFormView(row);
+    return json({ item: {
+      item_id: row.item_id, revision: row.revision, title: row.title, summary: row.summary,
+      fields: view.legacy_fields, form_fields: view.form_fields,
+      workflow: view.workflow, workflow_revision: view.workflow_revision,
+      workflow_digest: view.workflow_digest, content_digest: view.content_digest,
+      restored_from: view.restored_from,
+    } });
+  }
+  return json({ item: {
+    item_id: row.item_id, revision: row.revision, title: row.title, summary: row.summary, fields: form(row),
+  } });
+}
+
+async function currentCatalog(ctx: Context, item: string) {  const row = await statement(ctx, `SELECT v.item_id,v.revision,v.title,v.summary,v.fields_json,v.form_json,
+    v.workflow_json,v.state_definition_json,v.workflow_digest,v.content_digest,v.restored_from,
+    v.ticket_category,v.fulfillment_group_id,v.workflow_revision FROM catalog_items i
+    JOIN catalog_revisions v ON v.item_id = i.item_id AND v.revision = i.current_revision
+    JOIN support_groups g ON g.id = v.fulfillment_group_id AND g.active = 1
+    JOIN users u ON ${activeActor} WHERE i.item_id = ?`, ctx.actor.id, item).first<CatalogRevision>();
+  if (!row) return missing();
+  return row;
+}
+
+async function activeFulfillmentGroup(ctx: Context, id: string) {
+  let current = id;
+  for (let depth = 0; depth < 10; depth += 1) {
+    const row = await statement(ctx, `SELECT id,active,successor_id FROM support_groups WHERE id = ?`, current)
+      .first<{ id: string; active: number; successor_id: string | null }>();
+    if (!row || Number(row.active) === 1) return row?.id ?? current;
+    if (!row.successor_id) return row.id;
+    current = row.successor_id;
+  }
+  return current;
+}
+
+const requestModes = ['mine','approval','all'] as const;
+
+async function legacyRequestList(ctx: Context, mode: typeof requestModes[number]) {
+  const records = await rows<Record<string, unknown>>(statement(ctx, `SELECT r.id,v.title,r.state,r.updated_at,requester.name AS requester_name,
+      r.content_version
+    FROM catalog_requests r JOIN catalog_revisions v ON v.item_id = r.item_id AND v.revision = r.catalog_revision
+    JOIN users requester ON requester.id = r.requester_id JOIN users u ON ${activeActor}
+    WHERE r.route_json IS NULL AND ${visible} AND (
+      (? = 'mine' AND r.requester_id = u.id) OR (? = 'approval' AND ${decide}) OR (? = 'all' AND u.role = 'admin')
+    ) ORDER BY r.updated_at DESC,r.id LIMIT 101`, ctx.actor.id, mode, mode, mode));
+  return { requests: records.slice(0,100), truncated: records.length > 100 };
+}
+
+export async function requestList(ctx: Context, url: URL) {
+  const mode = choice(url.searchParams.get('mode') ?? 'mine', requestModes);
+  // Old and extended publications run side by side; each query applies its own
+  // visibility rule before the two bounded result sets are merged.
+  const [legacy, extended] = await Promise.all([
+    legacyRequestList(ctx, mode),
+    runtimeRequestListData(ctx, url),
+  ]);
+  const merged = [...legacy.requests, ...extended.requests]
+    .sort((left, right) => String(right.updated_at).localeCompare(String(left.updated_at)) ||
+      String(left.id).localeCompare(String(right.id)));
+  return json({
+    requests: merged.slice(0, 100),
+    truncated: legacy.truncated || extended.truncated || merged.length > 100,
+  });
+}
+
+async function requestSnapshot(ctx: Context, id: string) {
+  const record = statement(ctx, `SELECT r.id,r.requester_id,r.state,r.version,r.content_version,r.updated_at,
+    requester.name AS requester_name, s.answers_json,
+    v.item_id,v.revision,v.title,v.summary,v.fields_json,v.ticket_category,v.fulfillment_group_id,v.workflow_revision,
+    (r.requester_id = u.id) AS own_request, ${decide} AS can_decide,
+    CASE WHEN ${visibleTicket} THEN t.id END AS visible_ticket_id,
+    CASE WHEN ${visibleTicket} THEN t.number END AS visible_ticket_number
+    FROM catalog_requests r
+    JOIN catalog_revisions v ON v.item_id = r.item_id AND v.revision = r.catalog_revision
+    JOIN catalog_submissions s ON s.request_id = r.id AND s.content_version = r.content_version
+    JOIN users requester ON requester.id = r.requester_id
+    LEFT JOIN tickets t ON t.id = r.ticket_id
+    JOIN users u ON ${activeActor} WHERE r.id = ? AND ${visible}`, ctx.actor.id, id);
+  const history = statement(ctx, `SELECT a.step,a.content_version,a.decision,a.reason,a.decided_at,actor.name AS actor
+    FROM catalog_approvals a JOIN catalog_requests r ON r.id = a.request_id
+    JOIN users actor ON actor.id = a.actor_id JOIN users u ON ${activeActor}
+    WHERE r.id = ? AND ${visible} ORDER BY a.content_version DESC, a.decided_at DESC LIMIT 100`, ctx.actor.id, id);
+  const [main, log] = await ctx.db.batch<RequestRow | ApprovalRow>([record, history]);
+  const row = main.results[0];
+  if (!row || !('requester_id' in row)) return missing();
+  return { row, history: log.results.filter((entry): entry is ApprovalRow => 'step' in entry) };
+}
+
+async function requestKind(ctx: Context, id: string) {
+  const marker = await statement(ctx, `SELECT route_json FROM catalog_requests WHERE id = ?`, id)
+    .first<{ route_json: string | null }>();
+  if (!marker) return missing();
+  return marker.route_json ? 'runtime' : 'legacy';
+}
+
+export async function requestRead(ctx: Context, id: string) {
+  if (await requestKind(ctx, id) === 'runtime') return runtimeRequestRead(ctx, id);
+  return legacyRequestRead(ctx, id);
+}
+
+async function legacyRequestRead(ctx: Context, id: string) {
+  const { row, history } = await requestSnapshot(ctx, id);
+  const current = await statement(ctx, `SELECT r.version FROM catalog_requests r JOIN users u ON ${activeActor}
+    WHERE r.id = ? AND ${visible}`, ctx.actor.id, id).first<{ version: number }>();
+  if (!current) return missing();
+  if (current.version !== row.version) return conflict();
+  return json({ request: {
+    id: row.id, item_id: row.item_id, revision: row.revision, title: row.title,
+    state: row.state, version: row.version, content_version: row.content_version, updated_at: row.updated_at,
+    requester_name: row.requester_name, answers: JSON.parse(row.answers_json), fields: form(row),
+    can_decide: Boolean(row.can_decide), own_request: Boolean(row.own_request),
+    ticket: row.visible_ticket_id ? { id: row.visible_ticket_id, number: row.visible_ticket_number } : null,
+  }, history });
+}
+
+export async function requestCreate(ctx: Context) {
+  const input = await jsonInput(ctx.request, ['itemId','revision','answers']);
+  const item = field(input.itemId, '申請種別', 40);
+  const revision = integer(input.revision, 1, 2_147_483_647);
+  // Resolve the submitted immutable revision so a retry still works after a new catalog publication.
+  const row = await statement(ctx, `SELECT v.item_id,v.revision,v.title,v.summary,v.fields_json,v.form_json,
+    v.workflow_json,v.state_definition_json,v.workflow_digest,v.content_digest,v.restored_from,
+    v.ticket_category,v.fulfillment_group_id,v.workflow_revision FROM catalog_revisions v
+    JOIN users u ON ${activeActor} WHERE v.item_id = ? AND v.revision = ?`, ctx.actor.id, item, revision)
+    .first<CatalogRevision>();
+  if (!row) return missing();
+  // Extended publications are fail-closed on the runtime path. They never fall
+  // back to approval-state.ts, which only understands workflow revision 1.
+  if (isRuntimeRevision(row)) return runtimeRequestCreate(ctx, input);
+  const state = approvalInitial(row.workflow_revision);
+  const answers = normalizeCatalogAnswers(input.answers, form(row));
+  const id = crypto.randomUUID();
+  const route = `FROM users requester JOIN catalog_owners o ON o.item_id = ?
+    JOIN users manager ON manager.id = requester.manager_id AND manager.active = 1 AND manager.role IN ('agent','admin')
+    JOIN users owner ON owner.id = o.approver_id AND owner.active = 1 AND owner.role IN ('agent','admin')
+    WHERE requester.id = ? AND requester.active = 1
+    AND manager.id != owner.id AND manager.id != requester.id AND owner.id != requester.id`;
+  const result = await commit(ctx, {
+    action: 'catalog.submit', target: id, input: [item, revision, answers],
+    gate: `SELECT 1 FROM catalog_items i WHERE i.item_id = ? AND i.current_revision = ? AND EXISTS (SELECT 1 ${route})`,
+    gateArgs: [item, revision, item, ctx.actor.id],
+    detail: "json_object('item',?,'catalogRevision',?,'contentVersion',1,'workflowRevision',?,'state',?)",
+    detailArgs: [item,revision,row.workflow_revision,state],
+    write: (event, now) => [
+      statement(ctx, `INSERT INTO catalog_requests
+        (id,item_id,catalog_revision,requester_id,manager_id,owner_id,state,created_at,updated_at)
+        SELECT ?,?,?,?,manager.id,o.approver_id,?,?,? ${route} AND ${committed}`,
+      id,item,revision,ctx.actor.id,state,now,now,item,ctx.actor.id,event),
+      addSubmission(ctx, event, now, id, 1, answers),
+    ],
+  });
+  return json(result, result.replay ? 200 : 201);
+}
+
+function addSubmission(ctx: Context, event: string, now: string, id: string, contentVersion: number, answers: Record<string,string>) {
+  return statement(ctx, `INSERT INTO catalog_submissions (request_id,content_version,answers_json,submitted_at)
+    SELECT ?,?,?,? WHERE ${committed}`, id,contentVersion,JSON.stringify(answers),now,event);
+}
+
+const routeStillAssigned = `EXISTS (SELECT 1 FROM users approver
+  WHERE approver.id = r.manager_id AND approver.active = 1 AND approver.role IN ('agent','admin'))
+  AND EXISTS (SELECT 1 FROM catalog_owners o JOIN users approver ON approver.id = o.approver_id
+  WHERE o.item_id = r.item_id AND o.approver_id = r.owner_id AND approver.active = 1 AND approver.role IN ('agent','admin'))`;
+
+export async function requestAction(ctx: Context, id: string, action: 'decision' | 'resubmit' | 'cancel') {
+  if (await requestKind(ctx, id) === 'runtime') return runtimeRequestAction(ctx, id, action);
+  return legacyRequestAction(ctx, id, action);
+}
+
+async function legacyRequestAction(ctx: Context, id: string, action: 'decision' | 'resubmit' | 'cancel') {
+  const body = await jsonInput(ctx.request, action === 'decision' ? ['version','decision','reason'] :
+    action === 'resubmit' ? ['version','answers'] : ['version']);
+  const version = integer(body.version, 1, 2_147_483_647);
+  const { row } = await requestSnapshot(ctx, id);
+  const decision = action === 'decision' ? choice(body.decision, decisions) : null;
+  const reason = decision ? field(body.reason ?? '', 'コメント', 600, decision === 'approve' ? 0 : 1) : '';
+  const answers = action === 'resubmit' ? normalizeCatalogAnswers(body.answers, form(row)) : null;
+  const authorized = decision ? row.can_decide : row.own_request;
+  if (row.version === version && !authorized) {
+    throw new HttpError(403, 'FORBIDDEN', 'この申請を操作する権限がありません。');
+  }
+  const plan = authorized && row.version === version
+    ? await approvalTransition(row.workflow_revision, row.state, version, decision ?? (action === 'cancel' ? 'cancel' : 'resubmit'))
+    : null;
+  const ticketId = plan?.to === 'approved' ? crypto.randomUUID() : null;
+  const ticketGroup = ticketId ? await activeFulfillmentGroup(ctx, row.fulfillment_group_id) : null;
+  const contentVersion = row.content_version + (action === 'resubmit' ? 1 : 0);
+  const result = await commit(ctx, {
+    action: 'catalog.' + action, target: id, input: [id, version, decision, reason, answers],
+    gate: plan ? `SELECT 1 FROM catalog_requests r JOIN users u ON ${activeActor}
+      WHERE r.id = ? AND r.version = ? AND r.content_version = ? AND r.state = ?
+      AND ${decision ? decide : 'r.requester_id = u.id'} ${action === 'resubmit' ? 'AND ' + routeStillAssigned : ''}
+      ${ticketId ? "AND EXISTS (SELECT 1 FROM catalog_approvals a WHERE a.request_id = r.id AND a.content_version = r.content_version AND a.step = 'manager' AND a.actor_id = r.manager_id AND a.decision = 'approve')" : ''}`
+      : 'SELECT 1 WHERE 0',
+    gateArgs: plan ? [ctx.actor.id,id,plan.expectedRecordVersion,row.content_version,plan.from] : [],
+    detail: "json_object('catalogRevision',?,'contentVersion',?,'from',?,'state',?,'step',?,'decision',?,'workflowRevision',?,'workflowDigest',?,'transition',?,'workTicketId',?)",
+    detailArgs: [row.revision,contentVersion,row.state,plan?.to ?? null,decision ? row.state : null,
+      decision,row.workflow_revision,plan?.evidence.definition.contentDigest ?? null, plan?.evidence.transition ?? null,ticketId],
+    write: (event, now) => {
+      if (!plan) return [];
+      const statements = [];
+      if (decision) {
+        statements.push(statement(ctx, `INSERT INTO catalog_approvals
+          (request_id,content_version,step,actor_id,decision,reason,event_id,decided_at)
+          SELECT ?,?,?,?,?,?,?,? WHERE ${committed}`, id,row.content_version,row.state,
+        ctx.actor.id,decision,reason,event,now,event));
+      }
+      if (answers) statements.push(addSubmission(ctx,event,now,id,contentVersion,answers));
+      if (ticketId) {
+        const fields = JSON.parse(row.answers_json) as Record<string,string>;
+        const lines = form(row).filter((entry) => !entry.approvalOnly && fields[entry.key])
+          .map((entry) => `${entry.label}：${fields[entry.key]}`);
+        statements.push(insertTicket(ctx,event,now,{
+          id: ticketId, requester: row.requester_id, title: row.title, description: lines.join('\n'),
+          category: row.ticket_category, impact: 1, urgency: 1, group: ticketGroup ?? row.fulfillment_group_id,
+          kind: 'request', routingSource: 'catalog',
+        }));
+      }
+      statements.push(statement(ctx, `UPDATE catalog_requests SET state = ?,version = version+1,
+        content_version = ?,ticket_id = ?,updated_at = ? WHERE id = ? AND ${committed}`,
+      plan.to,contentVersion,ticketId,now,id,event));
+      return statements;
+    },
+  });
+  return json(result);
+}

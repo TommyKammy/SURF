@@ -1,0 +1,24 @@
+{
+  "name": "surf-itsm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=browser --format=esm --target=es2023 --minify --charset=utf8 --tree-shaking=true --outfile=dist/index.js",
+    "dev": "npm run build && node local/start.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261207.1",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261203.0-beta",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "@draflow/rules": "file:vendor/draflow-rules-0.1.0.tgz"
+  }
+}

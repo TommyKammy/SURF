@@ -1,0 +1,421 @@
+import {
+  allowsNavigation, api, applyLanguage, applyStaticText, channel, closeDetail, dom, loadAccounts,
+  loadAuditorStatus, openDialog, refreshChrome, rememberLocation, reset, setRenderer,
+  setUnauthorizedHandler, showError, stableLocation, state,
+} from './core.js';
+import { escape as e, icon, loadLanguage, loadTranslations, roles, t } from './ui.js';
+
+const { main, dialog, dialogContent, shell } = dom;
+
+const routeModules = {
+  home: () => import('./routes/home.js'),
+  inbox: () => import('./routes/inbox.js'),
+  tickets: () => import('./routes/tickets.js'),
+  ticket: () => import('./routes/tickets.js'),
+  catalog: () => import('./routes/catalog.js'),
+  assets: () => import('./routes/assets.js'),
+  asset: () => import('./routes/assets.js'),
+  sla: () => import('./routes/sla.js'),
+  changes: () => import('./routes/changes.js'),
+  requests: () => import('./routes/requests.js'),
+  request: () => import('./routes/requests.js'),
+  knowledge: () => import('./routes/knowledge.js'),
+  article: () => import('./routes/knowledge.js'),
+  edit: () => import('./routes/knowledge.js'),
+  reports: () => import('./routes/reports.js'),
+  workflows: () => import('./routes/workflows.js'),
+  audit: () => import('./routes/audit.js'),
+  governance: () => import('./routes/governance.js'),
+  integrations: () => import('./routes/integrations.js'),
+  users: () => import('./routes/directory.js'),
+  groups: () => import('./routes/directory.js'),
+  departments: () => import('./routes/directory.js'),
+  settings: () => import('./routes/settings.js'),
+};
+const adminPages = new Set(['workflows', 'users', 'groups', 'departments', 'integrations', 'edit']);
+
+const routeDictionaries = {
+  inbox: ['tickets'], tickets: ['tickets'], ticket: ['tickets'],
+  requests: ['tickets'], request: ['tickets'],
+  knowledge: ['knowledge'], article: ['knowledge'], edit: ['knowledge'],
+  users: ['directory'], groups: ['directory'], departments: ['directory'],
+  workflows: ['workflows'],
+  assets: ['operations'], asset: ['operations'], sla: ['operations'], changes: ['operations'],
+  reports: ['operations'], audit: ['operations'], governance: ['operations'], integrations: ['operations'],
+  settings: ['settings'],
+};
+
+async function loadRouteTranslations(page) {
+  // Home uses only the core dictionary. Every other screen also gets the
+  // shared business vocabulary plus its own lazy dictionary.
+  if (page === 'home') return;
+  await loadTranslations(routeDictionaries[page] ?? []);
+}
+
+let activeModule = null;
+
+// Intake dialogs can be opened from any screen. Their forms are handled by the
+// owning route module instead of whatever route happens to be active behind the
+// dialog, so submit, draft save, suggestions and change events do not depend on
+// the caller.
+const dialogFormModules = {
+  'create-ticket': () => import('./routes/tickets.js'),
+  'save-article': () => import('./routes/knowledge.js'),
+};
+const dialogFormLoads = new Map();
+
+function dialogFormLoader(form) {
+  if (!dialog.open || !form || !dialog.contains(form)) return null;
+  return dialogFormModules[form.id] ?? null;
+}
+
+function loadDialogFormModule(form) {
+  let pending = dialogFormLoads.get(form.id);
+  if (!pending) {
+    pending = dialogFormModules[form.id]().catch((error) => {
+      dialogFormLoads.delete(form.id);
+      throw error;
+    });
+    dialogFormLoads.set(form.id, pending);
+  }
+  return pending;
+}
+
+function disposeActiveModule() {
+  const module = activeModule;
+  activeModule = null;
+  try { module?.dispose?.(); } catch (error) { console.error(error); }
+}
+
+function accountName(item) {
+  return item.name ?? item.title ?? item.id;
+}
+
+function accountChoices() {
+  if (!state.accounts.length) {
+    return `<p class="form-error" role="alert">${e(state.accountsError?.message ?? t('アカウントを取得できませんでした。'))}</p>
+      <div class="form-actions"><button class="button secondary" type="button" data-action="retry">${e(t('再試行'))}</button></div>`;
+  }
+  return `<div class="persona-list">${state.accounts.map((item) => `<button class="persona" type="button" data-action="login" data-id="${e(item.id)}">
+    <span class="avatar">${e(accountName(item).slice(0,1))}</span><span><strong>${e(accountName(item))}</strong><small>${e(item.description ?? item.department ?? '')}</small></span>${icon('arrow')}
+  </button>`).join('')}</div><p class="form-error" role="alert" hidden></p>`;
+}
+
+async function loadLoginAccounts(signal) {
+  try {
+    await loadAccounts(signal);
+  } catch (error) {
+    if (signal.aborted) return;
+    state.accounts = [];
+    state.accountsError = error;
+  }
+}
+
+let accountsLoad = null;
+
+function ensureAccounts(signal = state.signal) {
+  if (state.accounts.length) return Promise.resolve(state.accounts);
+  accountsLoad ??= loadLoginAccounts(signal).finally(() => { accountsLoad = null; });
+  return accountsLoad.then(() => state.accounts);
+}
+
+function loginHtml() {
+  return `<section class="hero login-hero"><div class="hero-content"><div class="hero-tag"><i></i> ${e(t('ローカルデモ'))}</div>
+    <h1>${e(t('IT サポートへようこそ'))}</h1><p>${e(t('チケット受付とナレッジを、ひとつのワークスペースで。'))}</p></div><div class="hero-art" aria-hidden="true"></div></section>
+    <section class="card padded login-card"><h2>${e(t('アカウントを選択'))}</h2><p class="muted">${e(t('役割ごとのアクセス範囲を確認できます。'))}</p>${accountChoices()}</section>`;
+}
+
+async function loadSession() {
+  disposeActiveModule();
+  reset();
+  state.user = null;
+  state.auditor = null;
+  state.auditorLoaded = false;
+  refreshChrome('');
+  state.loadingSession = true;
+  const signal = state.signal;
+  try {
+    const session = await api('me', { signal });
+    if (signal.aborted) return;
+    state.user = session.user;
+    // Permissions and the login actor list are part of the session boundary,
+    // not page chrome. Resolve both before render() replaces state.signal; a
+    // deferred load would be aborted by reset() and could hide auditor links.
+    await Promise.all([loadLoginAccounts(signal), loadAuditorStatus(signal)]);
+    if (signal.aborted) return;
+    await applyLanguage();
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.status !== 401) {
+      main.innerHTML = `<div class="card padded"><p role="alert">${e(error.message)}</p><button class="button secondary" data-action="retry">${e(t('再試行'))}</button></div>`;
+      main.removeAttribute('aria-busy');
+      return;
+    }
+    await loadLoginAccounts(signal);
+    await loadLanguage('ja');
+    applyStaticText();
+  } finally {
+    if (!signal.aborted) state.loadingSession = false;
+  }
+  await render();
+}
+
+function notFoundHtml() {
+  return `<div class="card padded"><h1>${e(t('ページを表示できません'))}</h1><a href="#home">${e(t('ホームに戻る'))}</a></div>`;
+}
+
+async function render(focus = false) {
+  if (state.loadingSession) return;
+  disposeActiveModule();
+  reset();
+  const signal = state.signal;
+  const raw = location.hash.slice(1) || 'home';
+  const [route, query] = raw.split('?');
+  const [page, pathId] = route.split('/');
+  state.page = page;
+  state.pathId = pathId ?? '';
+  state.params = new URLSearchParams(query ?? '');
+  refreshChrome(page);
+  main.setAttribute('aria-busy', 'true');
+  let html = '';
+  try {
+    if (!state.user) {
+      activeModule = null;
+      html = loginHtml();
+    } else if (adminPages.has(page) && state.user.role !== 'admin') {
+      activeModule = null;
+      html = notFoundHtml();
+    } else {
+      const load = routeModules[page];
+      if (!load) {
+        activeModule = null;
+        html = notFoundHtml();
+      } else {
+        await loadRouteTranslations(page);
+        if (signal.aborted || state.loadingSession) return;
+        const module = await load();
+        if (signal.aborted || state.loadingSession) return;
+        activeModule = module;
+        html = await activeModule.render();
+        if (signal.aborted || state.loadingSession) return;
+        if (html === null) html = notFoundHtml();
+      }
+    }
+    if (signal.aborted || state.loadingSession) return;
+    if (typeof html === 'string') main.innerHTML = html;
+    if (activeModule?.mount && !signal.aborted && !state.loadingSession) await activeModule.mount();
+    if (signal.aborted || state.loadingSession) return;
+    if (focus && !shell.classList.contains('reading')) main.focus({ preventScroll:true });
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.status === 401) return loadSession();
+    const title = error.status === 403 ? t('権限がありません。') : error.status === 404 ? t('対象を表示できません。') : t('ページを表示できません');
+    main.innerHTML = `<div class="card padded"><h1>${e(title)}</h1><p role="alert">${e(error.message)}</p><a href="#home">${e(t('ホームに戻る'))}</a></div>`;
+  } finally {
+    if (!signal.aborted) {
+      main.removeAttribute('aria-busy');
+      rememberLocation();
+    }
+  }
+}
+
+function accountMenu() {
+  const groups = state.user.groups ?? [];
+  return `<div class="account-menu">
+    <div class="account-summary"><span class="avatar">${e(state.user.name.slice(0,1))}</span><div><strong>${e(state.user.name)}</strong><small>${e(t(roles[state.user.role] ?? state.user.role))} · ${e(state.user.department ?? '')}</small></div></div>
+    <div class="account-actions">
+      <a href="#settings?id=PROFILE" data-close-dialog>${icon('settings')} ${e(t('プロフィール設定'))}</a>
+      <a href="#settings?id=LANG" data-close-dialog>${icon('book')} ${e(t('表示言語'))}</a>
+    </div>
+    <hr>
+    <p class="muted">${e(t('担当者切り替え（モック）'))}</p>
+    ${accountChoices()}
+    <hr>
+    <div class="account-actions"><button type="button" data-action="logout">${icon('arrow')} ${e(t('サインアウト'))}</button></div>
+    ${groups.length ? `<p class="muted">${e(t('所属グループ'))}: ${groups.map((group) => e(group.name)).join(' / ')}</p>` : ''}
+  </div>`;
+}
+
+async function openAccountMenu() {
+  if (!state.user) return;
+  await ensureAccounts(state.signal);
+  if (!state.user || state.signal.aborted) return;
+  openDialog(t('アカウント'), accountMenu());
+}
+
+async function authenticate(id) {
+  if (state.loadingSession) return;
+  state.loadingSession = true;
+  const container = dialog.open ? dialogContent : main;
+  container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
+  try {
+    await api(id ? 'local/login' : 'local/logout', { method:'POST', payload: id ? { persona:id } : {} });
+    history.replaceState(null, '', id && ['manager','service-owner'].includes(id) ? '#requests?mode=approval' : '#home');
+    rememberLocation();
+    channel.postMessage('session-changed');
+    state.loadingSession = false;
+    await loadSession();
+  } catch (error) {
+    if (!state.signal.aborted) showError(container,error);
+    container.querySelectorAll('button').forEach((button) => { button.disabled = false; });
+    state.loadingSession = false;
+  }
+}
+
+function closeActiveDetail(restoreFocus = true) {
+  activeModule?.cancelDetail?.();
+  closeDetail(restoreFocus);
+  // The pane is hidden (and the list is full width again) before the route
+  // puts back the list position captured prior to the detail reflow.
+  activeModule?.restoreDetailScroll?.();
+}
+
+document.addEventListener('click', async (event) => {
+  if (event.target.closest('.skip')) {
+    event.preventDefault();
+    main.focus();
+    return;
+  }
+  const closeLink = event.target.closest('[data-close-dialog]');
+  if (closeLink) dialog.close();
+  const opener = event.target.closest('[data-open]');
+  if (opener) {
+    event.preventDefault();
+    const href = opener.getAttribute('href');
+    let path = state.page;
+    let params = new URLSearchParams(state.params);
+    if (href?.startsWith('#')) {
+      const [route, query] = href.slice(1).split('?');
+      path = route;
+      params = route === state.page ? new URLSearchParams(state.params) : new URLSearchParams(query ?? '');
+    }
+    params.set('id', opener.dataset.open);
+    const hash = '#' + path + (params.size ? '?' + params : '');
+    // Ticket rows open into the persistent detail pane. Keeping the current
+    // list mounted avoids fetching the same list/queues/labels again and
+    // preserves the filter inputs and list scroll position.
+    if (path === state.page && activeModule?.openDetail) {
+      state.params = params;
+      if (location.hash !== hash) {
+        history.pushState(null, '', hash);
+        rememberLocation();
+      }
+      await activeModule.openDetail(opener.dataset.open);
+      return;
+    }
+    if (location.hash === hash) await render(true);
+    else location.hash = hash;
+    return;
+  }
+  const button = event.target.closest('[data-action]');
+  if (!button) return;
+  const { action, id } = button.dataset;
+  if (action === 'accounts') return openAccountMenu();
+  if (action === 'login' || action === 'logout') return authenticate(id);
+  if (action === 'retry') return loadSession();
+  if (action === 'close') return dialog.close();
+  if (action === 'close-detail') return closeActiveDetail(true);
+  if (action === 'new-ticket') {
+    await loadTranslations(['tickets']);
+    if (!button.isConnected) return;
+    const { openTicketDialog } = await import('./routes/tickets.js');
+    if (!button.isConnected) return;
+    return openTicketDialog();
+  }
+  if (action === 'new-article') {
+    await loadTranslations(['knowledge']);
+    if (!button.isConnected) return;
+    const { openArticleDialog } = await import('./routes/knowledge.js');
+    if (!button.isConnected) return;
+    return openArticleDialog();
+  }
+  await activeModule?.action?.(action, button);
+});
+
+document.addEventListener('submit', async (event) => {
+  const form = event.target;
+  const formData = new FormData(form, event.submitter);
+  const values = Object.fromEntries(formData);
+  event.preventDefault();
+  if (form.id === 'filters') {
+    const params = new URLSearchParams();
+    for (const [key, value] of formData) if (value) params.set(key, String(value));
+    if (state.page === 'knowledge' && state.params.get('mode') === 'edit') params.set('mode','edit');
+    location.hash = '#' + state.page + (params.size ? '?' + params : '');
+    return;
+  }
+  if (dialogFormLoader(form)) {
+    try {
+      const module = await loadDialogFormModule(form);
+      if (form.isConnected) module?.submitForm?.(form, values, formData);
+    } catch (error) {
+      console.error(error);
+    }
+    return;
+  }
+  activeModule?.submitForm?.(form, values, formData);
+});
+
+document.addEventListener('input', (event) => {
+  const form = event.target.form;
+  if (dialogFormLoader(form)) {
+    void loadDialogFormModule(form).then((module) => {
+      if (form.isConnected) module?.input?.(event);
+    }).catch((error) => console.error(error));
+    return;
+  }
+  activeModule?.input?.(event);
+});
+
+document.addEventListener('change', (event) => {
+  const form = event.target.form;
+  if (dialogFormLoader(form)) {
+    void loadDialogFormModule(form).then((module) => {
+      if (form.isConnected) module?.change?.(event);
+    }).catch((error) => console.error(error));
+    return;
+  }
+  activeModule?.change?.(event);
+});
+
+function pageSearchInput() {
+  return main.querySelector('input[type="search"]') ?? main.querySelector('.filters input');
+}
+
+document.addEventListener('keydown', (event) => {
+  if (dialog.open) return;
+  if (!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
+    if (event.key === '/') {
+      event.preventDefault();
+      if (shell.classList.contains('reading')) closeActiveDetail(false);
+      pageSearchInput()?.focus();
+    }
+  }
+  if (event.key === 'Escape' && shell.classList.contains('reading')) {
+    event.preventDefault();
+    closeActiveDetail(true);
+  }
+}, true);
+
+dialog.addEventListener('click', (event) => {
+  if (event.target === dialog) dialog.close();
+});
+dialog.addEventListener('close', () => {
+  if (!dialog.open) dialogContent.replaceChildren();
+});
+window.addEventListener('hashchange', async () => {
+  const target = location.hash || '#home';
+  if (!(await allowsNavigation(target))) {
+    const stable = stableLocation();
+    if ((location.hash || '#home') !== stable) history.replaceState(null, '', stable);
+    return;
+  }
+  await render(true);
+});
+window.addEventListener('pageshow', (event) => { if (event.persisted) void loadSession(); });
+channel.addEventListener('message', () => void loadSession());
+
+setRenderer(render);
+setUnauthorizedHandler(loadSession);
+applyStaticText();
+void loadSession();

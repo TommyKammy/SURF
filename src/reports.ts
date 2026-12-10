@@ -1,0 +1,440 @@
+import { choice, invalid, json, forbidden } from './http.js';
+import {
+  auditorGrantFor, auditorLogWindow, auditTargetLink, recordAuditRead,
+} from './governance.js';
+import {
+  createBusinessCalendar, createSlaPolicies, evaluateSla, SlaConfigError,
+  type BusinessCalendar, type SlaPolicyTable,
+} from './sla-calendar.js';
+import {
+  activeActor, rows, statement, visibleTicket, type Context, type Value,
+} from './store.js';
+
+const categories = ['account', 'device', 'network', 'software', 'other'] as const;
+const MIN_TIME = '1970-01-01T00:00:00.000Z';
+const MAX_TIME = '9999-12-31T23:59:59.999Z';
+type Row = Record<string, unknown>;
+
+interface ReportTicketRow {
+  ticket_id: string;
+  number: number;
+  status: string;
+  category: string;
+  group_id: string;
+  group_name: string;
+  assignee_id: string | null;
+  assignee_name: string | null;
+  requester_id: string;
+  priority: number;
+  calendar_revision: number;
+  first_response_minutes: number;
+  resolution_minutes: number;
+  first_response_at: string | null;
+  resolved_at: string | null;
+  created_at: string;
+}
+
+interface PauseRow {
+  ticket_id: string;
+  started_at: string;
+  ended_at: string | null;
+}
+
+interface CalendarRow {
+  revision: number;
+  business_days: string;
+  start_time: string;
+  end_time: string;
+  holidays: string;
+  year_end_closure: number;
+}
+
+interface Metrics {
+  target_count: number;
+  resolved_count: number;
+  unresolved_count: number;
+  first_response: {
+    eligible: number;
+    met: number;
+    missed: number;
+    breached_open: number;
+    open: number;
+    denominator: number;
+    achievement_rate: number;
+    achievement_percent: number;
+    zero_denominator: boolean;
+  };
+  resolution: {
+    eligible: number;
+    met: number;
+    missed: number;
+    breached_open: number;
+    open: number;
+    denominator: number;
+    achievement_rate: number;
+    achievement_percent: number;
+    zero_denominator: boolean;
+  };
+  mttr_minutes: number | null;
+  mttr_hours: number | null;
+  mttr_sample: number;
+  mttr_sum: number;
+}
+
+function timeValue(value: string | null, label: string, fallback: string) {
+  if (value === null || value === '') return fallback;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) invalid(`${label}の日時を確認してください。`);
+  return new Date(ms).toISOString();
+}
+
+function round(value: number, digits = 1) {
+  const scale = 10 ** digits;
+  return Math.round(value * scale) / scale;
+}
+
+function newMetrics(): Metrics {
+  return {
+    target_count: 0,
+    resolved_count: 0,
+    unresolved_count: 0,
+    first_response: {
+      eligible: 0, met: 0, missed: 0, breached_open: 0, open: 0,
+      denominator: 0, achievement_rate: 0, achievement_percent: 0, zero_denominator: true,
+    },
+    resolution: {
+      eligible: 0, met: 0, missed: 0, breached_open: 0, open: 0,
+      denominator: 0, achievement_rate: 0, achievement_percent: 0, zero_denominator: true,
+    },
+    mttr_minutes: null,
+    mttr_hours: null,
+    mttr_sample: 0,
+    mttr_sum: 0,
+  };
+}
+
+function addTarget(
+  target: Metrics['first_response'],
+  status: string,
+) {
+  target.eligible += 1;
+  if (status === 'met') target.met += 1;
+  else if (status === 'missed') target.missed += 1;
+  else if (status === 'overdue') target.breached_open += 1;
+  else target.open += 1;
+  target.denominator = target.met + target.missed + target.breached_open;
+  target.zero_denominator = target.denominator === 0;
+  target.achievement_rate = target.denominator
+    ? round(target.met / target.denominator, 4) : 0;
+  target.achievement_percent = target.denominator
+    ? round(target.met / target.denominator * 100, 1) : 0;
+}
+
+function addMetrics(
+  metrics: Metrics, row: ReportTicketRow,
+  firstStatus: string, resolutionStatus: string, resolutionUsedMinutes: number | null,
+) {
+  metrics.target_count += 1;
+  if (['resolved', 'closed'].includes(row.status)) metrics.resolved_count += 1;
+  if (['open', 'pending'].includes(row.status)) metrics.unresolved_count += 1;
+  addTarget(metrics.first_response, firstStatus);
+  addTarget(metrics.resolution, resolutionStatus);
+  if (resolutionUsedMinutes !== null) {
+    metrics.mttr_sample += 1;
+    metrics.mttr_sum += resolutionUsedMinutes;
+  }
+}
+
+function finish(metrics: Metrics) {
+  metrics.mttr_minutes = metrics.mttr_sample
+    ? round(metrics.mttr_sum / metrics.mttr_sample, 1) : null;
+  metrics.mttr_hours = metrics.mttr_sample
+    ? round(metrics.mttr_sum / metrics.mttr_sample / 60, 1) : null;
+  const { mttr_sum: _sum, ...result } = metrics;
+  return result;
+}
+
+function emptyReport(filters: Row, asOf: string) {
+  const metrics = finish(newMetrics());
+  return {
+    filters,
+    counts: {
+      total: 0, unresolved: 0, open: 0, pending: 0, resolved: 0, closed: 0,
+      resolved_total: 0, mttr_hours: metrics.mttr_hours,
+    },
+    summary: {
+      target_count: 0,
+      resolved_count: 0,
+      unresolved_count: 0,
+      resolved_in_period_count: 0,
+      sla: { first_response: metrics.first_response, resolution: metrics.resolution },
+      mttr: {
+        sample: metrics.mttr_sample, minutes: metrics.mttr_minutes, hours: metrics.mttr_hours,
+      },
+    },
+    sla: { first_response: metrics.first_response, resolution: metrics.resolution },
+    mttr: { sample: metrics.mttr_sample, minutes: metrics.mttr_minutes, hours: metrics.mttr_hours },
+    byCategory: [],
+    byGroup: [],
+    byAssignee: [],
+    skipped: [],
+  };
+}
+
+export function parseCalendar(row: CalendarRow): BusinessCalendar {
+  try {
+    return createBusinessCalendar({
+      businessDays: JSON.parse(row.business_days) as number[],
+      start: row.start_time,
+      end: row.end_time,
+      holidays: JSON.parse(row.holidays) as string[],
+      yearEndClosure: Boolean(row.year_end_closure),
+    });
+  } catch (error) {
+    if (error instanceof SlaConfigError || error instanceof TypeError || error instanceof SyntaxError) {
+      invalid('保存済みの SLA カレンダーを読み取れません。');
+    }
+    throw error;
+  }
+}
+
+function dimensionKey(id: string | null, name: string | null) {
+  return `${id ?? ''}\u0000${name ?? ''}`;
+}
+
+function dimensionLabel(key: string) {
+  const [id, name] = key.split('\u0000');
+  return { id: id || null, name: name || null };
+}
+
+export async function report(ctx: Context) {
+  const grant = await auditorGrantFor(ctx.db, ctx.actor.id);
+  const url = new URL(ctx.request.url);
+  const requestedFrom = timeValue(url.searchParams.get('from'), '集計期間の開始', MIN_TIME);
+  const requestedTo = timeValue(url.searchParams.get('to'), '集計期間の終了', MAX_TIME);
+  if (requestedFrom > requestedTo) invalid('集計期間の終了は開始より後にしてください。');
+  const window = auditorLogWindow(grant, requestedFrom, requestedTo);
+  const groupId = url.searchParams.get('groupId') ?? url.searchParams.get('group_id') ?? '';
+  const assigneeId = url.searchParams.get('assigneeId') ?? url.searchParams.get('assignee_id') ?? '';
+  const categoryValue = url.searchParams.get('category') ?? '';
+  const category = categoryValue === '' ? null : choice(categoryValue, categories);
+  const selectedGroup = groupId === '' ? null : groupId.slice(0, 80);
+  const selectedAssignee = assigneeId === '' ? null : assigneeId.slice(0, 80);
+  const now = new Date();
+  const asOf = window.to === MAX_TIME
+    ? now.toISOString()
+    : new Date(Math.min(now.getTime(), Date.parse(window.to))).toISOString();
+  const filters = {
+    from: window.from,
+    to: window.to,
+    group_id: selectedGroup,
+    assignee_id: selectedAssignee,
+    category,
+    permission: 'current_ticket_visibility',
+    sla_source: 'ticket_sla_snapshot',
+    period_basis: 'ticket_created_at',
+    as_of: asOf,
+    bounded_by_auditor_grant: window.bounded,
+  };
+  if (window.from > window.to) return json(emptyReport(filters, asOf));
+
+  const where = [
+    `u.active = 1`, `s.created_at >= ?`, `s.created_at <= ?`, visibleTicket,
+  ];
+  const args: Value[] = [ctx.actor.id, window.from, window.to];
+  if (selectedGroup !== null) { where.push('t.group_id = ?'); args.push(selectedGroup); }
+  if (selectedAssignee !== null) { where.push('t.assignee_id = ?'); args.push(selectedAssignee); }
+  if (category !== null) { where.push('t.category = ?'); args.push(category); }
+  const whereSql = where.join(' AND ');
+
+  const [ticketResult, pauseResult, calendarResult] = await Promise.all([
+    statement(ctx, `SELECT s.ticket_id,t.number,t.status,t.category,t.group_id,g.name AS group_name,
+      t.assignee_id,assignee.name AS assignee_name,t.requester_id,s.priority,s.calendar_revision,
+      s.first_response_minutes,s.resolution_minutes,s.first_response_at,s.resolved_at,
+      s.created_at
+      FROM ticket_sla s JOIN tickets t ON t.id = s.ticket_id
+      JOIN support_groups g ON g.id = t.group_id
+      LEFT JOIN users assignee ON assignee.id = t.assignee_id
+      JOIN users u ON ${activeActor}
+      WHERE ${whereSql}
+      ORDER BY s.created_at,t.number`, ...args).all<ReportTicketRow>(),
+    statement(ctx, `SELECT p.ticket_id,p.started_at,p.ended_at
+      FROM ticket_sla_pauses p
+      JOIN ticket_sla s ON s.ticket_id = p.ticket_id
+      JOIN tickets t ON t.id = s.ticket_id
+      JOIN users u ON ${activeActor}
+      WHERE ${whereSql}
+      ORDER BY p.ticket_id,p.started_at`, ...args).all<PauseRow>(),
+    statement(ctx, `SELECT revision,business_days,start_time,end_time,holidays,year_end_closure
+      FROM sla_calendar_revisions ORDER BY revision`).all<CalendarRow>(),
+  ]);
+  const tickets = ticketResult.results;
+  if (!tickets.length) return json(emptyReport(filters, asOf));
+
+  const calendars = new Map<number, BusinessCalendar>();
+  for (const row of calendarResult.results) calendars.set(Number(row.revision), parseCalendar(row));
+  const pauses = new Map<string, PauseRow[]>();
+  for (const pause of pauseResult.results) {
+    const list = pauses.get(pause.ticket_id) ?? [];
+    list.push(pause);
+    pauses.set(pause.ticket_id, list);
+  }
+
+  const total = newMetrics();
+  const byCategory = new Map<string, Metrics>();
+  const byGroup = new Map<string, Metrics>();
+  const byAssignee = new Map<string, Metrics>();
+  const statusCounts = { open: 0, pending: 0, resolved: 0, closed: 0 };
+  const skipped: Array<{ ticket_id: string; code: string }> = [];
+  let resolvedInPeriod = 0;
+
+  for (const row of tickets) {
+    const calendar = calendars.get(Number(row.calendar_revision));
+    if (!calendar) {
+      skipped.push({ ticket_id: row.ticket_id, code: 'SLA_CONFIG_MISSING' });
+      continue;
+    }
+    let policies: SlaPolicyTable;
+    try {
+      policies = createSlaPolicies({
+        [Number(row.priority)]: {
+          firstResponseMinutes: Number(row.first_response_minutes),
+          resolutionMinutes: Number(row.resolution_minutes),
+        },
+      });
+    } catch {
+      skipped.push({ ticket_id: row.ticket_id, code: 'SLA_POLICY_INVALID' });
+      continue;
+    }
+    let evaluation;
+    try {
+      evaluation = evaluateSla(calendar, policies, Number(row.priority), {
+        createdAt: row.created_at,
+        firstResponseAt: row.first_response_at,
+        resolvedAt: row.resolved_at,
+        pendingPeriods: (pauses.get(row.ticket_id) ?? []).map((pause) => ({
+          startedAt: pause.started_at,
+          endedAt: pause.ended_at,
+        })),
+      }, asOf);
+    } catch {
+      skipped.push({ ticket_id: row.ticket_id, code: 'SLA_STATE_INVALID' });
+      continue;
+    }
+    const resolutionUsed = evaluation.resolution.completedAt !== null
+      ? evaluation.resolution.usedMinutes : null;
+    const firstStatus = evaluation.firstResponse.status;
+    const resolutionStatus = evaluation.resolution.status;
+    addMetrics(total, row, firstStatus, resolutionStatus, resolutionUsed);
+    const categoryBucket = byCategory.get(row.category) ?? newMetrics();
+    addMetrics(categoryBucket, row, firstStatus, resolutionStatus, resolutionUsed);
+    byCategory.set(row.category, categoryBucket);
+    const groupKey = dimensionKey(row.group_id, row.group_name);
+    const groupBucket = byGroup.get(groupKey) ?? newMetrics();
+    addMetrics(groupBucket, row, firstStatus, resolutionStatus, resolutionUsed);
+    byGroup.set(groupKey, groupBucket);
+    const assigneeKey = dimensionKey(row.assignee_id, row.assignee_name);
+    const assigneeBucket = byAssignee.get(assigneeKey) ?? newMetrics();
+    addMetrics(assigneeBucket, row, firstStatus, resolutionStatus, resolutionUsed);
+    byAssignee.set(assigneeKey, assigneeBucket);
+    if (['open', 'pending', 'resolved', 'closed'].includes(row.status)) {
+      statusCounts[row.status as keyof typeof statusCounts] += 1;
+    }
+    if (row.resolved_at !== null && row.resolved_at >= window.from && row.resolved_at <= window.to) {
+      resolvedInPeriod += 1;
+    }
+  }
+
+  const finished = finish(total);
+  const response = {
+    filters,
+    counts: {
+      total: finished.target_count,
+      unresolved: statusCounts.open + statusCounts.pending,
+      open: statusCounts.open,
+      pending: statusCounts.pending,
+      resolved: statusCounts.resolved,
+      closed: statusCounts.closed,
+      resolved_total: statusCounts.resolved + statusCounts.closed,
+      mttr_hours: finished.mttr_hours,
+    },
+    summary: {
+      target_count: finished.target_count,
+      resolved_count: finished.resolved_count,
+      unresolved_count: finished.unresolved_count,
+      resolved_in_period_count: resolvedInPeriod,
+      sla: {
+        first_response: finished.first_response,
+        resolution: finished.resolution,
+      },
+      mttr: {
+        sample: finished.mttr_sample,
+        minutes: finished.mttr_minutes,
+        hours: finished.mttr_hours,
+      },
+    },
+    sla: {
+      first_response: finished.first_response,
+      resolution: finished.resolution,
+    },
+    mttr: {
+      sample: finished.mttr_sample,
+      minutes: finished.mttr_minutes,
+      hours: finished.mttr_hours,
+    },
+    byCategory: [...byCategory.entries()].map(([key, value]) => {
+      const metric = finish(value);
+      return { category: key, count: metric.target_count, ...metric };
+    }).sort((left, right) => right.count - left.count || left.category.localeCompare(right.category)),
+    byGroup: [...byGroup.entries()].map(([key, value]) => {
+      const metric = finish(value);
+      return { ...dimensionLabel(key), group_id: dimensionLabel(key).id,
+        group_name: dimensionLabel(key).name, count: metric.target_count, ...metric };
+    }).sort((left, right) => right.count - left.count),
+    byAssignee: [...byAssignee.entries()].map(([key, value]) => {
+      const metric = finish(value);
+      return { ...dimensionLabel(key), assignee_id: dimensionLabel(key).id,
+        assignee_name: dimensionLabel(key).name, count: metric.target_count, ...metric };
+    }).sort((left, right) => right.count - left.count),
+    skipped,
+    auditor: {
+      read_only: Boolean(grant),
+      log_from: grant?.log_from ?? null,
+      log_to: grant?.log_to ?? null,
+    },
+    generated_at: now.toISOString(),
+  };
+  return json(response);
+}
+
+export async function auditLog(ctx: Context) {
+  const grant = await auditorGrantFor(ctx.db, ctx.actor.id);
+  if (ctx.actor.role !== 'admin' && !grant) return forbidden();
+  const url = new URL(ctx.request.url);
+  const fromValue = url.searchParams.get('from');
+  const toValue = url.searchParams.get('to');
+  const window = auditorLogWindow(grant, fromValue, toValue);
+  await recordAuditRead(ctx, grant, { from: window.from, to: window.to, limit: 100 });
+  const events = await rows<Row>(statement(ctx, `SELECT o.event_id,o.occurred_at,o.action,o.target_id,
+    o.detail,o.correlation_id,a.name AS actor,o.policy_revision
+    FROM operations o
+    JOIN users a ON a.id = o.actor_id
+    JOIN users u ON u.id = ? AND u.active = 1
+    WHERE o.occurred_at >= ? AND o.occurred_at <= ?
+    ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 100`,
+  ctx.actor.id, window.from, window.to));
+  return json({
+    events: events.map((event) => ({
+      ...event,
+      audit_link: `#audit?id=${encodeURIComponent(String(event.event_id))}`,
+      target_link: auditTargetLink(String(event.action), String(event.target_id)),
+    })),
+    window,
+    auditor: {
+      read_only: Boolean(grant),
+      grant_id: grant?.id ?? null,
+      log_from: grant?.log_from ?? null,
+      log_to: grant?.log_to ?? null,
+    },
+  });
+}

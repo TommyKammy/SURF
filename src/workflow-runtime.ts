@@ -1,0 +1,1188 @@
+import {
+  compileWorkflowState,
+  digestJson,
+  fieldIsVisible,
+  legacyFieldsProjection,
+  loadDirectory,
+  normalizeCatalogSubmission,
+  normalizeFormFields,
+  normalizeWorkflow,
+  planWorkflowTransition,
+  resolveWorkflowRoute,
+  type ApprovalWorkflow,
+  type CatalogAnswer,
+  type CatalogFormField,
+  type CompiledWorkflow,
+  type Directory,
+  type ResolvedRoute,
+  type ResolvedRouteStep,
+} from './catalog-publication.js';
+import { validateStateDefinition, type StateDefinition } from '@draflow/rules/state';
+import { catalogEffectiveApproverSql } from './catalog-approver.js';
+import {
+  choice,
+  conflict,
+  field,
+  forbidden,
+  HttpError,
+  integer,
+  invalid,
+  json,
+  jsonInput,
+  missing,
+  uuid,
+} from './http.js';
+import {
+  commit,
+  committed,
+  replayed,
+  rows,
+  statement,
+  visibleTicket,
+  type Context,
+  type Value,
+} from './store.js';
+import { insertTicket } from './tickets.js';
+
+// ---------------------------------------------------------------------------
+// Wire types
+// ---------------------------------------------------------------------------
+
+interface RevisionRow {
+  item_id: string;
+  revision: number;
+  title: string;
+  summary: string;
+  fields_json: string;
+  form_json: string | null;
+  workflow_json: string | null;
+  state_definition_json: string | null;
+  workflow_digest: string | null;
+  content_digest: string | null;
+  ticket_category: string;
+  fulfillment_group_id: string;
+  workflow_revision: number;
+  restored_from: number | null;
+}
+
+interface RuntimeRequestRow {
+  id: string;
+  item_id: string;
+  catalog_revision: number;
+  requester_id: string;
+  manager_id: string;
+  owner_id: string;
+  state: string;
+  workflow_state: string | null;
+  version: number;
+  content_version: number;
+  step_index: number | null;
+  route_json: string | null;
+  route_digest: string | null;
+  ticket_id: string | null;
+  created_at: string;
+  updated_at: string;
+  requester_name: string;
+  title: string;
+  summary: string;
+  revision: number;
+  restored_from: number | null;
+  fields_json: string;
+  form_json: string | null;
+  workflow_json: string | null;
+  state_definition_json: string | null;
+  workflow_digest: string | null;
+  content_digest: string | null;
+  ticket_category: string;
+  fulfillment_group_id: string;
+  workflow_revision: number;
+  answers_json: string;
+  visible_ticket_id: string | null;
+  visible_ticket_number: number | null;
+}
+
+interface RouteStep {
+  key: string;
+  title: string;
+  kind: 'fixed' | 'manager' | 'group';
+  approver_id: string;
+  approver_name: string;
+  group_id?: string;
+  candidates: Array<{ id: string; name: string }>;
+}
+
+interface RouteSnapshot {
+  schema: 'surf.catalog.route';
+  schemaVersion: 1;
+  workflow_revision: number;
+  workflow_digest: string;
+  content_digest: string | null;
+  requester_id: string;
+  resolved_at: string;
+  steps: RouteStep[];
+}
+
+interface ParsedDefinition {
+  fields: CatalogFormField[];
+  workflow: ApprovalWorkflow;
+  state: StateDefinition;
+  workflowDigest: string;
+  compiled: CompiledWorkflow;
+}
+
+interface EffectiveApprover {
+  approver_id: string;
+  authority: 'direct' | 'handover';
+}
+
+interface DecisionActor {
+  actor_id: string;
+  delegated_from: string | null;
+  authority: 'direct' | 'delegate' | 'handover';
+}
+
+interface DelegationRow {
+  id: string;
+  delegator_id: string;
+  delegator_name: string;
+  delegate_id: string;
+  delegate_name: string;
+  starts_at: string;
+  ends_at: string;
+  reason: string;
+  state: 'active' | 'cancelled';
+  version: number;
+  created_at: string;
+  updated_at: string;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+}
+
+const staffRoles = "('agent','admin')";
+const nowExpression = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
+const decisionEvents = ['approve', 'reject', 'return'] as const;
+const modeChoices = ['mine', 'approval', 'all'] as const;
+
+// ---------------------------------------------------------------------------
+// Shared parsing helpers
+// ---------------------------------------------------------------------------
+
+function parseJson(source: string, label: string): unknown {
+  try {
+    return JSON.parse(source);
+  } catch {
+    throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', `${label}を利用できません。`);
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function issueText(issues: Array<{ message: string }>) {
+  return issues.map((entry) => entry.message).join(' ') || '公開された承認経路を解決できません。';
+}
+
+function activeStaff(user: { active: boolean; role: string } | undefined) {
+  return Boolean(user && user.active && ['agent', 'admin'].includes(user.role));
+}
+
+export function isRuntimeRevision(row: { form_json?: string | null }) {
+  return Boolean(row.form_json);
+}
+
+async function revisionRow(ctx: Context, itemId: string, revision: number) {
+  return statement(ctx, `SELECT v.item_id,v.revision,v.title,v.summary,v.fields_json,v.form_json,
+      v.workflow_json,v.state_definition_json,v.workflow_digest,v.content_digest,
+      v.ticket_category,v.fulfillment_group_id,v.workflow_revision,v.restored_from
+    FROM catalog_revisions v JOIN users u ON u.id = ? AND u.active = 1
+    WHERE v.item_id = ? AND v.revision = ?`, ctx.actor.id, itemId, revision).first<RevisionRow>();
+}
+
+async function parseDefinition(row: RevisionRow): Promise<ParsedDefinition> {
+  if (!row.form_json || !row.workflow_json) {
+    throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '公開された申請フォームを利用できません。');
+  }
+  const forms = normalizeFormFields(parseJson(row.form_json, '公開フォーム'), { partial: false });
+  if (!forms.ok) throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '公開フォームの定義を利用できません。');
+  const workflows = normalizeWorkflow(parseJson(row.workflow_json, '承認経路'), { partial: false });
+  if (!workflows.ok) throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '公開承認経路を利用できません。');
+  let state: StateDefinition;
+  if (row.state_definition_json) {
+    const candidate = parseJson(row.state_definition_json, 'State 定義');
+    const check = validateStateDefinition({
+      definition: candidate as StateDefinition,
+      contentDigest: row.workflow_digest ?? '',
+      guards: [],
+    });
+    if (!check.ok) throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '公開承認経路の State 定義を利用できません。');
+    state = candidate as StateDefinition;
+  } else {
+    const compiled = await compileWorkflowState(workflows.value, {
+      item_id: row.item_id, title: row.title, revision: row.workflow_revision,
+    });
+    if (!compiled.validation.ok) {
+      throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '公開承認経路の State 定義を検証できません。');
+    }
+    state = compiled.state_definition;
+  }
+  const actualDigest = await digestJson(state);
+  if (row.workflow_digest && actualDigest !== row.workflow_digest) {
+    throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '公開承認経路のダイジェストが一致しません。');
+  }
+  return {
+    fields: forms.value,
+    workflow: workflows.value,
+    state,
+    workflowDigest: actualDigest,
+    compiled: {
+      state_definition: state,
+      workflow_digest: actualDigest,
+      validation: { ok: true, warnings: [] },
+    },
+  };
+}
+
+function parseRoute(source: string | null): RouteSnapshot {
+  if (!source) throw new HttpError(409, 'ROUTE_CHANGED', '承認経路を再確認してください。');
+  let value: unknown;
+  try {
+    value = JSON.parse(source);
+  } catch {
+    throw new HttpError(409, 'ROUTE_CHANGED', '承認経路を再確認してください。');
+  }
+  if (!isRecord(value) || !Array.isArray(value.steps) || value.steps.length < 1 || value.steps.length > 5 ||
+      typeof value.workflow_revision !== 'number' || typeof value.workflow_digest !== 'string' ||
+      typeof value.requester_id !== 'string' || typeof value.resolved_at !== 'string') {
+    throw new HttpError(409, 'ROUTE_CHANGED', '承認経路を再確認してください。');
+  }
+  const steps: RouteStep[] = [];
+  for (const entry of value.steps) {
+    if (!isRecord(entry) || typeof entry.key !== 'string' || typeof entry.title !== 'string' ||
+        !['fixed', 'manager', 'group'].includes(String(entry.kind)) ||
+        typeof entry.approver_id !== 'string' || typeof entry.approver_name !== 'string' ||
+        !Array.isArray(entry.candidates)) {
+      throw new HttpError(409, 'ROUTE_CHANGED', '承認経路を再確認してください。');
+    }
+    steps.push({
+      key: entry.key,
+      title: entry.title,
+      kind: entry.kind as RouteStep['kind'],
+      approver_id: entry.approver_id,
+      approver_name: entry.approver_name,
+      ...(typeof entry.group_id === 'string' ? { group_id: entry.group_id } : {}),
+      candidates: entry.candidates.filter((candidate): candidate is { id: string; name: string } =>
+        isRecord(candidate) && typeof candidate.id === 'string' && typeof candidate.name === 'string')
+        .map((candidate) => ({ id: candidate.id, name: candidate.name })),
+    });
+  }
+  return {
+    schema: 'surf.catalog.route',
+    schemaVersion: 1,
+    workflow_revision: value.workflow_revision,
+    workflow_digest: value.workflow_digest,
+    content_digest: typeof value.content_digest === 'string' ? value.content_digest : null,
+    requester_id: value.requester_id,
+    resolved_at: value.resolved_at,
+    steps,
+  };
+}
+
+async function verifiedRoute(row: RuntimeRequestRow) {
+  const route = parseRoute(row.route_json);
+  const digest = await digestJson(route);
+  if (!row.route_digest || digest !== row.route_digest || route.workflow_digest !== row.workflow_digest) {
+    throw new HttpError(409, 'ROUTE_CHANGED', '承認経路が更新されています。最新の申請を確認してください。');
+  }
+  return route;
+}
+
+function routeForStorage(route: ResolvedRoute, workflow: ApprovalWorkflow, definition: ParsedDefinition,
+  requesterId: string, resolvedAt: string): RouteSnapshot {
+  return {
+    schema: 'surf.catalog.route',
+    schemaVersion: 1,
+    workflow_revision: workflow.revision,
+    workflow_digest: definition.workflowDigest,
+    content_digest: null,
+    requester_id: requesterId,
+    resolved_at: resolvedAt,
+    steps: route.steps.map((step, index) => ({
+      key: step.key,
+      title: step.title,
+      kind: step.kind,
+      approver_id: step.approver_id,
+      approver_name: step.approver_name,
+      ...(workflow.steps[index]?.group_id ? { group_id: workflow.steps[index]!.group_id! } : {}),
+      candidates: step.candidates.map((candidate) => ({ id: candidate.id, name: candidate.name })),
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Compatibility columns / old readers
+// ---------------------------------------------------------------------------
+
+async function workflowWithUserHandovers(ctx: Context, workflow: ApprovalWorkflow) {
+  let changed = false;
+  const steps: ApprovalWorkflow['steps'] = [];
+  for (const step of workflow.steps) {
+    if (step.kind !== 'fixed' || !step.approver_id) {
+      steps.push(step);
+      continue;
+    }
+    let current = step.approver_id;
+    const seen = new Set([current]);
+    for (let depth = 0; depth < 10; depth += 1) {
+      const row = await statement(ctx, `SELECT successor_id FROM catalog_user_handovers
+        WHERE old_user_id = ? ORDER BY occurred_at DESC,rowid DESC LIMIT 1`, current)
+        .first<{ successor_id: string }>();
+      if (!row || seen.has(row.successor_id)) break;
+      current = row.successor_id;
+      seen.add(current);
+    }
+    if (current === step.approver_id) {
+      steps.push(step);
+      continue;
+    }
+    const successor = await statement(ctx, `SELECT id FROM users
+      WHERE id = ? AND active = 1 AND role IN ('agent','admin')`, current)
+      .first<{ id: string }>();
+    if (successor) {
+      steps.push({ ...step, approver_id: current });
+      changed = true;
+    } else {
+      steps.push(step);
+    }
+  }
+  if (!changed) return workflow;
+  const normalized = normalizeWorkflow({ ...workflow, steps }, { partial: false });
+  if (!normalized.ok) {
+    throw new HttpError(409, 'ROUTE_UNAVAILABLE', '承認者の引継ぎを公開経路へ反映できません。');
+  }
+  return normalized.value;
+}
+
+function compatibilityApprovers(route: ResolvedRoute, requesterId: string, directory: Directory) {
+  const first = route.steps[0]!.approver_id;
+  const last = route.steps[route.steps.length - 1]!.approver_id;
+  if (first !== last) return { manager: first, owner: last };
+  const requester = directory.users.get(requesterId);
+  const ordered = [...directory.users.values()]
+    .filter((user) => activeStaff(user) && user.id !== requesterId && user.id !== last)
+    .sort((left, right) => {
+      if (left.id === requester?.manager_id) return -1;
+      if (right.id === requester?.manager_id) return 1;
+      return left.name.localeCompare(right.name, 'ja') || left.id.localeCompare(right.id);
+    });
+  const manager = ordered[0]?.id;
+  if (!manager) {
+    throw new HttpError(409, 'ROUTE_UNAVAILABLE', '単段承認を旧形式の申請欄へ引き継げません。');
+  }
+  return { manager, owner: last };
+}
+
+function projectedState(state: string, stepIndex: number, kind?: RouteStep['kind']) {
+  if (['approved', 'rejected', 'cancelled', 'returned'].includes(state)) {
+    return state as 'approved' | 'rejected' | 'cancelled' | 'returned';
+  }
+  return stepIndex === 0 && kind === 'manager' ? 'manager' : 'owner';
+}
+
+function historyStep(index: number, kind: string) {
+  return index === 0 && kind === 'manager' ? 'manager' : 'owner';
+}
+
+function routeAnswers(source: string) {
+  const parsed = parseJson(source, '申請回答');
+  if (!isRecord(parsed)) throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '申請回答を利用できません。');
+  return parsed as Record<string, CatalogAnswer>;
+}
+
+function answerText(value: CatalogAnswer | undefined) {
+  if (Array.isArray(value)) return value.join('、');
+  return value ?? '';
+}
+
+function ticketDescription(fields: CatalogFormField[], answers: Record<string, CatalogAnswer>) {
+  return fields.filter((entry) => !entry.approvalOnly)
+    .map((entry) => ({ entry, value: answerText(answers[entry.key]) }))
+    .filter(({ value }) => value !== '')
+    .map(({ entry, value }) => `${entry.label}：${value}`)
+    .join('\n');
+}
+
+async function activeFulfillmentGroup(ctx: Context, id: string) {
+  let current = id;
+  for (let depth = 0; depth < 10; depth += 1) {
+    const row = await statement(ctx, `SELECT id,active,successor_id FROM support_groups WHERE id = ?`, current)
+      .first<{ id: string; active: number; successor_id: string | null }>();
+    if (!row || Number(row.active) === 1) return row?.id ?? current;
+    if (!row.successor_id) return row.id;
+    current = row.successor_id;
+  }
+  return current;
+}
+
+// ---------------------------------------------------------------------------
+// Effective approver and delegated authority
+// ---------------------------------------------------------------------------
+
+function effectiveApproverSql(alias: string) {
+  return catalogEffectiveApproverSql(alias);
+}
+
+function delegationSql(approver: string, actor: string) {
+  return `EXISTS (SELECT 1 FROM catalog_approval_delegations d
+    WHERE d.delegator_id = ${approver} AND d.delegate_id = ${actor}.id AND d.state = 'active'
+      AND d.starts_at <= ${nowExpression} AND d.ends_at >= ${nowExpression})`;
+}
+
+async function effectiveApprover(ctx: Context, row: RuntimeRequestRow, route: RouteSnapshot):
+  Promise<EffectiveApprover | null> {
+  if (row.step_index === null || row.step_index < 0 || row.step_index >= route.steps.length) return null;
+  const step = route.steps[row.step_index]!;
+  const handover = await statement(ctx, `SELECT successor_id FROM catalog_approver_handovers
+    WHERE request_id = ? AND content_version = ? AND step_index = ? AND old_user_id = ?
+    ORDER BY occurred_at DESC,rowid DESC LIMIT 1`,
+  row.id, row.content_version, row.step_index, step.approver_id).first<{ successor_id: string }>();
+  const candidate = handover?.successor_id ?? step.approver_id;
+  const user = await statement(ctx, `SELECT id,role,active FROM users WHERE id = ?`, candidate)
+    .first<{ id: string; role: string; active: number }>();
+  if (!user || Number(user.active) !== 1 || !['agent', 'admin'].includes(user.role)) return null;
+  return { approver_id: user.id, authority: handover ? 'handover' : 'direct' };
+}
+
+async function runtimeVisible(ctx: Context, row: RuntimeRequestRow, route: RouteSnapshot) {
+  if (row.requester_id === ctx.actor.id || ctx.actor.role === 'admin') return true;
+  if (!['agent', 'admin'].includes(ctx.actor.role)) return false;
+  const direct = await effectiveApprover(ctx, row, route);
+  if (direct?.approver_id === ctx.actor.id) return true;
+  if (direct) {
+    const delegation = await statement(ctx, `SELECT 1 FROM catalog_approval_delegations
+      WHERE delegator_id = ? AND delegate_id = ? AND state = 'active'
+        AND starts_at <= ? AND ends_at >= ?`,
+    direct.approver_id, ctx.actor.id, new Date().toISOString(), new Date().toISOString()).first();
+    if (delegation) return true;
+  }
+  return Boolean(await statement(ctx, `SELECT 1 FROM catalog_request_steps
+    WHERE request_id = ? AND content_version = ? AND (actor_id = ? OR delegated_from = ?) LIMIT 1`,
+  row.id, row.content_version, ctx.actor.id, ctx.actor.id).first());
+}
+
+async function decisionActor(ctx: Context, row: RuntimeRequestRow, route: RouteSnapshot):
+  Promise<DecisionActor | null> {
+  if (row.requester_id === ctx.actor.id || !['agent', 'admin'].includes(ctx.actor.role)) return null;
+  if (row.step_index === null || !row.workflow_state?.startsWith('step-')) return null;
+  const direct = await effectiveApprover(ctx, row, route);
+  if (!direct) return null;
+  if (direct.approver_id === ctx.actor.id) {
+    return { actor_id: ctx.actor.id, delegated_from: null, authority: direct.authority };
+  }
+  const delegation = await statement(ctx, `SELECT id FROM catalog_approval_delegations
+    WHERE delegator_id = ? AND delegate_id = ? AND state = 'active'
+      AND starts_at <= ? AND ends_at >= ?
+    ORDER BY created_at DESC LIMIT 1`,
+  direct.approver_id, ctx.actor.id, new Date().toISOString(), new Date().toISOString()).first();
+  if (!delegation) return null;
+  return { actor_id: ctx.actor.id, delegated_from: direct.approver_id, authority: 'delegate' };
+}
+
+// ---------------------------------------------------------------------------
+// Request creation
+// ---------------------------------------------------------------------------
+
+export async function runtimeRequestCreate(ctx: Context, input?: Record<string, unknown>) {
+  input ??= await jsonInput(ctx.request, ['itemId', 'revision', 'answers']);
+  const item = field(input.itemId, '申請種別', 40);
+  const revision = integer(input.revision, 1, 2_147_483_647);
+  const row = await revisionRow(ctx, item, revision);
+  if (!row || !isRuntimeRevision(row)) return missing();
+  const definition = await parseDefinition(row);
+  const normalized = normalizeCatalogSubmission(definition.fields, input.answers);
+  if (!normalized.ok) invalid(issueText(normalized.issues));
+  const replay = await replayed(ctx, 'catalog.submit', [item, revision, normalized.answers]);
+  if (replay) return json(replay);
+  const directory = await loadDirectory(ctx);
+  const workflow = await workflowWithUserHandovers(ctx, definition.workflow);
+  const route = resolveWorkflowRoute(workflow, ctx.actor.id, directory);
+  if (!route.ok) {
+    if (workflow.steps.some((step) => step.kind === 'fixed' && step.approver_id === ctx.actor.id)) {
+      throw new HttpError(409, 'SELF_APPROVAL', '申請者本人を承認者に指定できません。');
+    }
+    throw new HttpError(409, 'ROUTE_UNAVAILABLE', issueText(route.issues));
+  }
+  if (route.steps.some((step) => step.approver_id === ctx.actor.id)) {
+    throw new HttpError(409, 'SELF_APPROVAL', '申請者本人を承認者に指定できません。');
+  }
+  const compatibility = compatibilityApprovers(route, ctx.actor.id, directory);
+  const now = new Date().toISOString();
+  const snapshot = routeForStorage(route, workflow, definition, ctx.actor.id, now);
+  snapshot.workflow_digest = definition.workflowDigest;
+  snapshot.content_digest = row.content_digest;
+  const routeDigest = await digestJson(snapshot);
+  const routeJson = JSON.stringify(snapshot);
+  const initial = definition.state.initial;
+  if (!/^step-\d+$/.test(initial)) {
+    throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '承認経路の初期状態を利用できません。');
+  }
+  const id = crypto.randomUUID();
+  const result = await commit(ctx, {
+    action: 'catalog.submit', target: id,
+    input: [item, revision, normalized.answers],
+    gate: `SELECT 1 FROM catalog_revisions v JOIN users u ON ${'u.id = ? AND u.active = 1'}
+      WHERE v.item_id = ? AND v.revision = ? AND v.form_json IS NOT NULL
+      AND (SELECT COUNT(*) FROM json_each(?, '$.steps')) > 0
+      AND NOT EXISTS (SELECT 1 FROM json_each(?, '$.steps') j
+        WHERE json_extract(j.value, '$.approver_id') = u.id)`,
+    gateArgs: [ctx.actor.id, item, revision, routeJson, routeJson],
+    detail: `json_object('item',?,'catalogRevision',?,'contentVersion',1,
+      'workflowRevision',?,'workflowDigest',?,'contentDigest',?,'routeDigest',?,
+      'steps',?,'state',?,'compatibilityOwner',?)`,
+    detailArgs: [item, revision, definition.workflow.revision, definition.workflowDigest,
+      row.content_digest, routeDigest, snapshot.steps.length, initial, compatibility.owner],
+    write: (event, at) => [
+      statement(ctx, `INSERT INTO catalog_requests
+        (id,item_id,catalog_revision,requester_id,manager_id,owner_id,state,workflow_state,
+         route_json,route_digest,step_index,created_at,updated_at)
+        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${committed}`,
+      id, item, revision, ctx.actor.id, compatibility.manager, compatibility.owner,
+      projectedState(initial, 0, route.steps[0]?.kind), initial, routeJson, routeDigest, 0, at, at, event),
+      statement(ctx, `INSERT INTO catalog_submissions(request_id,content_version,answers_json,submitted_at)
+        SELECT ?,?,?,? WHERE ${committed}`,
+      id, 1, JSON.stringify(normalized.answers), at, event),
+    ],
+  });
+  return json(result, result.replay ? 200 : 201);
+}
+
+// ---------------------------------------------------------------------------
+// Request listing
+// ---------------------------------------------------------------------------
+
+export async function runtimeRequestListData(ctx: Context, url: URL) {
+  const mode = choice(url.searchParams.get('mode') ?? 'mine', modeChoices);
+  const delegated = delegationSql('c.approver_id', 'u');
+  const sql = `WITH candidate AS (
+      SELECT r.id,r.item_id,r.requester_id,r.state,r.workflow_state,r.step_index,r.content_version,
+        r.updated_at,${effectiveApproverSql('r')} AS approver_id,
+        json_extract(r.route_json,'$.steps[' || COALESCE(r.step_index,0) || '].title') AS step_title,
+        json_extract(r.route_json,'$.steps[' || COALESCE(r.step_index,0) || '].kind') AS step_kind,
+        v.title,requester.name AS requester_name
+      FROM catalog_requests r
+      JOIN catalog_revisions v ON v.item_id = r.item_id AND v.revision = r.catalog_revision
+      JOIN users requester ON requester.id = r.requester_id
+      WHERE r.route_json IS NOT NULL
+    )
+    SELECT c.id,c.title,c.state,c.workflow_state,c.step_index,c.content_version,c.updated_at,
+      c.requester_name,c.step_title,c.step_kind,c.approver_id,
+      CASE WHEN c.workflow_state LIKE 'step-%' AND u.role IN ('agent','admin')
+        AND c.requester_id != u.id AND (c.approver_id = u.id OR ${delegated})
+        THEN 1 ELSE 0 END AS can_decide
+    FROM candidate c JOIN users u ON u.id = ? AND u.active = 1
+    WHERE (
+      c.requester_id = u.id OR u.role = 'admin'
+      OR (u.role IN ('agent','admin') AND (
+        (c.workflow_state LIKE 'step-%' AND (c.approver_id = u.id OR ${delegated}))
+        OR EXISTS (SELECT 1 FROM catalog_request_steps s
+          WHERE s.request_id = c.id AND s.content_version = c.content_version
+            AND (s.actor_id = u.id OR s.delegated_from = u.id))
+      ))
+    )
+    AND (
+      (? = 'mine' AND c.requester_id = u.id)
+      OR (? = 'approval' AND c.workflow_state LIKE 'step-%' AND c.requester_id != u.id
+        AND u.role IN ('agent','admin') AND (c.approver_id = u.id OR ${delegated}))
+      OR (? = 'all' AND u.role = 'admin')
+    )
+    ORDER BY c.updated_at DESC,c.id LIMIT 101`;
+  const records = await rows<Record<string, unknown>>(statement(ctx, sql, ctx.actor.id, mode, mode, mode));
+  return { requests: records.slice(0, 100), truncated: records.length > 100 };
+}
+
+export async function runtimeRequestList(ctx: Context, url: URL) {
+  return json(await runtimeRequestListData(ctx, url));
+}
+
+// ---------------------------------------------------------------------------
+// Request detail and history
+// ---------------------------------------------------------------------------
+
+async function historyRows(ctx: Context, id: string) {
+  return rows<{
+    step_index: number;
+    step_key: string;
+    step_title: string;
+    step_kind: string;
+    content_version: number;
+    decision: string;
+    reason: string;
+    decided_at: string;
+    actor_id: string;
+    actor: string;
+    approver_id: string;
+    delegated_from: string | null;
+    delegated_from_name: string | null;
+    authority: string;
+  }>(statement(ctx, `SELECT s.step_index,s.step_key,s.step_title,s.step_kind,s.content_version,
+      s.decision,s.reason,s.decided_at,s.actor_id,actor.name AS actor,s.approver_id,
+      s.delegated_from,delegator.name AS delegated_from_name,s.authority
+    FROM catalog_request_steps s
+    JOIN users actor ON actor.id = s.actor_id
+    LEFT JOIN users delegator ON delegator.id = s.delegated_from
+    WHERE s.request_id = ? ORDER BY s.content_version DESC,s.step_index LIMIT 100`, id));
+}
+
+function historyItem(row: Awaited<ReturnType<typeof historyRows>>[number]) {
+  return {
+    step: historyStep(row.step_index, row.step_kind),
+    step_index: row.step_index,
+    step_key: row.step_key,
+    step_title: row.step_title,
+    step_kind: row.step_kind,
+    content_version: row.content_version,
+    decision: row.decision,
+    reason: row.reason,
+    decided_at: row.decided_at,
+    actor: row.actor,
+    actor_id: row.actor_id,
+    approver_id: row.approver_id,
+    delegated_from: row.delegated_from,
+    delegated_from_name: row.delegated_from_name,
+    delegated: row.authority === 'delegate',
+    authority: row.authority,
+  };
+}
+
+export async function runtimeRequestRead(ctx: Context, id: string) {
+  const row = await statement(ctx, `SELECT r.id,r.item_id,r.catalog_revision,r.requester_id,r.manager_id,r.owner_id,
+      r.state,r.workflow_state,r.version,r.content_version,r.step_index,r.route_json,r.route_digest,
+      r.ticket_id,r.created_at,r.updated_at,requester.name AS requester_name,
+      v.title,v.summary,v.revision,v.restored_from,v.fields_json,v.form_json,
+      v.workflow_json,v.state_definition_json,
+      v.workflow_digest,v.content_digest,v.ticket_category,v.fulfillment_group_id,v.workflow_revision,
+      s.answers_json,
+      CASE WHEN t.id IS NOT NULL AND ${visibleTicket} THEN t.id END AS visible_ticket_id,
+      CASE WHEN t.id IS NOT NULL AND ${visibleTicket} THEN t.number END AS visible_ticket_number
+    FROM catalog_requests r
+    JOIN catalog_revisions v ON v.item_id = r.item_id AND v.revision = r.catalog_revision
+    JOIN catalog_submissions s ON s.request_id = r.id AND s.content_version = r.content_version
+    JOIN users requester ON requester.id = r.requester_id
+    LEFT JOIN tickets t ON t.id = r.ticket_id
+    JOIN users u ON u.id = ? AND u.active = 1
+    WHERE r.id = ? AND r.route_json IS NOT NULL`, ctx.actor.id, id).first<RuntimeRequestRow>();
+  if (!row) return missing();
+  const route = await verifiedRoute(row);
+  const definition = await parseDefinition(row);
+  const history = await historyRows(ctx, id);
+  const effective = await effectiveApprover(ctx, row, route);
+  const delegated = effective && effective.approver_id !== ctx.actor.id &&
+    ['agent', 'admin'].includes(ctx.actor.role)
+    ? await statement(ctx, `SELECT reason FROM catalog_approval_delegations
+        WHERE delegator_id = ? AND delegate_id = ? AND state = 'active'
+          AND starts_at <= ? AND ends_at >= ?
+        ORDER BY created_at DESC LIMIT 1`,
+      effective.approver_id, ctx.actor.id, new Date().toISOString(), new Date().toISOString())
+      .first<{ reason: string }>()
+    : null;
+  const pastActor = history.some((entry) => entry.content_version === row.content_version &&
+    (entry.actor_id === ctx.actor.id || entry.delegated_from === ctx.actor.id));
+  const visible = row.requester_id === ctx.actor.id || ctx.actor.role === 'admin' ||
+    pastActor || Boolean(delegated) || effective?.approver_id === ctx.actor.id;
+  if (!visible) return missing();
+  const answers = routeAnswers(row.answers_json);
+  const visibleKeys = new Set(definition.fields.filter((entry) => fieldIsVisible(entry, answers))
+    .map((entry) => entry.key));
+  const visibleFields = definition.fields.filter((entry) => visibleKeys.has(entry.key));
+  const canDecide = ['agent', 'admin'].includes(ctx.actor.role) &&
+    (Boolean(delegated) || (effective?.approver_id === ctx.actor.id &&
+      row.workflow_state?.startsWith('step-') && row.requester_id !== ctx.actor.id));
+  const canCancel = row.requester_id === ctx.actor.id &&
+    ['manager', 'owner', 'returned'].includes(row.state);
+  const canResubmit = row.requester_id === ctx.actor.id && row.state === 'returned';
+  return json({
+    request: {
+      id: row.id,
+      item_id: row.item_id,
+      revision: row.catalog_revision,
+      title: row.title,
+      summary: row.summary,
+      state: row.state,
+      workflow_state: row.workflow_state,
+      step_index: row.step_index,
+      version: row.version,
+      content_version: row.content_version,
+      updated_at: row.updated_at,
+      requester_id: row.requester_id,
+      requester_name: row.requester_name,
+      answers,
+      fields: legacyFieldsProjection(visibleFields),
+      form_fields: visibleFields,
+      all_form_fields: definition.fields,
+      visible_fields: [...visibleKeys],
+      hidden_fields: definition.fields.filter((entry) => !visibleKeys.has(entry.key)).map((entry) => entry.key),
+      workflow: definition.workflow,
+      route: {
+        workflow_revision: route.workflow_revision,
+        workflow_digest: route.workflow_digest,
+        content_digest: route.content_digest,
+        decision_count: route.steps.length,
+        steps: route.steps,
+        current_index: row.step_index,
+        current: row.step_index === null ? null : route.steps[row.step_index] ?? null,
+        effective_approver_id: effective?.approver_id ?? null,
+        authority: effective?.authority ?? null,
+      },
+      can_decide: canDecide,
+      can_cancel: canCancel,
+      can_resubmit: canResubmit,
+      own_request: row.requester_id === ctx.actor.id,
+      delegated_from: delegated ? effective?.approver_id ?? null : null,
+      delegation_reason: delegated?.reason ?? null,
+      ticket: row.visible_ticket_id
+        ? { id: row.visible_ticket_id, number: row.visible_ticket_number }
+        : null,
+    },
+    history: history.map(historyItem),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Request actions: decision, return/reject, cancel, resubmit
+// ---------------------------------------------------------------------------
+
+function actionBody(ctx: Context, action: 'decision' | 'resubmit' | 'cancel') {
+  return jsonInput(ctx.request, action === 'decision'
+    ? ['version', 'decision', 'reason']
+    : action === 'resubmit'
+      ? ['version', 'answers']
+      : ['version', 'reason']);
+}
+
+async function runtimeRow(ctx: Context, id: string) {
+  return statement(ctx, `SELECT r.id,r.item_id,r.catalog_revision,r.requester_id,r.manager_id,r.owner_id,
+      r.state,r.workflow_state,r.version,r.content_version,r.step_index,r.route_json,r.route_digest,
+      r.ticket_id,r.created_at,r.updated_at,requester.name AS requester_name,
+      v.title,v.summary,v.revision,v.restored_from,v.fields_json,v.form_json,
+      v.workflow_json,v.state_definition_json,
+      v.workflow_digest,v.content_digest,v.ticket_category,v.fulfillment_group_id,v.workflow_revision,
+      s.answers_json
+    FROM catalog_requests r
+    JOIN catalog_revisions v ON v.item_id = r.item_id AND v.revision = r.catalog_revision
+    JOIN catalog_submissions s ON s.request_id = r.id AND s.content_version = r.content_version
+    JOIN users requester ON requester.id = r.requester_id
+    JOIN users u ON u.id = ? AND u.active = 1
+    WHERE r.id = ? AND r.route_json IS NOT NULL`, ctx.actor.id, id).first<RuntimeRequestRow>();
+}
+
+export async function runtimeRequestAction(ctx: Context, id: string, action: 'decision' | 'resubmit' | 'cancel') {
+  const body = await actionBody(ctx, action);
+  const version = integer(body.version, 1, 2_147_483_647);
+  const decision = action === 'decision' ? choice(body.decision, decisionEvents) : null;
+  const reason = action === 'decision'
+    ? field(body.reason ?? '', 'コメント', 600, decision === 'approve' ? 0 : 1)
+    : action === 'cancel'
+      ? field(body.reason ?? '', '取消理由', 600, 0)
+      : '';
+  const answersInput = action === 'resubmit' ? body.answers : null;
+  const input = [id, version, decision, reason, answersInput];
+  const replay = await replayed(ctx, 'catalog.' + action, input);
+  if (replay) return json(replay);
+  const row = await runtimeRow(ctx, id);
+  if (!row) return missing();
+  const route = await verifiedRoute(row);
+  const definition = await parseDefinition(row);
+  if (!await runtimeVisible(ctx, row, route)) return missing();
+  const own = row.requester_id === ctx.actor.id;
+  if (row.version !== version) conflict();
+
+  let answers: Record<string, CatalogAnswer> | null = null;
+  let nextRoute = route;
+  let nextRouteJson = row.route_json!;
+  let nextRouteDigest = row.route_digest!;
+  let actor: DecisionActor | null = null;
+
+  if (action === 'decision') {
+    actor = await decisionActor(ctx, row, route);
+    if (!actor) forbidden();
+    if (row.step_index === null || row.step_index < 0 || row.step_index >= route.steps.length ||
+        row.workflow_state !== `step-${row.step_index}`) conflict();
+    const step = route.steps[row.step_index]!;
+    if (step.approver_id === row.requester_id) {
+      throw new HttpError(403, 'SELF_APPROVAL', '申請者本人は承認できません。');
+    }
+  } else {
+    if (!own) forbidden();
+    if (action === 'cancel' && !['manager', 'owner', 'returned'].includes(row.state)) conflict();
+    if (action === 'resubmit' && row.state !== 'returned') conflict();
+    if (action === 'resubmit') {
+      const normalized = normalizeCatalogSubmission(definition.fields, answersInput);
+      if (!normalized.ok) invalid(issueText(normalized.issues));
+      answers = normalized.answers;
+      const directory = await loadDirectory(ctx);
+      if (!['manager', 'owner', 'returned'].includes(row.state)) conflict();
+      const workflow = await workflowWithUserHandovers(ctx, definition.workflow);
+      const resolved = resolveWorkflowRoute(workflow, row.requester_id, directory);
+      if (!resolved.ok) throw new HttpError(409, 'ROUTE_UNAVAILABLE', issueText(resolved.issues));
+      if (resolved.steps.some((step) => step.approver_id === row.requester_id)) {
+        throw new HttpError(409, 'SELF_APPROVAL', '申請者本人を承認者に指定できません。');
+      }
+      const now = new Date().toISOString();
+      nextRoute = routeForStorage(resolved, workflow, definition, row.requester_id, now);
+      nextRoute.content_digest = row.content_digest;
+      nextRouteJson = JSON.stringify(nextRoute);
+      nextRouteDigest = await digestJson(nextRoute);
+    }
+  }
+
+  const eventName = decision ?? (action === 'cancel' ? 'cancel' : 'resubmit');
+  const plan = planWorkflowTransition(definition.compiled, row.workflow_state!, version, eventName);
+  if (plan.status === 'invalid') {
+    throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '申請の承認定義を利用できません。');
+  }
+  if (plan.status !== 'planned') conflict();
+  if (action === 'decision' && plan.from !== row.workflow_state) conflict();
+
+  const contentVersion = row.content_version + (action === 'resubmit' ? 1 : 0);
+  const match = /^step-(\d+)$/.exec(plan.to);
+  const nextStepIndex = match ? Number(match[1]) : row.step_index ?? 0;
+  const nextState = projectedState(plan.to, nextStepIndex,
+    match ? route.steps[nextStepIndex]?.kind : undefined);
+  const ticketId = plan.to === 'approved' ? crypto.randomUUID() : null;
+  const ticketGroup = ticketId ? await activeFulfillmentGroup(ctx, row.fulfillment_group_id) : null;
+  const step = row.step_index === null ? null : route.steps[row.step_index] ?? null;
+  const detailDecision = action === 'decision' ? decision : action;
+  const gateBase = `SELECT 1 FROM catalog_requests r JOIN users viewer
+    ON viewer.id = ? AND viewer.active = 1
+    WHERE r.id = ? AND r.version = ? AND r.content_version = ? AND r.workflow_state = ?
+      AND r.route_json IS NOT NULL`;
+  const gate = action === 'decision'
+    ? `${gateBase}
+      AND r.step_index = ? AND r.requester_id != viewer.id AND viewer.role IN ('agent','admin')
+      AND (${effectiveApproverSql('r')} = viewer.id OR ${delegationSql(effectiveApproverSql('r'), 'viewer')})`
+    : `${gateBase} AND r.requester_id = viewer.id`;
+  const gateArgs: Value[] = action === 'decision'
+    ? [ctx.actor.id, id, version, row.content_version, row.workflow_state, row.step_index]
+    : [ctx.actor.id, id, version, row.content_version, row.workflow_state];
+  const result = await commit(ctx, {
+    action: 'catalog.' + action, target: id, input,
+    gate, gateArgs,
+    detail: `json_object('item',?,'catalogRevision',?,'contentVersion',?,'from',?,'state',?,
+      'workflowState',?,'step',?,'stepIndex',?,'stepKey',?,'approverId',?,'actorId',?,
+      'delegatedFrom',?, 'authority',?,'decision',?,'reason',?,'workflowRevision',?,
+      'workflowDigest',?, 'routeDigest',?,'contentDigest',?,'transition',?,'workTicketId',?)`,
+    detailArgs: [row.item_id, row.catalog_revision, contentVersion, row.state, plan.to,
+      plan.to, step?.title ?? null, row.step_index, step?.key ?? null, step?.approver_id ?? null,
+      ctx.actor.id, actor?.delegated_from ?? null, actor?.authority ?? null, detailDecision, reason,
+      definition.workflow.revision, definition.workflowDigest, nextRouteDigest, row.content_digest,
+      plan.evidence.transition ?? null, ticketId],
+    write: (event, at) => {
+      const writes = [];
+      if (action === 'decision' && step && actor) {
+        writes.push(statement(ctx, `INSERT INTO catalog_request_steps
+          (request_id,content_version,step_index,step_key,step_title,step_kind,approver_id,
+           actor_id,delegated_from,authority,decision,reason,route_digest,workflow_digest,event_id,decided_at)
+          SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${committed}`,
+        id, row.content_version, row.step_index, step.key, step.title, step.kind, step.approver_id,
+        actor.actor_id, actor.delegated_from, actor.authority, decision, reason, row.route_digest,
+        definition.workflowDigest, event, at, event));
+      }
+      if (action === 'resubmit' && answers) {
+        writes.push(statement(ctx, `INSERT INTO catalog_submissions
+          (request_id,content_version,answers_json,submitted_at)
+          SELECT ?,?,?,? WHERE ${committed}`,
+        id, contentVersion, JSON.stringify(answers), at, event));
+      }
+      if (ticketId) {
+        writes.push(insertTicket(ctx, event, at, {
+          id: ticketId,
+          requester: row.requester_id,
+          title: row.title,
+          description: ticketDescription(definition.fields, routeAnswers(row.answers_json)),
+          category: row.ticket_category,
+          impact: 1,
+          urgency: 1,
+          group: ticketGroup ?? row.fulfillment_group_id,
+          kind: 'request',
+          routingSource: 'catalog',
+        }));
+      }
+      writes.push(statement(ctx, `UPDATE catalog_requests SET state = ?,workflow_state = ?,
+        step_index = ?,version = version + 1,content_version = ?,route_json = ?,route_digest = ?,
+        ticket_id = ?,updated_at = ? WHERE id = ? AND ${committed}`,
+      nextState, plan.to, nextStepIndex, contentVersion, nextRouteJson, nextRouteDigest,
+      ticketId ?? row.ticket_id, at, id, event));
+      return writes;
+    },
+  });
+  return json(result);
+}
+
+// ---------------------------------------------------------------------------
+// Delegations
+// ---------------------------------------------------------------------------
+
+function aliasInput(body: Record<string, unknown>, keys: string[]) {
+  let found: unknown;
+  let present = false;
+  for (const key of keys) {
+    if (body[key] === undefined) continue;
+    if (present && JSON.stringify(found) !== JSON.stringify(body[key])) {
+      invalid('同じ項目に異なる値が指定されています。');
+    }
+    found = body[key];
+    present = true;
+  }
+  return { present, value: found };
+}
+
+function timestamp(value: unknown, label: string, edge: 'start' | 'end') {
+  if (typeof value !== 'string') return invalid(`${label}を入力してください。`);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const time = edge === 'start' ? 'T00:00:00.000Z' : 'T23:59:59.999Z';
+    const parsed = new Date(value + time);
+    if (!Number.isFinite(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+      return invalid(`${label}に有効な日時を入力してください。`);
+    }
+    return value + time;
+  }
+  const parsed = new Date(value);
+  if (!Number.isFinite(parsed.getTime())) return invalid(`${label}に有効な日時を入力してください。`);
+  return parsed.toISOString();
+}
+
+function delegationView(row: DelegationRow, viewer: string) {
+  const now = new Date().toISOString();
+  const effective = row.state === 'cancelled'
+    ? 'cancelled'
+    : row.starts_at > now ? 'scheduled'
+      : row.ends_at < now ? 'expired' : 'active';
+  return {
+    id: row.id,
+    delegator_id: row.delegator_id,
+    delegator_name: row.delegator_name,
+    delegate_id: row.delegate_id,
+    delegate_name: row.delegate_name,
+    starts_at: row.starts_at,
+    ends_at: row.ends_at,
+    reason: row.reason,
+    state: row.state,
+    effective_state: effective,
+    version: row.version,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    cancelled_at: row.cancelled_at,
+    cancel_reason: row.cancel_reason,
+    can_cancel: row.delegator_id === viewer && row.state === 'active',
+    as_delegate: row.delegate_id === viewer,
+  };
+}
+
+const delegationSelect = `SELECT d.id,d.delegator_id,delegator.name AS delegator_name,
+    d.delegate_id,delegate.name AS delegate_name,d.starts_at,d.ends_at,d.reason,d.state,d.version,
+    d.created_at,d.updated_at,d.cancelled_at,d.cancel_reason
+  FROM catalog_approval_delegations d
+  JOIN users delegator ON delegator.id = d.delegator_id
+  JOIN users delegate ON delegate.id = d.delegate_id`;
+
+async function delegationRows(ctx: Context, userId: string) {
+  return rows<DelegationRow>(statement(ctx, `${delegationSelect}
+    WHERE d.delegator_id = ? OR d.delegate_id = ?
+    ORDER BY d.starts_at DESC,d.id`, userId, userId));
+}
+
+export async function approvalDelegationList(ctx: Context, url: URL) {
+  const requested = url.searchParams.get('userId');
+  let userId = ctx.actor.id;
+  if (requested !== null && requested !== '') {
+    if (ctx.actor.role !== 'admin') forbidden();
+    userId = field(requested, '利用者', 80);
+  }
+  const [records, candidates] = await Promise.all([
+    delegationRows(ctx, userId),
+    statement(ctx, `SELECT id,name,role FROM users
+      WHERE active = 1 AND role IN ('agent','admin') AND id != ? ORDER BY name`, userId)
+      .all<{ id: string; name: string; role: string }>(),
+  ]);
+  return json({
+    delegations: records.map((row) => delegationView(row, ctx.actor.id)),
+    candidates: candidates.results,
+  });
+}
+
+export async function approvalDelegationOptions(ctx: Context) {
+  const result = await statement(ctx, `SELECT id,name,role FROM users
+    WHERE active = 1 AND role IN ('agent','admin') AND id != ?
+    ORDER BY name,id`, ctx.actor.id).all<{ id: string; name: string; role: string }>();
+  const existing = await delegationRows(ctx, ctx.actor.id);
+  return json({
+    candidates: result.results,
+    delegations: existing.map((row) => delegationView(row, ctx.actor.id)),
+  });
+}
+
+export async function approvalDelegationCreate(ctx: Context) {
+  const body = await jsonInput(ctx.request, [
+    'delegateId', 'delegate_id', 'startsAt', 'starts_at', 'endsAt', 'ends_at',
+    'start', 'end', 'reason',
+  ]);
+  const delegateValue = aliasInput(body, ['delegateId', 'delegate_id']);
+  const startValue = aliasInput(body, ['startsAt', 'starts_at', 'start']);
+  const endValue = aliasInput(body, ['endsAt', 'ends_at', 'end']);
+  if (!delegateValue.present || !startValue.present || !endValue.present) {
+    return invalid('代理者と期間を指定してください。');
+  }
+  const delegateId = field(delegateValue.value, '代理者', 80);
+  const startsAt = timestamp(startValue.value, '開始日時', 'start');
+  const endsAt = timestamp(endValue.value, '終了日時', 'end');
+  if (startsAt >= endsAt) return invalid('終了日時は開始日時より後にしてください。');
+  if (Date.parse(endsAt) - Date.parse(startsAt) > 366 * 24 * 60 * 60 * 1000) {
+    return invalid('委任期間は366日以内にしてください。');
+  }
+  const reason = field(body.reason ?? '', '委任理由', 600);
+  const input = [delegateId, startsAt, endsAt, reason];
+  const replay = await replayed(ctx, 'catalog.delegation.create', input);
+  if (replay) return json(replay, 200);
+  if (delegateId === ctx.actor.id) {
+    throw new HttpError(409, 'DELEGATION_INVALID', '本人を代理者に指定できません。');
+  }
+  const [actor, delegate] = await Promise.all([
+    statement(ctx, `SELECT id,role,active FROM users WHERE id = ?`, ctx.actor.id)
+      .first<{ id: string; role: string; active: number }>(),
+    statement(ctx, `SELECT id,role,active FROM users WHERE id = ?`, delegateId)
+      .first<{ id: string; role: string; active: number }>(),
+  ]);
+  if (!actor || Number(actor.active) !== 1 || !['agent', 'admin'].includes(actor.role)) {
+    forbidden();
+  }
+  if (!delegate || Number(delegate.active) !== 1 || !['agent', 'admin'].includes(delegate.role)) {
+    throw new HttpError(409, 'DELEGATION_INVALID', '代理者は有効なエージェントまたは管理者を指定してください。');
+  }
+  const overlap = await statement(ctx, `SELECT 1 FROM catalog_approval_delegations
+    WHERE delegator_id = ? AND state = 'active' AND starts_at < ? AND ends_at > ?`,
+  ctx.actor.id, endsAt, startsAt).first();
+  if (overlap) {
+    throw new HttpError(409, 'DELEGATION_OVERLAP', '同じ期間に有効な代理承認が設定されています。');
+  }
+  const id = crypto.randomUUID();
+  const result = await commit(ctx, {
+    action: 'catalog.delegation.create', target: id, input,
+    gate: `SELECT 1 FROM users a JOIN users d ON d.id = ? AND d.active = 1 AND d.role IN ('agent','admin')
+      WHERE a.id = ? AND a.active = 1 AND a.role IN ('agent','admin') AND a.id != d.id
+      AND NOT EXISTS (SELECT 1 FROM catalog_approval_delegations x
+        WHERE x.delegator_id = a.id AND x.state = 'active' AND x.starts_at < ? AND x.ends_at > ?)`,
+    gateArgs: [delegateId, ctx.actor.id, endsAt, startsAt],
+    detail: `json_object('delegatorId',?,'delegateId',?,'startsAt',?,'endsAt',?,'reason',?)`,
+    detailArgs: [ctx.actor.id, delegateId, startsAt, endsAt, reason],
+    write: (event, at) => [statement(ctx, `INSERT INTO catalog_approval_delegations
+      (id,delegator_id,delegate_id,starts_at,ends_at,reason,state,version,created_at,updated_at,event_id)
+      SELECT ?,?,?,?,?,?,'active',1,?,?,? WHERE ${committed}`,
+    id, ctx.actor.id, delegateId, startsAt, endsAt, reason, at, at, event, event)],
+  });
+  const record = await statement(ctx, `${delegationSelect} WHERE d.id = ?`, id)
+    .first<DelegationRow>();
+  return json({ ...result, delegation: record ? delegationView(record, ctx.actor.id) : null },
+    result.replay ? 200 : 201);
+}
+
+export async function approvalDelegationCancel(ctx: Context, id: string) {
+  if (!uuid.test(id)) return missing();
+  const body = await jsonInput(ctx.request, ['version', 'reason']);
+  const version = body.version === undefined ? null : integer(body.version, 1, 2_147_483_647);
+  const reason = field(body.reason ?? '', '取消理由', 600, 0);
+  const input = [id, version, reason];
+  const replay = await replayed(ctx, 'catalog.delegation.cancel', input);
+  if (replay) return json(replay);
+  const current = await statement(ctx, `SELECT id,delegator_id,state,version FROM catalog_approval_delegations
+    WHERE id = ?`, id).first<{ id: string; delegator_id: string; state: string; version: number }>();
+  if (!current) return missing();
+  if (current.delegator_id !== ctx.actor.id && ctx.actor.role !== 'admin') forbidden();
+  if (current.state !== 'active') conflict();
+  if (version !== null && current.version !== version) conflict();
+  const delegate = await statement(ctx, `SELECT delegate_id FROM catalog_approval_delegations WHERE id = ?`, id)
+    .first<{ delegate_id: string }>();
+  const at = new Date().toISOString();
+  const result = await commit(ctx, {
+    action: 'catalog.delegation.cancel', target: id, input,
+    gate: `SELECT 1 FROM catalog_approval_delegations d JOIN users a ON a.id = ? AND a.active = 1
+      WHERE d.id = ? AND d.state = 'active' AND (d.delegator_id = a.id OR a.role = 'admin')
+      ${version === null ? '' : 'AND d.version = ?'}`,
+    gateArgs: version === null ? [ctx.actor.id, id] : [ctx.actor.id, id, version],
+    detail: `json_object('delegatorId',?,'delegateId',?,'from','active','state','cancelled','reason',?)`,
+    detailArgs: [current.delegator_id, delegate?.delegate_id ?? null, reason],
+    write: (event, at) => [statement(ctx, `UPDATE catalog_approval_delegations SET state = 'cancelled',
+      version = version + 1,updated_at = ?,cancelled_at = ?,cancel_reason = ?,cancel_event_id = ?
+      WHERE id = ? AND ${committed}`, at, at, reason, event, id, event)],
+  });
+  const record = await statement(ctx, `${delegationSelect} WHERE d.id = ?`, id)
+    .first<DelegationRow>();
+  return json({ ...result, delegation: record ? delegationView(record, ctx.actor.id) : null });
+}
+
+// ---------------------------------------------------------------------------
+// HTTP route owned by this module
+// ---------------------------------------------------------------------------
+
+export async function workflowRuntimeRoute(ctx: Context, url: URL): Promise<Response | undefined> {
+  const prefix = '/api/v1/';
+  if (!url.pathname.startsWith(prefix)) return undefined;
+  const path = url.pathname.slice(prefix.length).split('/');
+  if (path.some((part) => part === '')) return undefined;
+  const [collection, id, action] = path;
+  if (!['approval-delegations', 'delegations'].includes(collection ?? '')) return undefined;
+  const method = ctx.request.method;
+  if (path.length === 1) {
+    if (method === 'GET') return approvalDelegationList(ctx, url);
+    if (method === 'POST') return approvalDelegationCreate(ctx);
+    return undefined;
+  }
+  if (path.length === 2 && id === 'options' && method === 'GET') return approvalDelegationOptions(ctx);
+  if (path.length === 3 && id && action === 'cancel' && method === 'POST') {
+    return approvalDelegationCancel(ctx, id);
+  }
+  return undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Read helpers used by the legacy catalog entry points
+// ---------------------------------------------------------------------------
+
+export interface RuntimeFormView {
+  fields: CatalogFormField[];
+  form_fields: CatalogFormField[];
+  legacy_fields: ReturnType<typeof legacyFieldsProjection>;
+  workflow: ApprovalWorkflow;
+  workflow_revision: number;
+  workflow_digest: string;
+  content_digest: string | null;
+  restored_from: number | null;
+  runtime: true;
+}
+
+export async function runtimeFormView(row: RevisionRow): Promise<RuntimeFormView> {
+  const definition = await parseDefinition(row);
+  const visible = definition.fields;
+  return {
+    fields: visible,
+    form_fields: visible,
+    legacy_fields: legacyFieldsProjection(visible),
+    workflow: definition.workflow,
+    workflow_revision: row.workflow_revision,
+    workflow_digest: definition.workflowDigest,
+    content_digest: row.content_digest,
+    restored_from: row.restored_from,
+    runtime: true,
+  };
+}
+
+export async function runtimeRequestMarker(ctx: Context, id: string) {
+  const row = await statement(ctx, `SELECT route_json FROM catalog_requests WHERE id = ?`, id)
+    .first<{ route_json: string | null }>();
+  return Boolean(row?.route_json);
+}
+
+export async function runtimeRevisionMarker(ctx: Context, itemId: string, revision: number) {
+  const row = await statement(ctx, `SELECT form_json FROM catalog_revisions
+    WHERE item_id = ? AND revision = ?`, itemId, revision).first<{ form_json: string | null }>();
+  return Boolean(row?.form_json);
+}

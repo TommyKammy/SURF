@@ -1,0 +1,139 @@
+import { conflict, HttpError, uuid } from './http.js';
+import type { Actor } from './identity.js';
+
+export type Value = string | number | null;
+
+export interface Context {
+  db: D1DatabaseSession;
+  actor: Actor;
+  request: Request;
+  correlation: string;
+  session: string;
+}
+
+export const activeActor = 'u.id = ? AND u.active = 1';
+
+// One shared definition keeps the ticket authorization rule identical across
+// list, detail, desk, KB and merge reads. The alias form is used where a query
+// compares more than one ticket (for example source/target merge gates).
+export const staffTicketAs = (alias: string) => `(u.role = 'admin' OR (u.role = 'agent' AND EXISTS (
+  SELECT 1 FROM memberships m JOIN support_groups sg ON sg.id = m.group_id AND sg.active = 1
+  WHERE m.user_id = u.id AND m.group_id = ${alias}.group_id
+)))`;
+
+export const staffTicket = staffTicketAs('t');
+
+export const visibleTicketAs = (alias: string) =>
+  `(${alias}.requester_id = u.id OR ${staffTicketAs(alias)})`;
+
+export const visibleTicket = visibleTicketAs('t');
+
+export const visibleArticle = `(v.visibility = 'company'
+  OR (v.visibility = 'department' AND v.department = u.department)
+  OR (v.visibility = 'staff' AND u.role IN ('agent','admin'))
+  OR u.role = 'admin')`;
+
+export const manageAssetAs = (alias: string) => `(u.role = 'admin' OR (u.role = 'agent' AND EXISTS (
+  SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.group_id = ${alias}.group_id)))`;
+
+export const visibleAssetAs = (alias: string) => `(${alias}.assigned_user_id = u.id
+  OR ${manageAssetAs(alias)} OR EXISTS (
+    SELECT 1 FROM asset_tickets link JOIN tickets t ON t.id = link.ticket_id
+    WHERE link.asset_id = ${alias}.id AND ${visibleTicket}))`;
+
+export const manageAsset = manageAssetAs('a');
+export const visibleAsset = visibleAssetAs('a');
+
+export function statement(ctx: Context, sql: string, ...args: Value[]) {
+  return ctx.db.prepare(sql).bind(...args);
+}
+
+export async function rows<T>(query: D1PreparedStatement): Promise<T[]> {
+  return (await query.all<T>()).results;
+}
+
+type Receipt = {
+  operation_id: string;
+  target_id: string;
+  request_hash: string;
+  event_id: string;
+  detail: string;
+};
+
+function operationId(ctx: Context) {
+  const operation = ctx.request.headers.get('idempotency-key');
+  if (!operation || !uuid.test(operation)) {
+    throw new HttpError(400, 'OPERATION_ID_REQUIRED', '有効な操作IDが必要です。');
+  }
+  return operation;
+}
+
+async function requestHash(action: string, input: unknown) {
+  const fingerprint = JSON.stringify([action, input]);
+  const hashBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint));
+  return Array.from(new Uint8Array(hashBytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function receiptResult(receipt: Receipt) {
+  return { operationId: receipt.operation_id, targetId: receipt.target_id, replay: true };
+}
+
+// A replay is resolved before state-dependent validation so a retried create or
+// update still succeeds after its first attempt changed the underlying rows.
+// The legacy hash keeps receipts written before generated target IDs were
+// removed from create fingerprints replayable without weakening payload checks.
+export async function replayed(
+  ctx: Context, action: string, input: unknown,
+  legacy?: (targetId: string, detail: Record<string, unknown>) => unknown,
+) {
+  const operation = operationId(ctx);
+  const receipt = await statement(ctx, `SELECT operation_id, target_id, request_hash, event_id, detail
+    FROM operations WHERE actor_id = ? AND operation_id = ?`, ctx.actor.id, operation).first<Receipt>();
+  if (!receipt) return null;
+  if (receipt.request_hash === await requestHash(action, input)) return receiptResult(receipt);
+  let detail: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(receipt.detail);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) detail = parsed;
+  } catch { /* keep the new fingerprint path when legacy detail is unreadable */ }
+  if (legacy && receipt.request_hash === await requestHash(action, legacy(receipt.target_id, detail))) {
+    return receiptResult(receipt);
+  }
+  return conflict();
+}
+
+export async function commit(ctx: Context, command: {
+  action: string;
+  target: string;
+  input: unknown;
+  gate: string;
+  gateArgs: Value[];
+  detail?: string;
+  detailArgs?: Value[];
+  write: (event: string, now: string) => D1PreparedStatement[];
+}) {
+  const operation = operationId(ctx);
+  const hash = await requestHash(command.action, command.input);
+  const event = crypto.randomUUID();
+  const now = new Date().toISOString();
+  const audit = statement(ctx, `INSERT INTO operations
+    (event_id, actor_id, operation_id, action, target_id, request_hash, correlation_id, occurred_at, detail)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${command.detail ?? "'{}'"}
+    WHERE EXISTS (${command.gate}) AND EXISTS (
+      SELECT 1 FROM local_sessions s JOIN users viewer ON viewer.id = s.user_id
+      WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
+      AND viewer.active = 1 AND viewer.authz_version = ?
+    )
+    ON CONFLICT(actor_id, operation_id) DO NOTHING`,
+  event, ctx.actor.id, operation, command.action, command.target, hash, ctx.correlation, now,
+  ...(command.detailArgs ?? []), ...command.gateArgs, ctx.session, ctx.actor.id, ctx.actor.authz_version);
+
+  await ctx.db.batch([audit, ...command.write(event, now)]);
+  const receipt = await statement(ctx, `SELECT operation_id, target_id, request_hash, event_id FROM operations
+    WHERE actor_id = ? AND operation_id = ?`, ctx.actor.id, operation)
+    .first<{ operation_id: string; target_id: string; request_hash: string; event_id: string }>();
+  if (!receipt || receipt.request_hash !== hash) return conflict();
+  return { operationId: receipt.operation_id, targetId: receipt.target_id, replay: receipt.event_id !== event };
+}
+
+export const committed = 'EXISTS (SELECT 1 FROM operations WHERE event_id = ?)';

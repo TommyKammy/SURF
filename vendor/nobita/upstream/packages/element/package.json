@@ -1,0 +1,44 @@
+{
+  "name": "@nobita/element",
+  "version": "0.1.0",
+  "description": "Embeddable Notion-like block editor as a zero-dependency web component.",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": true,
+  "exports": {
+    ".": {
+      "nobita-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./table-of-contents": {
+      "nobita-source": "./src/table-of-contents.ts",
+      "types": "./dist/table-of-contents.d.ts",
+      "import": "./dist/table-of-contents.js"
+    },
+    "./locales/ja": {
+      "nobita-source": "./src/locales/ja.ts",
+      "types": "./dist/locales/ja.d.ts",
+      "import": "./dist/locales/ja.js"
+    },
+    "./styles": {
+      "nobita-source": "./src/styles.ts",
+      "types": "./dist/styles.d.ts",
+      "import": "./dist/styles.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "unpkg": "./dist/nobita.global.js",
+  "jsdelivr": "./dist/nobita.global.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && pnpm run bundle",
+    "bundle": "node scripts/bundle.mjs"
+  },
+  "dependencies": {
+    "@nobita/core": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "terser": "^5.51.4"
+  }
+}

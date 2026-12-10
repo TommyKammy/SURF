@@ -1,0 +1,31 @@
+{
+  "name": "@nobita/core",
+  "version": "0.1.0",
+  "description": "Framework-free document model, commands and serialization for the Nobita editor.",
+  "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "nobita-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./collab-runtime": {
+      "nobita-source": "./src/collab-runtime.ts",
+      "types": "./dist/collab-runtime.d.ts",
+      "import": "./dist/collab-runtime.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}

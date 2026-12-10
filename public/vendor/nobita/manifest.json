@@ -1,0 +1,90 @@
+{
+  "name": "nobita-core-element-local-vendor",
+  "upstream": {
+    "repository": "https://github.com/TommyKammy/Nobita",
+    "commit": "0bf531ecb19c18d1414ec15b55e8b7d31df619aa",
+    "packages": [
+      "@nobita/core@0.1.0",
+      "@nobita/element@0.1.0"
+    ],
+    "license": "MIT",
+    "licenseFile": "vendor/nobita/LICENSE",
+    "sourceSnapshot": "vendor/nobita/upstream",
+    "sourceChecksums": "vendor/nobita/upstream/SHA256SUMS"
+  },
+  "build": {
+    "command": "node vendor/nobita/build.mjs",
+    "tool": "esbuild 0.28.2",
+    "entryExports": [
+      "createEditor",
+      "NobitaEditor",
+      "createDoc",
+      "docToJSON",
+      "markdownToBlocks",
+      "blocksToMarkdown",
+      "ja"
+    ],
+    "conditions": [
+      "browser",
+      "es2022"
+    ]
+  },
+  "artifact": {
+    "path": "public/vendor/nobita/nobita.js",
+    "sha256": "51cfcb47d60ef187575609872c05b38409db04b2e346f7eecd2c7b4a705ca536",
+    "bytes": 461667,
+    "inputs": [
+      "nobita-entry.ts",
+      "upstream/packages/core/src/block-merge.ts",
+      "upstream/packages/core/src/collab.ts",
+      "upstream/packages/core/src/commands.ts",
+      "upstream/packages/core/src/database-eval.ts",
+      "upstream/packages/core/src/database-relations.ts",
+      "upstream/packages/core/src/database.ts",
+      "upstream/packages/core/src/doc.ts",
+      "upstream/packages/core/src/formula.ts",
+      "upstream/packages/core/src/id.ts",
+      "upstream/packages/core/src/index.ts",
+      "upstream/packages/core/src/markdown-rules.ts",
+      "upstream/packages/core/src/markdown.ts",
+      "upstream/packages/core/src/palette.ts",
+      "upstream/packages/core/src/serialize.ts",
+      "upstream/packages/core/src/store.ts",
+      "upstream/packages/core/src/table-spans.ts",
+      "upstream/packages/core/src/table.ts",
+      "upstream/packages/core/src/text.ts",
+      "upstream/packages/core/src/types.ts",
+      "upstream/packages/core/src/url.ts",
+      "upstream/packages/core/src/workspace.ts",
+      "upstream/packages/element/src/block-view.ts",
+      "upstream/packages/element/src/clipboard.ts",
+      "upstream/packages/element/src/collaboration.ts",
+      "upstream/packages/element/src/database-board.ts",
+      "upstream/packages/element/src/database-detail.ts",
+      "upstream/packages/element/src/database-dom.ts",
+      "upstream/packages/element/src/database-popovers.ts",
+      "upstream/packages/element/src/database-rich-text.ts",
+      "upstream/packages/element/src/database-view.ts",
+      "upstream/packages/element/src/dictionary.ts",
+      "upstream/packages/element/src/dom.ts",
+      "upstream/packages/element/src/editor.ts",
+      "upstream/packages/element/src/element.ts",
+      "upstream/packages/element/src/floating.ts",
+      "upstream/packages/element/src/formatting-controls.ts",
+      "upstream/packages/element/src/icons.ts",
+      "upstream/packages/element/src/index.ts",
+      "upstream/packages/element/src/inline-dom.ts",
+      "upstream/packages/element/src/locales/ja.ts",
+      "upstream/packages/element/src/media-policy.ts",
+      "upstream/packages/element/src/menu-items.ts",
+      "upstream/packages/element/src/menu.ts",
+      "upstream/packages/element/src/popover.ts",
+      "upstream/packages/element/src/selection.ts",
+      "upstream/packages/element/src/styles.ts",
+      "upstream/packages/element/src/table-view.ts",
+      "upstream/packages/element/src/toolbar.ts",
+      "upstream/packages/element/src/tsv.ts",
+      "upstream/packages/element/src/virtualizer.ts"
+    ]
+  }
+}

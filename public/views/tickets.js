@@ -1,0 +1,282 @@
+import { badge, categories, escape as e, icon, kinds, levels, number, options, statuses, t, time, transitions } from '../ui.js';
+import { empty, errorSlot } from './common.js';
+import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
+
+export { labelChips, ticketRow, ticketTable };
+
+const field = (label, inner) => `<label>${e(t(label))}${inner}</label>`;
+const select = (name, entries, value, placeholder) => `<select name="${name}">${options(entries, value, placeholder ? t(placeholder) : undefined)}</select>`;
+
+let draftUser = null;
+
+export function setDraftUser(user) {
+  draftUser = user ? { id: user.id, name: user.name } : null;
+}
+
+function draftKey() {
+  return draftUser ? `surf.desk.ticket.${draftUser.id}` : '';
+}
+
+export function readTicketDraft() {
+  const key = draftKey();
+  if (!key) return {};
+  try {
+    const stored = localStorage.getItem(key);
+    const value = stored ? JSON.parse(stored) : null;
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveTicketDraft(form) {
+  const key = draftKey();
+  if (!key || form?.id !== 'create-ticket') return;
+  const value = {};
+  for (const name of ['kind', 'title', 'description', 'category', 'impact', 'urgency']) {
+    const input = form.elements.namedItem(name);
+    if (input) value[name] = input.value;
+  }
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* tab-only */ }
+}
+
+export function clearTicketDraft() {
+  const key = draftKey();
+  if (!key) return;
+  try { localStorage.removeItem(key); } catch { /* tab-only */ }
+}
+
+export function hasTicketDraft() {
+  const draft = readTicketDraft();
+  return Boolean(draft.title || draft.description);
+}
+
+export function ticketFilters(params, context = {}) {
+  const staff = context.role !== 'requester';
+  const groups = context.groups ?? [];
+  const labels = context.labels ?? [];
+  const queueEntries = staff
+    ? { all: 'すべて', mine: '自分の担当', group: '担当グループ', unassigned: '未割当' }
+    : { all: 'すべて', mine: '自分の申請' };
+  const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
+  return `<form id="filters" class="filters">
+    ${field('検索', `<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="80" value="${e(params.get('q'))}" placeholder="${e(t('件名またはチケット番号'))}" aria-label="${e(t('件名またはチケット番号'))}"></span>`)}
+    ${field('キュー', select('queue', queueEntries, context.queue ?? 'all'))}
+    ${staff ? field('担当グループ', select('groupId', groupNames, context.groupId ?? '', 'すべてのグループ')) : ''}
+    ${field('ステータス', select('status', statuses, params.get('status'), 'すべて'))}
+    ${field('カテゴリ', select('category', categories, params.get('category'), 'すべて'))}
+    ${field('受付種別', select('kind', kinds, params.get('kind'), 'すべて'))}
+    ${field('優先度', select('priority', { 1:'P1', 2:'P2', 3:'P3', 4:'P4' }, params.get('priority'), 'すべて'))}
+    ${staff ? field('期限', select('due', { first_response:'応答期限', resolution:'解決期限', any:'最も近い期限' }, params.get('due'), '指定なし')) : ''}
+    ${staff ? field('期限の状態', select('dueState', { running:'期限内', due_soon:'期限間近', overdue:'期限超過', paused:'保留中' }, params.get('dueState'), 'すべて（未完了）')) : ''}
+    ${staff ? field('ラベル', `<select name="label">
+      <option value="">${e(t('すべて'))}</option>
+      <option value="none" ${params.get('label') === 'none' ? 'selected' : ''}>${e(t('ラベルなし'))}</option>
+      <option value="any" ${params.get('label') === 'any' ? 'selected' : ''}>${e(t('ラベルあり'))}</option>
+      ${labels.map((label) => `<option value="${e(label.id)}" ${params.get('label') === label.id ? 'selected' : ''}>${e(label.name)}</option>`).join('')}
+    </select>`) : ''}
+    <button class="button secondary" type="submit">${e(t('絞り込む'))}</button>
+  </form>`;
+}
+
+function effort(impact = 1, urgency = 1) {
+  return `<div class="form-grid">${field('影響度', select('impact', levels, impact))}${field('緊急度', select('urgency', levels, urgency))}</div>`;
+}
+
+export function newTicketForm() {
+  const draft = readTicketDraft();
+  const impact = ['1', '2', '3'].includes(String(draft.impact)) ? String(draft.impact) : '2';
+  const urgency = ['1', '2', '3'].includes(String(draft.urgency)) ? String(draft.urgency) : '2';
+  return `<form id="create-ticket" class="form-stack">
+    ${field('受付種別', select('kind', kinds, draft.kind ?? 'incident'))}
+    ${field('件名', `<input name="title" required maxlength="140" value="${e(draft.title)}" placeholder="${e(t('例：社内 VPN に接続できない'))}">`)}
+    ${field('詳細', `<textarea name="description" rows="5" required maxlength="8000" placeholder="${e(t('発生時刻、影響範囲、試したことを入力してください'))}">${e(draft.description)}</textarea>`)}
+    <div id="suggestions" class="suggestions" aria-live="polite" hidden></div>
+    ${field('カテゴリ', select('category', categories, draft.category ?? 'other'))}${effort(impact, urgency)}
+    ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
+    <button class="button primary" type="submit">${e(t('チケットを送信'))}</button></div>
+  </form>`;
+}
+
+function citationLink(reply) {
+  if (!reply.citation) return '';
+  if (!reply.citation.visible) return `<p class="muted">${e(t('引用された記事版は現在の権限では閲覧できません。'))}</p>`;
+  return `<p><a class="ticket-label" href="#knowledge?id=${e(reply.citation.articleId)}&version=${e(reply.citation.version)}">
+    ${icon('book')} ${e(t('引用'))}: ${e(reply.citation.title)} v${e(reply.citation.version)}</a></p>`;
+}
+
+export function citationOptions(articles = [], selected = null) {
+  const entries = articles.map((article) => ({
+    value: `${article.id}:${article.version}`,
+    label: `${article.title} v${article.version}`,
+  }));
+  if (selected?.articleId && selected?.version) {
+    const value = `${selected.articleId}:${selected.version}`;
+    if (!entries.some((entry) => entry.value === value)) {
+      entries.unshift({ value, label: `${selected.title ?? t('選択した記事')} v${selected.version}` });
+    }
+  }
+  const current = selected?.articleId ? `${selected.articleId}:${selected.version}` : '';
+  return `<option value="">${e(t('引用しない'))}</option>${entries.map((entry) =>
+    `<option value="${e(entry.value)}" ${entry.value === current ? 'selected' : ''}>${e(entry.label)}</option>`).join('')}`;
+}
+
+function ticketConversation(ticket, replies, truncated, context = {}) {
+  const staff = context.user?.role !== 'requester';
+  const merged = isMerged(ticket);
+  return `<section class="card padded" data-ticket-conversation>
+    <div class="conversation-heading"><h2>${e(t('会話'))}</h2>
+      <button type="button" class="button secondary" data-action="ticket-timeline-toggle" aria-pressed="false">${e(t('タイムライン表示'))}</button>
+    </div>
+    <div data-ticket-conversation-list>
+      ${replies.length ? `<ol class="conversation">${[...replies].reverse().map((reply) => `<li class="${reply.visibility === 'private' ? 'note' : ''}">
+        <div><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('非公開メモ'))}</span>` : ''}
+          <span class="muted">${time(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
+      </li>`).join('')}</ol>` : empty(t('返信はまだありません。'))}
+      ${truncated ? `<p class="muted">${e(t('最新の100件の会話を表示しています。'))}</p>` : ''}
+    </div>
+    <div data-ticket-conversation-timeline hidden></div>
+    ${ticket.status === 'closed' || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : `
+    <form id="reply" class="form-stack">
+      ${staff ? field('投稿の種類', select('visibility', { public:t('依頼者に公開する返信'), private:t('担当者のみの非公開メモ') }, 'public')) : ''}
+      ${staff ? field('記事版を引用', `<select name="citation" data-ticket-citation>${citationOptions(context.articles, context.citation)}</select>`) : ''}
+      ${field('返信内容', '<textarea name="body" required maxlength="8000" rows="4"></textarea>')}
+      ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('送信'))}</button></div>
+    </form>`}
+  </section>`;
+}
+
+function tools(ticket, user) {
+  const merged = isMerged(ticket);
+  const mine = ticket.requester_id === user?.id;
+  const terminal = ['resolved', 'closed'].includes(ticket.status);
+  return `<div class="tools">
+    ${ticket.can_accept && !merged ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : ''}
+    ${ticket.can_manage && !merged && !terminal ? `<button class="button secondary" type="button" data-action="resolve-ticket">${e(t('解決にする'))}</button>` : ''}
+    ${mine && ticket.status === 'resolved' && !merged ? `<button class="button primary" type="button" data-action="confirm-ticket">${e(t('解決を確認'))}</button>` : ''}
+    ${mine && terminal && !merged ? `<button class="button secondary" type="button" data-action="reopen-ticket">${e(t('再開する'))}</button>` : ''}
+    ${ticket.can_manage && !merged && terminal ? `<button class="button secondary" type="button" data-action="article-draft-ticket">${e(t('記事の下書きを作成'))}</button>` : ''}
+    ${ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="merge-ticket">${e(t('重複を統合'))}</button>` : ''}
+  </div>`;
+}
+
+function ticketInformation(ticket, user) {
+  const staff = user?.role !== 'requester';
+  const merged = isMerged(ticket);
+  return `<aside class="card padded details"><h2>${e(t('チケット情報'))}</h2>
+    <dl><dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd><dt>${e(t('担当者'))}</dt><dd>${e(ticket.assignee ?? t('未割り当て'))}</dd>
+      <dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd><dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>
+      <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
+        ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
+      ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}</dl>
+    ${tools(ticket, user)}
+  </aside>`;
+}
+
+function mergeNotice(ticket) {
+  if (!isMerged(ticket)) return '';
+  const target = mergeTarget(ticket);
+  if (!target) return `<div class="impact-box">${e(t('このチケットは統合済みです。'))}</div>`;
+  const details = target.number === null || target.number === undefined
+    ? e(t('このチケットは統合済みです。'))
+    : `${e(t('このチケットは'))} ${number(target.number, ticket.kind)} ${e(t('に統合されました。'))}`;
+  const link = target.id
+    ? ` <a href="#tickets?id=${e(target.id)}" data-open="${e(target.id)}">${e(t('統合先を開く'))}</a>`
+    : '';
+  return `<div class="impact-box">${details}${link}</div>`;
+}
+
+function ticketFlow(ticket, replies, truncated, user, context = {}) {
+  return `<div class="detail-grid"><div class="detail-flow">
+      <section class="card padded"><div class="detail-meta">${badge(ticket.status)}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span><span>${e(t(categories[ticket.category]))}</span><span>${e(ticket.group_name)}</span></div>
+        ${mergeNotice(ticket)}
+        <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
+      </section>
+      ${ticketConversation(ticket, replies, truncated, { ...context, user })}
+    </div>
+    ${ticketInformation(ticket, user)}
+  </div>`;
+}
+
+export function ticketView(ticket, replies, truncated, user, context = {}) {
+  return `<a class="back" href="#tickets">‹ ${e(t('チケット一覧'))}</a>
+    ${`<div class="page-heading"><div><h1>${e(ticket.title)}</h1><p>${number(ticket.number, ticket.kind)} · ${e(t(kinds[ticket.kind]))}</p></div></div>`}
+    ${ticketFlow(ticket, replies, truncated, user, context)}`;
+}
+
+export function ticketPanel(ticket, replies, truncated, user, context = {}) {
+  return ticketFlow(ticket, replies, truncated, user, context);
+}
+
+export function ticketManageForm(ticket, groups, agents) {
+  const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
+  const agentOptions = Object.fromEntries(agents.filter((person) => person.group_id === ticket.group_id).map((person) => [person.id, person.name]));
+  return `<form id="manage-ticket" class="form-stack">
+    <div class="form-grid">${field('ステータス', select('status', Object.fromEntries(transitions[ticket.status].map((state) => [state, statuses[state]])), ticket.status))}
+    ${field('カテゴリ', select('category', categories, ticket.category))}</div>${effort(ticket.impact, ticket.urgency)}
+    ${field('担当グループ', select('groupId', groupNames, ticket.group_id))}
+    ${field('担当者', select('assigneeId', agentOptions, ticket.assignee_id, '未割り当て'))}
+    ${field('タグ（カンマ区切り）', `<input name="tags" maxlength="160" value="${e(ticket.tags)}">`)}
+    ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('変更を保存'))}</button></div>
+  </form>`;
+}
+
+export function ticketLabelsEditor(ticket, labels) {
+  const selected = new Set((ticket.labels ?? []).map((label) => label.id));
+  return `<form id="ticket-labels" class="form-stack">
+    <label>${e(t('ラベルを検索'))}<input type="search" data-label-search autocomplete="off" placeholder="${e(t('名前で絞り込み'))}"></label>
+    <fieldset class="check-list"><legend>${e(t('このチケットのラベル'))}</legend>
+      ${labels.length ? labels.map((label) => `<label data-label-row data-label-name="${e(label.name.toLocaleLowerCase())}">
+        <input type="checkbox" name="labelIds" value="${e(label.id)}" ${selected.has(label.id) ? 'checked' : ''}>
+        ${labelChips([label])}
+      </label>`).join('') : `<p class="muted">${e(t('利用できるラベルはありません。'))}</p>`}
+    </fieldset>
+    <div class="form-grid">
+      ${field('新しいラベル名', `<input name="labelName" maxlength="32" placeholder="${e(t('既存名は再利用します'))}">`)}
+      ${field('色', `<input name="labelColor" type="color" value="#467DB0">`)}
+    </div>
+    <p class="muted">${e(t('キャンセルした場合は、ラベルの作成・付与とも保存しません。'))}</p>
+    ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
+      <button class="button primary">${e(t('保存'))}</button></div>
+  </form>`;
+}
+
+export function ticketMergeForm(ticket, tickets) {
+  const candidates = tickets.filter((entry) => entry.id !== ticket.id && !isMerged(entry));
+  return `<form id="ticket-merge" class="form-stack">
+    <p>${e(t('このチケットの返信・ラベルを、選択した統合先へ移します。'))}</p>
+    <label>${e(t('統合先'))}<select name="targetId" required>
+      <option value="">${e(t('選択してください'))}</option>
+      ${candidates.map((entry) => `<option value="${e(entry.id)}">${number(entry.number, entry.kind)} ${e(entry.title)}</option>`).join('')}
+    </select></label>
+    ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
+      <button class="button primary">${e(t('統合内容を確認'))}</button></div>
+  </form>`;
+}
+
+export function ticketMergePreview(preview) {
+  const source = preview.source ?? preview.preview?.source ?? {};
+  const target = preview.target ?? preview.preview?.target ?? {};
+  const numberValue = (entry) => number(entry.number, entry.kind);
+  return `<div class="form-stack">
+    <p><strong>${e(numberValue(source))}</strong> → <strong>${e(numberValue(target))}</strong></p>
+    <p>${e(t('返信'))} ${e(preview.replies?.total ?? 0)} ${e(t('件'))} · ${e(t('ラベル'))} ${e(preview.labels?.union?.length ?? 0)} ${e(t('件'))}</p>
+    ${(preview.warnings ?? []).map((warning) => `<div class="impact-box">${e(t(warning.message))}</div>`).join('')}
+    <p class="muted">${e(t('確定後も旧番号から統合先を追跡できます。'))}</p>
+    <div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
+      <button type="button" class="button primary" data-action="merge-confirm" ${preview.blocked ? 'disabled' : ''}>${e(t('統合を確定'))}</button></div>
+    ${errorSlot}
+  </div>`;
+}
+
+export function citationTargetForm(tickets) {
+  return `<form id="citation-target" class="form-stack">
+    <p class="muted">${e(t('引用する記事版を、返信するチケットへ引き継ぎます。'))}</p>
+    <label>${e(t('チケット'))}<select name="ticketId" required>
+      <option value="">${e(t('選択してください'))}</option>
+      ${tickets.map((ticket) => `<option value="${e(ticket.id)}">${number(ticket.number, ticket.kind)} ${e(ticket.title)}</option>`).join('')}
+    </select></label>
+    ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
+      <button class="button primary">${e(t('返信フォームへ'))}</button></div>
+  </form>`;
+}

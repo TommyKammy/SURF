@@ -1,0 +1,1010 @@
+import { categories, previousStatuses, statuses } from './domain.js';
+import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
+import type { Env } from './identity.js';
+import { activeActor, commit, committed, rows, staffTicket, statement, visibleArticle, visibleTicket, visibleTicketAs, type Context, type Value } from './store.js';
+import type { SlaTargetResult } from './sla-calendar.js';
+import { readTicketSlaBatch, type TicketSlaView } from './ticket-sla.js';
+
+const kinds = ['incident', 'request'] as const;
+const queues = ['all', 'mine', 'group', 'unassigned'] as const;
+const conversationPageSize = 20;
+const listPageSize = 100;
+const dueTargets = ['first_response', 'resolution', 'any'] as const;
+const dueStates = [
+  'running', 'paused', 'overdue', 'due_soon', 'met', 'missed', 'open', 'completed',
+] as const;
+const dueOpenStates = new Set(['running', 'paused', 'overdue', 'due_soon', 'open']);
+const dueCompletedStates = new Set(['met', 'missed', 'completed']);
+const dueScanBatch = 500;
+const summaryBatch = 90;
+// A merge target is only named when the current actor can still read it under
+// the same ticket rule as any other ticket. The source row itself remains
+// visible, and merged tells that viewer it was merged without naming the
+// destination.
+const mergedVisible = visibleTicketAs('merged');
+const summary = `t.id, t.number, t.kind, t.title, t.status, t.category, t.priority, t.updated_at,
+  g.name AS group_name, assigned.name AS assignee,
+  CASE WHEN ${mergedVisible} THEN t.merged_into_id END AS merged_into_id,
+  CASE WHEN ${mergedVisible} THEN merged.number END AS merged_into_number,
+  CASE WHEN t.merged_into_id IS NOT NULL THEN 1 ELSE 0 END AS merged_state,
+  COALESCE((SELECT json_group_array(json_object('id',l.id,'name',l.name,'color',l.color))
+    FROM (SELECT l2.id,l2.name,l2.color FROM ticket_label_links tl
+      JOIN ticket_labels l2 ON l2.id = tl.label_id WHERE tl.ticket_id = t.id ORDER BY l2.name,l2.id) l),'[]') AS labels_json`;
+const ticketJoins = `FROM tickets t JOIN support_groups g ON g.id = t.group_id
+  LEFT JOIN users assigned ON assigned.id = t.assignee_id
+  LEFT JOIN tickets merged ON merged.id = t.merged_into_id JOIN users u ON ${activeActor}`;
+
+interface ListRow extends Record<string, unknown> {
+  labels_json: string;
+  merged_into_id: string | null;
+  merged_into_number: number | null;
+  merged_state: number;
+}
+
+export interface TicketRecord extends Record<string, unknown> {
+  labels: unknown[];
+  merged: boolean;
+  merged_into: { id: string; number: number | null } | null;
+}
+
+function decorated(ticket: ListRow | Record<string, unknown>): TicketRecord {
+  const { labels_json, merged_into_number, merged_into_id, merged_state, ...rest } = ticket as ListRow;
+  let labels: unknown[] = [];
+  try {
+    labels = JSON.parse(labels_json ?? '[]') as unknown[];
+  } catch {
+    labels = [];
+  }
+  return {
+    ...rest,
+    labels,
+    merged: Boolean(merged_state),
+    merged_into: merged_into_id
+      ? { id: merged_into_id, number: merged_into_number ?? null }
+      : null,
+  };
+}
+
+async function groupAllowed(ctx: Context, groupId: string) {
+  const found = await statement(ctx, `SELECT 1 FROM support_groups g JOIN users u ON ${activeActor}
+    WHERE g.id = ? AND g.active = 1 AND (u.role = 'admin' OR (u.role = 'agent' AND EXISTS (
+      SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.group_id = g.id)))`,
+  ctx.actor.id, groupId).first();
+  if (!found) forbidden();
+}
+
+function textChoices<T extends string>(value: string | null, allowed: readonly T[], label: string): T[] {
+  if (value === null || value.trim() === '') return [];
+  const result: T[] = [];
+  for (const item of value.split(',').map((entry) => entry.trim()).filter(Boolean)) {
+    const parsed = choice(item, allowed);
+    if (!result.includes(parsed)) result.push(parsed);
+  }
+  if (result.length === 0) invalid(`${label}を確認してください。`);
+  return result;
+}
+
+function priorityValues(value: string | null): number[] {
+  if (value === null || value.trim() === '') return [];
+  const result: number[] = [];
+  for (const item of value.split(',').map((entry) => entry.trim()).filter(Boolean)) {
+    if (!/^\d{1,3}$/.test(item)) return invalid('優先度を確認してください。');
+    const priority = Number(item);
+    if (priority < 1 || priority > 999) return invalid('優先度を確認してください。');
+    if (!result.includes(priority)) result.push(priority);
+  }
+  if (result.length === 0 || result.length > 10) return invalid('優先度を確認してください。');
+  return result;
+}
+
+function minuteValue(value: string | null): number | null {
+  if (value === null || value.trim() === '') return null;
+  if (!/^\d{1,6}$/.test(value.trim())) return invalid('期限までの分数を確認してください。');
+  const minutes = Number(value);
+  if (minutes < 0 || minutes > 525_600) return invalid('期限までの分数を確認してください。');
+  return minutes;
+}
+
+// Keep the cursor key independent of detail-only parameters, the same way the
+// browser cache canonicalizes list filters. A cursor can only continue the
+// exact filter set that produced it.
+function listFilterKey(url: URL) {
+  return [...url.searchParams.entries()]
+    .filter(([key]) => !['cursor', 'id', 'new', 'cite'].includes(key))
+    .sort((left, right) => {
+      if (left[0] !== right[0]) return left[0] < right[0] ? -1 : 1;
+      if (left[1] !== right[1]) return left[1] < right[1] ? -1 : 1;
+      return 0;
+    })
+    .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
+    .join('&');
+}
+
+// List cursors are signed, not just encoded. The session token is the HMAC
+// key and never appears in the payload, response or URL. The signed payload
+// still names the viewer, authorization generation, exact canonical filter and
+// keyset position so a token cannot be replayed by another session or after a
+// permission change. Due pages also pin the initial SLA evaluation instant so
+// a pending ticket's projected deadline cannot move between pages.
+interface ListCursor {
+  v: 2;
+  kind: 'updated' | 'due';
+  user: string;
+  authz: number;
+  filter: string;
+  at: string;
+  number: number;
+  asOf: string | null;
+  nonce: string;
+}
+
+const listCursorVersion = 2;
+const listCursorContext = 'surf-ticket-list-cursor-v2';
+const listCursorMaxBytes = 8192;
+const listCursorFilterMax = 4096;
+
+function listCursorKey(secret: string) {
+  if (typeof secret !== 'string' || secret.length === 0) {
+    throw new HttpError(500, 'LIST_CURSOR_KEY_MISSING',
+      'ローカル一覧カーソルの鍵が設定されていません。');
+  }
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+
+function cursorTimestamp(value: unknown) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 64 &&
+    Number.isFinite(Date.parse(value));
+}
+
+function listCursor(value: unknown): ListCursor | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (row.v !== listCursorVersion || (row.kind !== 'updated' && row.kind !== 'due') ||
+    typeof row.user !== 'string' || row.user.length === 0 || row.user.length > 80 ||
+    typeof row.authz !== 'number' || !Number.isSafeInteger(row.authz) || row.authz < 1 ||
+    typeof row.filter !== 'string' || row.filter.length > listCursorFilterMax ||
+    !cursorTimestamp(row.at) ||
+    typeof row.number !== 'number' || !Number.isSafeInteger(row.number) || row.number < 1 ||
+    typeof row.nonce !== 'string' || row.nonce.length < 16 || row.nonce.length > 64 ||
+    (row.kind === 'due' ? !cursorTimestamp(row.asOf) : row.asOf !== null)) {
+    return null;
+  }
+  return row as unknown as ListCursor;
+}
+
+function listCursorBytes(value: string) {
+  if (!/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  try {
+    const binary = atob(base64 + '==='.slice((base64.length + 3) % 4));
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  } catch {
+    return null;
+  }
+}
+
+async function encodeListCursor(ctx: Context, filter: string, kind: ListCursor['kind'],
+  at: string, number: number, asOf: string | null) {
+  const payload: ListCursor = {
+    v: listCursorVersion, kind, user: ctx.actor.id, authz: ctx.actor.authz_version,
+    filter, at, number, asOf, nonce: crypto.randomUUID(),
+  };
+  const encoded = base64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const signature = await crypto.subtle.sign('HMAC', await listCursorKey(ctx.session),
+    new TextEncoder().encode(`${listCursorContext}.${encoded}`));
+  return `${encoded}.${base64Url(new Uint8Array(signature))}`;
+}
+
+async function decodeListCursor(ctx: Context, filter: string, value: string) {
+  if (value.length > listCursorMaxBytes) return invalid('一覧の続きを取得できません。');
+  const separator = value.lastIndexOf('.');
+  if (separator <= 0 || separator === value.length - 1) {
+    return invalid('一覧の続きを取得できません。');
+  }
+  const encoded = value.slice(0, separator);
+  const signature = listCursorBytes(value.slice(separator + 1));
+  const bytes = listCursorBytes(encoded);
+  if (!bytes || !signature || signature.length !== 32) {
+    return invalid('一覧の続きを取得できません。');
+  }
+  let verified = false;
+  try {
+    verified = await crypto.subtle.verify('HMAC', await listCursorKey(ctx.session), signature,
+      new TextEncoder().encode(`${listCursorContext}.${encoded}`));
+  } catch {
+    return invalid('一覧の続きを取得できません。');
+  }
+  if (!verified) return invalid('一覧の続きを取得できません。');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    return invalid('一覧の続きを取得できません。');
+  }
+  const cursor = listCursor(parsed);
+  if (!cursor || cursor.user !== ctx.actor.id || cursor.authz !== ctx.actor.authz_version ||
+    cursor.filter !== filter) {
+    return invalid('一覧の続きを取得できません。');
+  }
+  return cursor;
+}
+
+type DueTarget = typeof dueTargets[number];
+type DueState = typeof dueStates[number];
+
+interface DuePick {
+  target: 'first_response' | 'resolution';
+  value: SlaTargetResult;
+}
+
+// 'any' means the nearest unfinished target. When both targets are already
+// complete (only reachable through an explicit completed-state filter), the
+// earlier final deadline is used so the ordering remains deterministic.
+function pickDue(view: TicketSlaView, target: DueTarget): DuePick {
+  const first: DuePick = { target: 'first_response', value: view.firstResponse };
+  const resolution: DuePick = { target: 'resolution', value: view.resolution };
+  if (target === 'first_response') return first;
+  if (target === 'resolution') return resolution;
+  const open = [first, resolution].filter((entry) => entry.value.completedAt === null);
+  const candidates = open.length ? open : [first, resolution];
+  return candidates.reduce((best, entry) => entry.value.dueAt < best.value.dueAt ? entry : best);
+}
+
+function dueMatches(view: TicketSlaView, pick: DuePick, states: readonly DueState[],
+  within: number | null) {
+  const value = pick.value;
+  if (states.length > 0) {
+    const matched = states.some((state) => {
+      switch (state) {
+        case 'open': return value.completedAt === null;
+        case 'completed': return value.completedAt !== null;
+        case 'paused': return value.completedAt === null && view.paused;
+        case 'due_soon':
+          return value.completedAt === null && !view.paused && value.status === 'running' &&
+            value.remainingMinutes <= view.alertLeadMinutes;
+        default: return value.status === state;
+      }
+    });
+    if (!matched) return false;
+  } else if (value.completedAt !== null) {
+    // A deadline list is an action list by default. Response targets disappear
+    // after the first public staff reply and resolution targets after closing.
+    return false;
+  }
+  if (within !== null && (value.completedAt !== null || value.remainingMinutes > within)) {
+    return false;
+  }
+  return true;
+}
+
+function dueMeta(pick: DuePick, view: TicketSlaView) {
+  const value = pick.value;
+  return {
+    target: pick.target,
+    dueAt: value.dueAt,
+    status: value.status,
+    remainingMinutes: value.remainingMinutes,
+    overdueMinutes: value.overdueMinutes,
+    completedAt: value.completedAt,
+    paused: view.paused,
+    soon: value.completedAt === null && !view.paused && value.status === 'running' &&
+      value.remainingMinutes <= view.alertLeadMinutes,
+  };
+}
+
+async function summariesByIds(ctx: Context, ids: readonly string[]) {
+  const result = new Map<string, TicketRecord>();
+  for (let offset = 0; offset < ids.length; offset += summaryBatch) {
+    const batch = ids.slice(offset, offset + summaryBatch);
+    const marks = batch.map(() => '?').join(',');
+    const found = await rows<ListRow>(statement(ctx, `SELECT ${summary} ${ticketJoins}
+      WHERE t.id IN (${marks}) AND ${visibleTicket}`, ctx.actor.id, ...batch));
+    for (const row of found) result.set(String(row.id), decorated(row));
+  }
+  return result;
+}
+
+interface DueTicketRow extends Record<string, unknown> {
+  id: string;
+  number: number;
+  updated_at: string;
+}
+
+interface DueEntry extends DueTicketRow {
+  dueAt: string;
+  due: ReturnType<typeof dueMeta>;
+}
+
+function completionClause(target: DueTarget, states: readonly DueState[], within: number | null) {
+  const allOpen = within !== null || states.length === 0 ||
+    states.every((state) => dueOpenStates.has(state));
+  const allCompleted = within === null && states.length > 0 &&
+    states.every((state) => dueCompletedStates.has(state));
+  if (!allOpen && !allCompleted) return null;
+  if (target === 'first_response') {
+    return allOpen ? 's.first_response_at IS NULL' : 's.first_response_at IS NOT NULL';
+  }
+  if (target === 'resolution') {
+    return allOpen ? 's.resolved_at IS NULL' : 's.resolved_at IS NOT NULL';
+  }
+  return allOpen
+    ? '(s.first_response_at IS NULL OR s.resolved_at IS NULL)'
+    : '(s.first_response_at IS NOT NULL AND s.resolved_at IS NOT NULL)';
+}
+
+async function dueTicketList(ctx: Context, options: {
+  where: string[];
+  args: Value[];
+  target: DueTarget;
+  states: readonly DueState[];
+  within: number | null;
+  cursor: ListCursor | null;
+  filter: string;
+  queue: string;
+  groupId: string | null;
+  asOf: string;
+}) {
+  const where = [...options.where];
+  const args = [...options.args];
+  const completion = completionClause(options.target, options.states, options.within);
+  if (completion !== null) where.push(completion);
+
+  // Scan the whole authorized, filtered set in bounded batches. A due order
+  // cannot be produced by a single LIMIT because the deadline is business-time
+  // based, but every batch is still a keyset page and the pause lookup below is
+  // grouped by ID rather than one query per ticket.
+  const candidates: DueTicketRow[] = [];
+  let last: DueTicketRow | null = null;
+  for (;;) {
+    const batchWhere = [...where];
+    const batchArgs = [...args];
+    if (last !== null) {
+      batchWhere.push('(t.updated_at > ? OR (t.updated_at = ? AND t.number > ?))');
+      batchArgs.push(last.updated_at, last.updated_at, last.number);
+    }
+    batchArgs.push(dueScanBatch);
+    const batch = await rows<DueTicketRow>(statement(ctx, `SELECT t.id,t.number,t.updated_at
+      FROM tickets t JOIN users u ON ${activeActor}
+      JOIN ticket_sla s ON s.ticket_id = t.id
+      WHERE ${batchWhere.join(' AND ')}
+      ORDER BY t.updated_at,t.number LIMIT ?`, ...batchArgs));
+    candidates.push(...batch);
+    if (batch.length < dueScanBatch) break;
+    last = batch[batch.length - 1];
+  }
+
+  const now = options.asOf;
+  const views = await readTicketSlaBatch(ctx, candidates.map((candidate) => candidate.id), now);
+  const entries: DueEntry[] = [];
+  for (const candidate of candidates) {
+    const view = views.get(candidate.id);
+    if (!view) continue;
+    let pick: DuePick;
+    try {
+      pick = pickDue(view, options.target);
+    } catch {
+      continue;
+    }
+    if (!dueMatches(view, pick, options.states, options.within)) continue;
+    if (options.cursor !== null && options.cursor.kind === 'due' &&
+      !(pick.value.dueAt > options.cursor.at ||
+        (pick.value.dueAt === options.cursor.at && Number(candidate.number) > options.cursor.number))) {
+      continue;
+    }
+    entries.push({ ...candidate, dueAt: pick.value.dueAt, due: dueMeta(pick, view) });
+  }
+  entries.sort((left, right) => {
+    if (left.dueAt !== right.dueAt) return left.dueAt < right.dueAt ? -1 : 1;
+    return Number(left.number) - Number(right.number);
+  });
+
+  const hasMore = entries.length > listPageSize;
+  const page = entries.slice(0, listPageSize);
+  const lastShown = page[page.length - 1];
+  const nextCursor = hasMore && lastShown
+    ? await encodeListCursor(ctx, options.filter, 'due', lastShown.dueAt,
+      Number(lastShown.number), options.asOf)
+    : null;
+  const summaries = await summariesByIds(ctx, page.map((entry) => entry.id));
+  const tickets: TicketRecord[] = [];
+  for (const entry of page) {
+    const ticket = summaries.get(entry.id);
+    if (!ticket) continue;
+    ticket.due = entry.due;
+    tickets.push(ticket);
+  }
+  return {
+    tickets,
+    truncated: hasMore,
+    nextCursor,
+    queue: options.queue,
+    groupId: options.groupId,
+    due: options.target,
+  };
+}
+
+// Conversation pages use a keyset boundary on (created_at,id), the same order
+// as reply_ticket. The encrypted cursor also carries the first page's top row
+// and the replies rowid snapshot taken with that page, so replies added while
+// the reader pages remain outside that stable window even when their timestamp
+// and id would otherwise fall inside the keyset range.
+interface ReplyBoundary { at: string; id: string }
+interface ReplyCursor {
+  v: 2;
+  ticket: string;
+  user: string;
+  authz: number;
+  session: string;
+  upper: ReplyBoundary;
+  lower: ReplyBoundary;
+  snapshot: number;
+}
+
+const replyColumns = `r.id, r.body, r.visibility, r.created_at, author.name AS author,
+    r.article_id AS citation_article_id, r.article_version AS citation_version,
+    av.title AS citation_title, av.visibility AS citation_visibility,
+    CASE WHEN r.article_id IS NULL THEN 0
+      WHEN av.visibility = 'company' THEN 1
+      WHEN av.visibility = 'department' AND av.department = u.department THEN 1
+      WHEN av.visibility = 'staff' AND u.role IN ('agent','admin') THEN 1
+      WHEN u.role = 'admin' THEN 1 ELSE 0 END AS citation_visible`;
+const replyJoins = `FROM replies r JOIN tickets t ON t.id = r.ticket_id JOIN users u ON ${activeActor}
+    JOIN users author ON author.id = r.author_id
+    LEFT JOIN article_versions av ON av.article_id = r.article_id AND av.version = r.article_version`;
+const replyVisible = `(r.visibility = 'public' OR ${staffTicket})`;
+const replySnapshot = `SELECT MAX(rowid) AS max_rowid FROM replies`;
+const cursorAad = new TextEncoder().encode('surf-conversation-cursor-v1');
+
+// Requesters always add the literal public-visibility term beside the ticket
+// authorization rule. That constant lets SQLite seek the visibility index,
+// while staff keep the existing rule and continue to see private notes. The
+// term is chosen per request, so a role change is authorized against the
+// current actor on every page instead of the role that opened the cursor.
+function replyFilter(ctx: Context) {
+  return ctx.actor.role === 'requester'
+    ? `r.visibility = 'public'`
+    : replyVisible;
+}
+
+function replySnapshotValue(result: { results: Record<string, unknown>[] } | undefined) {
+  const value = result?.results[0]?.max_rowid;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+interface ReplyRow extends Record<string, unknown> {
+  id: string;
+  created_at: string;
+  citation_article_id?: string | null;
+  citation_version?: number | null;
+  citation_title?: string | null;
+  citation_visibility?: string | null;
+  citation_visible?: number | null;
+}
+
+function replyView(reply: ReplyRow) {
+  const { citation_article_id, citation_version, citation_title, citation_visibility,
+    citation_visible, ...rest } = reply;
+  return {
+    ...rest,
+    citation: citation_article_id
+      ? {
+          articleId: citation_article_id,
+          version: citation_version ?? null,
+          title: citation_visible ? citation_title ?? null : null,
+          visibility: citation_visible ? citation_visibility ?? null : null,
+          visible: Boolean(citation_visible),
+        }
+      : null,
+  };
+}
+
+function base64Url(bytes: Uint8Array) {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function fromBase64Url(value: string) {
+  if (!/^[A-Za-z0-9_-]{1,2048}$/.test(value)) {
+    return invalid('会話の続きを取得できません。');
+  }
+  const base64 = value.replace(/-/g, '+').replace(/_/g, '/');
+  try {
+    const binary = atob(base64 + '==='.slice((base64.length + 3) % 4));
+    return Uint8Array.from(binary, (char) => char.charCodeAt(0));
+  } catch {
+    return invalid('会話の続きを取得できません。');
+  }
+}
+
+function cursorKey(secret: string) {
+  if (typeof secret !== 'string' || secret.length < 16) {
+    throw new HttpError(500, 'CONVERSATION_CURSOR_KEY_MISSING',
+      'ローカル会話カーソルの鍵が設定されていません。');
+  }
+  return crypto.subtle.digest('SHA-256', new TextEncoder().encode(`surf-conversation-cursor-v1:${secret}`))
+    .then((digest) => crypto.subtle.importKey('raw', digest,
+      { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']));
+}
+
+function boundary(value: unknown): value is ReplyBoundary {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  return typeof row.at === 'string' && row.at.length > 0 && row.at.length <= 64 &&
+    typeof row.id === 'string' && row.id.length > 0 && row.id.length <= 64;
+}
+
+function replyCursor(value: unknown): ReplyCursor | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  if (row.v !== 2 || typeof row.ticket !== 'string' || typeof row.user !== 'string' ||
+    typeof row.authz !== 'number' || !Number.isSafeInteger(row.authz) ||
+    typeof row.session !== 'string' || !boundary(row.upper) || !boundary(row.lower) ||
+    typeof row.snapshot !== 'number' || !Number.isSafeInteger(row.snapshot) ||
+    row.snapshot < 0) return null;
+  return row as unknown as ReplyCursor;
+}
+
+async function encodeReplyCursor(env: Env | undefined, ctx: Context, ticketId: string,
+  page: ReplyRow[], upper: ReplyBoundary | undefined, snapshot: number) {
+  if (!env || page.length <= conversationPageSize) return null;
+  const top = upper ?? { at: page[0].created_at, id: page[0].id };
+  const bottom = page[conversationPageSize - 1];
+  const payload: ReplyCursor = {
+    v: 2,
+    ticket: ticketId,
+    user: ctx.actor.id,
+    authz: ctx.actor.authz_version,
+    session: ctx.session,
+    upper: top,
+    lower: { at: bottom.created_at, id: bottom.id },
+    snapshot,
+  };
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: cursorAad },
+    await cursorKey(env.ATTACHMENT_SIGNING_KEY),
+    new TextEncoder().encode(JSON.stringify(payload)),
+  ));
+  const token = new Uint8Array(iv.length + ciphertext.length);
+  token.set(iv);
+  token.set(ciphertext, iv.length);
+  return base64Url(token);
+}
+
+async function decodeReplyCursor(env: Env, ctx: Context, ticketId: string, value: string) {
+  const bytes = fromBase64Url(value);
+  if (bytes.length < 12 + 16) return invalid('会話の続きを取得できません。');
+  const iv = bytes.subarray(0, 12);
+  let clear: ArrayBuffer;
+  try {
+    clear = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv, additionalData: cursorAad },
+      await cursorKey(env.ATTACHMENT_SIGNING_KEY),
+      bytes.subarray(12),
+    );
+  } catch {
+    return invalid('会話の続きを取得できません。');
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(clear));
+  } catch {
+    return invalid('会話の続きを取得できません。');
+  }
+  const cursor = replyCursor(parsed);
+  if (!cursor || cursor.ticket !== ticketId || cursor.user !== ctx.actor.id ||
+    cursor.authz !== ctx.actor.authz_version || cursor.session !== ctx.session) {
+    return invalid('会話の続きを取得できません。');
+  }
+  return cursor;
+}
+
+export async function recentTickets(ctx: Context, limit: number) {
+  const result = await rows<ListRow>(statement(ctx, `SELECT ${summary} ${ticketJoins}
+    WHERE ${visibleTicket}
+    ORDER BY t.updated_at DESC, t.number DESC LIMIT ?`, ctx.actor.id, limit));
+  return result.map(decorated);
+}
+
+async function ticketListPayload(ctx: Context, url: URL) {
+  const statusValue = url.searchParams.get('status');
+  const category = url.searchParams.get('category');
+  const kind = url.searchParams.get('kind');
+  const queueValue = url.searchParams.get('queue') ?? 'all';
+  const groupValue = url.searchParams.get('groupId');
+  const labelValue = url.searchParams.get('label') ?? '';
+  const priorities = priorityValues(url.searchParams.get('priority'));
+  const term = field(url.searchParams.get('q') ?? '', '検索語', 80, 0);
+  const where = [visibleTicket];
+  const args: Value[] = [ctx.actor.id];
+
+  if (statusValue !== null && statusValue !== '') {
+    where.push('t.status = ?');
+    args.push(choice(statusValue, statuses));
+  }
+  if (category !== null && category !== '') {
+    where.push('t.category = ?');
+    args.push(choice(category, categories));
+  }
+  if (kind !== null && kind !== '') {
+    where.push('t.kind = ?');
+    args.push(choice(kind, kinds));
+  }
+  if (priorities.length > 0) {
+    where.push(`t.priority IN (${priorities.map(() => '?').join(',')})`);
+    args.push(...priorities);
+  }
+
+  const queue = queueValue === '' ? 'all' : choice(queueValue, queues);
+  let groupId: string | null = null;
+  if (queue === 'group' || queue === 'unassigned' || (groupValue !== null && groupValue !== '')) {
+    groupId = field(groupValue, '担当グループ', 80);
+    await groupAllowed(ctx, groupId);
+    where.push('t.group_id = ?');
+    args.push(groupId);
+  }
+  if (queue === 'unassigned') where.push('t.assignee_id IS NULL', "t.status IN ('open','pending')");
+  if (queue === 'mine') {
+    where.push(ctx.actor.role === 'requester' ? 't.requester_id = ?' : 't.assignee_id = ?');
+    args.push(ctx.actor.id);
+  }
+
+  if (labelValue === 'none') {
+    where.push('NOT EXISTS (SELECT 1 FROM ticket_label_links tl WHERE tl.ticket_id = t.id)');
+  } else if (labelValue === 'any') {
+    where.push('EXISTS (SELECT 1 FROM ticket_label_links tl WHERE tl.ticket_id = t.id)');
+  } else if (labelValue !== '') {
+    for (const labelId of [...new Set(labelValue.split(',').map((value) => field(value, 'ラベル', 80)))].slice(0, 10)) {
+      where.push('EXISTS (SELECT 1 FROM ticket_label_links tl WHERE tl.ticket_id = t.id AND tl.label_id = ?)');
+      args.push(labelId);
+    }
+  }
+
+  if (term !== '') {
+    where.push(`(instr(lower(t.title),lower(?)) > 0 OR CAST(t.number AS TEXT) = ?
+      OR printf('%s-%04d', CASE t.kind WHEN 'request' THEN 'REQ' ELSE 'INC' END, t.number) = upper(?))`);
+    args.push(term, term, term);
+  }
+
+  const dueValue = url.searchParams.get('due') ?? url.searchParams.get('deadline');
+  let dueTarget: DueTarget | null = null;
+  if (dueValue !== null && dueValue !== '') dueTarget = choice(dueValue, dueTargets);
+  const states = textChoices(url.searchParams.get('dueState') ?? url.searchParams.get('deadlineState'),
+    dueStates, '期限の状態');
+  const within = minuteValue(url.searchParams.get('dueWithin') ?? url.searchParams.get('deadlineWithin'));
+  // A state or remaining-time filter without an explicit target still needs a
+  // deadline to sort. Use the nearest unfinished target instead of rejecting
+  // the request, matching the screen's "nearest deadline" option.
+  if (dueTarget === null && (states.length > 0 || within !== null)) dueTarget = 'any';
+
+  const filter = listFilterKey(url);
+  const cursorValue = url.searchParams.get('cursor');
+  const cursor = cursorValue === null || cursorValue === ''
+    ? null : await decodeListCursor(ctx, filter, cursorValue);
+  if (cursor !== null && (dueTarget === null) !== (cursor.kind === 'updated')) {
+    return invalid('一覧の続きを取得できません。');
+  }
+
+  if (dueTarget !== null) {
+    const asOf = cursor !== null && cursor.kind === 'due' && cursor.asOf !== null
+      ? cursor.asOf : new Date().toISOString();
+    return dueTicketList(ctx, {
+      where, args, target: dueTarget, states, within, cursor, filter, queue, groupId, asOf,
+    });
+  }
+
+  const queryWhere = [...where];
+  const queryArgs = [...args];
+  if (cursor !== null) {
+    queryWhere.push('(t.updated_at < ? OR (t.updated_at = ? AND t.number < ?))');
+    queryArgs.push(cursor.at, cursor.at, cursor.number);
+  }
+  queryArgs.push(listPageSize + 1);
+  const result = await rows<ListRow>(statement(ctx, `SELECT ${summary} ${ticketJoins}
+    WHERE ${queryWhere.join(' AND ')}
+    ORDER BY t.updated_at DESC, t.number DESC LIMIT ?`, ...queryArgs));
+  const hasMore = result.length > listPageSize;
+  const tickets = result.slice(0, listPageSize);
+  const last = tickets[tickets.length - 1];
+  return {
+    tickets: tickets.map(decorated),
+    truncated: hasMore,
+    nextCursor: hasMore && last
+      ? await encodeListCursor(ctx, filter, 'updated', String(last.updated_at), Number(last.number), null)
+      : null,
+    queue,
+    groupId,
+  };
+}
+
+// The revision is a digest of exactly the rows this viewer may already see on
+// the first page. Page cursors and the projected deadline of an open pause are
+// deliberately excluded: they move with time or page position without changing
+// which rows belong to the list, and a revision that changed every second would
+// make a stable detail pane look stale. The rows are sorted by their stable ID
+// so a time-shifted deadline order alone cannot change the revision either.
+function revisionPayload(value: Record<string, unknown>) {
+  const { nextCursor: _cursor, ...rest } = value;
+  const tickets = Array.isArray(rest.tickets)
+    ? rest.tickets.map((ticket) => {
+        const { due: _due, ...row } = ticket as Record<string, unknown>;
+        return row;
+      }).sort((left, right) => {
+        const leftId = String(left.id ?? '');
+        const rightId = String(right.id ?? '');
+        return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+      })
+    : rest.tickets;
+  return { ...rest, tickets };
+}
+
+async function listRevision(value: Record<string, unknown>) {
+  const bytes = new TextEncoder().encode(JSON.stringify(revisionPayload(value)));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function ticketList(ctx: Context, url: URL) {
+  const data = await ticketListPayload(ctx, url);
+  return json({ ...data, revision: await listRevision(data) });
+}
+
+export async function ticketListRevision(ctx: Context, url: URL) {
+  const data = await ticketListPayload(ctx, url);
+  return json({ revision: await listRevision(data) });
+}
+
+export async function viewTicket(ctx: Context, id: string, env?: Env) {
+  // A target only advertises history when at least one merged source is still
+  // readable under the normal ticket rule. Otherwise the flag itself would
+  // reveal that another group's source exists behind the target.
+  const ticket = statement(ctx, `SELECT ${summary}, t.description, t.impact, t.urgency, t.tags, t.group_id,
+    t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
+    CASE WHEN t.merged_into_id IS NOT NULL OR EXISTS (
+      SELECT 1 FROM ticket_merges history
+      JOIN tickets merged_source ON merged_source.id = history.source_ticket_id
+      WHERE history.target_ticket_id = t.id AND ${visibleTicketAs('merged_source')}
+    ) THEN 1 ELSE 0 END AS has_merge_history,
+    ${staffTicket} AS can_manage,
+    CASE WHEN t.assignee_id IS NULL AND t.status IN ('open','pending')
+      AND t.merged_into_id IS NULL AND ${staffTicket} THEN 1 ELSE 0 END AS can_accept
+    ${ticketJoins} JOIN users requester ON requester.id = t.requester_id
+    WHERE ${visibleTicket} AND t.id = ?`, ctx.actor.id, id);
+  const replies = statement(ctx, `SELECT ${replyColumns} ${replyJoins}
+    WHERE r.ticket_id = ? AND ${visibleTicket} AND ${replyFilter(ctx)}
+    ORDER BY r.created_at DESC, r.id DESC LIMIT 101`, ctx.actor.id, id);
+  const snapshot = env ? statement(ctx, replySnapshot) : null;
+  const [record, notes, ceiling] = await ctx.db.batch<Record<string, unknown>>(
+    snapshot ? [ticket, replies, snapshot] : [ticket, replies]);
+  if (!record.results[0]) return missing();
+  const ticketRecord = decorated(record.results[0]);
+  ticketRecord.can_manage = Boolean(ticketRecord.can_manage);
+  ticketRecord.has_merge_history = Boolean(ticketRecord.has_merge_history);
+  const visible = notes.results as ReplyRow[];
+  return {
+    ticket: ticketRecord,
+    replies: visible.slice(0, 100).map(replyView),
+    truncated: visible.length > 100,
+    conversationPage: {
+      nextCursor: await encodeReplyCursor(env, ctx, id, visible, undefined,
+        replySnapshotValue(ceiling)),
+    },
+  };
+}
+
+export async function ticketReplyPage(ctx: Context, id: string, url: URL, env: Env) {
+  const raw = url.searchParams.get('cursor');
+  const cursor = raw === null ? null : await decodeReplyCursor(env, ctx, id, raw);
+  const access = statement(ctx, `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
+    WHERE t.id = ? AND ${visibleTicket}`, ctx.actor.id, id);
+  const bounds = cursor
+    ? {
+        sql: `AND (r.created_at, r.id) <= (?, ?)
+          AND (r.created_at, r.id) < (?, ?) AND r.rowid <= ?`,
+        args: [cursor.upper.at, cursor.upper.id, cursor.lower.at, cursor.lower.id,
+          cursor.snapshot] as Value[],
+      }
+    : { sql: '', args: [] as Value[] };
+  const page = statement(ctx, `SELECT ${replyColumns} ${replyJoins}
+    WHERE r.ticket_id = ? AND ${visibleTicket} AND ${replyFilter(ctx)} ${bounds.sql}
+    ORDER BY r.created_at DESC, r.id DESC LIMIT ${conversationPageSize + 1}`,
+  ctx.actor.id, id, ...bounds.args);
+  const [record, found, ceiling] = await ctx.db.batch<Record<string, unknown>>(
+    cursor ? [access, page] : [access, page, statement(ctx, replySnapshot)]);
+  if (!record.results[0]) return missing();
+  const visible = found.results as ReplyRow[];
+  return json({
+    replies: visible.slice(0, conversationPageSize).map(replyView),
+    nextCursor: await encodeReplyCursor(env, ctx, id, visible, cursor?.upper,
+      cursor?.snapshot ?? replySnapshotValue(ceiling)),
+  });
+}
+
+export async function ticketDetail(ctx: Context, id: string, env?: Env) {
+  const data = await viewTicket(ctx, id, env);
+  // The detail request already resolved and revalidated the actor. Returning
+  // that same actor lets the UI detect an authz_version change without a second
+  // /me round trip; every read and write still authorizes independently.
+  return json({
+    ...data,
+    viewer: {
+      id: ctx.actor.id,
+      role: ctx.actor.role,
+      name: ctx.actor.name,
+      department: ctx.actor.department,
+      authz_version: ctx.actor.authz_version,
+    },
+  });
+}
+
+export async function ticketOptions(ctx: Context) {
+  const [groups, agents] = await ctx.db.batch([
+    statement(ctx, `SELECT g.id, g.name FROM support_groups g JOIN users u ON ${activeActor}
+      WHERE g.active = 1 AND (u.role = 'admin' OR (u.role = 'agent' AND EXISTS (
+        SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.group_id = g.id
+      ))) ORDER BY g.name`, ctx.actor.id),
+    statement(ctx, `SELECT a.id, a.name, m.group_id FROM memberships m JOIN users a
+      ON a.id = m.user_id AND a.active = 1 AND a.role IN ('agent','admin')
+      JOIN users u ON ${activeActor}
+      WHERE u.role = 'admin' OR (u.role = 'agent' AND EXISTS (
+        SELECT 1 FROM memberships own WHERE own.user_id = u.id AND own.group_id = m.group_id
+      )) ORDER BY a.name`, ctx.actor.id),
+  ]);
+  return json({ groups: groups.results, agents: agents.results });
+}
+
+export type TicketRoutingSource = 'request' | 'category' | 'catalog' | 'manual';
+
+export function insertTicket(ctx: Context, event: string, now: string, ticket: {
+  id: string; requester: string; title: string; description: string; category: string;
+  impact: number; urgency: number; group: string; kind: typeof kinds[number];
+  routingSource?: TicketRoutingSource;
+  autoRoute?: boolean;
+}) {
+  if (ticket.autoRoute) {
+    // Normal web intake resolves the category route inside the same INSERT as
+    // the ticket, so a missing/inactive route falls back to helpdesk without a
+    // second operation. The committed guard keeps the write atomic with the
+    // operation receipt when this runs inside ctx.db.batch().
+    return statement(ctx, `INSERT INTO tickets
+      (id, requester_id, title, description, category, impact, urgency, group_id, routing_source,
+       created_at, updated_at, kind)
+      SELECT ?, ?, ?, ?, ?, ?, ?,
+        COALESCE((SELECT r.group_id FROM sla_category_routes r
+          JOIN support_groups g ON g.id = r.group_id AND g.active = 1
+          WHERE r.category = ? AND r.active = 1), ?),
+        CASE WHEN EXISTS (SELECT 1 FROM sla_category_routes r
+          JOIN support_groups g ON g.id = r.group_id AND g.active = 1
+          WHERE r.category = ? AND r.active = 1) THEN 'category' ELSE 'request' END,
+        ?, ?, ?
+      WHERE ${committed}`,
+    ticket.id, ticket.requester, ticket.title, ticket.description, ticket.category, ticket.impact,
+    ticket.urgency, ticket.category, ticket.group, ticket.category, now, now, ticket.kind, event);
+  }
+  return statement(ctx, `INSERT INTO tickets
+    (id, requester_id, title, description, category, impact, urgency, group_id, routing_source,
+     created_at, updated_at, kind)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${committed}`,
+  ticket.id, ticket.requester, ticket.title, ticket.description, ticket.category, ticket.impact,
+  ticket.urgency, ticket.group, ticket.routingSource ?? 'request', now, now, ticket.kind, event);
+}
+
+export async function ticketCreate(ctx: Context) {
+  const body = await jsonInput(ctx.request, ['title','description','category','impact','urgency','kind']);
+  const title = field(body.title, '件名', 140);
+  const description = field(body.description, '詳細', 8000);
+  const kind = body.kind === undefined ? 'incident' : choice(body.kind, kinds);
+  const category = choice(body.category, categories);
+  const impact = integer(body.impact, 1, 3);
+  const urgency = integer(body.urgency, 1, 3);
+  const id = crypto.randomUUID();
+  const result = await commit(ctx, {
+    action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind],
+    gate: `SELECT 1 FROM users u WHERE ${activeActor}
+      AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = 'helpdesk' AND g.active = 1)`, gateArgs: [ctx.actor.id],
+    detail: `(SELECT json_object('status','open','group',COALESCE(r.group_id,'helpdesk'),
+      'routingSource',CASE WHEN r.group_id IS NULL THEN 'request' ELSE 'category' END,'kind',?)
+      FROM (SELECT 1) AS seed
+      LEFT JOIN sla_category_routes r ON r.category = ? AND r.active = 1
+        AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = r.group_id AND g.active = 1))`,
+    detailArgs: [kind, category],
+    write: (event, now) => [insertTicket(ctx, event, now, {
+      id, requester: ctx.actor.id, title, description, category, impact, urgency, group: 'helpdesk', kind,
+      autoRoute: true,
+    })],
+  });
+  return json({ ...result, ...await viewTicket(ctx, result.targetId) }, result.replay ? 200 : 201);
+}
+
+export async function ticketUpdate(ctx: Context, id: string) {
+  const current = await viewTicket(ctx, id);
+  if (!current.ticket.can_manage) return forbidden();
+  if (current.ticket.merged) return conflict();
+  const body = await jsonInput(ctx.request, ['version','status','category','impact','urgency','groupId','assigneeId','tags']);
+  const version = integer(body.version, 1, 2_147_483_647);
+  const status = choice(body.status, statuses);
+  const category = choice(body.category, categories);
+  const impact = integer(body.impact, 1, 3);
+  const urgency = integer(body.urgency, 1, 3);
+  const group = field(body.groupId, '担当グループ', 80);
+  const assignee = body.assigneeId === null ? null : field(body.assigneeId, '担当者', 80);
+  const tags = [...new Set(field(body.tags, 'タグ', 160, 0).split(',').map((tag) => tag.trim()).filter(Boolean))];
+  if (tags.length > 10 || tags.some((tag) => tag.length > 24)) return invalid('タグは最大10件、1件24文字までです。');
+  const from = previousStatuses(status);
+  const result = await commit(ctx, {
+    action: 'ticket.update', target: id, input: [id, version, status, category, impact, urgency, group, assignee, tags],
+    gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
+      WHERE t.id = ? AND t.version = ? AND t.merged_into_id IS NULL AND ${staffTicket}
+      AND t.status IN (${from.map(() => '?').join(',')})
+      AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = ? AND g.active = 1 AND (
+        u.role = 'admin' OR EXISTS (SELECT 1 FROM memberships m WHERE m.group_id = g.id AND m.user_id = u.id)
+      ))
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM memberships m JOIN users a ON a.id = m.user_id
+        WHERE m.user_id = ? AND m.group_id = ? AND a.active = 1 AND a.role IN ('admin','agent')))`,
+    gateArgs: [ctx.actor.id, id, version, ...from, group, assignee, assignee, group],
+    detail: `(SELECT json_object('fromStatus', status,'status',?,'fromGroup',group_id,'group',?,
+      'fromAssignee',assignee_id,'assignee',?,'category',?,'impact',?,'urgency',?,'tagsChanged',tags != ?)
+      FROM tickets WHERE id = ?)`,
+    detailArgs: [status, group, assignee, category, impact, urgency, tags.join(', '), id],
+    write: (event, now) => [statement(ctx, `UPDATE tickets SET status = ?, category = ?, impact = ?,
+      urgency = ?, routing_source = CASE WHEN group_id IS NOT ? OR assignee_id IS NOT ?
+        THEN 'manual' ELSE routing_source END,
+      group_id = ?, assignee_id = ?, tags = ?, updated_at = ?, version = version + 1,
+      resolved_at = CASE WHEN ? IN ('open','pending') THEN NULL
+        WHEN ? = 'resolved' AND resolved_at IS NULL THEN ? ELSE resolved_at END
+      WHERE id = ? AND ${committed}`, status, category, impact, urgency, group, assignee,
+    group, assignee, tags.join(', '), now, status, status, now, id, event)],
+  });
+  return json(result);
+}
+
+export async function replyCreate(ctx: Context, id: string) {
+  const current = await viewTicket(ctx, id);
+  const body = await jsonInput(ctx.request, ['body','visibility','articleId','articleVersion']);
+  const message = field(body.body, '返信', 8000);
+  const visibility = choice(body.visibility, ['public','private'] as const);
+  if (visibility === 'private' && !current.ticket.can_manage) return forbidden();
+  if ((body.articleId === undefined) !== (body.articleVersion === undefined)) {
+    return invalid('引用する記事と版を両方指定してください。');
+  }
+  let citationId: string | null = null;
+  let citationVersion: number | null = null;
+  if (body.articleId !== undefined) {
+    citationId = field(body.articleId, '記事', 80);
+    citationVersion = integer(body.articleVersion, 1, 2_147_483_647);
+    const readable = await statement(ctx, `SELECT 1 FROM articles a JOIN article_versions v
+      ON v.article_id = a.id AND v.version = ? JOIN users u ON ${activeActor}
+      WHERE a.id = ? AND ${visibleArticle}`, citationVersion, ctx.actor.id, citationId).first();
+    if (!readable) return missing();
+    if (visibility === 'public') {
+      const requesterCanRead = await statement(ctx, `SELECT 1 FROM tickets t
+        JOIN users requester ON requester.id = t.requester_id
+        JOIN article_versions v ON v.article_id = ? AND v.version = ?
+        WHERE t.id = ? AND (v.visibility = 'company'
+          OR (v.visibility = 'department' AND v.department = requester.department)
+          OR (v.visibility = 'staff' AND requester.role IN ('agent','admin'))
+          OR requester.role = 'admin')`, citationId, citationVersion, id).first();
+      if (!requesterCanRead) return invalid('依頼者が閲覧できない記事版は公開返信に引用できません。');
+    }
+  }
+  const result = await commit(ctx, {
+    action: 'ticket.reply', target: id, input: [id, message, visibility, citationId, citationVersion],
+    gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
+      WHERE t.id = ? AND t.status != 'closed' AND t.merged_into_id IS NULL AND ${visibleTicket}
+      AND (? = 'public' OR ${staffTicket})`,
+    gateArgs: [ctx.actor.id, id, visibility],
+    detail: "json_object('visibility',?,'articleId',?,'articleVersion',?)",
+    detailArgs: [visibility, citationId, citationVersion],
+    write: (event, now) => [
+      statement(ctx, `INSERT INTO replies
+        (id,ticket_id,author_id,visibility,body,created_at,article_id,article_version)
+        SELECT ?,?,?,?,?,?,?,? WHERE ${committed}`,
+      event, id, ctx.actor.id, visibility, message, now, citationId, citationVersion, event),
+      statement(ctx, `UPDATE tickets SET updated_at = ?, version = version + 1
+        WHERE id = ? AND ${committed} AND ? = 'public'`, now, id, event, visibility),
+    ],
+  });
+  return json({ ...result, ...await viewTicket(ctx, id) }, result.replay ? 200 : 201);
+}
