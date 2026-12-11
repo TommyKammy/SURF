@@ -17,6 +17,8 @@
     document.documentElement.style.colorScheme = theme;
   };
   apply();
+  // Shortcut hints read ⌘ on Apple keyboards and Ctrl elsewhere.
+  if (/Mac|iP/.test(navigator.platform)) document.documentElement.classList.add('mac');
   system.addEventListener('change', () => {
     // The toggle in core.js persists explicit choices. Re-read them here so a
     // stale 'system' snapshot cannot override the chosen theme on OS changes.

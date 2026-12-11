@@ -30,7 +30,10 @@
     <div class="workspace">
       <header class="topbar">
         <span id="crumb">IT サポート</span>
-        <span class="shortcut-hint" aria-hidden="true"><kbd>/</kbd> <span data-ui="一覧を検索">一覧を検索</span></span>
+        <button class="jump" type="button" data-action="palette" aria-keyshortcuts="Meta+K Control+K">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+          <span data-ui="移動・検索">移動・検索</span><kbd aria-hidden="true">K</kbd>
+        </button>
       </header>
       <main id="main" tabindex="-1" aria-busy="true"><p class="loading" role="status">ワークスペースを読み込んでいます…</p></main>
     </div>

@@ -203,4 +203,5 @@ export default {
   '資産・CMDB': 'Assets & CMDB',
   '資産詳細': 'Asset details',
   'SLA・ルーティング': 'SLA & routing',
+  '移動・検索': 'Go to or search',
 };

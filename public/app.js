@@ -3,9 +3,12 @@ import {
   loadAuditorStatus, openDialog, refreshChrome, rememberLocation, reset, setRenderer,
   setUnauthorizedHandler, showError, stableLocation, state,
 } from './core.js';
-import { escape as e, icon, loadLanguage, loadTranslations, roles, t } from './ui.js';
+import { escape as e, icon, loadLanguage, loadTranslations, t } from './ui.js';
 
 const { main, dialog, dialogContent, shell, nav, tabbar } = dom;
+
+// The palette and J/K live in keys.js, loaded on first use.
+const keys = (name, arg) => import('./keys.js').then((module) => module[name](arg));
 
 // Phone menu: the side navigation as a drawer.
 function setMenu(open, focus = true) {
@@ -227,28 +230,11 @@ async function render(focus = false) {
   }
 }
 
-function accountMenu() {
-  const groups = state.user.groups ?? [];
-  return `<div class="account-menu">
-    <div class="account-summary"><span class="avatar">${e(state.user.name.slice(0,1))}</span><div><strong>${e(state.user.name)}</strong><small>${e(t(roles[state.user.role] ?? state.user.role))} · ${e(state.user.department ?? '')}</small></div></div>
-    <div class="account-actions">
-      <a href="#settings?id=PROFILE" data-close-dialog>${icon('settings')} ${e(t('プロフィール設定'))}</a>
-      <a href="#settings?id=LANG" data-close-dialog>${icon('book')} ${e(t('表示言語'))}</a>
-    </div>
-    <hr>
-    <p class="muted">${e(t('担当者切り替え（モック）'))}</p>
-    ${accountChoices()}
-    <hr>
-    <div class="account-actions"><button type="button" data-action="logout">${icon('arrow')} ${e(t('サインアウト'))}</button></div>
-    ${groups.length ? `<p class="muted">${e(t('所属グループ'))}: ${groups.map((group) => e(group.name)).join(' / ')}</p>` : ''}
-  </div>`;
-}
-
 async function openAccountMenu() {
   if (!state.user) return;
-  await ensureAccounts(state.signal);
+  const [{ accountMenu }] = await Promise.all([import('./account-menu.js'), ensureAccounts(state.signal)]);
   if (!state.user || state.signal.aborted) return;
-  openDialog(t('アカウント'), accountMenu());
+  openDialog(t('アカウント'), accountMenu(accountChoices()));
 }
 
 async function authenticate(id) {
@@ -326,6 +312,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'close') return dialog.close();
   if (action === 'close-detail') return closeActiveDetail(true);
   if (action === 'menu') return setMenu(!shell.classList.contains('menu-open'));
+  if (action === 'palette') return keys('palette');
   if (action === 'new-ticket') {
     await loadTranslations(['tickets']);
     if (!button.isConnected) return;
@@ -401,12 +388,18 @@ document.addEventListener('keydown', (event) => {
     event.target.form?.requestSubmit();
     return;
   }
+  if ((event.metaKey || event.ctrlKey) && event.key === 'k' && !dialog.open && state.user) {
+    event.preventDefault();
+    return keys('palette');
+  }
   if (dialog.open) return;
   if (!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
     if (event.key === '/') {
       event.preventDefault();
       if (shell.classList.contains('reading')) closeActiveDetail(false);
       pageSearchInput()?.focus();
+    } else if ((event.key === 'j' || event.key === 'k') && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      keys('step', event.key === 'j');
     }
   }
   if (event.key === 'Escape' && shell.classList.contains('menu-open')) {
