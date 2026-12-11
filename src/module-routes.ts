@@ -3,6 +3,9 @@ import {
   assetRead, assetSummary, assetSuggest, assetUnlinkTicket, assetUpdate, ticketAssets,
 } from './assets.js';
 import {
+  assetContractCreate, assetContracts, assetContractUpdate, assetRenewals,
+} from './asset-contracts.js';
+import {
   assetRelationCreate, assetRelationUnlink, assetRelations, changeImpacts,
 } from './cmdb.js';
 import { catalogDesignerRoute } from './catalog-publication.js';
@@ -60,6 +63,7 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
     if (path.length === 2 && id === 'summary' && method === 'GET') return assetSummary(ctx);
     if (path.length === 2 && id === 'options' && method === 'GET') return assetOptions(ctx, url);
     if (path.length === 2 && id === 'suggest' && method === 'GET') return assetSuggest(ctx, url);
+    if (path.length === 2 && id === 'renewals' && method === 'GET') return assetRenewals(ctx, url);
     if (path.length === 2 && id === 'import' && method === 'POST') return assetImport(ctx);
     if (path.length === 3 && id === 'import' && action === 'preview' && method === 'POST') {
       return assetImportPreview(ctx);
@@ -70,6 +74,10 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
       return undefined;
     }
     if (path.length === 3 && id !== undefined && uuid.test(id)) {
+      if (action === 'contracts') {
+        if (method === 'GET') return assetContracts(ctx, id);
+        if (method === 'POST') return assetContractCreate(ctx, id);
+      }
       if (action === 'relations') {
         if (method === 'GET') return assetRelations(ctx, id, url);
         if (method === 'POST') return assetRelationCreate(ctx, id);
@@ -78,6 +86,11 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
       if ((action === 'assign' || action === 'assignment') && method === 'POST') return assetAssign(ctx, id);
       if (action === 'tickets' && method === 'POST') return assetLinkTicket(ctx, id);
       if (action === 'unlink' && method === 'POST') return assetUnlinkTicket(ctx, id);
+    }
+    if (path.length === 4 && id !== undefined && uuid.test(id)
+      && action === 'contracts' && detail !== undefined && uuid.test(detail)
+      && method === 'PATCH') {
+      return assetContractUpdate(ctx, id, detail);
     }
     if (path.length === 4 && id !== undefined && uuid.test(id)
       && action === 'relations' && detail === 'unlink' && method === 'POST') {

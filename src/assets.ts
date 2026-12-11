@@ -2,9 +2,10 @@ import {
   choice, conflict, field, forbidden, integer, invalid, json, jsonInput, missing, uuid,
 } from './http.js';
 import {
-  activeActor, commit, committed, manageAsset, rows, statement, visibleAsset, visibleTicket,
-  type Context, type Value,
+  activeActor, commit, committed, manageAsset, rows, statement, visibleAsset, visibleAssetAs,
+  visibleTicket, visibleTicketAs, type Context, type Value,
 } from './store.js';
+import { visibleChange } from './changes.js';
 
 export const assetCategories = ['device', 'software', 'service', 'network', 'other'] as const;
 export const assetStatuses = ['in_use', 'in_stock', 'maintenance', 'retired'] as const;
@@ -52,16 +53,25 @@ interface AssetRow {
   can_manage?: number;
 }
 
-interface HistoryRow {
+interface CombinedHistoryRow {
   id: string;
   kind: string;
-  actor: string;
+  actor: string | null;
   from_status: AssetStatus | null;
   to_status: AssetStatus | null;
   from_user: string | null;
   to_user: string | null;
-  detail: string;
+  native_detail: string | null;
   occurred_at: string;
+  peer_id: string | null;
+  peer_name: string | null;
+  peer_tag: string | null;
+  relation_type: string | null;
+  direction: 'outgoing' | 'incoming' | null;
+  change_id: string | null;
+  change_number: number | null;
+  change_title: string | null;
+  change_action: string | null;
 }
 
 interface TicketRow {
@@ -196,6 +206,130 @@ function parseJson(value: string) {
   }
 }
 
+// Native history keeps its stored row shape. Relation and change entries are
+// projected from the append-only audit sources into small, stable payloads so
+// raw operation details and unrelated CIs never reach the asset response.
+function historyItem(entry: CombinedHistoryRow) {
+  if (entry.kind === 'relation_add' || entry.kind === 'relation_remove') {
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      actor: entry.actor,
+      occurred_at: entry.occurred_at,
+      detail: {
+        peerId: entry.peer_id,
+        peerName: entry.peer_name,
+        peerTag: entry.peer_tag,
+        type: entry.relation_type,
+        direction: entry.direction,
+      },
+    };
+  }
+  if (entry.kind === 'change') {
+    return {
+      id: entry.id,
+      kind: entry.kind,
+      actor: entry.actor,
+      occurred_at: entry.occurred_at,
+      detail: {
+        changeId: entry.change_id,
+        number: Number(entry.change_number),
+        title: entry.change_title,
+        action: entry.change_action,
+      },
+    };
+  }
+  return {
+    id: entry.id,
+    kind: entry.kind,
+    actor: entry.actor,
+    from_status: entry.from_status,
+    to_status: entry.to_status,
+    from_user: entry.from_user,
+    to_user: entry.to_user,
+    detail: parseJson(entry.native_detail ?? '{}'),
+    occurred_at: entry.occurred_at,
+  };
+}
+
+// Each source is bounded before the union so a busy source cannot force a
+// global audit scan. The current asset/ticket/change ACL fragments are applied
+// inside each branch before its ordering and limit; the final ordering repeats
+// the same timestamp and deterministic event-id tiebreaker across all sources.
+const assetHistorySql = `
+WITH native_history AS (
+  SELECT h.id,h.kind,actor.name AS actor,h.from_status,h.to_status,
+    from_user.name AS from_user,to_user.name AS to_user,h.detail AS native_detail,
+    h.occurred_at,NULL AS peer_id,NULL AS peer_name,NULL AS peer_tag,
+    NULL AS relation_type,NULL AS direction,NULL AS change_id,NULL AS change_number,
+    NULL AS change_title,NULL AS change_action
+  FROM asset_history h JOIN assets a ON a.id = h.asset_id JOIN users u ON ${activeActor}
+  LEFT JOIN users actor ON actor.id = h.actor_id
+  LEFT JOIN users from_user ON from_user.id = h.from_user_id
+  LEFT JOIN users to_user ON to_user.id = h.to_user_id
+  WHERE a.id = ? AND ${visibleAsset}
+    AND (h.kind NOT IN ('ticket_link','ticket_unlink') OR EXISTS (
+      SELECT 1 FROM tickets ticket
+      WHERE ticket.id = json_extract(h.detail,'$.ticketId')
+        AND ${visibleTicketAs('ticket')}
+    ))
+  ORDER BY h.occurred_at DESC,h.id DESC LIMIT 100
+),
+relation_out AS (
+  SELECT o.event_id AS id,
+    CASE o.action WHEN 'asset.relation_create' THEN 'relation_add' ELSE 'relation_remove' END AS kind,
+    actor.name AS actor,NULL AS from_status,NULL AS to_status,NULL AS from_user,
+    NULL AS to_user,NULL AS native_detail,o.occurred_at,
+    peer.id AS peer_id,peer.name AS peer_name,peer.asset_tag AS peer_tag,
+    json_extract(o.detail,'$.type') AS relation_type,'outgoing' AS direction,
+    NULL AS change_id,NULL AS change_number,NULL AS change_title,NULL AS change_action
+  FROM operations o JOIN users u ON ${activeActor}
+  JOIN users actor ON actor.id = o.actor_id
+  JOIN assets root ON root.id = ? AND ${visibleAssetAs('root')}
+  JOIN assets peer ON peer.id = json_extract(o.detail,'$.targetId')
+    AND ${visibleAssetAs('peer')}
+  WHERE o.target_id = ? AND o.action IN ('asset.relation_create','asset.relation_unlink')
+  ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 100
+),
+relation_in AS (
+  SELECT o.event_id AS id,
+    CASE o.action WHEN 'asset.relation_create' THEN 'relation_add' ELSE 'relation_remove' END AS kind,
+    actor.name AS actor,NULL AS from_status,NULL AS to_status,NULL AS from_user,
+    NULL AS to_user,NULL AS native_detail,o.occurred_at,
+    peer.id AS peer_id,peer.name AS peer_name,peer.asset_tag AS peer_tag,
+    json_extract(o.detail,'$.type') AS relation_type,'incoming' AS direction,
+    NULL AS change_id,NULL AS change_number,NULL AS change_title,NULL AS change_action
+  FROM operations o JOIN users u ON ${activeActor}
+  JOIN users actor ON actor.id = o.actor_id
+  JOIN assets root ON root.id = ? AND ${visibleAssetAs('root')}
+  JOIN assets peer ON peer.id = o.target_id AND ${visibleAssetAs('peer')}
+  WHERE json_extract(o.detail,'$.targetId') = ?
+    AND o.action IN ('asset.relation_create','asset.relation_unlink')
+  ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 100
+),
+change_history AS (
+  SELECT activity.event_id AS id,'change' AS kind,actor.name AS actor,
+    NULL AS from_status,NULL AS to_status,NULL AS from_user,NULL AS to_user,
+    NULL AS native_detail,o.occurred_at,
+    NULL AS peer_id,NULL AS peer_name,NULL AS peer_tag,NULL AS relation_type,NULL AS direction,
+    c.id AS change_id,c.number AS change_number,c.title AS change_title,o.action AS change_action
+  FROM ci_change_activity activity
+  JOIN operations o ON o.event_id = activity.event_id
+  JOIN changes c ON c.id = o.target_id
+  JOIN users u ON ${activeActor}
+  JOIN users actor ON actor.id = o.actor_id
+  JOIN assets root ON root.id = activity.asset_id AND ${visibleAssetAs('root')}
+  WHERE activity.asset_id = ? AND o.action LIKE 'change.%' AND ${visibleChange}
+  ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 100
+)
+SELECT * FROM (
+  SELECT * FROM native_history
+  UNION ALL SELECT * FROM relation_out
+  UNION ALL SELECT * FROM relation_in
+  UNION ALL SELECT * FROM change_history
+)
+ORDER BY occurred_at DESC,id DESC LIMIT 100`;
+
 export async function assetList(ctx: Context, url: URL) {
   const term = field(url.searchParams.get('q') ?? '', '検索語', 80, 0);
   const statusValue = url.searchParams.get('status');
@@ -293,15 +427,11 @@ export async function assetOptions(ctx: Context, url: URL) {
 export async function assetRead(ctx: Context, id: string) {
   const asset = await assetFor(ctx, id);
   if (!asset) return missing();
-  const [history, tickets] = await ctx.db.batch<HistoryRow | LinkRow>([
-    statement(ctx, `SELECT h.id,h.kind,actor.name AS actor,h.from_status,h.to_status,
-      from_user.name AS from_user,to_user.name AS to_user,h.detail,h.occurred_at
-      FROM asset_history h JOIN assets a ON a.id = h.asset_id JOIN users u ON ${activeActor}
-      LEFT JOIN users actor ON actor.id = h.actor_id
-      LEFT JOIN users from_user ON from_user.id = h.from_user_id
-      LEFT JOIN users to_user ON to_user.id = h.to_user_id
-      WHERE a.id = ? AND ${visibleAsset}
-      ORDER BY h.occurred_at DESC, h.id DESC LIMIT 100`, ctx.actor.id, id),
+  const [history, tickets] = await ctx.db.batch<CombinedHistoryRow | LinkRow>([
+    statement(ctx, assetHistorySql, ctx.actor.id, id,
+      ctx.actor.id, id, id,
+      ctx.actor.id, id, id,
+      ctx.actor.id, id),
     statement(ctx, `SELECT t.id,t.number,t.kind,t.title,t.status,t.updated_at,link.linked_at,
       requester.name AS requester
       FROM asset_tickets link JOIN assets a ON a.id = link.asset_id
@@ -312,8 +442,8 @@ export async function assetRead(ctx: Context, id: string) {
   ]);
   return json({
     asset: { ...asset, can_manage: Boolean(asset.can_manage) },
-    history: history.results.filter((entry): entry is HistoryRow => 'kind' in entry)
-      .map((entry) => ({ ...entry, detail: parseJson(entry.detail) })),
+    history: history.results.filter((entry): entry is CombinedHistoryRow => 'native_detail' in entry)
+      .map(historyItem),
     tickets: tickets.results.filter((entry): entry is LinkRow => 'linked_at' in entry),
   });
 }
@@ -1458,3 +1588,9 @@ export async function assetImport(ctx: Context) {
   }
   return json({ ...result, summary: prepared.summary, skipped: prepared.summary.invalid });
 }
+
+// Contract handlers live beside the asset boundary but in their own module so
+// the existing asset_history/CI activity sources are not widened.
+export {
+  assetContractCreate, assetContracts, assetContractUpdate, assetRenewals,
+} from './asset-contracts.js';

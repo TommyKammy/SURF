@@ -747,8 +747,30 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .cmdb-impact-cause { justify-items: start; }
 .cmdb-impacts > .muted { margin-bottom: 9px; font-size: .76rem; }
 .cmdb-impacts h3:focus, .cmdb-relations h3:focus { outline: none; }
+.asset-view-tabs { margin-top: 10px; }
+.contract-head-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.contract-head-actions .button { min-height: 32px; padding: 4px 10px; font-size: .8rem; }
+.contract-load-action { justify-content: flex-start; margin-top: 8px; }
+.contract-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.contract-row { display: grid; gap: 7px; padding: 10px; border: 1px solid var(--ui-edge); border-radius: 7px; background: var(--ui-control); }
+.contract-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.contract-row-head strong { min-width: 0; overflow-wrap: anywhere; }
+.contract-kind { display: inline-flex; align-items: center; width: fit-content; padding: 2px 7px; border-radius: 12px; background: var(--ui-selected); color: var(--ui-accent-text); font-size: .72rem; font-weight: 700; }
+.contract-kind[data-kind="support"] { background: var(--ui-attention); color: var(--ui-attention-text); }
+.contract-expired { margin-left: 2px; }
+.contract-edit { min-height: 28px; margin-left: auto; padding: 2px 8px; font-size: .74rem; }
+.contract-pagination { align-items: center; gap: 8px; flex-wrap: wrap; }
+.contract-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; margin: 0; }
+.contract-facts dt { color: var(--ui-muted); font-size: .68rem; font-weight: 650; }
+.contract-facts dd { margin: 2px 0 0; overflow-wrap: anywhere; font-size: .8rem; }
+.renewal-asset-meta { display: block; margin-top: 3px; color: var(--ui-muted); font-size: .72rem; overflow-wrap: anywhere; }
+.renewal-pagination { gap: 10px; flex-wrap: wrap; }
+.renewal-page { display: grid; justify-items: center; gap: 2px; color: var(--ui-muted); font-size: .78rem; }
+.renewal-page small { font-size: .7rem; }
 @media (max-width: 760px) {
   .cmdb-relation-endpoints { grid-template-columns: minmax(0, 1fr); }
   .cmdb-relation-arrow { display: none; }
   .cmdb-impact-row { grid-template-columns: minmax(0, 1fr); }
+  .contract-facts { grid-template-columns: minmax(0, 1fr); }
+  .contract-edit { margin-left: 0; }
 }

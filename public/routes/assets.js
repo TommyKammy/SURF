@@ -50,6 +50,10 @@ let ownerSearchSeq = 0;
 let ownerSearchTimer = null;
 let ownerSearchController = null;
 const attributeDrafts = new WeakMap();
+const renewalLimit = 50;
+const renewalMaxOffset = 1_000_000;
+let contractState = emptyContractState();
+let preserveContractsOnDispose = false;
 function resetOwnerSearch() {
   ownerSearchSeq += 1;
   clearTimeout(ownerSearchTimer);
@@ -62,6 +66,159 @@ function emptyRelationState(assetId = null) {
   return {
     assetId, relations: [], nextCursor: null, loaded: false, loading: false, error: null,
   };
+}
+
+function emptyContractState(assetId = null) {
+  return {
+    assetId, contracts: [], canManage: false, loaded: false, loading: false, error: null,
+    offset: 0, limit: renewalLimit, truncated: false,
+  };
+}
+
+function contractKey(id) {
+  return `${id ?? ''}|${state.user?.id ?? ''}|${state.user?.authz_version ?? ''}`;
+}
+
+function contractStateFor(id) {
+  if (contractState.assetId !== contractKey(id)) {
+    contractState = emptyContractState(contractKey(id));
+  }
+  return contractState;
+}
+
+function contractViewAllowed() {
+  const role = state.user?.role;
+  return role === 'admin' || (role === 'agent' && !state.auditor?.granted);
+}
+
+function normalizeContract(raw, assetId) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id ?? '');
+  const linkedAssetId = String(raw.assetId ?? raw.asset_id ?? assetId ?? '');
+  if (!id || linkedAssetId !== assetId) return null;
+  const version = Number(raw.version);
+  return {
+    id,
+    assetId,
+    kind: String(raw.kind ?? ''),
+    name: String(raw.name ?? ''),
+    contact: String(raw.contact ?? ''),
+    expiresOn: String(raw.expiresOn ?? raw.expires_on ?? ''),
+    version: Number.isFinite(version) ? version : 0,
+  };
+}
+
+async function loadContracts(id, { signal = state.signal } = {}) {
+  const key = contractKey(id);
+  const target = contractStateFor(id);
+  if (target.loading) return target;
+  const offset = Number.isSafeInteger(target.offset) && target.offset >= 0
+    && target.offset <= renewalMaxOffset ? target.offset : 0;
+  target.loading = true;
+  target.error = null;
+  try {
+    const query = new URLSearchParams({
+      limit: String(renewalLimit),
+      offset: String(offset),
+    });
+    const data = await api('assets/' + encodeURIComponent(id) + '/contracts?'
+      + query.toString(), { signal });
+    if (signal.aborted || target.assetId !== key) return contractState;
+    const list = (Array.isArray(data?.contracts) ? data.contracts : [])
+      .map((contract) => normalizeContract(contract, id))
+      .filter(Boolean);
+    target.offset = offset;
+    target.limit = renewalLimit;
+    if (typeof data?.truncated === 'boolean') {
+      target.contracts = list;
+      target.truncated = data.truncated;
+    } else {
+      // Older local builds return the whole per-asset list. Keep the same
+      // paging contract by slicing that stable list in the browser.
+      target.contracts = list.slice(offset, offset + renewalLimit);
+      target.truncated = list.length > offset + renewalLimit;
+    }
+    target.canManage = data?.canManage === true || data?.canManage === 1;
+    target.loaded = true;
+  } catch (error) {
+    if (isAbort(error)) throw error;
+    if (error.status === 401) throw error;
+    if (target.assetId === key) {
+      target.contracts = [];
+      target.canManage = false;
+      target.loaded = true;
+      target.truncated = false;
+      target.error = error;
+    }
+  } finally {
+    if (target.assetId === key) target.loading = false;
+  }
+  return target;
+}
+
+function refreshContractSection(asset) {
+  if (!asset) return;
+  const section = document.querySelector('[data-asset-contracts]');
+  if (!section || !assetsUiModule) return;
+  section.outerHTML = assetsUiModule.assetContractsPanel(asset, contractStateFor(asset.id));
+  const target = document.querySelector('[data-asset-contracts] h3')
+    ?? document.querySelector('[data-asset-contracts]');
+  target?.focus?.({ preventScroll: true });
+}
+
+function renewalOffset(params = state.params) {
+  const raw = params.get('offset');
+  if (raw === null || raw === '') return 0;
+  if (!/^(0|[1-9]\d*)$/.test(raw)) return 0;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 && value <= renewalMaxOffset ? value : 0;
+}
+
+function renewalHash({ groupId = '', offset = 0 } = {}) {
+  const search = new URLSearchParams({ view: 'renewals' });
+  if (groupId) search.set('groupId', groupId);
+  if (offset > 0) search.set('offset', String(offset));
+  return '#assets?' + search.toString();
+}
+
+function validDateText(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return false;
+  return day <= new Date(Date.UTC(year, month, 0)).getUTCDate();
+}
+
+function formMessage(form, message) {
+  const target = form.querySelector('.form-error');
+  if (!target) return;
+  target.textContent = message;
+  target.hidden = false;
+}
+
+async function renewalsFor(params, signal) {
+  const groupId = (params.get('groupId') ?? '').trim();
+  const offset = renewalOffset(params);
+  const search = new URLSearchParams();
+  if (groupId) search.set('groupId', groupId);
+  search.set('limit', String(renewalLimit));
+  if (offset > 0) search.set('offset', String(offset));
+  try {
+    const data = await api('assets/renewals?' + search.toString(), { signal });
+    return {
+      renewals: Array.isArray(data?.renewals) ? data.renewals : [],
+      truncated: Boolean(data?.truncated),
+      offset,
+      limit: renewalLimit,
+    };
+  } catch (error) {
+    if (isAbort(error) || error.status === 401) throw error;
+    return {
+      renewals: [], truncated: false, offset, limit: renewalLimit, error,
+    };
+  }
 }
 
 function isAbort(error) {
@@ -308,11 +465,14 @@ export async function render() {
   const { params, signal, user } = state;
   const id = state.page === 'asset' ? state.pathId : params.get('id');
   const search = queryForList();
-  const [options, list, summary, detail] = await Promise.all([
+  const contractAccess = contractViewAllowed();
+  const renewalView = contractAccess && params.get('view') === 'renewals';
+  const [options, list, summary, detail, renewalData] = await Promise.all([
     loadOptions(signal),
-    api('assets' + (search.size ? '?' + search : ''), { signal }),
-    api('assets/summary', { signal }),
+    renewalView ? null : api('assets' + (search.size ? '?' + search : ''), { signal }),
+    renewalView ? null : api('assets/summary', { signal }),
     detailFor(id, signal),
+    renewalView ? renewalsFor(params, signal) : null,
   ]);
   if (signal.aborted) return null;
   let relations = null;
@@ -339,14 +499,24 @@ export async function render() {
         label: t('資産・CMDB'),
         id: detail.asset.id,
         title: detail.asset.name,
-        body: ui.assetPanel(detail.asset, detail.history, detail.tickets, options, user, relations,
-          cmdb?.assetRelationsPanel),
+        body: ui.assetPanel(detail.asset, detail.history, detail.tickets, {
+          ...(options ?? {}),
+          contracts: contractAccess ? contractStateFor(id) : null,
+          contractAccess,
+        }, user, relations, cmdb?.assetRelationsPanel),
       });
     }
   }
+  if (renewalView) {
+    return ui.renewalsPage(params, {
+      ...(renewalData ?? {}),
+      options,
+      contractAccess,
+    }, user);
+  }
   return ui.assetsPage(id && !params.get('id')
     ? new URLSearchParams({ ...Object.fromEntries(params), id })
-    : params, { ...list, ...summary, options }, user);
+    : params, { ...list, ...summary, options, contractAccess }, user);
 }
 
 function importPayload() {
@@ -375,6 +545,85 @@ async function assetFor(button) {
 
 export async function action(name, button) {
   const ui = await assetsUi();
+  if (name === 'asset-contracts-load' || name === 'asset-contracts-retry'
+    || name === 'asset-contracts-reload') {
+    const id = currentDetail?.asset?.id;
+    if (!id || !contractViewAllowed()) return true;
+    if (button.dataset.id && button.dataset.id !== id) return true;
+    if (contractStateFor(id).loading) return true;
+    button.disabled = true;
+    const task = loadContracts(id, { signal: state.signal });
+    refreshContractSection(currentDetail.asset);
+    try {
+      await task;
+    } catch (error) {
+      if (isAbort(error)) return true;
+      if (error.status === 401) throw error;
+      notify(error.message);
+    }
+    if (state.signal.aborted || currentDetail?.asset?.id !== id) return true;
+    refreshContractSection(currentDetail.asset);
+    return true;
+  }
+  if (name === 'asset-contracts-prev' || name === 'asset-contracts-next') {
+    const id = currentDetail?.asset?.id;
+    if (!id || !contractViewAllowed()) return true;
+    const target = contractStateFor(id);
+    if (!target.loaded || target.loading) return true;
+    const offset = Number(button.dataset.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > renewalMaxOffset) return true;
+    target.offset = offset;
+    button.disabled = true;
+    const task = loadContracts(id, { signal: state.signal });
+    refreshContractSection(currentDetail.asset);
+    try {
+      await task;
+    } catch (error) {
+      if (isAbort(error)) return true;
+      if (error.status === 401) throw error;
+      notify(error.message);
+    }
+    if (state.signal.aborted || currentDetail?.asset?.id !== id) return true;
+    refreshContractSection(currentDetail.asset);
+    return true;
+  }
+  if (name === 'asset-contract-add') {
+    const id = currentDetail?.asset?.id;
+    if (!id || !contractViewAllowed() || !contractStateFor(id).canManage) return true;
+    if (button.dataset.id && button.dataset.id !== id) return true;
+    openDialog(t('保証・サポート契約を追加'),
+      ui.assetContractForm(currentDetail.asset, {}, true));
+    return true;
+  }
+  if (name === 'asset-contract-edit') {
+    const id = currentDetail?.asset?.id;
+    const contractId = button.dataset.contractId;
+    if (!id || !contractId || !contractViewAllowed()) return true;
+    if (button.dataset.asset && button.dataset.asset !== id) return true;
+    const target = contractStateFor(id);
+    if (!target.canManage) return true;
+    const contract = target.contracts.find((entry) => entry.id === contractId
+      && entry.assetId === id);
+    if (!contract) return true;
+    openDialog(t('保証・サポート契約を編集'),
+      ui.assetContractForm(currentDetail.asset, contract, false));
+    return true;
+  }
+  if (name === 'asset-renewals-prev' || name === 'asset-renewals-next') {
+    if (!contractViewAllowed()) return true;
+    const offset = Number(button.dataset.offset);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > renewalMaxOffset) return true;
+    setHash(renewalHash({
+      groupId: state.params.get('groupId') ?? '',
+      offset,
+    }));
+    return true;
+  }
+  if (name === 'asset-renewals-retry') {
+    if (!contractViewAllowed()) return true;
+    void setHash(location.hash || renewalHash());
+    return true;
+  }
   if (name === 'asset-relation-add') {
     const asset = await assetFor(button);
     await openRelationDialog(asset);
@@ -529,6 +778,46 @@ function mappingFrom(values) {
 }
 
 export function submitForm(form, values) {
+  if (form.id === 'asset-renewal-filters') {
+    const groupId = String(values.groupId ?? '').trim();
+    setHash(renewalHash({ groupId }));
+    return true;
+  }
+  if (form.id === 'asset-contract-create' || form.id === 'asset-contract-edit') {
+    const id = String(form.dataset.id ?? '');
+    const creating = form.id === 'asset-contract-create';
+    const contractId = String(form.dataset.contractId ?? '');
+    const kind = String(values.kind ?? '');
+    const name = String(values.name ?? '').trim();
+    const contact = String(values.contact ?? '').trim();
+    const expiresOn = String(values.expiresOn ?? '').trim();
+    const version = Number(form.dataset.version);
+    const validKinds = assetsUiModule?.contractKinds ?? [];
+    if (!id || !validKinds.includes(kind) || !name || !contact || !validDateText(expiresOn)) {
+      formMessage(form, t('契約の種類、名称、連絡先、期限を確認してください。'));
+      return true;
+    }
+    if (!creating && (!contractId || !Number.isSafeInteger(version) || version < 1)) {
+      formMessage(form, t('契約の版を確認してください。'));
+      return true;
+    }
+    const payload = { kind, name, contact, expiresOn };
+    if (!creating) payload.version = version;
+    const path = 'assets/' + encodeURIComponent(id) + '/contracts'
+      + (creating ? '' : '/' + encodeURIComponent(contractId));
+    submit(form, path, creating ? 'POST' : 'PATCH', payload, async () => {
+      dialogClose();
+      try {
+        await loadContracts(id, { signal: state.signal });
+      } catch (error) {
+        if (error.status === 401) throw error;
+      }
+      if (state.signal.aborted) return;
+      preserveContractsOnDispose = true;
+      await update(t(creating ? '契約を追加しました。' : '契約を更新しました。'));
+    });
+    return true;
+  }
   if (form.id === 'asset-filters') {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(values)) if (value) params.set(key, value);
@@ -691,6 +980,8 @@ export function dispose() {
   resetRelationSearch();
   resetOwnerSearch();
   relationState = emptyRelationState();
+  if (preserveContractsOnDispose) preserveContractsOnDispose = false;
+  else contractState = emptyContractState();
   currentDetail = null;
   importState = null;
 }
@@ -699,4 +990,8 @@ export const assetUiRoutes = Object.freeze([
   'GET /api/v1/assets/:id/relations',
   'POST /api/v1/assets/:id/relations',
   'POST /api/v1/assets/:id/relations/unlink',
+  'GET /api/v1/assets/:id/contracts',
+  'POST /api/v1/assets/:id/contracts',
+  'PATCH /api/v1/assets/:id/contracts/:contractId',
+  'GET /api/v1/assets/renewals',
 ]);

@@ -75,6 +75,12 @@ export default {
   '関連付けを解除しました。': 'Link removed.',
   '利用者を変更しました。': 'Assignee changed.',
   'CSV 取込を確定しました。': 'CSV import committed.',
+  '保証・サポート契約を追加': 'Add warranty or support contract',
+  '保証・サポート契約を編集': 'Edit warranty or support contract',
+  '契約を追加しました。': 'Contract added.',
+  '契約を更新しました。': 'Contract updated.',
+  '契約の種類、名称、連絡先、期限を確認してください。': 'Check the contract type, name, contact and expiry.',
+  '契約の版を確認してください。': 'Check the contract version.',
 
   // CMDB relations and change impacts
   '関連資産': 'Related assets',

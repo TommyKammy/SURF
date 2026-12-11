@@ -63,7 +63,7 @@ const copy = {
     ciGroup: 'CIグループ',
     os: 'OS',
     osVersion: 'OSバージョン',
-    warrantyEnd: '保証期限',
+    warrantyEnd: 'PC保証期限',
     criticality: '重要度',
     businessOwner: '業務責任者',
     businessOwnerSearch: '業務責任者を検索',
@@ -81,8 +81,9 @@ const copy = {
     unlink: '関連付けを解除',
     relatedTickets: '関連チケット',
     noTickets: '関連するチケットはありません。',
-    history: '状態・利用者の履歴',
+    history: '活動履歴',
     noHistory: '履歴はまだありません。',
+    historyLatest: '最新100件を表示しています。',
     save: '保存',
     cancel: 'キャンセル',
     close: '閉じる',
@@ -123,6 +124,25 @@ const copy = {
     historyLink: 'チケット関連付け',
     historyUnlink: 'チケット解除',
     historyImport: 'CSV 更新',
+    historyRelationAdd: '関連を追加',
+    historyRelationRemove: '関連を解除',
+    historyChange: '変更',
+    relationDependsOn: '依存している',
+    relationDependsOnInverse: '依存されている',
+    relationRunsOn: '上で稼働している',
+    relationRunsOnInverse: '稼働を提供している',
+    relationContains: '含む',
+    relationContainsInverse: '含まれている',
+    changeActionCreate: '計画を作成',
+    changeActionEdit: '計画を編集',
+    changeActionSubmit: '承認を依頼',
+    changeActionDecision: '判断を記録',
+    changeActionSchedule: '日程を確定',
+    changeActionStart: '実施を開始',
+    changeActionResult: '実施結果を保存',
+    changeActionBackout: '切戻しを記録',
+    changeActionReview: '事後レビューを保存',
+    changeActionCancel: '計画を取消',
     sourceManual: '手動登録',
     sourceCsv: 'CSV 取込',
     fieldName: '名称',
@@ -135,7 +155,7 @@ const copy = {
     fieldNotes: '備考',
     fieldOs: 'OS',
     fieldOsVersion: 'OSバージョン',
-    fieldWarrantyEnd: '保証期限',
+    fieldWarrantyEnd: 'PC保証期限',
     fieldCriticality: '重要度',
     fieldBusinessOwnerId: '業務責任者',
     relatedAssets: '関連資産',
@@ -144,6 +164,52 @@ const copy = {
     link: '関連付ける',
     openTicket: 'チケットを開く',
     source: '登録元',
+    viewAssets: '資産一覧',
+    viewRenewals: '更新期限',
+    contracts: '保証・サポート契約',
+    contractsIntro: 'この資産に紐づく保証・サポート契約です。期限切れの契約も更新確認のため表示します。',
+    contractsLoad: '契約を表示',
+    contractsLoading: '契約を読み込んでいます…',
+    contractsError: '契約を読み込めませんでした。',
+    contractsDenied: 'この資産の契約を表示する権限がありません。',
+    contractsRetry: '再読み込み',
+    contractsReload: '最新の契約を表示',
+    contractsEmpty: '登録されている保証・サポート契約はありません。',
+    contractAdd: '契約を追加',
+    contractEdit: '契約を編集',
+    contractCreateTitle: '保証・サポート契約を追加',
+    contractEditTitle: '保証・サポート契約を編集',
+    contractKind: '契約の種類',
+    contractKindWarranty: '保証',
+    contractKindSupport: 'サポート',
+    contractName: '契約名',
+    contractContact: '連絡先',
+    contractExpiresOn: '契約期限',
+    contractExpired: '期限切れ',
+    contractVersion: '版',
+    contractSaved: '契約を追加しました。',
+    contractUpdated: '契約を更新しました。',
+    renewalTitle: '更新期限一覧',
+    renewalIntro: '契約期限の近い順に表示します。期限切れの契約も更新確認のため含みます。',
+    renewalGroup: '担当グループ',
+    renewalAllGroups: 'すべてのグループ',
+    renewalFilter: '絞り込む',
+    renewalLoading: '更新期限を読み込んでいます…',
+    renewalError: '更新期限を読み込めませんでした。',
+    renewalDenied: '更新期限を表示する権限がありません。',
+    renewalEmpty: '該当する契約はありません。',
+    renewalTruncated: '次のページに続きがあります。',
+    renewalExpiry: '期限',
+    renewalAsset: '資産',
+    renewalContract: '契約',
+    renewalContact: '連絡先',
+    renewalPrev: '前へ',
+    renewalNext: '次へ',
+    renewalPage: '{page} ページ',
+    renewalRange: '{from}〜{to}件を表示',
+    renewalExpired: '期限切れ',
+    renewalOpenAsset: '資産詳細を開く',
+    renewalFilterKeep: 'ページ移動してもグループ絞り込みを保持します。',
   },
   en: {
     title: 'Assets & CMDB',
@@ -188,7 +254,7 @@ const copy = {
     ciGroup: 'CI group',
     os: 'OS',
     osVersion: 'OS version',
-    warrantyEnd: 'Warranty end',
+    warrantyEnd: 'PC warranty end',
     criticality: 'Criticality',
     businessOwner: 'Business owner',
     businessOwnerSearch: 'Search business owners',
@@ -206,8 +272,9 @@ const copy = {
     unlink: 'Unlink',
     relatedTickets: 'Related tickets',
     noTickets: 'No related tickets.',
-    history: 'Status and assignee history',
+    history: 'Activity history',
     noHistory: 'No history yet.',
+    historyLatest: 'Showing the latest 100 events.',
     save: 'Save',
     cancel: 'Cancel',
     close: 'Close',
@@ -248,6 +315,25 @@ const copy = {
     historyLink: 'Ticket linked',
     historyUnlink: 'Ticket unlinked',
     historyImport: 'CSV updated',
+    historyRelationAdd: 'Relation added',
+    historyRelationRemove: 'Relation removed',
+    historyChange: 'Change',
+    relationDependsOn: 'Depends on',
+    relationDependsOnInverse: 'Depended on by',
+    relationRunsOn: 'Runs on',
+    relationRunsOnInverse: 'Hosts',
+    relationContains: 'Contains',
+    relationContainsInverse: 'Contained in',
+    changeActionCreate: 'Change created',
+    changeActionEdit: 'Change edited',
+    changeActionSubmit: 'Submitted for approval',
+    changeActionDecision: 'Decision recorded',
+    changeActionSchedule: 'Scheduled',
+    changeActionStart: 'Implementation started',
+    changeActionResult: 'Result recorded',
+    changeActionBackout: 'Backout recorded',
+    changeActionReview: 'Review recorded',
+    changeActionCancel: 'Change cancelled',
     sourceManual: 'Manual',
     sourceCsv: 'CSV import',
     fieldName: 'Name',
@@ -260,7 +346,7 @@ const copy = {
     fieldNotes: 'Notes',
     fieldOs: 'OS',
     fieldOsVersion: 'OS version',
-    fieldWarrantyEnd: 'Warranty end',
+    fieldWarrantyEnd: 'PC warranty end',
     fieldCriticality: 'Criticality',
     fieldBusinessOwnerId: 'Business owner',
     relatedAssets: 'Related assets',
@@ -269,6 +355,52 @@ const copy = {
     link: 'Link',
     openTicket: 'Open ticket',
     source: 'Source',
+    viewAssets: 'Assets',
+    viewRenewals: 'Renewal dates',
+    contracts: 'Warranty & support contracts',
+    contractsIntro: 'Warranty and support contracts attached to this asset. Expired contracts remain visible for renewal follow-up.',
+    contractsLoad: 'Show contracts',
+    contractsLoading: 'Loading contracts…',
+    contractsError: 'Could not load contracts.',
+    contractsDenied: 'You do not have permission to view contracts for this asset.',
+    contractsRetry: 'Reload',
+    contractsReload: 'Refresh contracts',
+    contractsEmpty: 'No warranty or support contracts are registered.',
+    contractAdd: 'Add contract',
+    contractEdit: 'Edit contract',
+    contractCreateTitle: 'Add warranty or support contract',
+    contractEditTitle: 'Edit warranty or support contract',
+    contractKind: 'Contract type',
+    contractKindWarranty: 'Warranty',
+    contractKindSupport: 'Support',
+    contractName: 'Contract name',
+    contractContact: 'Contact',
+    contractExpiresOn: 'Contract expiry',
+    contractExpired: 'Expired',
+    contractVersion: 'Version',
+    contractSaved: 'Contract added.',
+    contractUpdated: 'Contract updated.',
+    renewalTitle: 'Renewal dates',
+    renewalIntro: 'Contracts are ordered by expiry date. Expired contracts are included for renewal follow-up.',
+    renewalGroup: 'Assignment group',
+    renewalAllGroups: 'All groups',
+    renewalFilter: 'Filter',
+    renewalLoading: 'Loading renewal dates…',
+    renewalError: 'Could not load renewal dates.',
+    renewalDenied: 'You do not have permission to view renewal dates.',
+    renewalEmpty: 'No matching contracts.',
+    renewalTruncated: 'More contracts are available on the next page.',
+    renewalExpiry: 'Expiry',
+    renewalAsset: 'Asset',
+    renewalContract: 'Contract',
+    renewalContact: 'Contact',
+    renewalPrev: 'Previous',
+    renewalNext: 'Next',
+    renewalPage: 'Page {page}',
+    renewalRange: 'Showing {from}–{to}',
+    renewalExpired: 'Expired',
+    renewalOpenAsset: 'Open asset detail',
+    renewalFilterKeep: 'The group filter is kept when moving between pages.',
   },
 };
 
@@ -295,6 +427,24 @@ const actionKey = { create: 'create', update: 'update', unchanged: 'unchanged', 
 const historyKey = {
   created: 'historyCreated', updated: 'historyUpdated', assigned: 'historyAssigned',
   status: 'historyStatus', ticket_link: 'historyLink', ticket_unlink: 'historyUnlink', import: 'historyImport',
+  relation_add: 'historyRelationAdd', relation_remove: 'historyRelationRemove',
+};
+const relationTypeKey = {
+  depends_on: { forward: 'relationDependsOn', inverse: 'relationDependsOnInverse' },
+  runs_on: { forward: 'relationRunsOn', inverse: 'relationRunsOnInverse' },
+  contains: { forward: 'relationContains', inverse: 'relationContainsInverse' },
+};
+const changeActionKey = {
+  'change.create': 'changeActionCreate',
+  'change.edit': 'changeActionEdit',
+  'change.submit': 'changeActionSubmit',
+  'change.decision': 'changeActionDecision',
+  'change.schedule': 'changeActionSchedule',
+  'change.start': 'changeActionStart',
+  'change.result': 'changeActionResult',
+  'change.backout': 'changeActionBackout',
+  'change.review': 'changeActionReview',
+  'change.cancel': 'changeActionCancel',
 };
 const fieldKey = {
   name: 'fieldName', category: 'fieldCategory', status: 'fieldStatus', groupId: 'fieldGroupId',
@@ -304,6 +454,292 @@ const fieldKey = {
   criticality: 'fieldCriticality', businessOwnerId: 'fieldBusinessOwnerId',
 };
 const badgeTone = { in_use: 'resolved', in_stock: 'pending', maintenance: 'open', retired: 'closed' };
+const contractKindKey = { warranty: 'contractKindWarranty', support: 'contractKindSupport' };
+export const contractKinds = Object.freeze(['warranty', 'support']);
+const renewalPageSize = 50;
+const renewalMaxOffset = 1_000_000;
+
+export function contractKindLabel(kind) {
+  return l(contractKindKey[kind] ?? String(kind ?? ''));
+}
+
+function contractValue(contract = {}, camel, snake) {
+  const source = contract && typeof contract === 'object' ? contract : {};
+  const value = source[camel] ?? (snake ? source[snake] : undefined);
+  return value === null || value === undefined ? '' : String(value);
+}
+
+function todayInTokyo() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date());
+    const part = (type) => parts.find((entry) => entry.type === type)?.value ?? '';
+    return `${part('year')}-${part('month')}-${part('day')}`;
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function expiryInfo(value, today = todayInTokyo()) {
+  const text = value === null || value === undefined ? '' : String(value);
+  return {
+    text,
+    valid: /^\d{4}-\d{2}-\d{2}$/.test(text),
+    expired: /^\d{4}-\d{2}-\d{2}$/.test(text) && text < today,
+  };
+}
+
+function expiryMarkup(value, today = todayInTokyo()) {
+  const expiry = expiryInfo(value, today);
+  if (!expiry.valid) return e(expiry.text || '—');
+  return `<time datetime="${e(expiry.text)}">${e(expiry.text)}</time>
+    ${expiry.expired ? `<span class="badge rejected contract-expired">${e(l('contractExpired'))}</span>` : ''}`;
+}
+
+function renewalOffsetFrom(params) {
+  const raw = params.get('offset');
+  if (raw === null || raw === '') return 0;
+  if (!/^(0|[1-9]\d*)$/.test(raw)) return 0;
+  const value = Number(raw);
+  return Number.isSafeInteger(value) && value >= 0 && value <= renewalMaxOffset ? value : 0;
+}
+
+export function assetViewTabs(params, data = {}, user = {}) {
+  const allowed = typeof data.contractAccess === 'boolean'
+    ? data.contractAccess
+    : user.role === 'admin'
+      || (user.role === 'agent' && !data.auditor && !user.auditor);
+  if (!allowed) return '';
+  const groupId = params.get('groupId') ?? '';
+  const assets = new URLSearchParams();
+  const renewals = new URLSearchParams({ view: 'renewals' });
+  if (groupId) {
+    assets.set('groupId', groupId);
+    renewals.set('groupId', groupId);
+  }
+  const renewalView = params.get('view') === 'renewals';
+  return `<nav class="tabs asset-view-tabs" aria-label="${e(l('title'))}">
+    <a href="#assets${assets.size ? '?' + e(assets.toString()) : ''}"${renewalView ? '' : ' aria-current="page"'}>${e(l('viewAssets'))}</a>
+    <a href="#assets?${e(renewals.toString())}"${renewalView ? ' aria-current="page"' : ''}>${e(l('viewRenewals'))}</a>
+  </nav>`;
+}
+
+function contractRow(contract, canManage, asset, today) {
+  const id = contractValue(contract, 'id');
+  const assetId = contractValue(contract, 'assetId', 'asset_id') || String(asset?.id ?? '');
+  const kind = contractValue(contract, 'kind');
+  const name = contractValue(contract, 'name') || '—';
+  const contact = contractValue(contract, 'contact');
+  const expiresOn = contractValue(contract, 'expiresOn', 'expires_on');
+  const version = contractValue(contract, 'version');
+  const expiry = expiryInfo(expiresOn, today);
+  return `<li class="contract-row" data-contract-id="${e(id)}" data-contract-kind="${e(kind)}"
+    data-contract-expires-on="${e(expiresOn)}">
+    <div class="contract-row-head">
+      <span class="contract-kind" data-kind="${e(kind)}">${e(contractKindLabel(kind))}</span>
+      <strong>${e(name)}</strong>
+      ${expiry.expired ? `<span class="badge rejected contract-expired">${e(l('contractExpired'))}</span>` : ''}
+      ${canManage ? `<button class="button secondary contract-edit" type="button"
+        data-action="asset-contract-edit" data-asset="${e(assetId)}" data-contract-id="${e(id)}">${e(l('contractEdit'))}</button>` : ''}
+    </div>
+    <dl class="contract-facts">
+      <div><dt>${e(l('contractContact'))}</dt><dd>${e(contact || '—')}</dd></div>
+      <div><dt>${e(l('contractExpiresOn'))}</dt><dd>${expiryMarkup(expiresOn)}</dd></div>
+      <div><dt>${e(l('contractVersion'))}</dt><dd>${e(version || '—')}</dd></div>
+    </dl>
+  </li>`;
+}
+
+export function assetContractsPanel(asset = {}, state = {}) {
+  const assetId = String(asset?.id ?? '');
+  const contracts = (Array.isArray(state.contracts) ? state.contracts : []).filter((contract) => {
+    const id = contractValue(contract, 'id');
+    const linkedAssetId = contractValue(contract, 'assetId', 'asset_id');
+    return Boolean(id) && (!linkedAssetId || linkedAssetId === assetId);
+  });
+  const loaded = Boolean(state.loaded);
+  const loading = Boolean(state.loading);
+  const error = state.error ?? null;
+  const denied = Boolean(error && (error.status === 403 || error.status === 404));
+  const canManage = Boolean(state.canManage) && !error;
+  const offset = Number.isSafeInteger(state.offset) && state.offset >= 0
+    && state.offset <= renewalMaxOffset ? state.offset : 0;
+  const limit = Number.isSafeInteger(state.limit) && state.limit > 0
+    ? state.limit : renewalPageSize;
+  const truncated = Boolean(state.truncated);
+  const prevOffset = Math.max(0, offset - limit);
+  const nextOffset = offset + limit;
+  const today = todayInTokyo();
+  const head = `<div class="cmdb-section-head">
+    <h3 tabindex="-1">${e(l('contracts'))}</h3>
+    <div class="contract-head-actions">
+      ${loaded && !denied ? `<button class="button secondary" type="button"
+        data-action="asset-contracts-reload" data-id="${e(assetId)}">${e(l('contractsReload'))}</button>` : ''}
+      ${canManage && loaded ? `<button class="button primary" type="button"
+        data-action="asset-contract-add" data-id="${e(assetId)}">${icon('plus')} ${e(l('contractAdd'))}</button>` : ''}
+    </div>
+  </div>`;
+  let body = '';
+  if (error) {
+    const message = denied ? l('contractsDenied') : `${l('contractsError')} ${error.message ?? ''}`.trim();
+    body = `<div class="cmdb-inline-error" data-contract-error data-status="${e(error.status ?? '')}">
+      <p class="form-error" role="alert">${e(message)}</p>
+      ${denied ? '' : `<button class="button secondary" type="button"
+        data-action="asset-contracts-retry" data-id="${e(assetId)}">${e(l('contractsRetry'))}</button>`}
+    </div>`;
+  } else if (contracts.length) {
+    body = `<ul class="contract-list" data-contract-list>${contracts
+      .map((contract) => contractRow(contract, canManage, asset, today)).join('')}</ul>`;
+    if (loading) body += `<p class="muted" role="status">${e(l('contractsLoading'))}</p>`;
+  } else if (loading) {
+    body = `<p class="muted" role="status">${e(l('contractsLoading'))}</p>`;
+  } else if (!loaded) {
+    body = `<p class="muted">${e(l('contractsIntro'))}</p>
+      <div class="form-actions contract-load-action"><button class="button secondary" type="button"
+        data-action="asset-contracts-load" data-id="${e(assetId)}">${e(l('contractsLoad'))}</button></div>`;
+  } else {
+    body = `<p class="muted">${e(l('contractsEmpty'))}</p>`;
+  }
+  const page = Math.floor(offset / limit) + 1;
+  const pager = loaded && !error && (offset > 0 || truncated)
+    ? `<div class="cmdb-pagination contract-pagination" data-contract-pagination>
+      <button class="button secondary" type="button" data-action="asset-contracts-prev"
+        data-offset="${e(prevOffset)}"${offset <= 0 ? ' disabled aria-disabled="true"' : ''}>${e(l('renewalPrev'))}</button>
+      <span class="renewal-page">${e(l('renewalPage', { page }))}</span>
+      <button class="button secondary" type="button" data-action="asset-contracts-next"
+        data-offset="${e(nextOffset)}"${truncated && nextOffset <= renewalMaxOffset ? '' : ' disabled aria-disabled="true"'}>${e(l('renewalNext'))}</button>
+    </div>`
+    : '';
+  return `<section class="section cmdb-relations asset-contracts" data-asset-contracts>
+    ${head}${body}${pager}
+  </section>`;
+}
+
+export function assetContractForm(asset = {}, contract = {}, creating = true) {
+  const assetId = String(asset?.id ?? '');
+  const contractId = contractValue(contract, 'id');
+  const version = contractValue(contract, 'version');
+  const kind = contractValue(contract, 'kind') || 'warranty';
+  const name = contractValue(contract, 'name');
+  const contact = contractValue(contract, 'contact');
+  const expiresOn = contractValue(contract, 'expiresOn', 'expires_on');
+  const title = creating ? l('contractCreateTitle') : l('contractEditTitle');
+  const kindChoices = Object.fromEntries(contractKinds.map((value) => [value, contractKindLabel(value)]));
+  return `<form id="${creating ? 'asset-contract-create' : 'asset-contract-edit'}"
+    class="form-stack" data-asset-contract data-id="${e(assetId)}"
+    ${creating ? '' : `data-contract-id="${e(contractId)}" data-version="${e(version)}"`}>
+    <h2>${e(title)}</h2>
+    <p class="muted"><span class="mono">${e(asset?.asset_tag ?? '')}</span> · ${e(asset?.name ?? '')}</p>
+    <div class="form-grid">
+      <label>${e(l('contractKind'))}<select name="kind" required>${options(kindChoices, kind)}</select></label>
+      <label>${e(l('contractExpiresOn'))}<input name="expiresOn" type="date" required value="${e(expiresOn)}"></label>
+    </div>
+    <label>${e(l('contractName'))}<input name="name" required maxlength="160" value="${e(name)}"></label>
+    <label>${e(l('contractContact'))}<input name="contact" required maxlength="200" value="${e(contact)}"></label>
+    ${errorSlot}<div class="form-actions">
+      <button type="button" class="button secondary" data-action="close">${e(l('cancel'))}</button>
+      <button class="button primary">${e(l('save'))}</button>
+    </div>
+  </form>`;
+}
+
+export const contractForm = assetContractForm;
+
+function renewalRow(row, today) {
+  const contractId = contractValue(row, 'id');
+  const assetId = contractValue(row, 'assetId', 'asset_id');
+  if (!contractId || !assetId) return '';
+  const assetTag = contractValue(row, 'assetTag', 'asset_tag');
+  const assetName = contractValue(row, 'assetName', 'asset_name') || assetTag || assetId;
+  const groupName = contractValue(row, 'groupName', 'group_name');
+  const kind = contractValue(row, 'kind');
+  const name = contractValue(row, 'name') || '—';
+  const contact = contractValue(row, 'contact');
+  const expiresOn = contractValue(row, 'expiresOn', 'expires_on');
+  return `<tr data-renewal-id="${e(contractId)}" data-contract-id="${e(contractId)}"
+    data-asset-id="${e(assetId)}" data-contract-kind="${e(kind)}">
+    <td class="date">${expiryMarkup(expiresOn, today)}</td>
+    <td><a href="#assets?id=${e(encodeURIComponent(assetId))}" data-open="${e(assetId)}"
+      title="${e(l('renewalOpenAsset'))}"><strong>${e(assetName)}</strong></a>
+      <small class="renewal-asset-meta"><span class="mono">${e(assetTag)}</span>${groupName ? ` · ${e(groupName)}` : ''}</small></td>
+    <td><span class="contract-kind" data-kind="${e(kind)}">${e(contractKindLabel(kind))}</span></td>
+    <td>${e(name)}</td>
+    <td>${e(contact || '—')}</td>
+  </tr>`;
+}
+
+export function renewalsPage(params, data = {}, user = {}) {
+  const payload = data.renewals && !Array.isArray(data.renewals) && typeof data.renewals === 'object'
+    ? data.renewals
+    : data;
+  const sourceRows = Array.isArray(payload.renewals) ? payload.renewals
+    : Array.isArray(data.renewals) ? data.renewals : [];
+  // The API already orders renewals. Repeating the stable expiry/id order here
+  // keeps the view deterministic if it is rendered from a cached response.
+  const rows = [...sourceRows].sort((left, right) => {
+    const leftExpiry = contractValue(left, 'expiresOn', 'expires_on');
+    const rightExpiry = contractValue(right, 'expiresOn', 'expires_on');
+    if (leftExpiry !== rightExpiry) return leftExpiry < rightExpiry ? -1 : 1;
+    const leftId = contractValue(left, 'id');
+    const rightId = contractValue(right, 'id');
+    return leftId < rightId ? -1 : leftId > rightId ? 1 : 0;
+  });
+  const error = data.error ?? (data.renewals instanceof Error ? data.renewals : null);
+  const denied = Boolean(error && (error.status === 403 || error.status === 404));
+  const truncated = Boolean(payload.truncated);
+  const groups = data.options?.groups ?? data.groups ?? [];
+  const groupId = params.get('groupId') ?? '';
+  const offset = Number.isSafeInteger(data.offset) ? data.offset : renewalOffsetFrom(params);
+  const limit = Number.isSafeInteger(data.limit) && data.limit > 0 ? data.limit : renewalPageSize;
+  const today = todayInTokyo();
+  const page = Math.floor(offset / limit) + 1;
+  const from = rows.length ? offset + 1 : 0;
+  const to = rows.length ? offset + rows.length : 0;
+  const prevOffset = Math.max(0, offset - limit);
+  const nextOffset = offset + limit;
+  const filter = `<form id="asset-renewal-filters" class="filters" data-renewal-filter>
+    <label>${e(l('renewalGroup'))}<select name="groupId">${options(groupChoices(groups), groupId, l('renewalAllGroups'))}</select></label>
+    <button class="button secondary" type="submit">${e(l('renewalFilter'))}</button>
+  </form>`;
+  let body = '';
+  if (error) {
+    const message = denied ? l('renewalDenied') : `${l('renewalError')} ${error.message ?? ''}`.trim();
+    body = `<div class="card padded" data-renewal-error data-status="${e(error.status ?? '')}">
+      <p class="form-error" role="alert">${e(message)}</p>
+      ${denied ? '' : `<button class="button secondary" type="button"
+        data-action="asset-renewals-retry">${e(l('contractsRetry'))}</button>`}
+    </div>`;
+  } else if (rows.length) {
+    body = `<div class="ticket-table"><table>
+      <thead><tr><th scope="col">${e(l('renewalExpiry'))}</th><th scope="col">${e(l('renewalAsset'))}</th>
+        <th scope="col">${e(l('contractKind'))}</th><th scope="col">${e(l('renewalContract'))}</th>
+        <th scope="col">${e(l('renewalContact'))}</th></tr></thead>
+      <tbody>${rows.map((row) => renewalRow(row, today)).join('')}</tbody>
+    </table></div>
+    ${truncated ? `<p class="muted limit">${e(l('renewalTruncated'))}</p>` : ''}
+    <nav class="ticket-pagination renewal-pagination" aria-label="${e(l('renewalTitle'))}">
+      <button class="button secondary" type="button" data-action="asset-renewals-prev"
+        data-offset="${e(prevOffset)}"${offset <= 0 ? ' disabled aria-disabled="true"' : ''}>${e(l('renewalPrev'))}</button>
+      <span class="renewal-page" data-renewal-page="${e(page)}">${e(l('renewalPage', { page }))}
+        <small>${e(l('renewalRange', { from, to }))}</small></span>
+      <button class="button secondary" type="button" data-action="asset-renewals-next"
+        data-offset="${e(nextOffset)}"${truncated && nextOffset <= renewalMaxOffset ? '' : ' disabled aria-disabled="true"'}>${e(l('renewalNext'))}</button>
+    </nav>`;
+  } else if (offset > 0) {
+    body = `<div class="card padded"><p class="muted">${e(l('renewalEmpty'))}</p>
+      <div class="form-actions"><button class="button secondary" type="button"
+        data-action="asset-renewals-prev" data-offset="${e(prevOffset)}">${e(l('renewalPrev'))}</button></div></div>`;
+  } else {
+    body = `<div class="card padded"><p class="muted">${e(l('renewalEmpty'))}</p></div>`;
+  }
+  return `<div class="page-heading"><div><h1>${e(l('renewalTitle'))}</h1><p>${e(l('renewalIntro'))}</p></div></div>
+    ${assetViewTabs(params, data, user)}
+    <section class="card">${filter}
+      ${body}
+    </section>
+    <p class="muted">${e(l('renewalFilterKeep'))}</p>`;
+}
 
 // Device and service carry different CMDB attribute sets. Other categories
 // deliberately have no extra inputs or detail rows.
@@ -530,6 +966,7 @@ export function assetsPage(params, data = {}, user = {}) {
     <button class="button primary" type="button" data-action="asset-create">${e(l('newAsset'))}</button>
   </div>` : '';
   return `<div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('intro'))}</p></div>${actions}</div>
+    ${assetViewTabs(params, data, user)}
     ${data.counts ? assetMetrics(data.counts) : ''}
     <section class="card">
       ${assetFilters(params, data.options ?? data)}
@@ -545,6 +982,49 @@ function historyChangeList(changes, context) {
     ${e(displayValue(change.field, change.from, context))} → ${e(displayValue(change.field, change.to, context))}</li>`).join('')}</ul>`;
 }
 
+function relationHistoryLabel(type, direction) {
+  const keys = relationTypeKey[type];
+  return l(keys?.[direction === 'incoming' ? 'inverse' : 'forward'] ?? type);
+}
+
+function changeActionLabel(action) {
+  const name = String(action ?? '');
+  const key = changeActionKey[name.startsWith('change.') ? name : `change.${name}`];
+  return key ? l(key) : name;
+}
+
+function changeHistoryNumber(value) {
+  if (value === null || value === undefined || value === '') return '';
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? `CHG-${String(numeric).padStart(6, '0')}` : String(value);
+}
+
+function relationHistoryBody(detail) {
+  const direction = detail.direction === 'incoming' ? 'incoming' : 'outgoing';
+  const type = String(detail.type ?? '');
+  const peerId = String(detail.peerId ?? '');
+  const peerTag = String(detail.peerTag ?? '');
+  const peerName = String(detail.peerName ?? detail.peerTag ?? detail.peerId ?? '');
+  const peer = peerId
+    ? `<a href="#assets?id=${e(encodeURIComponent(peerId))}">${e(peerName)}</a>`
+    : e(peerName);
+  const tag = peerTag && peerTag !== peerName ? ` <span class="mono">${e(peerTag)}</span>` : '';
+  return `<p><span class="cmdb-relation-type" data-relation-type="${e(type)}"
+    data-direction="${e(direction)}">${e(relationHistoryLabel(type, direction))}</span> ${peer}${tag}</p>`;
+}
+
+function changeHistoryBody(detail) {
+  const changeId = String(detail.changeId ?? '');
+  const label = [changeHistoryNumber(detail.number), String(detail.title ?? '')]
+    .filter(Boolean).join(' · ');
+  const text = label || changeId;
+  if (!text) return '';
+  const linked = changeId
+    ? `<a href="#changes?id=${e(encodeURIComponent(changeId))}">${e(text)}</a>`
+    : e(text);
+  return `<p>${linked}</p>`;
+}
+
 function historyItem(entry, context) {
   const detail = entry.detail ?? {};
   let body = '';
@@ -556,6 +1036,10 @@ function historyItem(entry, context) {
     body = `<p>${e(from ?? l('unassigned'))} → ${e(to ?? l('unassigned'))}</p>`;
   } else if (entry.kind === 'ticket_link' && detail.number) {
     body = `<p>${e(number(detail.number, detail.kind === 'request' ? 'request' : 'incident'))} · ${e(detail.title ?? '')}</p>`;
+  } else if (entry.kind === 'relation_add' || entry.kind === 'relation_remove') {
+    body = relationHistoryBody(detail);
+  } else if (entry.kind === 'change') {
+    body = changeHistoryBody(detail);
   } else if (entry.kind === 'import') {
     body = historyChangeList(detail.changes, context);
   } else if (entry.kind === 'created') {
@@ -563,8 +1047,20 @@ function historyItem(entry, context) {
   } else if (entry.kind === 'updated' && Array.isArray(detail.fields)) {
     body = `<p>${detail.fields.map((field) => e(l(fieldKey[field] ?? field))).join(' · ')}</p>`;
   }
-  return `<li><strong>${e(l(historyKey[entry.kind] ?? entry.kind))}</strong>
+  const label = entry.kind === 'change'
+    ? (changeActionLabel(detail.action) || l('historyChange'))
+    : l(historyKey[entry.kind] ?? entry.kind);
+  return `<li><strong>${e(label)}</strong>
     <small>${e(entry.actor ?? '')} · ${time(entry.occurred_at)}</small>${body}</li>`;
+}
+
+function historyTime(entry) {
+  const value = Date.parse(entry?.occurred_at ?? '');
+  return Number.isFinite(value) ? value : 0;
+}
+
+function historyActivityOrder(left, right) {
+  return historyTime(right) - historyTime(left);
 }
 
 function relatedTickets(asset, tickets, canManage, context) {
@@ -576,11 +1072,17 @@ function relatedTickets(asset, tickets, canManage, context) {
   </li>`).join('')}</ul>`;
 }
 
-export function assetPanel(asset, history = [], tickets = [], context = {}, user = {}, relations = context.relations, relationsPanel = context.relationsPanel) {
+export function assetPanel(asset, history = [], tickets = [], context = {}, user = {}, relations = context.relations, relationsPanel = context.relationsPanel, contracts = context.contracts) {
   const canManage = Boolean(asset.can_manage);
+  const entries = (Array.isArray(history) ? [...history] : []).sort(historyActivityOrder);
   const relationMarkup = typeof relationsPanel === 'function'
     ? relationsPanel(asset, relations ?? {})
     : '';
+  const contractAccess = typeof context.contractAccess === 'boolean'
+    ? context.contractAccess
+    : user.role === 'admin'
+      || (user.role === 'agent' && !context.auditor && !user.auditor);
+  const contractMarkup = contractAccess ? assetContractsPanel(asset, contracts ?? {}) : '';
   const tools = canManage ? `<div class="tools">
     <button class="button secondary" type="button" data-action="asset-edit" data-id="${e(asset.id)}">${e(l('edit'))}</button>
     <button class="button secondary" type="button" data-action="asset-assign" data-id="${e(asset.id)}">${e(l('changeAssignee'))}</button>
@@ -599,9 +1101,11 @@ export function assetPanel(asset, history = [], tickets = [], context = {}, user
       <dt>${e(l('version'))}</dt><dd>${e(asset.version)}</dd>
     </dl>${tools}
     ${relationMarkup}
+    ${contractMarkup}
     <section class="section"><h3>${e(l('relatedTickets'))}</h3>${relatedTickets(asset, tickets, canManage, context)}</section>
     <section class="section"><h3>${e(l('history'))}</h3>
-      ${history.length ? `<ol class="approval-history">${history.map((entry) => historyItem(entry, context)).join('')}</ol>` : `<p class="muted">${e(l('noHistory'))}</p>`}
+      ${entries.length ? `<ol class="approval-history">${entries.map((entry) => historyItem(entry, context)).join('')}</ol>
+        ${entries.length >= 100 ? `<p class="muted">${e(l('historyLatest'))}</p>` : ''}` : `<p class="muted">${e(l('noHistory'))}</p>`}
     </section>`;
 }
 
