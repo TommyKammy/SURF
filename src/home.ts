@@ -3,7 +3,7 @@ import { inboxSnapshot } from './inbox.js';
 import { auditorGrantFor, auditorLogWindow } from './governance.js';
 import { parseCalendar } from './reports.js';
 import { completedBusinessMinutes, type BusinessCalendar } from './sla-calendar.js';
-import { activeActor, statement, visibleTicket, type Context } from './store.js';
+import { activeActor, rows, statement, visibleTicket, type Context } from './store.js';
 import { recentArticles } from './articles.js';
 import { recentTickets, staffViewCounts, todayQueue } from './tickets.js';
 
@@ -268,5 +268,84 @@ export async function homeToday(ctx: Context, url: URL) {
     queue,
     approvals: { total: approvals.length, items: approvals.slice(0, TODAY_SIDE_LIMIT).map(side) },
     changes: { total: changes.length, items: changes.slice(0, TODAY_SIDE_LIMIT).map(side) },
+  });
+}
+
+export const PORTAL_REQUEST_LIMIT = 8;
+const PORTAL_SERVICE_LIMIT = 3;
+const PORTAL_RESOLVED_DAYS = 7;
+
+interface PortalTicketRow extends Record<string, unknown> {
+  id: string;
+  number: number;
+  kind: string;
+  title: string;
+  status: string;
+  updated_at: string;
+  assignee: string | null;
+  reply_author: string | null;
+  reply_body: string | null;
+}
+
+// The requester home: the viewer's own open (and recently resolved) tickets
+// and catalog requests, each with the next step instead of a bare state. The
+// question quoted is the latest public reply from the support side; private
+// memos are never read and no support group is named. Catalog requests
+// come from the inbox snapshot, so their approval stage follows the same rule.
+export async function homePortal(ctx: Context) {
+  const now = new Date();
+  const since = new Date(now.getTime() - PORTAL_RESOLVED_DAYS * 86_400_000).toISOString();
+  const [tickets, inbox, articles, services] = await Promise.all([
+    rows<PortalTicketRow>(statement(ctx, `SELECT t.id,t.number,t.kind,t.title,t.status,t.updated_at,
+        assigned.name AS assignee,author.name AS reply_author,substr(r.body,1,160) AS reply_body
+      FROM tickets t JOIN users u ON ${activeActor}
+      LEFT JOIN users assigned ON assigned.id = t.assignee_id
+      LEFT JOIN replies r ON r.id = (SELECT last.id FROM replies last WHERE last.ticket_id = t.id
+        AND last.visibility = 'public' AND last.author_id != t.requester_id ORDER BY last.created_at DESC, last.rowid DESC LIMIT 1)
+      LEFT JOIN users author ON author.id = r.author_id
+      WHERE t.requester_id = u.id AND t.merged_into_id IS NULL AND ${visibleTicket}
+      AND (t.status IN ('open','pending') OR (t.status = 'resolved' AND t.updated_at >= ?))
+      ORDER BY t.updated_at DESC, t.number DESC LIMIT ?`, ctx.actor.id, since, PORTAL_REQUEST_LIMIT * 3)),
+    inboxSnapshot(ctx, now.toISOString()),
+    recentArticles(ctx, HOME_ARTICLE_LIMIT),
+    rows<Record<string, unknown>>(statement(ctx, `SELECT v.item_id,v.title,v.summary
+      FROM catalog_items i JOIN catalog_revisions v ON v.item_id = i.item_id AND v.revision = i.current_revision
+      JOIN support_groups g ON g.id = v.fulfillment_group_id AND g.active = 1 JOIN users u ON ${activeActor}
+      ORDER BY v.item_id LIMIT ?`, ctx.actor.id, PORTAL_SERVICE_LIMIT)),
+  ]);
+  const ticketItems = tickets.map((row) => {
+    // A requester's public reply reopens a pending ticket (and resumes its
+    // SLA), so pending always means the support side is waiting on them.
+    const waiting = row.status === 'pending';
+    const next = row.status === 'resolved' ? { step: 'resolved' }
+      : waiting ? { step: 'answer', from: row.reply_author ?? row.assignee, question: row.reply_body }
+        : row.assignee ? { step: 'working', from: row.assignee } : { step: 'received' };
+    return {
+      type: 'ticket', id: row.id, number: row.number, kind: row.kind, title: row.title,
+      status: row.status, updatedAt: row.updated_at, link: `#tickets?id=${encodeURIComponent(row.id)}`,
+      waiting, next,
+    };
+  });
+  const requestItems = inbox.items.filter((item) => item.work === 'own_request').map((item) => {
+    const waiting = item.state === 'returned';
+    const runtime = item.stepTitle !== undefined;
+    const step = waiting ? 'returned' : runtime ? 'approval' : item.state === 'owner' ? 'owner' : 'manager';
+    const approver = item.state === 'owner' && !runtime ? item.owner : item.approver;
+    return {
+      type: 'request', id: item.targetId, number: item.number, kind: 'catalog', title: item.title,
+      status: item.state, updatedAt: item.updatedAt, link: item.link, waiting,
+      next: { step, from: approver?.name ?? null, stage: item.stepTitle ?? null },
+    };
+  });
+  const items = [...ticketItems, ...requestItems].sort((left, right) =>
+    left.waiting !== right.waiting ? (left.waiting ? -1 : 1)
+      : (left.next.step === 'resolved') !== (right.next.step === 'resolved') ? (left.next.step === 'resolved' ? 1 : -1)
+        : right.updatedAt.localeCompare(left.updatedAt));
+  return json({
+    waiting: items.filter((item) => item.waiting).length,
+    total: items.length,
+    items: items.slice(0, PORTAL_REQUEST_LIMIT),
+    articles,
+    services,
   });
 }

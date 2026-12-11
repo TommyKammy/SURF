@@ -917,12 +917,22 @@ function updateSuggestions(form) {
   ));
 }
 
-export async function openTicketDialog() {
+// A search term from the requester home becomes the title, so the similar
+// articles show at once and the rest of a saved draft is kept.
+export async function openTicketDialog({ title = '' } = {}) {
   view.setDraftUser(state.user);
   clearSuggestions();
   openDialog(t('新規チケット'), view.newTicketForm());
   const form = dom.dialog.querySelector('#create-ticket');
-  if (form) bindSuggestions(form);
+  if (!form) return;
+  bindSuggestions(form);
+  const field = form.elements.namedItem('title');
+  if (title.trim() && field) {
+    field.value = title.trim().slice(0, Number(field.maxLength) > 0 ? Number(field.maxLength) : 200);
+    view.saveTicketDraft(form);
+    updateSuggestions(form);
+    form.elements.namedItem('description')?.focus();
+  }
 }
 
 dom.dialog.addEventListener('close', clearSuggestions);

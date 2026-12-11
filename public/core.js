@@ -210,8 +210,10 @@ export const pageTitle = {
 
 export function refreshChrome(page) {
   const section = sectionOf[page] ?? page;
-  const groups = navGroups.map((group) => ({ ...group, links: group.links.filter(([id]) =>
-    (id !== 'reports' || state.user) && (id !== 'changes' || state.user?.role !== 'requester')) }));
+  // Requesters get only their own entry points: home, services and knowledge.
+  const groups = state.user?.role === 'requester'
+    ? [{ cap: 'ワークスペース', links: [['home','home','ホーム'],['catalog','inbox','サービスを申請'],['knowledge','book','ナレッジ']] }]
+    : navGroups.map((group) => ({ ...group, links: group.links.filter(([id]) => id !== 'reports' || state.user) }));
   if (state.auditor?.granted) {
     groups.push({ cap:'管理', links: adminLinks.filter(([id]) => id === 'audit' || id === 'governance') });
   } else if (state.user?.role === 'admin') {
@@ -223,7 +225,7 @@ export function refreshChrome(page) {
     groups.push({ cap:'管理', links: adminLinks.filter(([id]) => id === 'governance') });
   }
   nav.innerHTML = state.user ? groups.map((group) => `<p class="nav-cap">${e(t(group.cap))}</p>${group.links.map(([id, glyph, label]) =>
-    `<a href="#${id}" ${section === id ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${id === 'tickets' && state.user.role === 'requester' ? e(t('自分のチケット')) : e(t(label))}</span></a>`).join('')}`).join('') : '';
+    `<a href="#${id}" ${section === id ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${e(t(label))}</span></a>`).join('')}`).join('') : '';
   account.innerHTML = state.user ? `<span class="avatar">${e(state.user.name.slice(0,1))}</span><span><strong>${e(state.user.name)}</strong><small>${e(t(roles[state.user.role] ?? state.user.role))}</small></span>` : '';
   account.hidden = !state.user;
   themeToggle.hidden = false;

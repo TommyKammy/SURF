@@ -7,6 +7,7 @@ export default {
   'ホーム': 'Home',
   'チケット': 'Tickets',
   '自分のチケット': 'My tickets',
+  'サービスを申請': 'Request a service',
   'チケット一覧': 'Tickets',
   'サービスカタログ': 'Service catalog',
   'サービス申請': 'Requests',

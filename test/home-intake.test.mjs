@@ -288,7 +288,7 @@ test('home intake saves one ticket in Japanese and English', {
       !!document.querySelector('#main [data-action="login"][data-id="requester"]')`, 'login screen');
     await click('#main [data-action="login"][data-id="requester"]');
     await waitFor(`!document.querySelector('#main').hasAttribute('aria-busy') &&
-      location.hash === '#home' && !!document.querySelector('#main .dashboard-grid') &&
+      location.hash === '#home' && !!document.querySelector('#main .portal-grid') &&
       (document.querySelector('#account')?.textContent ?? '').includes('佐藤 美咲')`, 'Japanese home');
 
     const jaBudget = await jsBudget('Japanese home');
@@ -336,7 +336,7 @@ test('home intake saves one ticket in Japanese and English', {
     // A draft from another persona must never appear after the session changes.
     await evaluate(`location.hash = '#home'`);
     await waitFor(`!document.querySelector('#main').hasAttribute('aria-busy') &&
-      !!document.querySelector('#main .dashboard-grid')`, 'home after Japanese ticket');
+      !!document.querySelector('#main .portal-grid')`, 'home after Japanese ticket');
     await click('#main [data-action="new-ticket"]');
     await waitFor(`!!document.querySelector('#dialog #create-ticket')`, 'requester draft dialog');
     const staleTitle = '前ユーザーの下書き（表示されたら不具合）';
@@ -390,7 +390,7 @@ test('home intake saves one ticket in Japanese and English', {
       !document.querySelector('#main').hasAttribute('aria-busy')`, 'English applied');
     await evaluate(`location.hash = '#home'`);
     await waitFor(`!document.querySelector('#main').hasAttribute('aria-busy') &&
-      !!document.querySelector('#main .dashboard-grid') &&
+      !!document.querySelector('#main .portal-grid') &&
       (document.querySelector('#main [data-action="new-ticket"]')?.textContent ?? '').toLowerCase().includes('new ticket')`,
     'English home');
 
@@ -399,7 +399,7 @@ test('home intake saves one ticket in Japanese and English', {
     await cdp.send('Page.reload', { ignoreCache: true });
     await waitFor(`document.readyState === 'complete' &&
       !document.querySelector('#main').hasAttribute('aria-busy') &&
-      location.hash === '#home' && !!document.querySelector('#main .dashboard-grid') &&
+      location.hash === '#home' && !!document.querySelector('#main .portal-grid') &&
       (document.querySelector('#main [data-action="new-ticket"]')?.textContent ?? '').toLowerCase().includes('new ticket')`,
     'cold English home');
     const enBudget = await jsBudget('English home');

@@ -10,7 +10,7 @@ import { auditorReadOnlyGate, governanceRoute } from './governance.js';
 import { choice, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
 import { integrationAnonymousRoute, integrationRoute } from './integrations/router.js';
-import { home, homeMetrics, homeRecent, homeToday } from './home.js';
+import { home, homeMetrics, homePortal, homeRecent, homeToday } from './home.js';
 import { moduleRoute } from './module-routes.js';
 import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
@@ -69,6 +69,7 @@ async function route(ctx: Context, url: URL, env: Env) {
     if (id === 'metrics') return homeMetrics(ctx);
     if (id === 'recent') return homeRecent(ctx);
     if (id === 'today') return homeToday(ctx, url);
+    if (id === 'portal') return homePortal(ctx);
   }
   if (collection === 'catalog' && id && /^[a-z][a-z-]{1,39}$/.test(id) && path.length === 2 && method === 'GET') {
     return catalogRead(ctx, id);

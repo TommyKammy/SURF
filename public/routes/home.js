@@ -1,10 +1,7 @@
-import { api, sessionExpired, state } from '../core.js';
-import { loadTranslationPart } from '../ui.js';
+import { api, state } from '../core.js';
+import { loadTranslationPart, loadTranslations } from '../ui.js';
 
 // Each role's home view is imported only for that role.
-let pendingMetrics = null;
-let requesterView = null;
-
 function today() {
   const from = new Date();
   from.setHours(0, 0, 0, 0);
@@ -15,58 +12,32 @@ function today() {
 
 export async function render() {
   const signal = state.signal;
-  if (state.user.role !== 'requester') {
-    const [data, view] = await Promise.all([
-      api('home/today?' + today(), { signal }), import('../views/today.js'), loadTranslationPart('today'),
-    ]);
-    return signal.aborted || signal !== state.signal ? null : view.today(data);
-  }
-  // Only the recent list gates the first paint; the settled summary result
-  // avoids an unhandled rejection when the route is left early.
-  const metrics = api('home/metrics', { signal }).then((data) => ({ data }), (error) => ({ error }));
-  pendingMetrics = { signal, metrics };
-  const [recent, view] = await Promise.all([api('home/recent', { signal }), import('../views/home.js')]);
-  if (signal.aborted || signal !== state.signal) return null;
-  requesterView = view;
-  return view.home(state.user, recent.tickets, recent.articles);
+  const staff = state.user.role !== 'requester';
+  const [data, view] = await Promise.all([
+    api(staff ? 'home/today?' + today() : 'home/portal', { signal }),
+    import(staff ? '../views/today.js' : '../views/portal.js'),
+    loadTranslationPart(staff ? 'today' : 'portal'),
+  ]);
+  return signal.aborted || signal !== state.signal ? null : staff ? view.today(data) : view.portal(data);
 }
 
-function applyMetrics(request) {
-  const view = requesterView;
-  if (request.signal.aborted || request.signal !== state.signal || !view) return;
-  void request.metrics.then((result) => {
-    if (request.signal.aborted || request.signal !== state.signal) return;
-    const container = document.querySelector('#main [data-home-metrics]');
-    if (!container?.isConnected) return;
-    if (result.error) {
-      if (result.error.name === 'AbortError') return;
-      if (result.error.status === 401) {
-        if (!state.loadingSession) {
-          void Promise.resolve(sessionExpired()).catch((error) => console.error(error));
-        }
-        return;
-      }
-      container.outerHTML = view.homeMetricsError();
-      return;
-    }
-    const counts = result.data?.counts;
-    container.outerHTML = counts ? view.homeMetrics(counts) : view.homeMetricsError();
-  }).catch((error) => {
-    if (!request.signal.aborted) console.error(error);
-  });
+const portal = () => import('../views/portal-search.js');
+
+export function input(event) {
+  if (event.target.form?.id === 'portal-search') void portal().then((module) => module.search(event.target));
 }
 
-export function action(name, button) {
-  if (name !== 'home-accept') return false;
-  return import('../views/today.js').then((view) => view.accept(button));
+export async function submitForm(form, values) {
+  if (form.id === 'portal-answer') return (await portal()).send(form, values);
+  if (form.id === 'portal-search' && values.q?.trim()) location.hash = '#knowledge?' + new URLSearchParams({ q: values.q.trim() });
 }
 
-export function mount() {
-  const request = pendingMetrics;
-  pendingMetrics = null;
-  if (request) applyMetrics(request);
-}
-
-export function dispose() {
-  pendingMetrics = null;
+export async function action(name, button) {
+  if (name === 'home-accept') return (await import('../views/today.js')).accept(button);
+  if (name === 'portal-answer') return (await portal()).answer(button);
+  if (name !== 'portal-ask') return false;
+  await loadTranslations(['tickets']);
+  if (!button.isConnected) return;
+  const { openTicketDialog } = await import('./tickets.js');
+  return openTicketDialog({ title: button.dataset.term });
 }

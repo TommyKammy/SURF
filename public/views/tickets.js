@@ -340,7 +340,7 @@ function ticketInformation(ticket, user) {
   const staff = user?.role !== 'requester';
   const merged = isMerged(ticket);
   return `<aside class="card padded details"><h2>${e(t('チケット情報'))}</h2>
-    <dl><dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd><dt>${e(t('担当者'))}</dt><dd>${e(ticket.assignee ?? t('未割り当て'))}</dd>
+    <dl>${staff ? `<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>` : ''}<dt>${e(t('担当者'))}</dt><dd>${e(ticket.assignee ?? t('未割り当て'))}</dd>
       <dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd><dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>
       <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
         ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
@@ -365,7 +365,7 @@ function mergeNotice(ticket) {
 function ticketFlow(ticket, replies, truncated, user, context = {}) {
   return `<div class="detail-grid"><div class="detail-flow">
       ${actionBar(ticket, user)}
-      <section class="card padded"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span><span>${e(ticket.group_name)}</span></div>
+      <section class="card padded"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span>${user?.role === 'requester' ? '' : `<span>${e(ticket.group_name)}</span>`}</div>
         ${mergeNotice(ticket)}
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
       </section>

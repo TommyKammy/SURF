@@ -165,7 +165,7 @@ function closure(entries) {
 test('the staff and requester homes stay inside the 64 KiB first-load JS budget in English', () => {
   const shell = ['theme.js', 'app.js', 'routes/home.js', 'locales/en.js'];
   const staff = closure([...shell, 'views/today.js', 'locales/en-today.js']);
-  const requester = closure([...shell, 'views/home.js']);
+  const requester = closure([...shell, 'views/portal.js', 'locales/en-portal.js']);
   assert.ok(staff < 64 * 1024, `staff home ${staff} B`);
   assert.ok(requester < 64 * 1024, `requester home ${requester} B`);
 });
