@@ -247,13 +247,13 @@ export async function render() {
 
   if (view === 'inbox') {
     const inbox = { ...list, selectedId: id ?? '', assignee: { ...(list.assignee ?? {}), name: assigneeName(list) } };
-    return tabs(view, params) + ui.changeInboxPage(inbox, user);
+    return ui.changesHeading(user) + tabs(view, params) + ui.changeInboxPage(inbox, user, { heading: false });
   }
-  return tabs(view, params) + ui.changesPage(params, {
+  return ui.changesHeading(user) + tabs(view, params) + ui.changesPage(params, {
     ...list,
     changes: list.changes ?? currentChanges,
     selectedId: id ?? '',
-  }, user);
+  }, user, { heading: false });
 }
 
 async function loadOptions() {

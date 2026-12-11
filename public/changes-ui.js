@@ -141,7 +141,16 @@ function filterValue(params, key) {
   return params?.get?.(key) ?? '';
 }
 
-export function changesPage(params, data, user) {
+// The one heading of the change pages. The route puts the list/inbox tabs
+// under it, so switching tabs keeps the title, as on the other pages.
+export function changesHeading(user) {
+  return `<header class="change-heading"><div><p class="cap">CHANGES</p><h1>変更管理</h1>
+      <p>計画・独立承認・実施・切戻し・事後レビューを同じ番号で追跡します。</p></div>
+      ${user?.role === 'requester' ? '' : '<button type="button" class="primary" data-action="change-create">＋ 変更計画を作成</button>'}
+    </header>`;
+}
+
+export function changesPage(params, data, user, { heading = true } = {}) {
   const changes = data?.changes ?? [];
   const selectedId = data?.selectedId ?? '';
   const filters = `<form class="change-filters" data-change-filters>
@@ -168,10 +177,7 @@ export function changesPage(params, data, user) {
     </button>`;
   }).join('') || '<p class="empty">条件に合う変更はありません。</p>';
   return `<section class="change-page" data-changes-page>
-    <header class="change-heading"><div><p class="cap">CHANGES</p><h1>変更管理</h1>
-      <p>計画・独立承認・実施・切戻し・事後レビューを同じ番号で追跡します。</p></div>
-      ${user?.role === 'requester' ? '' : '<button type="button" class="primary" data-action="change-create">＋ 変更計画を作成</button>'}
-    </header>
+    ${heading ? changesHeading(user) : ''}
     ${filters}
     <div class="change-toolbar"><h2 role="status">変更 · 全${Number(data?.total ?? changes.length)}件</h2>
       <span>${data?.truncated ? '先頭100件を表示' : ''}</span></div>
@@ -179,7 +185,7 @@ export function changesPage(params, data, user) {
   </section>`;
 }
 
-export function changeInboxPage(data, user) {
+export function changeInboxPage(data, user, { heading = true } = {}) {
   if (user?.role === 'requester') {
     return '<section class="change-page"><p class="empty">変更管理は担当者向けの画面です。</p></section>';
   }
@@ -193,9 +199,10 @@ export function changeInboxPage(data, user) {
         ${badge(item.state)}<span class="change-window">${esc(dateTime(item.plannedStart))}</span>
         </button>`).join('')}</div>`
     : `<p class="empty">${esc(empty)}</p>`);
+  const owner = `${esc(data?.assignee?.name ?? user?.name ?? '')} さんの担当分です。既読にしても未判断の作業は残ります。`;
   return `<section class="change-page" data-change-inbox>
-    <header class="change-heading"><div><p class="cap">CHANGE INBOX</p><h1>変更予定・作業受信箱</h1>
-      <p>${esc(data?.assignee?.name ?? user?.name ?? '')} さんの担当分です。既読にしても未判断の作業は残ります。</p></div></header>
+    ${heading ? `<header class="change-heading"><div><p class="cap">CHANGE INBOX</p><h1>変更予定・作業受信箱</h1>
+      <p>${owner}</p></div></header>` : `<p class="change-note">${owner}</p>`}
     <div class="change-metrics">
       <div><strong>${Number(data?.counts?.pending ?? 0)}</strong><span>承認待ち</span></div>
       <div><strong>${Number(data?.counts?.schedule ?? 0)}</strong><span>変更予定</span></div>
