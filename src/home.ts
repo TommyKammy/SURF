@@ -1,10 +1,11 @@
-import { json } from './http.js';
+import { forbidden, invalid, json } from './http.js';
+import { inboxSnapshot } from './inbox.js';
 import { auditorGrantFor, auditorLogWindow } from './governance.js';
 import { parseCalendar } from './reports.js';
 import { completedBusinessMinutes, type BusinessCalendar } from './sla-calendar.js';
 import { activeActor, statement, visibleTicket, type Context } from './store.js';
 import { recentArticles } from './articles.js';
-import { recentTickets } from './tickets.js';
+import { recentTickets, staffViewCounts, todayQueue } from './tickets.js';
 
 const MAX_TIME = '9999-12-31T23:59:59.999Z';
 export const HOME_TICKET_LIMIT = 6;
@@ -209,4 +210,63 @@ export async function home(ctx: Context) {
     recentArticles(ctx, HOME_ARTICLE_LIMIT),
   ]);
   return json({ counts, tickets, articles });
+}
+
+export const TODAY_QUEUE_LIMIT = 10;
+export const TODAY_SOON_MINUTES = 240;
+const TODAY_SIDE_LIMIT = 5;
+
+function dayBound(value: string | null, label: string) {
+  if (value === null || value === '') return null;
+  const at = Date.parse(value);
+  if (!Number.isFinite(at)) return invalid(`${label}を確認してください。`);
+  return new Date(at).toISOString();
+}
+
+// The staff home: the viewer's deadline queue, the saved-view counts it links
+// to, approvals waiting on the viewer and the viewer's changes planned for the
+// given day. Every part reuses an authorized read (the ticket views and the
+// inbox snapshot), so nothing outside the viewer's reach is listed or counted.
+export async function homeToday(ctx: Context, url: URL) {
+  if (ctx.actor.role === 'requester') return forbidden();
+  const now = new Date().toISOString();
+  const from = dayBound(url.searchParams.get('from'), '一日の始まり') ?? now;
+  const to = dayBound(url.searchParams.get('to'), '一日の終わり') ??
+    new Date(Date.parse(now) + 24 * 60 * 60 * 1000).toISOString();
+  if (to <= from || Date.parse(to) - Date.parse(from) > 48 * 60 * 60 * 1000) {
+    return invalid('表示する日を確認してください。');
+  }
+  // The same default group as the ticket list: the first active group the
+  // viewer may manage, by name.
+  const group = await statement(ctx, `SELECT g.id,g.name FROM support_groups g JOIN users u ON ${activeActor}
+    WHERE g.active = 1 AND (u.role = 'admin' OR EXISTS (
+      SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.group_id = g.id))
+    ORDER BY g.name,g.id LIMIT 1`, ctx.actor.id).first<{ id: string; name: string }>();
+  const groupId = group?.id ?? null;
+  const [counts, queue, inbox] = await Promise.all([
+    staffViewCounts(ctx, groupId),
+    todayQueue(ctx, groupId, TODAY_QUEUE_LIMIT, TODAY_SOON_MINUTES),
+    inboxSnapshot(ctx, now),
+  ]);
+  const approvals = inbox.items
+    .filter((item) => item.actionRequired && (item.work === 'approval' || item.work === 'change_approval'))
+    .sort((left, right) => (left.dueAt ?? '9999') < (right.dueAt ?? '9999') ? -1
+      : (left.dueAt ?? '9999') > (right.dueAt ?? '9999') ? 1 : right.updatedAt.localeCompare(left.updatedAt));
+  const changes = inbox.items
+    .filter((item) => item.type === 'change' && item.plannedStart && item.plannedStart < to &&
+      (item.plannedEnd ?? item.plannedStart) >= from && !['completed', 'failed', 'rolled_back', 'cancelled'].includes(item.state))
+    .sort((left, right) => String(left.plannedStart).localeCompare(String(right.plannedStart)));
+  const side = (item: (typeof inbox.items)[number]) => ({
+    id: item.targetId, type: item.type, number: item.number, title: item.title, state: item.state,
+    link: item.link, dueAt: item.dueAt, overdue: item.overdue, stepTitle: item.stepTitle ?? null,
+    plannedStart: item.plannedStart ?? null, plannedEnd: item.plannedEnd ?? null, ticket: item.ticket ?? null,
+  });
+  return json({
+    asOf: now,
+    group: group ?? null,
+    counts,
+    queue,
+    approvals: { total: approvals.length, items: approvals.slice(0, TODAY_SIDE_LIMIT).map(side) },
+    changes: { total: changes.length, items: changes.slice(0, TODAY_SIDE_LIMIT).map(side) },
+  });
 }

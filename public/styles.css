@@ -614,6 +614,32 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .condition-chip:hover { background: var(--ui-hover); color: var(--ui-text); text-decoration: none; }
 .condition-chip .icon { width: 14px; height: 14px; }
 .condition-reset { margin-left: 4px; font-size: 12px; }
+/* Staff home ("today"): summary, count band, deadline queue and side lists */
+.today-head { align-items: flex-start; }
+.today-summary strong { color: var(--ui-text); font-variant-numeric: tabular-nums; }
+.today-band { display: flex; flex-wrap: wrap; margin: 0 0 18px; overflow: hidden; background: var(--ui-canvas); border: 1px solid var(--ui-edge); border-radius: var(--radius); }
+.today-band a { display: grid; flex: 1 1 120px; gap: 2px; padding: 12px 16px; border-right: 1px solid var(--ui-line); color: var(--ui-text); text-decoration: none; }
+.today-band a:last-child { border-right: 0; }
+.today-band a:hover { background: var(--ui-hover); text-decoration: none; }
+.today-band strong { font-size: 1.35rem; font-variant-numeric: tabular-nums; }
+.today-band span { color: var(--ui-muted); font-size: 12px; font-weight: 600; }
+.today-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); align-items: start; gap: 18px; }
+.today-aside { display: grid; gap: 18px; }
+.today-side h2 { margin-bottom: 10px; font-size: 1rem; }
+.today-side ul { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.today-side li { display: grid; gap: 2px; font-size: 13px; }
+.today-side li > a { color: var(--ui-text); font-weight: 600; }
+.today-side small { font-size: 12px; }
+.today-side .urgent { color: var(--ui-urgent); }
+.today-act { width: 1%; text-align: right; white-space: nowrap; }
+.padded-note { margin: 0; padding: 16px 18px; }
+@media (max-width: 900px) {
+  .today-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 460px) {
+  .today-band a { flex-basis: 30%; padding: 10px 12px; }
+  .today-act .button { padding: 0 8px; }
+}
 /* Detail action row: state, owner, deadlines and the next step under the title */
 .ticket-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 14px; padding: 10px 14px; background: var(--ui-canvas); border: 1px solid var(--ui-edge); border-radius: var(--radius); }
 .actionbar-state { display: flex; align-items: center; gap: 8px; }

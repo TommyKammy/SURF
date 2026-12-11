@@ -1,0 +1,28 @@
+// English labels for the staff home ("today"). Loaded on its own, without the
+// shared business dictionary, so the home stays inside its JS budget.
+export default {
+  '今日の対応': 'Today',
+  '対応順': 'Work in deadline order',
+  '4時間以内': 'Within 4 hours',
+  '最も急ぐ未割当': 'Most urgent unassigned',
+  '未割当はありません': 'No unassigned tickets',
+  '対応待ちのチケットはありません。': 'Nothing is waiting for you.',
+  '今日の変更予定': "Today's changes",
+  '今日の変更': 'Changes today',
+  '承認待ちはありません。': 'No approvals are waiting.',
+  '今日の変更予定はありません。': 'No changes are planned today.',
+  '自分の担当': 'Assigned to me',
+  '未割当': 'Unassigned',
+  'すべて見る': 'View all',
+  '引き受ける': 'Accept',
+  'チケットを引き受けました。': 'Ticket accepted.',
+  'すでに担当者がいます': 'Already assigned to',
+  '関連チケット': 'Related ticket',
+  '残り': 'Left',
+  '停止中': 'Paused',
+  '期限内に完了': 'Met',
+  '期限超過で完了': 'Missed',
+  '期限なし': 'No deadline',
+  '応答期限': 'Response deadline',
+  '解決期限': 'Resolution deadline',
+};

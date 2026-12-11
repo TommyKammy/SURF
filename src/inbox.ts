@@ -620,6 +620,12 @@ async function changeItems(ctx: Context, reads: ReadMap) {
   });
 }
 
+// The same authorized snapshot the inbox lists, for the staff home's
+// approvals and change schedule.
+export function inboxSnapshot(ctx: Context, now: string) {
+  return collect(ctx, now);
+}
+
 async function collect(ctx: Context, now: string) {
   const tables = await tableNames(ctx, [
     'ticket_sla', 'sla_calendar_revisions', 'ticket_sla_pauses',

@@ -1,6 +1,7 @@
 import { badge, categories, escape as e, icon, kinds, levels, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
-import { dueLabel, isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
+import { dueLabel } from './due.js';
+import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
 
 export { labelChips, ticketRow, ticketTable };
 

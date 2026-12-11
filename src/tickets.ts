@@ -794,8 +794,8 @@ async function countVisible(ctx: Context, extra = '', ...args: Value[]) {
 // queue=group, dueState=overdue and the plain list. One scan of the open SLA
 // set serves the four deadline views, and only visible tickets are counted.
 export async function ticketViewCounts(ctx: Context, url: URL) {
-  const all = await countVisible(ctx);
   if (ctx.actor.role === 'requester') {
+    const all = await countVisible(ctx);
     return json({ views: { mine: await countVisible(ctx, ' AND t.requester_id = ?', ctx.actor.id), all } });
   }
   const groupValue = url.searchParams.get('groupId') ?? '';
@@ -804,6 +804,13 @@ export async function ticketViewCounts(ctx: Context, url: URL) {
     groupId = field(groupValue, '担当グループ', 80);
     await groupAllowed(ctx, groupId);
   }
+  return json({ views: await staffViewCounts(ctx, groupId), groupId });
+}
+
+// Staff counts for the saved views, shared by the ticket list tabs and the
+// home band so both always agree. groupId must already be authorized.
+export async function staffViewCounts(ctx: Context, groupId: string | null) {
+  const all = await countVisible(ctx);
   const open = completionClause('any', [], null) as string;
   const candidates = await scanDueCandidates<ViewCandidate>(ctx, [visibleTicket, open], [ctx.actor.id],
     't.id,t.number,t.updated_at,t.assignee_id,t.group_id,t.status');
@@ -826,7 +833,56 @@ export async function ticketViewCounts(ctx: Context, url: URL) {
       if (candidate.assignee_id === null && ['open', 'pending'].includes(candidate.status)) counts.unassigned += 1;
     }
   }
-  return json({ views: groupId === null ? { ...counts, unassigned: null, group: null } : counts, groupId });
+  return groupId === null ? { ...counts, unassigned: null, group: null } : counts;
+}
+
+// The staff home queue: tickets assigned to the viewer plus the unassigned
+// open tickets of one group, in the deadline order of GET /tickets?due=any.
+// It is the union of the "mine" and "unassigned" views, so its length is the
+// sum of those two counts.
+export async function todayQueue(ctx: Context, groupId: string | null, limit: number, soonMinutes: number) {
+  const open = completionClause('any', [], null) as string;
+  const scope = groupId === null
+    ? 't.assignee_id = ?'
+    : "(t.assignee_id = ? OR (t.group_id = ? AND t.assignee_id IS NULL AND t.status IN ('open','pending')))";
+  const args: Value[] = groupId === null ? [ctx.actor.id, ctx.actor.id] : [ctx.actor.id, ctx.actor.id, groupId];
+  const candidates = await scanDueCandidates<ViewCandidate>(ctx, [visibleTicket, open, scope], args,
+    't.id,t.number,t.updated_at,t.assignee_id,t.group_id,t.status');
+  const views = await readTicketSlaBatch(ctx, candidates.map((candidate) => candidate.id));
+  const entries: Array<ViewCandidate & { dueAt: string; due: ReturnType<typeof dueMeta> }> = [];
+  for (const candidate of candidates) {
+    const view = views.get(candidate.id);
+    if (!view) continue;
+    let pick: DuePick;
+    try {
+      pick = pickDue(view, 'any');
+    } catch {
+      continue;
+    }
+    if (!dueMatches(view, pick, [], null)) continue;
+    entries.push({ ...candidate, dueAt: pick.value.dueAt, due: dueMeta(pick, view) });
+  }
+  entries.sort((left, right) => {
+    if (left.dueAt !== right.dueAt) return left.dueAt < right.dueAt ? -1 : 1;
+    return Number(left.number) - Number(right.number);
+  });
+  const shown = entries.slice(0, limit);
+  const firstUnassigned = entries.find((entry) => entry.assignee_id === null) ?? null;
+  const ids = [...new Set([...shown.map((entry) => entry.id), ...(firstUnassigned ? [firstUnassigned.id] : [])])];
+  const summaries = await summariesByIds(ctx, ids);
+  const withDue = (entry: (typeof entries)[number]) => {
+    const ticket = summaries.get(entry.id);
+    if (ticket) ticket.due = entry.due;
+    return ticket ?? null;
+  };
+  return {
+    tickets: shown.map(withDue).filter((ticket): ticket is TicketRecord => ticket !== null),
+    total: entries.length,
+    overdue: entries.filter((entry) => entry.due.status === 'overdue' && entry.due.completedAt === null).length,
+    dueSoon: entries.filter((entry) => entry.due.completedAt === null && !entry.due.paused &&
+      entry.due.status === 'running' && entry.due.remainingMinutes <= soonMinutes).length,
+    nextUnassigned: firstUnassigned ? withDue(firstUnassigned) : null,
+  };
 }
 
 export async function ticketListRevision(ctx: Context, url: URL) {

@@ -167,6 +167,15 @@ export async function loadLanguage(value) {
   return setLanguage('en');
 }
 
+// One dictionary part without the shared vocabulary (staff home budget).
+export async function loadTranslationPart(name) {
+  if (desiredLanguage !== 'en' || !/^[a-z]+$/.test(name)) return language;
+  await loadCoreDictionary();
+  await loadPart(name);
+  if (desiredLanguage !== 'en') return language;
+  return setLanguage('en');
+}
+
 export async function loadTranslations(names = []) {
   if (desiredLanguage !== 'en') return language;
   await loadCoreDictionary();
