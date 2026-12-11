@@ -614,6 +614,39 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .condition-chip:hover { background: var(--ui-hover); color: var(--ui-text); text-decoration: none; }
 .condition-chip .icon { width: 14px; height: 14px; }
 .condition-reset { margin-left: 4px; font-size: 12px; }
+/* Detail action row: state, owner, deadlines and the next step under the title */
+.ticket-actionbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin-bottom: 14px; padding: 10px 14px; background: var(--ui-canvas); border: 1px solid var(--ui-edge); border-radius: var(--radius); }
+.actionbar-state { display: flex; align-items: center; gap: 8px; }
+.actionbar-assignee { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; font-weight: 600; }
+.actionbar-assignee .icon { width: 16px; height: 16px; }
+.actionbar-deadlines { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.actionbar-deadlines:empty { display: none; }
+.deadline-item { display: grid; line-height: 1.3; }
+.deadline-item small { color: var(--ui-muted); font-size: .7rem; }
+.deadline-item strong { font-size: 13px; font-variant-numeric: tabular-nums; }
+.deadline-item[data-due="overdue"] strong { color: var(--ui-urgent); }
+.deadline-item[data-due="soon"] strong { color: var(--ui-attention-text); }
+.deadline-item[data-due="paused"] strong, .deadline-item[data-due="done"] strong { color: var(--ui-muted); }
+.actionbar-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+/* Reply composer: public reply or internal memo, never mistaken for each other */
+.reply-form { margin: 4px -12px 0; padding: 12px; border: 1px solid transparent; border-radius: var(--radius); }
+.reply-mode { display: inline-flex; width: max-content; margin: 0; padding: 2px; border: 1px solid var(--ui-edge); border-radius: 7px; background: var(--ui-canvas); }
+.reply-mode label { position: relative; display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 0 12px; border-radius: 5px; color: var(--ui-muted); font-size: 13px; font-weight: 600; cursor: pointer; }
+.reply-mode input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.reply-mode label:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
+.reply-mode label:has(input:checked) { background: var(--ui-selected); color: var(--ui-accent-text); }
+.reply-mode label:has(input[value="private"]:checked) { background: var(--ui-attention); color: var(--ui-attention-text); }
+.reply-mode .icon { width: 15px; height: 15px; }
+.reply-audience { display: none; align-items: center; gap: 5px; margin: -6px 0 0; color: var(--ui-muted); font-size: 12px; }
+.reply-audience .icon { width: 14px; height: 14px; }
+.reply-form:has(input[name="visibility"][value="public"]:checked) .reply-audience[data-audience="public"] { display: flex; }
+.reply-form:has(input[name="visibility"][value="private"]:checked) { background: var(--ui-attention); border-color: color-mix(in srgb, var(--ui-attention-text) 35%, transparent); }
+.reply-form:has(input[name="visibility"][value="private"]:checked) .reply-audience[data-audience="private"] { display: flex; color: var(--ui-attention-text); font-weight: 700; }
+.reply-form:has(input[name="visibility"][value="private"]:checked) textarea { border-color: color-mix(in srgb, var(--ui-attention-text) 45%, transparent); }
+.reply-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.reply-actions label { flex: 1 1 190px; }
+.reply-send { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.reply-send small { font-size: 11px; white-space: nowrap; }
 /* Deadline cell: words first, the bar only repeats them */
 .ticket-table .due-column { width: 124px; }
 .due-cell { white-space: nowrap; }

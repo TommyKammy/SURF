@@ -60,14 +60,9 @@ function dueState(due) {
   return due.soon ? 'soon' : 'running';
 }
 
-// The first cell of a staff list: remaining business time, or the time past
-// the deadline, with a bar of the target already used. The words carry the
-// state so color is never the only signal.
-function dueCell(ticket) {
-  const due = ticket?.due;
-  if (!due || typeof due !== 'object' || Array.isArray(due) || !due.dueAt) {
-    return `<td class="due-cell" data-due="none"><span class="due-time muted">${e(t('期限なし'))}</span></td>`;
-  }
+// The state and its words for one deadline, shared by the list column and the
+// detail action row so both say the same thing.
+export function dueLabel(due) {
   const state = dueState(due);
   const text = {
     done: t(due.status === 'missed' ? '期限超過で完了' : '期限内に完了'),
@@ -76,6 +71,18 @@ function dueCell(ticket) {
     soon: `${t('残り')} ${clock(due.remainingMinutes)}`,
     running: `${t('残り')} ${clock(due.remainingMinutes)}`,
   }[state];
+  return { state, text };
+}
+
+// The first cell of a staff list: remaining business time, or the time past
+// the deadline, with a bar of the target already used. The words carry the
+// state so color is never the only signal.
+function dueCell(ticket) {
+  const due = ticket?.due;
+  if (!due || typeof due !== 'object' || Array.isArray(due) || !due.dueAt) {
+    return `<td class="due-cell" data-due="none"><span class="due-time muted">${e(t('期限なし'))}</span></td>`;
+  }
+  const { state, text } = dueLabel(due);
   const used = Number(due.usedMinutes);
   const total = Number(due.targetMinutes);
   const share = state === 'overdue' ? 100 : Math.min(100, Math.round((used / total) * 100));

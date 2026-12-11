@@ -181,4 +181,15 @@ export default {
   '期限なし': 'No deadline',
   '分以内': ' min or less',
   '期限まで': 'Time to deadline',
+  // Ticket detail action row and reply composer
+  '内部メモ': 'Internal note',
+  '表示先': 'Visible to',
+  '担当者と管理者だけに表示': 'Visible to agents and admins only',
+  '送信後の状態': 'Status after sending',
+  '状態を変えない': 'Keep status',
+  '未対応に戻す': 'Back to open',
+  '保留にする': 'Set to pending',
+  '⌘/Ctrl + Enter で送信': '⌘/Ctrl + Enter to send',
+  '投稿しました。状態は変更できませんでした。': 'Posted. The status could not be changed.',
+  '投稿して状態を変更しました。': 'Posted and changed the status.',
 };

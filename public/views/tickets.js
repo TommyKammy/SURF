@@ -1,6 +1,6 @@
 import { badge, categories, escape as e, icon, kinds, levels, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
-import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
+import { dueLabel, isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
 
 export { labelChips, ticketRow, ticketTable };
 
@@ -234,8 +234,41 @@ export function citationOptions(articles = [], selected = null) {
     `<option value="${e(entry.value)}" ${entry.value === current ? 'selected' : ''}>${e(entry.label)}</option>`).join('')}`;
 }
 
-function ticketConversation(ticket, replies, truncated, context = {}) {
+// Status changes a staff reply can carry. Only the ones that move the ticket
+// from its current state are offered.
+function nextStatusOptions(ticket) {
+  const entries = { '': '状態を変えない' };
+  if (ticket.status === 'pending') entries.open = '未対応に戻す';
+  else entries.pending = '保留にする';
+  entries.resolved = '解決にする';
+  return entries;
+}
+
+function replyForm(ticket, context) {
   const staff = context.user?.role !== 'requester';
+  const draft = context.draft ?? {};
+  const memo = staff && draft.visibility === 'private';
+  const canMove = staff && ticket.can_manage && !['resolved', 'closed'].includes(ticket.status);
+  const requester = ticket.requester ? `${t('依頼者')}（${ticket.requester}）` : t('依頼者');
+  return `<form id="reply" class="form-stack reply-form">
+      ${staff ? `<fieldset class="reply-mode" aria-label="${e(t('投稿の種類'))}">
+        <label><input type="radio" name="visibility" value="public" ${memo ? '' : 'checked'}>${e(t('公開返信'))}</label>
+        <label><input type="radio" name="visibility" value="private" ${memo ? 'checked' : ''}>${icon('lock')}${e(t('内部メモ'))}</label>
+      </fieldset>` : ''}
+      <label>${e(t('返信内容'))}
+        <textarea name="body" required maxlength="8000" rows="4" data-submit-shortcut>${e(draft.body ?? '')}</textarea></label>
+      ${staff ? `<p class="reply-audience" data-audience="public">${e(t('表示先'))}: ${e(requester)}</p>
+      <p class="reply-audience" data-audience="private">${icon('lock')}${e(t('担当者と管理者だけに表示'))}</p>` : ''}
+      ${errorSlot}
+      <div class="reply-actions">
+        ${staff ? `<label>${e(t('記事版を引用'))}<select name="citation" data-ticket-citation>${citationOptions(context.articles, context.citation)}</select></label>` : ''}
+        ${canMove ? `<label>${e(t('送信後の状態'))}${select('nextStatus', nextStatusOptions(ticket), draft.nextStatus ?? '')}</label>` : ''}
+        <span class="reply-send"><small class="muted">${e(t('⌘/Ctrl + Enter で送信'))}</small><button class="button primary">${e(t('送信'))}</button></span>
+      </div>
+    </form>`;
+}
+
+function ticketConversation(ticket, replies, truncated, context = {}) {
   const merged = isMerged(ticket);
   return `<section class="card padded" data-ticket-conversation>
     <div class="conversation-heading"><h2>${e(t('会話'))}</h2>
@@ -243,34 +276,63 @@ function ticketConversation(ticket, replies, truncated, context = {}) {
     </div>
     <div data-ticket-conversation-list>
       ${replies.length ? `<ol class="conversation">${[...replies].reverse().map((reply) => `<li class="${reply.visibility === 'private' ? 'note' : ''}">
-        <div><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('非公開メモ'))}</span>` : ''}
+        <div><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('内部メモ'))}</span>` : ''}
           <span class="muted">${time(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
       </li>`).join('')}</ol>` : empty(t('返信はまだありません。'))}
       ${truncated ? `<p class="muted">${e(t('最新の100件の会話を表示しています。'))}</p>` : ''}
     </div>
     <div data-ticket-conversation-timeline hidden></div>
-    ${ticket.status === 'closed' || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : `
-    <form id="reply" class="form-stack">
-      ${staff ? field('投稿の種類', select('visibility', { public:t('依頼者に公開する返信'), private:t('担当者のみの非公開メモ') }, 'public')) : ''}
-      ${staff ? field('記事版を引用', `<select name="citation" data-ticket-citation>${citationOptions(context.articles, context.citation)}</select>`) : ''}
-      ${field('返信内容', '<textarea name="body" required maxlength="8000" rows="4"></textarea>')}
-      ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('送信'))}</button></div>
-    </form>`}
+    ${ticket.status === 'closed' || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : replyForm(ticket, context)}
   </section>`;
 }
 
-function tools(ticket, user) {
+// One deadline in the action row, in the same words as the list column.
+function deadlineItem(label, target, sla) {
+  if (!target?.dueAt) return '';
+  const soon = !target.completedAt && !sla.paused && target.status === 'running' &&
+    Number(target.remainingMinutes) <= Number(sla.alertLeadMinutes);
+  const { state, text } = dueLabel({ ...target, paused: sla.paused, soon });
+  const when = target.completedAt ? time(target.completedAt) : time(target.dueAt);
+  return `<span class="deadline-item" data-due="${state}"><small>${e(t(label))}</small><strong>${e(text)}</strong><small>${when}</small></span>`;
+}
+
+export function ticketDeadlines(sla) {
+  if (!sla?.firstResponse || !sla?.resolution) return '';
+  return deadlineItem('初回応答', sla.firstResponse, sla) + deadlineItem('解決', sla.resolution, sla);
+}
+
+// The line under the heading: state, priority, who has it, the deadlines and
+// the next step, so the common decisions need no scrolling.
+function actionBar(ticket, user) {
   const merged = isMerged(ticket);
+  const staff = user?.role !== 'requester';
   const mine = ticket.requester_id === user?.id;
   const terminal = ['resolved', 'closed'].includes(ticket.status);
-  return `<div class="tools">
-    ${ticket.can_accept && !merged ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : ''}
-    ${ticket.can_manage && !merged && !terminal ? `<button class="button secondary" type="button" data-action="resolve-ticket">${e(t('解決にする'))}</button>` : ''}
-    ${mine && ticket.status === 'resolved' && !merged ? `<button class="button primary" type="button" data-action="confirm-ticket">${e(t('解決を確認'))}</button>` : ''}
-    ${mine && terminal && !merged ? `<button class="button secondary" type="button" data-action="reopen-ticket">${e(t('再開する'))}</button>` : ''}
-    ${ticket.can_manage && !merged && terminal ? `<button class="button secondary" type="button" data-action="article-draft-ticket">${e(t('記事の下書きを作成'))}</button>` : ''}
-    ${ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="merge-ticket">${e(t('重複を統合'))}</button>` : ''}
+  const assignee = ticket.assignee
+    ? `<span class="actionbar-assignee">${icon('user')}${e(ticket.assignee)}</span>`
+    : `<span class="actionbar-assignee muted">${icon('user')}${e(t('未割当'))}</span>`;
+  const buttons = [
+    ticket.can_accept && !merged ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : '',
+    ticket.can_manage && !merged && !terminal ? `<button class="button secondary" type="button" data-action="resolve-ticket">${e(t('解決にする'))}</button>` : '',
+    staff && ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="manage-ticket">${e(t('編集'))}</button>` : '',
+    mine && ticket.status === 'resolved' && !merged ? `<button class="button primary" type="button" data-action="confirm-ticket">${e(t('解決を確認'))}</button>` : '',
+    mine && terminal && !merged ? `<button class="button secondary" type="button" data-action="reopen-ticket">${e(t('再開する'))}</button>` : '',
+  ].join('');
+  return `<div class="ticket-actionbar">
+    <div class="actionbar-state">${badge(ticket.status)}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span>${assignee}</div>
+    ${staff ? `<div class="actionbar-deadlines" data-ticket-deadlines aria-live="polite"></div>` : ''}
+    ${buttons ? `<div class="actionbar-buttons">${buttons}</div>` : ''}
   </div>`;
+}
+
+function tools(ticket) {
+  const merged = isMerged(ticket);
+  const terminal = ['resolved', 'closed'].includes(ticket.status);
+  const items = [
+    ticket.can_manage && !merged && terminal ? `<button class="button secondary" type="button" data-action="article-draft-ticket">${e(t('記事の下書きを作成'))}</button>` : '',
+    ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="merge-ticket">${e(t('重複を統合'))}</button>` : '',
+  ].join('');
+  return items ? `<div class="tools">${items}</div>` : '';
 }
 
 function ticketInformation(ticket, user) {
@@ -282,7 +344,7 @@ function ticketInformation(ticket, user) {
       <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
         ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
       ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}</dl>
-    ${tools(ticket, user)}
+    ${tools(ticket)}
   </aside>`;
 }
 
@@ -301,7 +363,8 @@ function mergeNotice(ticket) {
 
 function ticketFlow(ticket, replies, truncated, user, context = {}) {
   return `<div class="detail-grid"><div class="detail-flow">
-      <section class="card padded"><div class="detail-meta">${badge(ticket.status)}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span><span>${e(t(categories[ticket.category]))}</span><span>${e(ticket.group_name)}</span></div>
+      ${actionBar(ticket, user)}
+      <section class="card padded"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span><span>${e(ticket.group_name)}</span></div>
         ${mergeNotice(ticket)}
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
       </section>

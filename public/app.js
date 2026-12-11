@@ -383,6 +383,13 @@ function pageSearchInput() {
 }
 
 document.addEventListener('keydown', (event) => {
+  // ⌘/Ctrl+Enter sends a composer that opts in, wherever it is shown.
+  if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.isComposing
+    && event.target instanceof HTMLTextAreaElement && event.target.hasAttribute('data-submit-shortcut')) {
+    event.preventDefault();
+    event.target.form?.requestSubmit();
+    return;
+  }
   if (dialog.open) return;
   if (!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
     if (event.key === '/') {

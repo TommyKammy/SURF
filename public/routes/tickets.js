@@ -43,6 +43,11 @@ let listRefreshTimer;
 let listRefreshController;
 let currentListQuery = null;
 let viewCountQuery = null;
+// Unsent reply text per ticket. A status or priority change re-renders the
+// detail pane, so the composer is rebuilt from here rather than lost. It lives
+// only in this tab's memory.
+const replyDrafts = new Map();
+let lastSla = null;
 let conversationData = null;
 let conversationTimeline = null;
 let timelineGeneration = 0;
@@ -251,7 +256,8 @@ function ticketRef(ticket) {
 
 function detailBody(ticket, replies, truncated, user, params, conversationPage) {
   rememberConversation(ticket, replies, conversationPage, user);
-  return view.ticketPanel(ticket, replies, truncated, user, { articles: [], citation: null }) + extrasPlaceholder();
+  return view.ticketPanel(ticket, replies, truncated, user, { articles: [], citation: null, draft: replyDrafts.get(ticket.id) })
+    + extrasPlaceholder();
 }
 
 function applyCitationContext(root, context, loadState) {
@@ -362,6 +368,8 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   if (!root) return;
   const host = root.querySelector('[data-ticket-extras]');
   if (host) host.innerHTML = extras;
+  const deadlines = root.querySelector('[data-ticket-deadlines]');
+  if (deadlines && lastSla?.ticketId === ticket.id) deadlines.innerHTML = view.ticketDeadlines(lastSla.sla);
   bindCitationContext(root, params, signal, isCurrent);
   if (signal.aborted || !isCurrent()) return;
   await mountTicketIntegration(ticket, selector, signal, isCurrent);
@@ -756,6 +764,7 @@ async function ticketExtras(ticket, signal) {
   }
   let html = '';
   if (!failed(sla)) {
+    lastSla = { ticketId: ticket.id, sla: sla.sla };
     const ui = await slaUi();
     const alertList = failed(alerts) ? [] : (alerts.alerts ?? []);
     html += ui.slaPanel(sla.sla, alertList, state.user);
@@ -835,11 +844,10 @@ async function mountTicketIntegration(ticket, selector, signal, isCurrent = () =
   }
 }
 
-function requestPayload() {
-  const ticket = state.current;
+function statusPayload(ticket, status) {
   return {
     version: ticket.version,
-    status: 'resolved',
+    status,
     category: ticket.category,
     impact: Number(ticket.impact),
     urgency: Number(ticket.urgency),
@@ -847,6 +855,23 @@ function requestPayload() {
     assigneeId: ticket.assignee_id,
     tags: ticket.tags,
   };
+}
+
+function requestPayload() {
+  return statusPayload(state.current, 'resolved');
+}
+
+function saveReplyDraft(form) {
+  const id = state.current?.id;
+  if (!id) return;
+  const data = new FormData(form);
+  const draft = {
+    body: String(data.get('body') ?? ''),
+    visibility: String(data.get('visibility') ?? 'public'),
+    nextStatus: String(data.get('nextStatus') ?? ''),
+  };
+  if (!draft.body && draft.visibility === 'public' && !draft.nextStatus) replyDrafts.delete(id);
+  else replyDrafts.set(id, draft);
 }
 
 function clearSuggestions() {
@@ -932,7 +957,9 @@ async function renderTicketPage(params, pathId, signal, user) {
   rememberConversation(data.ticket, data.replies, data.conversationPage, current);
   const active = () => !signal.aborted && state.page === 'ticket' && state.pathId === pathId;
   scheduleExtras(data.ticket, params, '#main', signal, active);
-  return view.ticketView(data.ticket, data.replies, data.truncated, current, { articles: [], citation: null })
+  return view.ticketView(data.ticket, data.replies, data.truncated, current, {
+    articles: [], citation: null, draft: replyDrafts.get(data.ticket.id),
+  })
     + extrasPlaceholder();
 }
 
@@ -1473,10 +1500,24 @@ export function submitForm(form, values, formData) {
         const articleVersion = Number(versionValue);
         if (articleId && Number.isInteger(articleVersion)) payload = { ...payload, articleId, articleVersion };
       }
-      await submit(form,'tickets/' + state.current.id + '/replies','POST',payload,
-        () => {
+      const ticketId = state.current.id;
+      const nextStatus = staff() ? String(values.nextStatus ?? '') : '';
+      await submit(form,'tickets/' + ticketId + '/replies','POST',payload,
+        async (data) => {
+          replyDrafts.delete(ticketId);
           cache.invalidateLists();
-          return update(t('投稿しました。'));
+          if (!nextStatus || !data?.ticket) return update(t('投稿しました。'));
+          // The reply is already saved; the status change uses the version the
+          // reply returned, so a concurrent edit is refused instead of overwritten.
+          try {
+            await api('tickets/' + encodeURIComponent(ticketId), {
+              method: 'PATCH', payload: statusPayload(data.ticket, nextStatus), operation: crypto.randomUUID(),
+            });
+          } catch (error) {
+            if (error.status === 401) return sessionExpired();
+            return update(t('投稿しました。状態は変更できませんでした。') + ' ' + error.message);
+          }
+          return update(t('投稿して状態を変更しました。'));
         });
     })().catch((error) => {
       if (state.signal.aborted) return;
@@ -1530,6 +1571,10 @@ export function submitForm(form, values, formData) {
 
 export function input(event) {
   const form = event.target.form;
+  if (form?.id === 'reply') {
+    saveReplyDraft(form);
+    return true;
+  }
   if (form?.id === 'create-ticket') {
     view.saveTicketDraft(form);
     if (!['title','description'].includes(event.target.name) || isComposingInput(event)) return true;
