@@ -144,7 +144,7 @@ function filterValue(params, key) {
 // The one heading of the change pages. The route puts the list/inbox tabs
 // under it, so switching tabs keeps the title, as on the other pages.
 export function changesHeading(user) {
-  return `<header class="change-heading"><div><p class="cap">CHANGES</p><h1>変更管理</h1>
+  return `<header class="change-heading"><div><h1>変更管理</h1>
       <p>計画・独立承認・実施・切戻し・事後レビューを同じ番号で追跡します。</p></div>
       ${user?.role === 'requester' ? '' : '<button type="button" class="primary" data-action="change-create">＋ 変更計画を作成</button>'}
     </header>`;
@@ -201,7 +201,7 @@ export function changeInboxPage(data, user, { heading = true } = {}) {
     : `<p class="empty">${esc(empty)}</p>`);
   const owner = `${esc(data?.assignee?.name ?? user?.name ?? '')} さんの担当分です。既読にしても未判断の作業は残ります。`;
   return `<section class="change-page" data-change-inbox>
-    ${heading ? `<header class="change-heading"><div><p class="cap">CHANGE INBOX</p><h1>変更予定・作業受信箱</h1>
+    ${heading ? `<header class="change-heading"><div><h1>変更予定・作業受信箱</h1>
       <p>${owner}</p></div></header>` : `<p class="change-note">${owner}</p>`}
     <div class="change-metrics">
       <div><strong>${Number(data?.counts?.pending ?? 0)}</strong><span>承認待ち</span></div>
