@@ -149,3 +149,56 @@ test('the updated list carries the nearest open deadline for staff', async () =>
   const revision = await body(await call('tickets/revision', { cookie: agent }));
   assert.equal(first.revision, revision.revision);
 });
+
+// The counts read stored deadlines (migration 0033) instead of evaluating every
+// open ticket, so they must still equal the fully evaluated lists through
+// pauses, resumes and stale or missing stored rows.
+test('stored deadlines count the same overdue tickets as the evaluated list', async () => {
+  const minutes = (value) => new Date(Date.now() + value * 60_000).toISOString();
+  const pause = async (id, startedAt, endedAt = null) => {
+    if (endedAt) {
+      await app.db.prepare('INSERT INTO ticket_sla_pauses (ticket_id,started_at,ended_at) VALUES (?,?,?)')
+        .bind(id, startedAt, endedAt).run();
+    } else {
+      await app.db.prepare("UPDATE tickets SET status = 'pending', updated_at = ? WHERE id = ?").bind(startedAt, id).run();
+    }
+  };
+  const agree = async (label) => {
+    const counts = (await body(await call('tickets/views?groupId=helpdesk', { cookie: agent }))).views;
+    for (const [key, search] of Object.entries(views)) {
+      assert.equal(counts[key], (await listPages(search, agent)).length, `${label}: ${key}`);
+    }
+    const adminCounts = (await body(await call('tickets/views?groupId=helpdesk', { cookie: admin }))).views;
+    assert.equal(adminCounts.overdue, (await listPages(views.overdue, admin)).length, `${label}: admin overdue`);
+    return listPages(views.overdue, agent);
+  };
+
+  // Paused after its deadline: still overdue while pending.
+  const pausedLate = await insertTicket({ index: 11, at: old });
+  await pause(pausedLate, '2026-11-20T00:00:00.000Z');
+  // Paused before its deadline: not overdue while pending.
+  const pausedEarly = await insertTicket({ index: 12, at: minutes(-20) });
+  await pause(pausedEarly, minutes(-10));
+  // A long closed pause pushed the deadline past now: running, not overdue.
+  const resumed = await insertTicket({ index: 13, assignee: 'agent', at: old });
+  await pause(resumed, '2026-11-02T00:01:00.000Z', minutes(-1));
+
+  let overdue = (await agree('first read')).map((ticket) => ticket.id);
+  assert.ok(overdue.includes(pausedLate));
+  assert.equal(overdue.includes(pausedEarly), false);
+  assert.equal(overdue.includes(resumed), false);
+  const stored = await app.db.prepare('SELECT ticket_id FROM ticket_sla_due WHERE ticket_id IN (?,?,?)')
+    .bind(pausedLate, pausedEarly, resumed).all();
+  assert.deepEqual(stored.results.map((row) => row.ticket_id).sort(), [pausedLate, pausedEarly, resumed].sort());
+
+  // Resuming closes the pause through a trigger; the stored row goes stale and
+  // the next count recomputes it.
+  await app.db.prepare("UPDATE tickets SET status = 'open', updated_at = ? WHERE id = ?").bind(minutes(0), pausedLate).run();
+  overdue = (await agree('after resume')).map((ticket) => ticket.id);
+  assert.ok(overdue.includes(pausedLate));
+
+  // The table is a cache: emptying it changes no count.
+  await app.db.prepare('DELETE FROM ticket_sla_due').run();
+  await agree('after clearing');
+  assert.ok((await app.db.prepare('SELECT COUNT(*) AS n FROM ticket_sla_due').first()).n > 0);
+});

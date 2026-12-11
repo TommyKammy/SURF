@@ -323,6 +323,77 @@ export async function readTicketSlaBatch(
   return result;
 }
 
+// Stored deadlines (migration 0033). The inputs a stored row was computed
+// from, as one SQL string over aliases s (ticket_sla) and t (tickets). A row
+// whose basis no longer matches is stale and recomputed by the reader.
+export const slaDueBasis = `(s.calendar_revision || ':' || s.first_response_minutes || ':' ||
+  s.resolution_minutes || ':' || t.created_at || ':' || (SELECT COUNT(*) || ':' || COALESCE(MAX(p.ended_at), '')
+  FROM ticket_sla_pauses p WHERE p.ticket_id = s.ticket_id AND p.ended_at IS NOT NULL))`;
+
+interface DueBasisRow {
+  ticket_id: string;
+  priority: number;
+  first_response_minutes: number;
+  resolution_minutes: number;
+  calendar_revision: number;
+  created_at: string;
+  basis: string;
+}
+
+// Store, for each ticket, both targets' deadlines given its closed pauses:
+// the same dueAt the evaluation reports for an open, running target. Tickets
+// whose facts cannot be evaluated, or whose closed pauses end after `now`, are
+// left out, so their readers evaluate them in full as before. Returns the
+// number of rows stored.
+export async function storeSlaDue(ctx: Context, ticketIds: readonly string[], now = new Date().toISOString()) {
+  const ids = [...new Set(ticketIds)];
+  if (ids.length === 0) return 0;
+  const runtime = await loadRuntime(ctx);
+  let stored = 0;
+  for (let offset = 0; offset < ids.length; offset += factBatchSize) {
+    const batch = ids.slice(offset, offset + factBatchSize);
+    const marks = placeholders(batch.length);
+    const [facts, pauseRows] = await Promise.all([
+      rows<DueBasisRow>(statement(ctx, `SELECT s.ticket_id,s.priority,s.first_response_minutes,s.resolution_minutes,
+        s.calendar_revision,t.created_at,${slaDueBasis} AS basis
+        FROM ticket_sla s JOIN tickets t ON t.id = s.ticket_id WHERE s.ticket_id IN (${marks})`, ...batch)),
+      rows<PauseRow & { ticket_id: string }>(statement(ctx, `SELECT ticket_id,started_at,ended_at
+        FROM ticket_sla_pauses WHERE ticket_id IN (${marks}) AND ended_at IS NOT NULL
+        ORDER BY ticket_id,started_at,id`, ...batch)),
+    ]);
+    const closed = new Map<string, PauseRow[]>();
+    for (const pause of pauseRows) {
+      const list = closed.get(pause.ticket_id);
+      if (list) list.push(pause);
+      else closed.set(pause.ticket_id, [pause]);
+    }
+    const writes: D1PreparedStatement[] = [];
+    for (const row of facts) {
+      const calendar = runtime.calendars.get(row.calendar_revision);
+      const pauses = closed.get(row.ticket_id) ?? [];
+      if (!calendar || pauses.some((pause) => String(pause.ended_at) > now)) continue;
+      let evaluation;
+      try {
+        const policies = createSlaPolicies({
+          [row.priority]: { firstResponseMinutes: row.first_response_minutes, resolutionMinutes: row.resolution_minutes },
+        });
+        evaluation = evaluateSla(calendar.calendar, policies, row.priority, {
+          createdAt: row.created_at, firstResponseAt: null, resolvedAt: null,
+          pendingPeriods: pauses.map((pause) => ({ startedAt: pause.started_at, endedAt: pause.ended_at })),
+        }, row.created_at > now ? row.created_at : now);
+      } catch {
+        continue;
+      }
+      writes.push(statement(ctx, `INSERT OR REPLACE INTO ticket_sla_due
+        (ticket_id,basis,first_response_due_at,resolution_due_at,computed_at) VALUES (?,?,?,?,?)`,
+      row.ticket_id, row.basis, evaluation.firstResponse.dueAt, evaluation.resolution.dueAt, now));
+    }
+    if (writes.length) await ctx.db.batch(writes);
+    stored += writes.length;
+  }
+  return stored;
+}
+
 function candidatesFor(view: TicketSlaView): SlaAlertCandidate[] {
   const result: SlaAlertCandidate[] = [];
   const nowMs = Date.parse(view.evaluatedAt);

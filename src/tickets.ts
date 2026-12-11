@@ -3,7 +3,7 @@ import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, 
 import type { Env } from './identity.js';
 import { activeActor, commit, committed, rows, staffTicket, statement, visibleArticle, visibleTicket, visibleTicketAs, type Context, type Value } from './store.js';
 import type { SlaTargetResult } from './sla-calendar.js';
-import { readTicketSlaBatch, type TicketSlaView } from './ticket-sla.js';
+import { readTicketSlaBatch, slaDueBasis, storeSlaDue, type TicketSlaView } from './ticket-sla.js';
 
 const kinds = ['incident', 'request'] as const;
 const queues = ['all', 'mine', 'group', 'unassigned'] as const;
@@ -809,28 +809,47 @@ export async function ticketViewCounts(ctx: Context, url: URL) {
 
 // Staff counts for the saved views, shared by the ticket list tabs and the
 // home band so both always agree. groupId must already be authorized.
+//
+// Each count is the length of the list its tab opens (the deadline lists keep
+// open targets only). Membership in mine, group and unassigned needs no
+// deadline, so SQL counts it. Overdue uses the stored deadlines of migration
+// 0033: an open target is overdue when its deadline has passed and, while the
+// ticket is paused, the deadline is not after the pause began, which is what
+// the full evaluation reports. Rows whose stored deadline is missing or stale
+// are recomputed first; any that still cannot be stored are evaluated in full.
 export async function staffViewCounts(ctx: Context, groupId: string | null) {
-  const all = await countVisible(ctx);
+  const now = new Date().toISOString();
   const open = completionClause('any', [], null) as string;
-  const candidates = await scanDueCandidates<ViewCandidate>(ctx, [visibleTicket, open], [ctx.actor.id],
-    't.id,t.number,t.updated_at,t.assignee_id,t.group_id,t.status');
-  const views = await readTicketSlaBatch(ctx, candidates.map((candidate) => candidate.id));
-  const counts = { mine: 0, unassigned: 0, group: 0, overdue: 0, all };
-  for (const candidate of candidates) {
-    const view = views.get(candidate.id);
-    if (!view) continue;
-    let pick: DuePick;
-    try {
-      pick = pickDue(view, 'any');
-    } catch {
-      continue;
-    }
-    if (dueMatches(view, pick, ['overdue'], null)) counts.overdue += 1;
-    if (!dueMatches(view, pick, [], null)) continue;
-    if (candidate.assignee_id === ctx.actor.id) counts.mine += 1;
-    if (groupId !== null && candidate.group_id === groupId) {
-      counts.group += 1;
-      if (candidate.assignee_id === null && ['open', 'pending'].includes(candidate.status)) counts.unassigned += 1;
+  const from = `FROM tickets t JOIN users u ON ${activeActor} JOIN ticket_sla s ON s.ticket_id = t.id
+    LEFT JOIN ticket_sla_due d ON d.ticket_id = s.ticket_id AND d.basis = ${slaDueBasis}
+    WHERE ${visibleTicket} AND ${open}`;
+  const stale = async () => (await rows<{ id: string }>(statement(ctx, `SELECT t.id ${from} AND d.ticket_id IS NULL`,
+    ctx.actor.id))).map((row) => row.id);
+  const missing = await stale();
+  if (missing.length) await storeSlaDue(ctx, missing, now);
+  const late = (target: string, completed: string) => `(s.${completed} IS NULL AND d.${target}_due_at < ?
+    AND (pause.started_at IS NULL OR d.${target}_due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', pause.started_at)))`;
+  const group = groupId ?? '';
+  const totals = await statement(ctx, `SELECT COUNT(*) AS open,
+      COALESCE(SUM(t.assignee_id = ?), 0) AS mine,
+      COALESCE(SUM(t.group_id = ?), 0) AS grouped,
+      COALESCE(SUM(t.group_id = ? AND t.assignee_id IS NULL AND t.status IN ('open','pending')), 0) AS unassigned,
+      COALESCE(SUM(d.ticket_id IS NOT NULL AND (${late('first_response', 'first_response_at')}
+        OR ${late('resolution', 'resolved_at')})), 0) AS overdue
+    FROM tickets t JOIN users u ON ${activeActor} JOIN ticket_sla s ON s.ticket_id = t.id
+    LEFT JOIN ticket_sla_due d ON d.ticket_id = s.ticket_id AND d.basis = ${slaDueBasis}
+    LEFT JOIN ticket_sla_pauses pause ON pause.ticket_id = s.ticket_id AND pause.ended_at IS NULL
+    WHERE ${visibleTicket} AND ${open}`, ctx.actor.id, group, group, now, now, ctx.actor.id)
+    .first<{ mine: number; grouped: number; unassigned: number; overdue: number }>();
+  const counts = {
+    mine: Number(totals?.mine ?? 0), unassigned: Number(totals?.unassigned ?? 0), group: Number(totals?.grouped ?? 0),
+    overdue: Number(totals?.overdue ?? 0), all: await countVisible(ctx),
+  };
+  const unstored = missing.length ? await stale() : [];
+  if (unstored.length) {
+    const views = await readTicketSlaBatch(ctx, unstored, now);
+    for (const view of views.values()) {
+      if (dueMatches(view, pickDue(view, 'any'), ['overdue'], null)) counts.overdue += 1;
     }
   }
   return groupId === null ? { ...counts, unassigned: null, group: null } : counts;
