@@ -168,4 +168,17 @@ export default {
   '添付ファイルを追加しました。': 'Attachment added.',
   '添付ファイルを検査待ちとして追加しました。': 'Attachment added as pending inspection.',
   '色': 'Colour',
+  // Ticket list views, conditions and deadline column
+  '保存済みビュー': 'Saved views',
+  '条件': 'Conditions',
+  '適用': 'Apply',
+  '条件を外す': 'Remove condition',
+  '条件をすべて解除': 'Clear all conditions',
+  '残り': 'Left',
+  '停止中': 'Paused',
+  '期限内に完了': 'Met',
+  '期限超過で完了': 'Missed',
+  '期限なし': 'No deadline',
+  '分以内': ' min or less',
+  '期限まで': 'Time to deadline',
 };

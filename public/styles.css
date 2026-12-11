@@ -536,7 +536,7 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   h1 { font-size: 1.45rem; }
   .metric { min-height: 70px; padding: 8px; gap: 6px; }
   .metric-icon { width: 30px; height: 30px; }
-  .ticket-table td.date, .ticket-table th:nth-child(3), .ticket-table td:nth-child(3) { display: none; }
+  .ticket-table .date-column { display: none; }
   th, td { padding: 6px 5px; }
   th:first-child, td:first-child { padding-left: 9px; }
   .ticket-title { min-height: 36px; }
@@ -592,9 +592,41 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .ticket-subject .badge { flex: none; }
 .ticket-table .label-column { width: 32%; text-align: right; }
 .ticket-table .date-column { white-space: nowrap; }
-.ticket-due { white-space: normal; }
-.ticket-due-overdue { color: var(--ui-urgent); }
-.ticket-due-soon { color: var(--ui-attention-text); }
+/* Saved views, condition popover and chips above the ticket list */
+.ticket-views { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 12px; }
+.ticket-views a { display: inline-flex; flex: none; align-items: center; gap: 7px; min-height: 34px; padding: 0 12px; border: 1px solid transparent; border-radius: 17px; color: var(--ui-text); font-size: 13px; font-weight: 600; text-decoration: none; }
+.ticket-views a:hover { background: var(--ui-hover); text-decoration: none; }
+.ticket-views a[aria-current="page"] { border-color: var(--ui-edge); background: var(--ui-selected); color: var(--ui-accent-text); font-weight: 700; }
+.view-count { color: var(--ui-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.view-count:empty { display: none; }
+.ticket-filters { align-items: end; }
+.condition-toggle { gap: 6px; anchor-name: --ticket-conditions; }
+.condition-toggle .icon { width: 16px; height: 16px; }
+.condition-pop { width: min(560px, calc(100vw - 24px)); padding: 14px; border: 1px solid var(--ui-edge); border-radius: 8px; background: var(--ui-control); color: var(--ui-text); box-shadow: var(--ui-shadow); }
+@supports (anchor-name: --a) {
+  .condition-pop { position-anchor: --ticket-conditions; inset: auto; top: anchor(bottom); right: anchor(right); margin: 6px 0 0; position-try-fallbacks: flip-inline; }
+}
+.condition-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.condition-grid label { flex: none; }
+.condition-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.condition-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 16px; border-bottom: 1px solid var(--ui-line); }
+.condition-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 7px 0 11px; border-radius: 14px; background: var(--ui-neutral); color: var(--ui-neutral-text); font-size: 12px; font-weight: 600; text-decoration: none; }
+.condition-chip:hover { background: var(--ui-hover); color: var(--ui-text); text-decoration: none; }
+.condition-chip .icon { width: 14px; height: 14px; }
+.condition-reset { margin-left: 4px; font-size: 12px; }
+/* Deadline cell: words first, the bar only repeats them */
+.ticket-table .due-column { width: 124px; }
+.due-cell { white-space: nowrap; }
+.due-cell .due-time { display: block; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.due-cell small { display: block; margin-top: 3px; color: var(--ui-muted); font-size: .68rem; }
+.due-cell progress { display: block; width: 92px; height: 4px; margin-top: 5px; border: 0; border-radius: 2px; appearance: none; background: var(--ui-line); color: var(--ui-accent); overflow: hidden; }
+.due-cell progress::-webkit-progress-bar { background: var(--ui-line); }
+.due-cell progress::-webkit-progress-value { background: currentColor; }
+.due-cell progress::-moz-progress-bar { background: currentColor; }
+.due-cell[data-due="overdue"] .due-time, .due-cell[data-due="overdue"] progress { color: var(--ui-urgent); }
+.due-cell[data-due="soon"] .due-time, .due-cell[data-due="soon"] progress { color: var(--ui-attention-text); }
+.due-cell[data-due="paused"] .due-time, .due-cell[data-due="paused"] progress { color: var(--ui-muted); }
+.due-cell[data-due="done"] .due-time, .due-cell[data-due="none"] .due-time { color: var(--ui-muted); font-size: 12px; font-weight: 600; }
 .ticket-pagination { display: flex; align-items: center; justify-content: center; padding: 14px 16px 4px; }
 .ticket-label i { background: var(--ui-muted); opacity: .55; }
 .ticket-label i[data-color] { background: attr(data-color type(<color>), var(--ui-muted)); opacity: 1; }
@@ -606,9 +638,19 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 @media (max-width: 760px) {
   .ticket-table .label-column { width: 38%; }
 }
+@media (max-width: 560px) {
+  .ticket-views { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .condition-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  /* A bottom sheet: an anchored panel would not fit beside a narrow button. */
+  .condition-pop { inset: auto 0 0; width: auto; max-height: 85dvh; margin: 0; overflow: auto; border-radius: 12px 12px 0 0; }
+}
 @media (max-width: 460px) {
+  .ticket-table .due-column { width: 74px; }
+  .due-cell small { display: none; }
+  .due-cell .due-time { font-size: 12px; white-space: normal; }
+  .due-cell progress { width: 100%; }
   .ticket-table .date-column { display: none; }
-  .ticket-table .label-column { width: 40%; }
+  .ticket-table .label-column { width: auto; }
   .ticket-table th.label-column { text-align: right; }
 }
 

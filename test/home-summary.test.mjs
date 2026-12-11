@@ -56,7 +56,10 @@ test('home counts match the report while recent data is limited to 6 tickets and
   const articles = await body(await call('articles', cookies.admin));
   const metrics = await body(await call('home/metrics', cookies.admin));
   assert.deepEqual(combined.counts, metrics.counts);
-  assert.deepEqual(combined.tickets, tickets.tickets.slice(0, 6));
+  // The staff list adds each row's deadline for its deadline column; the home
+  // summary has no such column, so the rows are compared without it.
+  const withoutDue = tickets.tickets.slice(0, 6).map(({ due: _due, ...row }) => row);
+  assert.deepEqual(combined.tickets, withoutDue);
   assert.deepEqual(combined.articles, articles.articles.slice(0, 4));
   assert.deepEqual(recent, { tickets: combined.tickets, articles: combined.articles });
   assert.ok(combined.tickets.length <= 6);

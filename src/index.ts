@@ -16,7 +16,7 @@ import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
 import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
-import { replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketReplyPage, ticketUpdate } from './tickets.js';
+import { replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate } from './tickets.js';
 
 const staticFile = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|css|svg|png|ico|webmanifest|json|woff2?)$/;
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -57,6 +57,9 @@ async function route(ctx: Context, url: URL, env: Env) {
   }
   if (path.length === 2 && collection === 'tickets' && id === 'revision' && method === 'GET') {
     return ticketListRevision(ctx, url);
+  }
+  if (path.length === 2 && collection === 'tickets' && id === 'views' && method === 'GET') {
+    return ticketViewCounts(ctx, url);
   }
   if (path.length === 2 && collection === 'me') {
     if (id === 'profile' && method === 'PATCH') return meProfile(ctx);

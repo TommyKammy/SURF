@@ -42,6 +42,7 @@ let detailSequence = 0;
 let listRefreshTimer;
 let listRefreshController;
 let currentListQuery = null;
+let viewCountQuery = null;
 let conversationData = null;
 let conversationTimeline = null;
 let timelineGeneration = 0;
@@ -331,7 +332,10 @@ function replaceListItem(ticket) {
     .find((element) => element.dataset.rowId === ticket.id);
   if (!row) return;
   const selected = row.classList.contains('selected');
-  row.insertAdjacentHTML('beforebegin', view.ticketRow(ticket, selected ? ticket.id : ''));
+  const dueCell = row.querySelector('.due-cell');
+  row.insertAdjacentHTML('beforebegin', view.ticketRow(ticket, selected ? ticket.id : '', { due: Boolean(dueCell) }));
+  // A detail payload has no list deadline; keep the one the list computed.
+  if (dueCell && !ticket.due) row.previousElementSibling?.querySelector('.due-cell')?.replaceWith(dueCell);
   row.remove();
 }
 
@@ -1014,8 +1018,11 @@ async function renderListPage(params, signal, user) {
     history.replaceState(null, '', '#tickets' + (next.size ? '?' + next : ''));
   }
   const selected = detailVisible ? id : '';
+  const filterContext = { role: activeUser.role, groups: navigation.groups, labels: navigation.labels, queue, groupId };
+  viewCountQuery = { groupId: groupId || navigation.groups[0]?.id || '' };
   return header('チケット', '受け付けた問い合わせと対応状況を確認できます。', `<button class="button primary" data-action="new-ticket">${e(t('新規チケット'))}</button>`) +
-    `<section class="card">${view.ticketFilters(params, { role: activeUser.role, groups: navigation.groups, labels: navigation.labels, queue, groupId })}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor })}</div></section>`;
+    view.ticketViews(params, { ...filterContext, groupId: groupId || navigation.groups[0]?.id || '' }) +
+    `<section class="card">${view.ticketFilters(params, filterContext)}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor })}</div></section>`;
 }
 
 export async function render() {
@@ -1539,7 +1546,26 @@ export function input(event) {
   return false;
 }
 
+// Tab counts never hold up the list: they are read after the page is in place
+// and simply stay blank if the read fails or the page has moved on.
+async function loadViewCounts(signal) {
+  const query = viewCountQuery;
+  viewCountQuery = null;
+  if (!query || !document.querySelector('#main [data-view-count]')) return;
+  try {
+    const data = await api('tickets/views' + (query.groupId ? '?' + new URLSearchParams(query) : ''), { signal });
+    if (signal.aborted) return;
+    for (const slot of document.querySelectorAll('#main [data-view-count]')) {
+      const value = data?.views?.[slot.dataset.viewCount];
+      slot.textContent = typeof value === 'number' ? String(value) : '';
+    }
+  } catch (error) {
+    if (!isAbort(error)) console.warn(error);
+  }
+}
+
 export function mount() {
+  if (state.page === 'tickets') void loadViewCounts(state.signal);
   if (state.page !== 'tickets' || !savedListPosition || !currentListQuery) return;
   const key = listKey(currentListQuery.user, currentListQuery.search);
   if (key !== savedListPosition.key) {

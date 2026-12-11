@@ -51,32 +51,145 @@ export function hasTicketDraft() {
   return Boolean(draft.title || draft.description);
 }
 
+// Saved views. Each one is a fixed list query; its tab count comes from
+// GET /tickets/views, which applies the same rule as the list it opens.
+const staffViews = [
+  ['mine', '自分の担当', { queue: 'mine', due: 'any' }],
+  ['unassigned', '未割当', { queue: 'unassigned', due: 'any' }],
+  ['group', '担当グループ', { queue: 'group', due: 'any' }],
+  ['overdue', '期限超過', { due: 'any', dueState: 'overdue' }],
+  ['all', 'すべて', {}],
+];
+const requesterViews = [
+  ['mine', '自分の申請', { queue: 'mine' }],
+  ['all', 'すべて', {}],
+];
+const viewKeys = ['queue', 'due', 'dueState', 'dueWithin'];
+const groupViews = new Set(['unassigned', 'group']);
+const dueTargetNames = { first_response: '応答期限', resolution: '解決期限', any: '最も近い期限' };
+const dueStateNames = { running: '期限内', due_soon: '期限間近', overdue: '期限超過', paused: '保留中' };
+const priorityNames = { 1: 'P1', 2: 'P2', 3: 'P3', 4: 'P4' };
+
+function viewList(role) {
+  return role === 'requester' ? requesterViews : staffViews;
+}
+
+function queueNames(staff) {
+  return staff
+    ? { all: 'すべて', mine: '自分の担当', group: '担当グループ', unassigned: '未割当' }
+    : { all: 'すべて', mine: '自分の申請' };
+}
+
+// The view whose query keys the URL has exactly; '' when the conditions were
+// changed by hand. Other filters (status, priority, labels) stay as chips.
+export function activeTicketView(params, role) {
+  const current = Object.fromEntries(viewKeys.map((key) => [key, params.get(key) ?? '']));
+  if (current.queue === 'all') current.queue = '';
+  const found = viewList(role).find(([, , query]) => viewKeys.every((key) => (query[key] ?? '') === current[key]));
+  return found ? found[0] : '';
+}
+
+function viewHref(key, context) {
+  const entry = viewList(context.role).find(([name]) => name === key);
+  const query = new URLSearchParams(entry ? entry[2] : {});
+  if (groupViews.has(key) && context.groupId) query.set('groupId', context.groupId);
+  return '#tickets' + (query.size ? '?' + query : '');
+}
+
+export function ticketViews(params, context = {}) {
+  const active = activeTicketView(params, context.role);
+  const hasGroups = (context.groups ?? []).length > 0;
+  const groupName = (context.groups ?? []).find((group) => group.id === context.groupId)?.name ?? '';
+  const tabs = viewList(context.role)
+    .filter(([key]) => hasGroups || !groupViews.has(key))
+    .map(([key, label]) => {
+      const title = groupViews.has(key) && groupName ? ` title="${e(groupName)}"` : '';
+      return `<a href="${e(viewHref(key, context))}" data-ticket-view="${key}"${title}${key === active ? ' aria-current="page"' : ''}>${e(t(label))}<span class="view-count" data-view-count="${key}"></span></a>`;
+    });
+  return `<nav class="ticket-views" aria-label="${e(t('保存済みビュー'))}">${tabs.join('')}</nav>`;
+}
+
+function chipValue(key, value, context) {
+  const staff = context.role !== 'requester';
+  const labels = context.labels ?? [];
+  switch (key) {
+    case 'queue': return queueNames(staff)[value] ?? value;
+    case 'groupId': return (context.groups ?? []).find((group) => group.id === value)?.name ?? value;
+    case 'status': return statuses[value] ?? value;
+    case 'category': return categories[value] ?? value;
+    case 'kind': return kinds[value] ?? value;
+    case 'priority': return value.split(',').map((entry) => priorityNames[entry] ?? entry).join(', ');
+    case 'due': return dueTargetNames[value] ?? value;
+    case 'dueState': return value.split(',').map((entry) => t(dueStateNames[entry] ?? entry)).join(', ');
+    case 'dueWithin': return `${value}${t('分以内')}`;
+    case 'label':
+      if (value === 'none') return 'ラベルなし';
+      if (value === 'any') return 'ラベルあり';
+      return labels.find((label) => label.id === value)?.name ?? value;
+    default: return value;
+  }
+}
+
+const chipFields = [
+  ['queue', 'キュー'], ['groupId', '担当グループ'], ['status', 'ステータス'], ['category', 'カテゴリ'],
+  ['kind', '受付種別'], ['priority', '優先度'], ['due', '期限'], ['dueState', '期限の状態'],
+  ['dueWithin', '期限まで'], ['label', 'ラベル'],
+];
+
+// One removable chip per condition the current view does not already imply.
+export function ticketConditions(params, context = {}) {
+  const active = activeTicketView(params, context.role);
+  const implied = new Set(active ? viewKeys : []);
+  if (groupViews.has(active)) implied.add('groupId');
+  const chips = [];
+  for (const [key, label] of chipFields) {
+    const value = params.get(key);
+    if (!value || implied.has(key) || (key === 'queue' && value === 'all')) continue;
+    const next = new URLSearchParams(params);
+    for (const drop of [key, 'id', 'cursor']) next.delete(drop);
+    const text = `${t(label)}: ${t(chipValue(key, value, context))}`;
+    chips.push(`<a class="condition-chip" href="${e('#tickets' + (next.size ? '?' + next : ''))}" aria-label="${e(t('条件を外す'))}: ${e(text)}">${e(text)}${icon('close')}</a>`);
+  }
+  return chips;
+}
+
 export function ticketFilters(params, context = {}) {
   const staff = context.role !== 'requester';
   const groups = context.groups ?? [];
   const labels = context.labels ?? [];
-  const queueEntries = staff
-    ? { all: 'すべて', mine: '自分の担当', group: '担当グループ', unassigned: '未割当' }
-    : { all: 'すべて', mine: '自分の申請' };
   const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
-  return `<form id="filters" class="filters">
+  const chips = ticketConditions(params, context);
+  const active = activeTicketView(params, context.role);
+  const reset = new URLSearchParams((active ? viewHref(active, context) : '#tickets').split('?')[1] ?? '');
+  if (params.get('q')) reset.set('q', params.get('q'));
+  const count = chips.length ? ` <span class="view-count">${chips.length}</span>` : '';
+  return `<form id="filters" class="filters ticket-filters">
     ${field('検索', `<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="80" value="${e(params.get('q'))}" placeholder="${e(t('件名またはチケット番号'))}" aria-label="${e(t('件名またはチケット番号'))}"></span>`)}
-    ${field('キュー', select('queue', queueEntries, context.queue ?? 'all'))}
-    ${staff ? field('担当グループ', select('groupId', groupNames, context.groupId ?? '', 'すべてのグループ')) : ''}
-    ${field('ステータス', select('status', statuses, params.get('status'), 'すべて'))}
-    ${field('カテゴリ', select('category', categories, params.get('category'), 'すべて'))}
-    ${field('受付種別', select('kind', kinds, params.get('kind'), 'すべて'))}
-    ${field('優先度', select('priority', { 1:'P1', 2:'P2', 3:'P3', 4:'P4' }, params.get('priority'), 'すべて'))}
-    ${staff ? field('期限', select('due', { first_response:'応答期限', resolution:'解決期限', any:'最も近い期限' }, params.get('due'), '指定なし')) : ''}
-    ${staff ? field('期限の状態', select('dueState', { running:'期限内', due_soon:'期限間近', overdue:'期限超過', paused:'保留中' }, params.get('dueState'), 'すべて（未完了）')) : ''}
-    ${staff ? field('ラベル', `<select name="label">
-      <option value="">${e(t('すべて'))}</option>
-      <option value="none" ${params.get('label') === 'none' ? 'selected' : ''}>${e(t('ラベルなし'))}</option>
-      <option value="any" ${params.get('label') === 'any' ? 'selected' : ''}>${e(t('ラベルあり'))}</option>
-      ${labels.map((label) => `<option value="${e(label.id)}" ${params.get('label') === label.id ? 'selected' : ''}>${e(label.name)}</option>`).join('')}
-    </select>`) : ''}
     <button class="button secondary" type="submit">${e(t('絞り込む'))}</button>
-  </form>`;
+    <button class="button secondary condition-toggle" type="button" popovertarget="ticket-conditions" aria-haspopup="dialog">${icon('filter')}${e(t('条件'))}${count}</button>
+    <div id="ticket-conditions" class="condition-pop" popover role="dialog" aria-label="${e(t('条件'))}">
+      <div class="condition-grid">
+        ${field('キュー', select('queue', queueNames(staff), context.queue ?? 'all'))}
+        ${staff ? field('担当グループ', select('groupId', groupNames, context.groupId ?? '', 'すべてのグループ')) : ''}
+        ${field('ステータス', select('status', statuses, params.get('status'), 'すべて'))}
+        ${field('カテゴリ', select('category', categories, params.get('category'), 'すべて'))}
+        ${field('受付種別', select('kind', kinds, params.get('kind'), 'すべて'))}
+        ${field('優先度', select('priority', priorityNames, params.get('priority'), 'すべて'))}
+        ${staff ? field('期限', select('due', dueTargetNames, params.get('due'), '指定なし')) : ''}
+        ${staff ? field('期限の状態', select('dueState', dueStateNames, params.get('dueState'), 'すべて（未完了）')) : ''}
+        ${staff ? field('ラベル', `<select name="label">
+          <option value="">${e(t('すべて'))}</option>
+          <option value="none" ${params.get('label') === 'none' ? 'selected' : ''}>${e(t('ラベルなし'))}</option>
+          <option value="any" ${params.get('label') === 'any' ? 'selected' : ''}>${e(t('ラベルあり'))}</option>
+          ${labels.map((label) => `<option value="${e(label.id)}" ${params.get('label') === label.id ? 'selected' : ''}>${e(label.name)}</option>`).join('')}
+        </select>`) : ''}
+      </div>
+      <div class="condition-actions">
+        <button class="button secondary" type="button" popovertarget="ticket-conditions" popovertargetaction="hide">${e(t('閉じる'))}</button>
+        <button class="button primary" type="submit">${e(t('適用'))}</button>
+      </div>
+    </div>
+  </form>${chips.length ? `<div class="condition-chips">${chips.join('')}<a class="condition-reset" href="${e('#tickets' + (reset.size ? '?' + reset : ''))}">${e(t('条件をすべて解除'))}</a></div>` : ''}`;
 }
 
 function effort(impact = 1, urgency = 1) {

@@ -287,10 +287,29 @@ function dueMeta(pick: DuePick, view: TicketSlaView) {
     remainingMinutes: value.remainingMinutes,
     overdueMinutes: value.overdueMinutes,
     completedAt: value.completedAt,
+    // Business minutes, so the list can draw how much of the target is used
+    // without repeating the calendar arithmetic in the browser.
+    targetMinutes: value.targetMinutes,
+    usedMinutes: value.usedMinutes,
     paused: view.paused,
     soon: value.completedAt === null && !view.paused && value.status === 'running' &&
       value.remainingMinutes <= view.alertLeadMinutes,
   };
+}
+
+// Attach the nearest unfinished deadline to rows already chosen by another
+// order (the updated list). It reads the SLA facts for one page only.
+async function attachDue(ctx: Context, tickets: TicketRecord[]) {
+  const views = await readTicketSlaBatch(ctx, tickets.map((ticket) => String(ticket.id)));
+  for (const ticket of tickets) {
+    const view = views.get(String(ticket.id));
+    if (!view) continue;
+    try {
+      ticket.due = dueMeta(pickDue(view, 'any'), view);
+    } catch {
+      // A ticket whose SLA facts cannot be evaluated simply has no deadline cell.
+    }
+  }
 }
 
 async function summariesByIds(ctx: Context, ids: readonly string[]) {
@@ -314,6 +333,34 @@ interface DueTicketRow extends Record<string, unknown> {
 interface DueEntry extends DueTicketRow {
   dueAt: string;
   due: ReturnType<typeof dueMeta>;
+}
+
+// Scan the whole authorized, filtered set in bounded batches. A due order
+// cannot be produced by a single LIMIT because the deadline is business-time
+// based, but every batch is still a keyset page and the pause lookup that
+// follows is grouped by ID rather than one query per ticket.
+async function scanDueCandidates<T extends DueTicketRow>(ctx: Context, where: string[], args: Value[],
+  columns = 't.id,t.number,t.updated_at') {
+  const candidates: T[] = [];
+  let last: T | null = null;
+  for (;;) {
+    const batchWhere = [...where];
+    const batchArgs = [...args];
+    if (last !== null) {
+      batchWhere.push('(t.updated_at > ? OR (t.updated_at = ? AND t.number > ?))');
+      batchArgs.push(last.updated_at, last.updated_at, last.number);
+    }
+    batchArgs.push(dueScanBatch);
+    const batch = await rows<T>(statement(ctx, `SELECT ${columns}
+      FROM tickets t JOIN users u ON ${activeActor}
+      JOIN ticket_sla s ON s.ticket_id = t.id
+      WHERE ${batchWhere.join(' AND ')}
+      ORDER BY t.updated_at,t.number LIMIT ?`, ...batchArgs));
+    candidates.push(...batch);
+    if (batch.length < dueScanBatch) break;
+    last = batch[batch.length - 1];
+  }
+  return candidates;
 }
 
 function completionClause(target: DueTarget, states: readonly DueState[], within: number | null) {
@@ -349,30 +396,7 @@ async function dueTicketList(ctx: Context, options: {
   const args = [...options.args];
   const completion = completionClause(options.target, options.states, options.within);
   if (completion !== null) where.push(completion);
-
-  // Scan the whole authorized, filtered set in bounded batches. A due order
-  // cannot be produced by a single LIMIT because the deadline is business-time
-  // based, but every batch is still a keyset page and the pause lookup below is
-  // grouped by ID rather than one query per ticket.
-  const candidates: DueTicketRow[] = [];
-  let last: DueTicketRow | null = null;
-  for (;;) {
-    const batchWhere = [...where];
-    const batchArgs = [...args];
-    if (last !== null) {
-      batchWhere.push('(t.updated_at > ? OR (t.updated_at = ? AND t.number > ?))');
-      batchArgs.push(last.updated_at, last.updated_at, last.number);
-    }
-    batchArgs.push(dueScanBatch);
-    const batch = await rows<DueTicketRow>(statement(ctx, `SELECT t.id,t.number,t.updated_at
-      FROM tickets t JOIN users u ON ${activeActor}
-      JOIN ticket_sla s ON s.ticket_id = t.id
-      WHERE ${batchWhere.join(' AND ')}
-      ORDER BY t.updated_at,t.number LIMIT ?`, ...batchArgs));
-    candidates.push(...batch);
-    if (batch.length < dueScanBatch) break;
-    last = batch[batch.length - 1];
-  }
+  const candidates = await scanDueCandidates<DueTicketRow>(ctx, where, args);
 
   const now = options.asOf;
   const views = await readTicketSlaBatch(ctx, candidates.map((candidate) => candidate.id), now);
@@ -708,8 +732,10 @@ async function ticketListPayload(ctx: Context, url: URL) {
   const hasMore = result.length > listPageSize;
   const tickets = result.slice(0, listPageSize);
   const last = tickets[tickets.length - 1];
+  const records = tickets.map(decorated);
+  if (ctx.actor.role !== 'requester') await attachDue(ctx, records);
   return {
-    tickets: tickets.map(decorated),
+    tickets: records,
     truncated: hasMore,
     nextCursor: hasMore && last
       ? await encodeListCursor(ctx, filter, 'updated', String(last.updated_at), Number(last.number), null)
@@ -749,6 +775,58 @@ async function listRevision(value: Record<string, unknown>) {
 export async function ticketList(ctx: Context, url: URL) {
   const data = await ticketListPayload(ctx, url);
   return json({ ...data, revision: await listRevision(data) });
+}
+
+interface ViewCandidate extends DueTicketRow {
+  assignee_id: string | null;
+  group_id: string;
+  status: string;
+}
+
+async function countVisible(ctx: Context, extra = '', ...args: Value[]) {
+  const row = await statement(ctx, `SELECT COUNT(*) AS n FROM tickets t JOIN users u ON ${activeActor}
+    WHERE ${visibleTicket}${extra}`, ctx.actor.id, ...args).first<{ n: number }>();
+  return Number(row?.n ?? 0);
+}
+
+// Counts for the saved views above the list. Each count uses the same rule as
+// the list the tab opens: GET /tickets?queue=mine&due=any, queue=unassigned,
+// queue=group, dueState=overdue and the plain list. One scan of the open SLA
+// set serves the four deadline views, and only visible tickets are counted.
+export async function ticketViewCounts(ctx: Context, url: URL) {
+  const all = await countVisible(ctx);
+  if (ctx.actor.role === 'requester') {
+    return json({ views: { mine: await countVisible(ctx, ' AND t.requester_id = ?', ctx.actor.id), all } });
+  }
+  const groupValue = url.searchParams.get('groupId') ?? '';
+  let groupId: string | null = null;
+  if (groupValue !== '') {
+    groupId = field(groupValue, '担当グループ', 80);
+    await groupAllowed(ctx, groupId);
+  }
+  const open = completionClause('any', [], null) as string;
+  const candidates = await scanDueCandidates<ViewCandidate>(ctx, [visibleTicket, open], [ctx.actor.id],
+    't.id,t.number,t.updated_at,t.assignee_id,t.group_id,t.status');
+  const views = await readTicketSlaBatch(ctx, candidates.map((candidate) => candidate.id));
+  const counts = { mine: 0, unassigned: 0, group: 0, overdue: 0, all };
+  for (const candidate of candidates) {
+    const view = views.get(candidate.id);
+    if (!view) continue;
+    let pick: DuePick;
+    try {
+      pick = pickDue(view, 'any');
+    } catch {
+      continue;
+    }
+    if (dueMatches(view, pick, ['overdue'], null)) counts.overdue += 1;
+    if (!dueMatches(view, pick, [], null)) continue;
+    if (candidate.assignee_id === ctx.actor.id) counts.mine += 1;
+    if (groupId !== null && candidate.group_id === groupId) {
+      counts.group += 1;
+      if (candidate.assignee_id === null && ['open', 'pending'].includes(candidate.status)) counts.unassigned += 1;
+    }
+  }
+  return json({ views: groupId === null ? { ...counts, unassigned: null, group: null } : counts, groupId });
 }
 
 export async function ticketListRevision(ctx: Context, url: URL) {
