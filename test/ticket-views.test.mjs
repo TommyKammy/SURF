@@ -202,3 +202,78 @@ test('stored deadlines count the same overdue tickets as the evaluated list', as
   await agree('after clearing');
   assert.ok((await app.db.prepare('SELECT COUNT(*) AS n FROM ticket_sla_due').first()).n > 0);
 });
+
+// The deadline lists and the home queue evaluate only the rows a page needs,
+// in the order of their stored deadlines. Over more than one page and one
+// evaluation batch, with pauses and answered first responses mixed in, every
+// list must hold exactly the rows and order the per-ticket evaluation gives.
+test('deadline lists and the home queue match the per-ticket evaluation', async () => {
+  const minutes = (value) => new Date(Date.now() + value * 60_000).toISOString();
+  const statements = [];
+  const ids = [];
+  for (let n = 0; n < 130; n += 1) {
+    const index = 100 + n;
+    const at = n % 3 === 0 ? `2026-11-${String(3 + (n % 20)).padStart(2, '0')}T0${n % 10}:00:00.000Z`
+      : minutes(-(n * 7) % 600 - 1);
+    statements.push(app.db.prepare(`INSERT INTO tickets
+      (id,requester_id,title,description,category,impact,urgency,status,group_id,assignee_id,
+       tags,created_at,updated_at,resolved_at,kind) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+      ticketId(index), 'requester', `期限順 ${index}`, '期限順の一覧の試験です。', 'other',
+      1 + (n % 3), 1 + ((n >> 1) % 3), 'open', 'helpdesk', n % 4 === 3 ? null : 'agent', '', at, at, null, 'incident'));
+    ids.push({ id: ticketId(index), n, at });
+  }
+  await app.db.batch(statements);
+  for (const { id, n, at } of ids) {
+    if (n % 5 === 1) {
+      await app.db.prepare('UPDATE ticket_sla SET first_response_at = ? WHERE ticket_id = ?').bind(at, id).run();
+    }
+    if (n % 7 === 2) {
+      await app.db.prepare("UPDATE tickets SET status = 'pending', updated_at = ? WHERE id = ?").bind(minutes(-1), id).run();
+    }
+  }
+
+  const evaluated = async (cookie) => {
+    const rows = [];
+    for (const ticket of await listPages('', cookie)) {
+      const { sla } = await body(await call('tickets/' + ticket.id + '/sla', { cookie }));
+      const open = [sla.firstResponse, sla.resolution].filter((target) => target.completedAt === null);
+      if (!open.length) continue;
+      const due = open.reduce((best, target) => (target.dueAt < best.dueAt ? target : best));
+      rows.push({ id: ticket.id, number: ticket.number, assignee: sla.assigneeId, group: sla.groupId,
+        status: ticket.status, sla, due });
+    }
+    return rows.sort((left, right) => (left.due.dueAt !== right.due.dueAt
+      ? (left.due.dueAt < right.due.dueAt ? -1 : 1) : left.number - right.number));
+  };
+  const rows = await evaluated(agent);
+  const lists = {
+    'due=any': () => true,
+    'due=any&dueState=overdue': (row) => row.due.status === 'overdue',
+    'due=any&dueState=paused': (row) => row.sla.paused,
+    'due=any&dueState=running': (row) => row.due.status === 'running',
+    'due=any&dueState=due_soon': (row) => !row.sla.paused && row.due.status === 'running' &&
+      row.due.remainingMinutes <= row.sla.alertLeadMinutes,
+    'due=any&dueWithin=600': (row) => row.due.remainingMinutes <= 600,
+    'queue=mine&due=any': (row) => row.assignee === 'agent',
+  };
+  assert.ok(rows.length > 120);
+  assert.ok(rows.some((row) => row.sla.paused));
+  for (const [search, keep] of Object.entries(lists)) {
+    const listed = (await listPages(search, agent)).map((ticket) => ticket.id);
+    assert.deepEqual(listed, rows.filter(keep).map((row) => row.id), search);
+  }
+  const first = await body(await call('tickets?due=any', { cookie: agent }));
+  assert.equal(first.tickets.length, 100);
+  assert.ok(first.nextCursor);
+
+  const queue = rows.filter((row) => row.assignee === 'agent' ||
+    (row.group === 'helpdesk' && row.assignee === null && ['open', 'pending'].includes(row.status)));
+  const today = (await body(await call('home/today', { cookie: agent }))).queue;
+  assert.ok(queue.length > 100);
+  assert.deepEqual(today.tickets.map((ticket) => ticket.id), queue.slice(0, 10).map((row) => row.id));
+  assert.equal(today.total, queue.length);
+  assert.equal(today.overdue, queue.filter((row) => row.due.status === 'overdue').length);
+  assert.equal(today.dueSoon, queue.filter((row) => !row.sla.paused && row.due.status === 'running' &&
+    row.due.remainingMinutes <= 240).length);
+  assert.equal(today.nextUnassigned?.id, queue.find((row) => row.assignee === null)?.id);
+});

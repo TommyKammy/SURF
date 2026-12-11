@@ -3,7 +3,7 @@ import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, 
 import type { Env } from './identity.js';
 import { activeActor, commit, committed, rows, staffTicket, statement, visibleArticle, visibleTicket, visibleTicketAs, type Context, type Value } from './store.js';
 import type { SlaTargetResult } from './sla-calendar.js';
-import { readTicketSlaBatch, slaDueBasis, storeSlaDue, type TicketSlaView } from './ticket-sla.js';
+import { businessHorizons, readTicketSlaBatch, slaDueBasis, storeSlaDue, type TicketSlaView } from './ticket-sla.js';
 
 const kinds = ['incident', 'request'] as const;
 const queues = ['all', 'mine', 'group', 'unassigned'] as const;
@@ -330,17 +330,12 @@ interface DueTicketRow extends Record<string, unknown> {
   updated_at: string;
 }
 
-interface DueEntry extends DueTicketRow {
-  dueAt: string;
-  due: ReturnType<typeof dueMeta>;
-}
-
 // Scan the whole authorized, filtered set in bounded batches. A due order
 // cannot be produced by a single LIMIT because the deadline is business-time
 // based, but every batch is still a keyset page and the pause lookup that
 // follows is grouped by ID rather than one query per ticket.
 async function scanDueCandidates<T extends DueTicketRow>(ctx: Context, where: string[], args: Value[],
-  columns = 't.id,t.number,t.updated_at') {
+  columns = 't.id,t.number,t.updated_at', joins = '', columnArgs: Value[] = []) {
   const candidates: T[] = [];
   let last: T | null = null;
   for (;;) {
@@ -353,9 +348,9 @@ async function scanDueCandidates<T extends DueTicketRow>(ctx: Context, where: st
     batchArgs.push(dueScanBatch);
     const batch = await rows<T>(statement(ctx, `SELECT ${columns}
       FROM tickets t JOIN users u ON ${activeActor}
-      JOIN ticket_sla s ON s.ticket_id = t.id
+      JOIN ticket_sla s ON s.ticket_id = t.id ${joins}
       WHERE ${batchWhere.join(' AND ')}
-      ORDER BY t.updated_at,t.number LIMIT ?`, ...batchArgs));
+      ORDER BY t.updated_at,t.number LIMIT ?`, ...columnArgs, ...batchArgs));
     candidates.push(...batch);
     if (batch.length < dueScanBatch) break;
     last = batch[batch.length - 1];
@@ -363,9 +358,115 @@ async function scanDueCandidates<T extends DueTicketRow>(ctx: Context, where: st
   return candidates;
 }
 
+function openOnly(states: readonly DueState[], within: number | null) {
+  return within !== null || states.length === 0 || states.every((state) => dueOpenStates.has(state));
+}
+
+// Stored deadlines (migration 0033) as lower bounds. For an open target the
+// deadline the evaluation reports is never earlier than the stored one: a
+// pause, the only input the stored row may lack, only moves it later. With no
+// open pause the two are equal. A bound is trusted only when the stored row
+// is current and no pause starts or ends after asOf (an earlier list page's
+// instant), since the evaluation clips such pauses; otherwise it is ''.
+const isoAt = (column: string) => `strftime('%Y-%m-%dT%H:%M:%fZ', ${column})`;
+const dueJoin = `LEFT JOIN ticket_sla_due d ON d.ticket_id = s.ticket_id AND d.basis = ${slaDueBasis}`;
+const boundColumns = `d.ticket_id IS NOT NULL AS stored, s.calendar_revision,
+  d.first_response_due_at AS fr_due, d.resolution_due_at AS res_due,
+  s.first_response_at IS NULL AS fr_open, s.resolved_at IS NULL AS res_open,
+  (SELECT ${isoAt('q.started_at')} FROM ticket_sla_pauses q WHERE q.ticket_id = s.ticket_id AND q.ended_at IS NULL)
+    AS pause_start,
+  (d.ticket_id IS NOT NULL AND ${isoAt('t.created_at')} <= ? AND NOT EXISTS (SELECT 1 FROM ticket_sla_pauses q
+    WHERE q.ticket_id = s.ticket_id AND (${isoAt('q.started_at')} > ? OR ${isoAt('q.ended_at')} > ?))) AS safe`;
+
+interface Bounded extends DueTicketRow {
+  stored: number;
+  calendar_revision: number;
+  fr_due: string | null;
+  res_due: string | null;
+  fr_open: number;
+  res_open: number;
+  pause_start: string | null;
+  safe: number;
+  lb: string;
+}
+
+function lowerBound(row: Bounded, target: DueTarget) {
+  if (!row.safe) return '';
+  const first = row.fr_open ? row.fr_due : null;
+  const resolution = row.res_open ? row.res_due : null;
+  const value = target === 'first_response' ? first : target === 'resolution' ? resolution
+    : first !== null && resolution !== null ? (resolution < first ? resolution : first) : first ?? resolution;
+  return value ?? '';
+}
+
+// The open target's deadline has passed at asOf, by its stored deadline: while
+// paused, a deadline after the pause began has moved past asOf.
+function lateByBound(row: Bounded, asOf: string) {
+  const late = (due: string | null, open: number) => Boolean(open) && due !== null && due < asOf &&
+    (row.pause_start === null || due <= row.pause_start);
+  return Boolean(row.safe) && (late(row.fr_due, row.fr_open) || late(row.res_due, row.res_open));
+}
+
+// The candidates with a lower bound each (all '' when the list may hold
+// completed targets). Missing or stale stored rows are computed first.
+async function boundedCandidates<T extends DueTicketRow>(ctx: Context, where: string[], args: Value[],
+  target: DueTarget, open: boolean, asOf: string, columns = 't.id,t.number,t.updated_at') {
+  if (!open) {
+    return (await scanDueCandidates<T>(ctx, where, args, columns))
+      .map((row) => ({ ...row, safe: 0, pause_start: null, lb: '' }) as unknown as T & Bounded);
+  }
+  const scan = () => scanDueCandidates<T & Bounded>(ctx, where, args, `${columns},${boundColumns}`, dueJoin,
+    [asOf, asOf, asOf]);
+  let candidates = await scan();
+  const missing = candidates.filter((row) => !row.stored).map((row) => row.id);
+  if (missing.length && await storeSlaDue(ctx, missing) > 0) candidates = await scan();
+  for (const row of candidates) row.lb = lowerBound(row, target);
+  return candidates;
+}
+
+type Ordered<T> = T & { dueAt: string; due: ReturnType<typeof dueMeta> };
+
+const byDue = (left: { dueAt: string; number: unknown }, right: { dueAt: string; number: unknown }) =>
+  left.dueAt !== right.dueAt ? (left.dueAt < right.dueAt ? -1 : 1) : Number(left.number) - Number(right.number);
+
+// Evaluate candidates in lower-bound order, in growing batches, until
+// `settled` says the unevaluated rest cannot change the result. Returns the
+// accepted entries in deadline order and the rest, still in bound order.
+async function evaluateByBound<T extends Bounded>(ctx: Context, candidates: T[], asOf: string,
+  accept: (view: TicketSlaView, row: T) => DuePick | null,
+  settled: (entries: Ordered<T>[], rest: T[]) => boolean) {
+  candidates.sort((left, right) => left.lb !== right.lb ? (left.lb < right.lb ? -1 : 1)
+    : Number(left.number) - Number(right.number));
+  const entries: Ordered<T>[] = [];
+  let offset = 0;
+  for (let size = 100; offset < candidates.length; size *= 2) {
+    const batch = candidates.slice(offset, offset + size);
+    offset += batch.length;
+    const views = await readTicketSlaBatch(ctx, batch.map((row) => row.id), asOf);
+    for (const row of batch) {
+      const view = views.get(row.id);
+      if (!view) continue;
+      let pick: DuePick | null;
+      try {
+        pick = accept(view, row);
+      } catch {
+        continue;
+      }
+      if (pick) entries.push({ ...row, dueAt: pick.value.dueAt, due: dueMeta(pick, view) });
+    }
+    entries.sort(byDue);
+    if (offset < candidates.length && candidates[offset].lb !== '' &&
+      settled(entries, candidates.slice(offset))) break;
+  }
+  return { entries, rest: candidates.slice(offset) };
+}
+
+// The nth entry is final once the next unevaluated bound is later than it.
+const settledAt = <T extends Bounded>(entries: Ordered<T>[], rest: T[], count: number) =>
+  entries.length >= count && entries[count - 1].dueAt < rest[0].lb;
+
 function completionClause(target: DueTarget, states: readonly DueState[], within: number | null) {
-  const allOpen = within !== null || states.length === 0 ||
-    states.every((state) => dueOpenStates.has(state));
+  const allOpen = openOnly(states, within);
   const allCompleted = within === null && states.length > 0 &&
     states.every((state) => dueCompletedStates.has(state));
   if (!allOpen && !allCompleted) return null;
@@ -396,32 +497,33 @@ async function dueTicketList(ctx: Context, options: {
   const args = [...options.args];
   const completion = completionClause(options.target, options.states, options.within);
   if (completion !== null) where.push(completion);
-  const candidates = await scanDueCandidates<DueTicketRow>(ctx, where, args);
-
+  const open = completion !== null && openOnly(options.states, options.within);
   const now = options.asOf;
-  const views = await readTicketSlaBatch(ctx, candidates.map((candidate) => candidate.id), now);
-  const entries: DueEntry[] = [];
-  for (const candidate of candidates) {
-    const view = views.get(candidate.id);
-    if (!view) continue;
-    let pick: DuePick;
-    try {
-      pick = pickDue(view, options.target);
-    } catch {
-      continue;
-    }
-    if (!dueMatches(view, pick, options.states, options.within)) continue;
-    if (options.cursor !== null && options.cursor.kind === 'due' &&
-      !(pick.value.dueAt > options.cursor.at ||
-        (pick.value.dueAt === options.cursor.at && Number(candidate.number) > options.cursor.number))) {
-      continue;
-    }
-    entries.push({ ...candidate, dueAt: pick.value.dueAt, due: dueMeta(pick, view) });
-  }
-  entries.sort((left, right) => {
-    if (left.dueAt !== right.dueAt) return left.dueAt < right.dueAt ? -1 : 1;
-    return Number(left.number) - Number(right.number);
-  });
+  const cursor = options.cursor !== null && options.cursor.kind === 'due' ? options.cursor : null;
+  const after = (at: string, number: unknown) =>
+    cursor === null || at > cursor.at || (at === cursor.at && Number(number) > cursor.number);
+
+  // Only the page and one more row are needed. Rows whose bound settles that
+  // they cannot match, or (with no open pause, where the bound is the
+  // deadline) that they fall before the cursor, are never evaluated.
+  const candidates = (await boundedCandidates<DueTicketRow>(ctx, where, args, options.target, open, now))
+    .filter((row) => {
+      if (row.lb === '') return true;
+      const paused = row.pause_start !== null;
+      if (!paused && !after(row.lb, row.number)) return false;
+      return options.states.length === 0 || options.states.some((state) => {
+        switch (state) {
+          case 'overdue': return row.lb < now;
+          case 'paused': return paused;
+          case 'running': case 'due_soon': return !paused && row.lb >= now;
+          default: return true;
+        }
+      });
+    });
+  const { entries } = await evaluateByBound(ctx, candidates, now, (view, row) => {
+    const pick = pickDue(view, options.target);
+    return dueMatches(view, pick, options.states, options.within) && after(pick.value.dueAt, row.number) ? pick : null;
+  }, (found, rest) => settledAt(found, rest, listPageSize + 1));
 
   const hasMore = entries.length > listPageSize;
   const page = entries.slice(0, listPageSize);
@@ -865,28 +967,45 @@ export async function todayQueue(ctx: Context, groupId: string | null, limit: nu
     ? 't.assignee_id = ?'
     : "(t.assignee_id = ? OR (t.group_id = ? AND t.assignee_id IS NULL AND t.status IN ('open','pending')))";
   const args: Value[] = groupId === null ? [ctx.actor.id, ctx.actor.id] : [ctx.actor.id, ctx.actor.id, groupId];
-  const candidates = await scanDueCandidates<ViewCandidate>(ctx, [visibleTicket, open, scope], args,
-    't.id,t.number,t.updated_at,t.assignee_id,t.group_id,t.status');
-  const views = await readTicketSlaBatch(ctx, candidates.map((candidate) => candidate.id));
-  const entries: Array<ViewCandidate & { dueAt: string; due: ReturnType<typeof dueMeta> }> = [];
-  for (const candidate of candidates) {
-    const view = views.get(candidate.id);
-    if (!view) continue;
-    let pick: DuePick;
-    try {
-      pick = pickDue(view, 'any');
-    } catch {
-      continue;
-    }
-    if (!dueMatches(view, pick, [], null)) continue;
-    entries.push({ ...candidate, dueAt: pick.value.dueAt, due: dueMeta(pick, view) });
+  const now = new Date().toISOString();
+  const candidates = await boundedCandidates<ViewCandidate>(ctx, [visibleTicket, open, scope], args, 'any', true,
+    now, 't.id,t.number,t.updated_at,t.assignee_id,t.group_id,t.status');
+  const accept = (view: TicketSlaView) => {
+    const pick = pickDue(view, 'any');
+    return dueMatches(view, pick, [], null) ? pick : null;
+  };
+  // Evaluated until the shown rows are final, then, among the unassigned
+  // rows only, until the first of them is.
+  const first = await evaluateByBound(ctx, candidates, now, accept,
+    (found, remaining) => settledAt(found, remaining, limit));
+  let firstUnassigned = first.entries.find((entry) => entry.assignee_id === null) ?? null;
+  const waiting = first.rest.filter((row) => row.assignee_id === null);
+  const more = waiting.length && !(firstUnassigned && firstUnassigned.dueAt < waiting[0].lb)
+    ? await evaluateByBound(ctx, waiting, now, accept, (found, remaining) => settledAt(found, remaining, 1))
+    : { entries: [], rest: waiting };
+  if (more.entries.length && (!firstUnassigned || byDue(more.entries[0], firstUnassigned) < 0)) {
+    firstUnassigned = more.entries[0];
   }
-  entries.sort((left, right) => {
-    if (left.dueAt !== right.dueAt) return left.dueAt < right.dueAt ? -1 : 1;
-    return Number(left.number) - Number(right.number);
-  });
-  const shown = entries.slice(0, limit);
-  const firstUnassigned = entries.find((entry) => entry.assignee_id === null) ?? null;
+  const entries = [...first.entries, ...more.entries];
+  const rest = [...first.rest.filter((row) => row.assignee_id !== null), ...more.rest];
+  const shown = first.entries.slice(0, limit);
+  const soon = (due: ReturnType<typeof dueMeta>) => due.completedAt === null && !due.paused &&
+    due.status === 'running' && due.remainingMinutes <= soonMinutes;
+  // The unevaluated rest: each one's bound is its deadline unless paused, a
+  // paused row can never be due soon, and a running row is due soon only
+  // when its deadline is before the instant soonMinutes + 1 business minutes
+  // ahead on its calendar. Only those are evaluated.
+  let restSoon = 0;
+  if (rest.length) {
+    const horizons = await businessHorizons(ctx, now, soonMinutes + 1);
+    const near = rest.filter((row) => row.pause_start === null && row.lb >= now &&
+      !(row.lb >= (horizons.get(row.calendar_revision) ?? '\uffff')));
+    const views = await readTicketSlaBatch(ctx, near.map((row) => row.id), now);
+    for (const view of views.values()) {
+      const pick = accept(view);
+      if (pick && soon(dueMeta(pick, view))) restSoon += 1;
+    }
+  }
   const ids = [...new Set([...shown.map((entry) => entry.id), ...(firstUnassigned ? [firstUnassigned.id] : [])])];
   const summaries = await summariesByIds(ctx, ids);
   const withDue = (entry: (typeof entries)[number]) => {
@@ -896,10 +1015,10 @@ export async function todayQueue(ctx: Context, groupId: string | null, limit: nu
   };
   return {
     tickets: shown.map(withDue).filter((ticket): ticket is TicketRecord => ticket !== null),
-    total: entries.length,
-    overdue: entries.filter((entry) => entry.due.status === 'overdue' && entry.due.completedAt === null).length,
-    dueSoon: entries.filter((entry) => entry.due.completedAt === null && !entry.due.paused &&
-      entry.due.status === 'running' && entry.due.remainingMinutes <= soonMinutes).length,
+    total: entries.length + rest.length,
+    overdue: entries.filter((entry) => entry.due.status === 'overdue' && entry.due.completedAt === null).length +
+      rest.filter((row) => lateByBound(row, now)).length,
+    dueSoon: entries.filter((entry) => soon(entry.due)).length + restSoon,
     nextUnassigned: firstUnassigned ? withDue(firstUnassigned) : null,
   };
 }

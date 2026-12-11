@@ -14,6 +14,7 @@
 import { categories } from './domain.js';
 import { choice, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
 import {
+  addBusinessMinutes,
   createBusinessCalendar,
   createSlaPolicies,
   evaluateSla,
@@ -329,6 +330,21 @@ export async function readTicketSlaBatch(
 export const slaDueBasis = `(s.calendar_revision || ':' || s.first_response_minutes || ':' ||
   s.resolution_minutes || ':' || t.created_at || ':' || (SELECT COUNT(*) || ':' || COALESCE(MAX(p.ended_at), '')
   FROM ticket_sla_pauses p WHERE p.ticket_id = s.ticket_id AND p.ended_at IS NOT NULL))`;
+
+// For each calendar revision, the instant `minutes` business minutes after
+// `from`. A revision whose instant cannot be computed is left out.
+export async function businessHorizons(ctx: Context, from: string, minutes: number) {
+  const runtime = await loadRuntime(ctx);
+  const result = new Map<number, string>();
+  for (const [revision, config] of runtime.calendars) {
+    try {
+      result.set(revision, addBusinessMinutes(config.calendar, from, minutes));
+    } catch {
+      // Tickets on this calendar are evaluated in full.
+    }
+  }
+  return result;
+}
 
 interface DueBasisRow {
   ticket_id: string;
