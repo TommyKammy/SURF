@@ -186,6 +186,7 @@ export async function applyLanguage() {
 export function applyStaticText() {
   document.querySelectorAll('[data-ui]').forEach((element) => { element.textContent = t(element.dataset.ui); });
   document.querySelectorAll('[data-ui-placeholder]').forEach((element) => { element.placeholder = t(element.dataset.uiPlaceholder); });
+  document.querySelectorAll('[data-ui-title]').forEach((element) => { element.title = t(element.dataset.uiTitle); });
 }
 
 export function updateThemeLabel() {

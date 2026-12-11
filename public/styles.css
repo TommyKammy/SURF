@@ -121,7 +121,7 @@ img { display: block; }
 .brand .mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--ui-primary); color: var(--ui-on-primary); font: italic bold 20px Georgia, serif; letter-spacing: -3px; }
 .brand span:last-child { display: flex; flex-direction: column; line-height: 1.15; }
 .brand small { margin-top: 3px; color: var(--ui-muted); font: 10px/1.2 ui-monospace, monospace; letter-spacing: .08em; }
-#nav { display: flex; flex-direction: column; min-height: 0; margin-top: 26px; overflow-y: auto; scrollbar-width: thin; }
+#nav { display: flex; flex-direction: column; min-height: 0; margin-top: 18px; overflow-y: auto; scrollbar-width: thin; }
 .nav-cap { margin: 18px 10px 6px; color: var(--ui-muted); font: 600 10.5px/1.4 ui-monospace, monospace; letter-spacing: .09em; }
 .nav-cap:first-child { margin-top: 0; }
 #nav a {
@@ -146,11 +146,15 @@ img { display: block; }
 [data-theme="dark"] #theme-toggle .sun { display: inline; }
 
 .workspace { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex: none; height: 57px; padding: 0 24px; border-bottom: 1px solid var(--ui-edge); color: var(--ui-muted); font-size: 12px; }
+/* Phones only (see the 720px query): the page name and the search button.
+   Wider screens keep both in the side navigation instead. */
+.topbar { display: none; align-items: center; justify-content: space-between; gap: 10px; flex: none; height: 48px; padding: 0 14px; border-bottom: 1px solid var(--ui-edge); color: var(--ui-muted); font-size: 12px; }
 #crumb { font-weight: 600; color: var(--ui-text); }
-/* "Go to or search" (⌘K / Ctrl+K). Hidden until someone is signed in. */
-.jump { display: inline-flex; align-items: center; gap: 8px; min-width: 190px; height: 34px; padding: 0 8px 0 10px; border: 1px solid var(--ui-edge); border-radius: 8px; background: var(--ui-control); color: var(--ui-muted); font: inherit; font-size: 13px; cursor: pointer; }
+/* "Go to or search" (⌘K / Ctrl+K), under the logo. Hidden until someone is signed in. */
+.jump { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 10px; border: 1px solid var(--ui-edge); border-radius: 8px; background: var(--ui-control); color: var(--ui-muted); font: inherit; font-size: 13px; cursor: pointer; }
 .jump:hover { background: var(--ui-hover); color: var(--ui-text); }
+.sidebar .jump { flex: none; width: 100%; margin-top: 18px; }
+.jump svg { flex: none; }
 .jump span { flex: 1; text-align: start; }
 .jump kbd::before { content: 'Ctrl '; }
 .mac .jump kbd::before { content: '⌘'; }
@@ -505,7 +509,6 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 }
 @media (max-width: 990px) {
   #main { padding: 22px 16px 42px; }
-  .topbar { padding-inline: 16px; }
   .row { padding-inline: 14px; }
   .detail-bar { padding-inline: 14px; }
   .detail-body { padding: 18px; }
@@ -572,7 +575,9 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .brand > span:last-child, #nav a > span, #account > span:last-child {
     position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
-  #nav { align-items: center; width: 100%; margin-top: 14px; }
+  .sidebar .jump { justify-content: center; width: 44px; height: 38px; margin-top: 14px; padding: 0; }
+  .sidebar .jump span, .sidebar .jump kbd { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  #nav { align-items: center; width: 100%; margin-top: 10px; }
   .nav-cap { flex: none; width: 28px; height: 1px; margin: 10px 0; overflow: hidden; background: var(--ui-line); color: transparent; }
   #nav a { flex: none; justify-content: center; width: 44px; min-height: 40px; padding: 0; }
   #nav a .icon { width: 20px; height: 20px; }
@@ -589,8 +594,9 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .shell.menu-open .sidebar { transform: none; visibility: visible; transition: transform .18s ease-out; }
   .shell.menu-open::after { content: ''; position: fixed; inset: 0; z-index: 24; background: var(--ui-backdrop); }
   #nav { flex: none; }
-  .topbar { height: 48px; padding-inline: 14px; }
-  .jump { min-width: 0; width: 36px; padding: 0; justify-content: center; }
+  .topbar { display: flex; }
+  .sidebar .jump { display: none; }
+  .jump { width: 36px; padding: 0; justify-content: center; }
   .jump kbd { display: none; }
   .jump span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   dialog.palette-dialog { margin-top: 8px; }
