@@ -336,19 +336,29 @@ function dueForTicket(row: TicketSlaRow, pauses: readonly PauseRow[], now: strin
   }
 }
 
+// D1 binds at most 100 values per statement, so the IDs are read in batches.
+const dueBatch = 90;
+
 async function ticketDue(ctx: Context, ids: string[], now: string) {
   const result = new Map<string, DueValue>();
   if (!ids.length) return result;
-  const placeholders = ids.map(() => '?').join(',');
-  const [slas, pauses] = await Promise.all([
-    rows<TicketSlaRow>(statement(ctx, `SELECT s.ticket_id,s.priority,s.first_response_minutes,
-      s.resolution_minutes,s.calendar_revision,s.first_response_at,s.resolved_at,s.created_at,
-      c.business_days,c.start_time,c.end_time,c.holidays,c.year_end_closure
-      FROM ticket_sla s JOIN sla_calendar_revisions c ON c.revision = s.calendar_revision
-      WHERE s.ticket_id IN (${placeholders})`, ...ids as Value[])),
-    rows<PauseRow>(statement(ctx, `SELECT ticket_id,started_at,ended_at FROM ticket_sla_pauses
-      WHERE ticket_id IN (${placeholders}) ORDER BY ticket_id,started_at,id`, ...ids as Value[])),
-  ]);
+  const slas: TicketSlaRow[] = [];
+  const pauses: PauseRow[] = [];
+  for (let offset = 0; offset < ids.length; offset += dueBatch) {
+    const batch = ids.slice(offset, offset + dueBatch);
+    const placeholders = batch.map(() => '?').join(',');
+    const [slaRows, pauseRows] = await Promise.all([
+      rows<TicketSlaRow>(statement(ctx, `SELECT s.ticket_id,s.priority,s.first_response_minutes,
+        s.resolution_minutes,s.calendar_revision,s.first_response_at,s.resolved_at,s.created_at,
+        c.business_days,c.start_time,c.end_time,c.holidays,c.year_end_closure
+        FROM ticket_sla s JOIN sla_calendar_revisions c ON c.revision = s.calendar_revision
+        WHERE s.ticket_id IN (${placeholders})`, ...batch as Value[])),
+      rows<PauseRow>(statement(ctx, `SELECT ticket_id,started_at,ended_at FROM ticket_sla_pauses
+        WHERE ticket_id IN (${placeholders}) ORDER BY ticket_id,started_at,id`, ...batch as Value[])),
+    ]);
+    slas.push(...slaRows);
+    pauses.push(...pauseRows);
+  }
   const grouped = new Map<string, PauseRow[]>();
   for (const pause of pauses) {
     const list = grouped.get(pause.ticket_id) ?? [];
