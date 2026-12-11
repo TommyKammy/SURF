@@ -84,23 +84,3 @@ export function today(data) {
     ${band(data)}
     <div class="today-grid">${queueCard(data)}<div class="today-aside">${approvalsCard(data.approvals)}${changesCard(data.changes)}</div></div>`;
 }
-
-// The server refuses anyone outside the ticket's group. A 409 means someone
-// else accepted first: name them, then refresh.
-export async function accept(button) {
-  const { api, notify, sessionExpired, update } = await import('../core.js');
-  const id = encodeURIComponent(button.dataset.id);
-  button.disabled = true;
-  try {
-    await api('tickets/' + id + '/accept', { method: 'POST', operation: crypto.randomUUID() });
-    return update(t('チケットを引き受けました。'));
-  } catch (error) {
-    if (error.status === 401) return sessionExpired();
-    if (error.status !== 409) {
-      button.disabled = false;
-      return notify(error.message);
-    }
-    const owner = (await api('tickets/' + id).catch(() => null))?.ticket?.assignee;
-    return update(owner ? `${t('すでに担当者がいます')}: ${owner}` : error.message);
-  }
-}

@@ -5,7 +5,15 @@ import {
 } from './core.js';
 import { escape as e, icon, loadLanguage, loadTranslations, roles, t } from './ui.js';
 
-const { main, dialog, dialogContent, shell } = dom;
+const { main, dialog, dialogContent, shell, nav, tabbar } = dom;
+
+// Phone menu: the side navigation as a drawer.
+function setMenu(open, focus = true) {
+  const button = tabbar.querySelector('[data-action="menu"]');
+  shell.classList.toggle('menu-open', open);
+  button?.setAttribute('aria-expanded', String(open));
+  if (focus) (open ? nav.querySelector('a') : button)?.focus();
+}
 
 const routeModules = {
   home: () => import('./routes/home.js'),
@@ -276,6 +284,8 @@ document.addEventListener('click', async (event) => {
     main.focus();
     return;
   }
+  if (shell.classList.contains('menu-open') && (event.target.closest('#nav a') ||
+    !event.target.closest('#sidebar, [data-action="menu"]'))) setMenu(false, false);
   const closeLink = event.target.closest('[data-close-dialog]');
   if (closeLink) dialog.close();
   const opener = event.target.closest('[data-open]');
@@ -315,6 +325,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'retry') return loadSession();
   if (action === 'close') return dialog.close();
   if (action === 'close-detail') return closeActiveDetail(true);
+  if (action === 'menu') return setMenu(!shell.classList.contains('menu-open'));
   if (action === 'new-ticket') {
     await loadTranslations(['tickets']);
     if (!button.isConnected) return;
@@ -397,6 +408,11 @@ document.addEventListener('keydown', (event) => {
       if (shell.classList.contains('reading')) closeActiveDetail(false);
       pageSearchInput()?.focus();
     }
+  }
+  if (event.key === 'Escape' && shell.classList.contains('menu-open')) {
+    event.preventDefault();
+    setMenu(false);
+    return;
   }
   if (event.key === 'Escape' && shell.classList.contains('reading')) {
     event.preventDefault();

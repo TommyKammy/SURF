@@ -167,7 +167,9 @@ function resetConversation() {
   conversationData = null;
 }
 
-function cancelDetail() {
+// Also called by the shell when Esc or back closes the pane, so a detail
+// still loading cannot reopen it when its response arrives.
+export function cancelDetail() {
   resetConversation();
   detailSequence += 1;
   detailRequest?.abort();

@@ -8,6 +8,8 @@ export default {
   'チケット': 'Tickets',
   '自分のチケット': 'My tickets',
   'サービスを申請': 'Request a service',
+  'メニュー': 'Menu',
+  '主要メニュー': 'Main menu',
   'チケット一覧': 'Tickets',
   'サービスカタログ': 'Service catalog',
   'サービス申請': 'Requests',

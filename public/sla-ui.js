@@ -340,15 +340,15 @@ function filterForm(current) {
 function alertsCard(alerts, truncated) {
   return `<section class="card">
     <div class="card-heading"><h2>${e(l('alerts'))}</h2></div>
-    ${alerts.length ? `<div class="ticket-table"><table>
+    ${alerts.length ? `<div class="ticket-table"><table class="stack-table">
       <thead><tr><th scope="col">${e(l('kind'))}</th><th scope="col">${e(l('target'))}</th><th scope="col">${e(l('ticket'))}</th><th scope="col">${e(l('due'))}</th><th scope="col">${e(l('remaining'))} / ${e(l('overdueMinutes'))}</th><th scope="col">${e(l('createdAt'))}</th></tr></thead>
       <tbody>${alerts.map((alert) => `<tr>
         <td><span class="badge ${e(alertTone[alert.kind] ?? '')}"><i></i>${e(l(alertKind[alert.kind] ?? alert.kind))}</span></td>
-        <td>${e(l(targetLabel[alert.target] ?? alert.target))}</td>
+        <td data-label="${e(l('target'))}">${e(l(targetLabel[alert.target] ?? alert.target))}</td>
         <td><a href="#tickets?id=${e(alert.ticket_id)}">${number(alert.number)}</a><br><small>${e(alert.title)}</small></td>
-        <td>${time(alert.due_at)}</td>
-        <td>${alert.kind === 'due_soon' ? e(minutes(alert.remaining_minutes)) : e(minutes(alert.overdue_minutes))}</td>
-        <td>${time(alert.created_at)}${alert.acknowledged_at ? ` · <span class="muted">${e(l('acknowledged'))}</span>` : ''}</td>
+        <td data-label="${e(l('due'))}">${time(alert.due_at)}</td>
+        <td data-label="${e(l('remaining'))} / ${e(l('overdueMinutes'))}">${alert.kind === 'due_soon' ? e(minutes(alert.remaining_minutes)) : e(minutes(alert.overdue_minutes))}</td>
+        <td data-label="${e(l('createdAt'))}">${time(alert.created_at)}${alert.acknowledged_at ? ` · <span class="muted">${e(l('acknowledged'))}</span>` : ''}</td>
       </tr>`).join('')}</tbody></table></div>` : empty(l('noAlerts'))}
     ${truncated ? `<p class="muted limit">${e(l('latest'))}</p>` : ''}
   </section>`;

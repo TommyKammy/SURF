@@ -13,7 +13,7 @@
 <body>
   <a class="skip" href="#main">メインコンテンツへ</a>
   <div id="shell" class="shell">
-    <aside class="sidebar" aria-label="ワークスペース">
+    <aside id="sidebar" class="sidebar" aria-label="ワークスペース">
       <a class="brand" href="#home"><span class="mark" aria-hidden="true">≋</span><span>SURF<small>SERVICE DESK</small></span></a>
       <nav id="nav" aria-label="メインナビゲーション"></nav>
       <div class="local"><i></i> <span data-ui="ローカルワークスペース">ローカルワークスペース</span></div>
@@ -35,6 +35,7 @@
       <main id="main" tabindex="-1" aria-busy="true"><p class="loading" role="status">ワークスペースを読み込んでいます…</p></main>
     </div>
     <aside id="item-detail" class="detail-pane" aria-label="詳細" hidden></aside>
+    <nav id="tabbar" class="tabbar" aria-label="主要メニュー" hidden></nav>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>

@@ -11,8 +11,9 @@ export const dom = {
   detailPane: document.querySelector('#item-detail'),
   crumb: document.querySelector('#crumb'),
   themeToggle: document.querySelector('#theme-toggle'),
+  tabbar: document.querySelector('#tabbar'),
 };
-const { main, nav, account, dialog, dialogContent, toast, shell, detailPane, crumb, themeToggle } = dom;
+const { main, nav, account, dialog, dialogContent, toast, shell, detailPane, crumb, themeToggle, tabbar } = dom;
 
 export const state = {
   user: null,
@@ -196,7 +197,7 @@ export function updateThemeLabel() {
 
 export const navGroups = [
   { cap:'ワークスペース', links: [['home','home','ホーム'],['inbox','inbox','受信箱'],['tickets','tickets','チケット'],['requests','check','申請・承認'],['knowledge','book','ナレッジ']] },
-  { cap:'サービス', links: [['catalog','inbox','サービスカタログ'],['assets','inbox','資産・CMDB'],['changes','tickets','変更管理'],['sla','clock','SLA・ルーティング'],['reports','chart','レポート']] },
+  { cap:'サービス', links: [['catalog','grid','サービスカタログ'],['assets','box','資産・CMDB'],['changes','swap','変更管理'],['sla','clock','SLA・ルーティング'],['reports','chart','レポート']] },
 ];
 export const adminLinks = [['users','users','ユーザー管理'],['groups','group','グループ管理'],['departments','building','部署管理'],['workflows','tickets','ワークフロー設定'],['audit','shield','監査ログ'],['governance','lock','権限棚卸し'],['integrations','group','ローカル連携']];
 export const sectionOf = { ticket:'tickets', article:'knowledge', edit:'knowledge', request:'requests', settings:'', catalog:'catalog', inbox:'inbox', asset:'assets', sla:'sla', changes:'changes', governance:'governance', integrations:'integrations' };
@@ -212,7 +213,7 @@ export function refreshChrome(page) {
   const section = sectionOf[page] ?? page;
   // Requesters get only their own entry points: home, services and knowledge.
   const groups = state.user?.role === 'requester'
-    ? [{ cap: 'ワークスペース', links: [['home','home','ホーム'],['catalog','inbox','サービスを申請'],['knowledge','book','ナレッジ']] }]
+    ? [{ cap: 'ワークスペース', links: [['home','home','ホーム'],['catalog','grid','サービスを申請'],['knowledge','book','ナレッジ']] }]
     : navGroups.map((group) => ({ ...group, links: group.links.filter(([id]) => id !== 'reports' || state.user) }));
   if (state.auditor?.granted) {
     groups.push({ cap:'管理', links: adminLinks.filter(([id]) => id === 'audit' || id === 'governance') });
@@ -224,8 +225,13 @@ export function refreshChrome(page) {
     // directory, grants and restore management stay admin/auditor-only.
     groups.push({ cap:'管理', links: adminLinks.filter(([id]) => id === 'governance') });
   }
-  nav.innerHTML = state.user ? groups.map((group) => `<p class="nav-cap">${e(t(group.cap))}</p>${group.links.map(([id, glyph, label]) =>
-    `<a href="#${id}" ${section === id ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${e(t(label))}</span></a>`).join('')}`).join('') : '';
+  // Side navigation (titles name the rail icons) and the phone bottom tabs.
+  const link = ([id, glyph, label]) => `<a href="#${id}" title="${e(t(label))}" ${section === id ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${e(t(label))}</span></a>`;
+  nav.innerHTML = state.user ? groups.map((group) => `<p class="nav-cap">${e(t(group.cap))}</p>${group.links.map(link).join('')}`).join('') : '';
+  tabbar.innerHTML = state.user ? groups[0].links.slice(0, 4).map(link).join('') +
+    `<button type="button" data-action="menu" aria-controls="sidebar" aria-expanded="false">${icon('menu')}<span>${e(t('メニュー'))}</span></button>` : '';
+  tabbar.hidden = !state.user;
+  tabbar.setAttribute('aria-label', t('主要メニュー'));
   account.innerHTML = state.user ? `<span class="avatar">${e(state.user.name.slice(0,1))}</span><span><strong>${e(state.user.name)}</strong><small>${e(t(roles[state.user.role] ?? state.user.role))}</small></span>` : '';
   account.hidden = !state.user;
   themeToggle.hidden = false;
@@ -246,7 +252,7 @@ export function hideDetail(clear = true) {
 export function showDetail({ label, id, ref, title, status = '', body }) {
   const shown = ref === undefined ? id : ref;
   detailPane.innerHTML = `<header class="detail-bar"><span><b>${e(t(label))}</b></span>
-    <button class="back" type="button" data-action="close-detail" aria-label="${e(t('詳細を閉じる'))}" title="${e(t('詳細を閉じる'))} (Esc)">×</button></header>
+    <button class="back" type="button" data-action="close-detail" title="${e(t('詳細を閉じる'))} (Esc)"><span aria-hidden="true">×</span><span class="back-label">${e(t('戻る'))}</span></button></header>
     <div class="detail-body">${shown ? `<small class="mono">${e(shown)}</small>` : ''}<h2 tabindex="-1">${e(title)}</h2>${status}${body}</div>`;
   detailPane.hidden = false;
   shell.classList.add('reading');

@@ -481,7 +481,6 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .dashboard-grid td.date, .dashboard-grid th:last-child { display: none; }
 }
 @media (max-width: 990px) {
-  :root { --sidebar-width: 158px; }
   #main { padding: 22px 16px 42px; }
   .topbar { padding-inline: 16px; }
   .row { padding-inline: 14px; }
@@ -494,27 +493,7 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
 }
 @media (max-width: 760px) {
-  .shell, .shell.reading { grid-template-columns: clamp(100px, 27vw, 158px) minmax(0, 1fr); }
-  .sidebar { display: flex; flex-direction: column; padding: 12px 5px 8px; }
-  .brand { padding-inline: 2px; font-size: 17px; gap: 5px; }
-  .brand .mark { width: 23px; height: 23px; font-size: 17px; }
-  .brand small { display: none; }
-  #nav { display: block; flex: 1; width: 100%; margin: 8px 0 0; overflow: hidden auto; }
-  .nav-cap { margin: 12px 5px 4px; font-size: 9px; }
-  #nav a { min-height: 36px; padding: 5px; font-size: 11.5px; line-height: 1.35; }
-  #nav a .icon { display: none; }
-  .local { display: none; }
-  #account { padding: 4px 2px; gap: 4px; }
-  #account .avatar { width: 24px; min-width: 24px; height: 24px; font-size: 10px; }
-  #account span:last-child { display: none; }
-  #theme-toggle { flex-basis: 26px; width: 26px; }
-  .workspace { grid-column: 2; }
-  .topbar { height: 44px; padding-inline: 12px; }
-  .shortcut-hint { display: none; }
   #main { padding: 16px 12px 34px; }
-  .detail-pane { grid-column: 2; grid-row: 1; border-left: 0; }
-  .shell.reading .workspace { display: none; }
-  .shell.reading .detail-pane { display: flex; }
   .detail-bar { min-height: 44px; padding-inline: 12px; }
   .detail-body { padding: 16px 12px; }
   .zone, .detail { padding-inline: 12px; }
@@ -549,32 +528,71 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .category-chart meter { grid-column: 1 / -1; }
 }
 @media (max-width: 300px) {
-  :root { --sidebar-width: 56px; }
-  .shell, .shell.reading { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
-  .sidebar { padding: 10px 5px 8px; }
-  .brand { justify-content: center; gap: 0; padding-inline: 0; }
-  .brand > span:last-child,
-  #nav a > span,
-  #nav .nav-cap,
-  #account > span:last-child {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
-  }
-  #nav { margin-top: 8px; }
-  #nav a { justify-content: center; gap: 0; padding: 8px; }
-  #nav a .icon { display: block; width: 20px; height: 20px; }
-  .local { display: none; }
-  .account-row { flex-direction: column; align-items: center; gap: 4px; }
-  #account { flex: 0 0 auto; justify-content: center; width: 38px; min-height: 38px; padding: 4px; overflow: visible; }
-  #account > span:last-child { display: block; }
-  #theme-toggle { flex: 0 0 32px; width: 32px; height: 32px; }
   .topbar { padding-inline: 8px; }
-  .shortcut-hint { display: none; }
   #main { padding: 12px 8px 24px; }
   .detail-bar { min-height: 44px; padding-inline: 8px; gap: 6px; }
   .detail-bar .back { width: 32px; height: 32px; }
   .detail-body { padding: 14px 12px; }
 }
+
+/* Layout by width. Above 1100px: full side navigation and the detail as a
+   third column. 721-1100px: a 60px icon rail and the detail as a sheet over
+   the list. Up to 720px: top bar and bottom tabs, the full navigation as a
+   drawer, and the list and the detail as separate screens with "back". */
+.tabbar { display: none; }
+.detail-bar .back-label { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (min-width: 721px) and (max-width: 1100px) {
+  :root { --sidebar-width: 60px; }
+  .shell.reading { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
+  .sidebar { align-items: center; padding: 14px 8px 10px; }
+  .brand { justify-content: center; gap: 0; padding-inline: 0; }
+  .brand > span:last-child, #nav a > span, #account > span:last-child {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  #nav { align-items: center; width: 100%; margin-top: 14px; }
+  .nav-cap { flex: none; width: 28px; height: 1px; margin: 10px 0; overflow: hidden; background: var(--ui-line); color: transparent; }
+  #nav a { flex: none; justify-content: center; width: 44px; min-height: 40px; padding: 0; }
+  #nav a .icon { width: 20px; height: 20px; }
+  .local { display: none; }
+  .account-row { flex-direction: column; gap: 4px; }
+  #account { flex: none; justify-content: center; width: 40px; padding: 4px; overflow: visible; }
+  .detail-pane { position: fixed; z-index: 15; top: 0; right: 0; bottom: 0; width: min(600px, calc(100vw - var(--sidebar-width))); box-shadow: var(--ui-shadow); }
+}
+@media (max-width: 720px) {
+  .shell, .shell.reading { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+  .workspace { grid-column: 1; }
+  .sidebar { position: fixed; z-index: 25; top: 0; bottom: 0; left: 0; width: min(300px, 86vw); overflow-y: auto; box-shadow: var(--ui-shadow); transform: translateX(-105%); visibility: hidden; transition: transform .18s ease-out, visibility .18s; }
+  /* Visible at once on open, so focus can move in; hidden only after sliding out. */
+  .shell.menu-open .sidebar { transform: none; visibility: visible; transition: transform .18s ease-out; }
+  .shell.menu-open::after { content: ''; position: fixed; inset: 0; z-index: 24; background: var(--ui-backdrop); }
+  #nav { flex: none; }
+  .topbar { height: 48px; padding-inline: 14px; }
+  .shortcut-hint { display: none; }
+  .detail-pane { grid-column: 1; grid-row: 1; border-left: 0; animation: none; }
+  .shell.reading .workspace { display: none; }
+  .detail-bar .back { width: auto; padding: 0 10px 0 4px; gap: 4px; font-size: 14px; font-weight: 650; }
+  .detail-bar .back > span:first-child { display: none; }
+  .detail-bar .back-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip-path: none; }
+  .detail-bar .back-label::before { content: '‹ '; font-size: 18px; }
+  .tabbar:not([hidden]) { display: flex; grid-column: 1; grid-row: 2; border-top: 1px solid var(--ui-edge); background: var(--ui-sidebar); padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .tabbar > * { display: grid; flex: 1 1 0; justify-items: center; gap: 2px; min-width: 0; padding: 7px 2px 6px; color: var(--ui-muted); font-size: 11px; font-weight: 600; text-decoration: none; }
+  .tabbar > *:hover { background: var(--ui-hover); text-decoration: none; }
+  .tabbar span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tabbar .icon { width: 20px; height: 20px; }
+  .tabbar [aria-current="page"] { color: var(--ui-accent-text); }
+  .tabbar [aria-current="page"] .icon, .tabbar [aria-expanded="true"] .icon { color: var(--ui-accent); }
+}
+@media (max-width: 720px) and (prefers-reduced-motion: reduce) { .sidebar { transition: none; } }
+/* Wide tables that cannot fit a phone become one block per row, each value
+   led by its column name, instead of scrolling sideways. */
+@media (max-width: 560px) {
+  .stack-table thead { display: none; }
+  .stack-table tr { display: grid; gap: 3px; padding: 10px 12px; border-bottom: 1px solid var(--ui-line); }
+  .stack-table td { display: block; padding: 0; border: 0; }
+  .stack-table td[data-label]::before { content: attr(data-label) ': '; color: var(--ui-muted); font-size: .74rem; }
+}
+/* With the icon rail the ticket list keeps its title column readable. */
+@media (max-width: 900px) { .ticket-table .date-column { display: none; } }
 
 /* Stage 2/4 integration helpers */
 .tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }

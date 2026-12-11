@@ -1,0 +1,183 @@
+// Layout by screen width (UI refinement G).
+//
+// Above 1100px the side navigation is full and the detail is a third column;
+// from 721 to 1100px the navigation is a 60px icon rail and the detail is a
+// sheet over the list; up to 720px there are bottom tabs, a menu drawer with
+// the full navigation, and the detail replaces the list with "back". At every
+// width no screen scrolls sideways, every menu (administration included) can
+// be reached, and Esc or "back" puts focus on the row that was opened. 720px
+// is what a 1440px window shows at 200% zoom.
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { start } from '../local/runtime.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+
+test('every width keeps all menus reachable, no sideways scroll and focus on the row', {
+  timeout: 300_000,
+  skip: chromeAvailable ? false : `Chrome not found at ${CHROME_BIN}`,
+}, async () => {
+  let app;
+  let dir;
+  let profile;
+  let chrome;
+  let cdp;
+  try {
+    dir = await mkdtemp(join(tmpdir(), 'surf-layout-db-'));
+    profile = await mkdtemp(join(tmpdir(), 'surf-layout-chrome-'));
+    app = await start({ persist: dir });
+    const origin = app.url.origin;
+    ({ chrome, cdp } = await launchChrome(profile));
+    // Headless pages otherwise lack window focus and may drop key events.
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+
+    async function escape() {
+      for (const type of ['rawKeyDown', 'keyUp']) {
+        await cdp.send('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+      }
+    }
+
+    async function evaluate(expression) {
+      const response = await cdp.send('Runtime.evaluate', {
+        expression, awaitPromise: true, returnByValue: true, userGesture: true,
+      });
+      if (response.exceptionDetails) {
+        throw new Error(response.exceptionDetails.exception?.description ?? response.exceptionDetails.text);
+      }
+      return response.result?.value;
+    }
+
+    async function waitFor(expression, label) {
+      const deadline = Date.now() + TIMEOUT;
+      while (Date.now() < deadline) {
+        if (await evaluate(expression).catch(() => false)) return;
+        await sleep(25);
+      }
+      const state = await evaluate(`({ hash: location.hash, detail: !document.querySelector('#item-detail').hidden,
+        active: document.activeElement?.tagName + '.' + document.activeElement?.className,
+        row: document.activeElement?.closest('[data-row-id]')?.dataset.rowId ?? null })`).catch(() => null);
+      throw new Error(`${label} timed out: ${JSON.stringify(state)}`);
+    }
+
+    const settled = `!document.querySelector('#main').hasAttribute('aria-busy')`;
+    async function size(width, height = 900) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+      await waitFor(`innerWidth === ${width}`, `width ${width}`);
+    }
+
+    async function signIn(persona) {
+      await evaluate(`fetch('/api/v1/local/login', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ persona: ${JSON.stringify(persona)} }) }).then((response) => response.status)`);
+      await cdp.send('Page.navigate', { url: `${origin}/?as=${persona}#home` });
+      await waitFor(`document.readyState === 'complete' && ${settled} && document.querySelectorAll('#nav a').length > 0`,
+        `${persona} home`);
+    }
+
+    // Every navigation target, opened through the shell itself, must fit.
+    async function sweep(label) {
+      const pages = await evaluate(`[...document.querySelectorAll('#nav a')].map((link) => link.getAttribute('href')).concat('#settings')`);
+      for (const hash of pages) {
+        await evaluate(`location.hash = ${JSON.stringify(hash)}`);
+        await waitFor(`location.hash === ${JSON.stringify(hash)} && ${settled}`, `${label} ${hash}`);
+        await sleep(150);
+        const over = await evaluate(`({ page: document.documentElement.scrollWidth - innerWidth,
+          main: document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth })`);
+        assert.ok(over.page <= 0 && over.main <= 1, `${label} ${hash} scrolls sideways: ${JSON.stringify(over)}`);
+      }
+      return pages;
+    }
+
+    // Each link is visible once scrolled into view, inside the drawer on phones.
+    async function reachable(label, phone) {
+      if (phone) {
+        // A route that just rendered may still move focus to #main.
+        await sleep(500);
+        await evaluate(`document.querySelector('#tabbar [data-action="menu"]').click()`);
+        await waitFor(`document.querySelector('#shell').classList.contains('menu-open') &&
+          document.activeElement === document.querySelector('#nav a')`, `${label} menu`);
+        await sleep(400); // the drawer slides in
+      }
+      const hidden = await evaluate(`[...document.querySelectorAll('#nav a')].filter((link) => {
+        link.scrollIntoView({ block: 'nearest' });
+        const box = link.getBoundingClientRect();
+        const style = getComputedStyle(document.querySelector('#sidebar'));
+        return style.visibility === 'hidden' || box.width < 20 || box.left < 0 || box.right > innerWidth + 1 ||
+          box.top < 0 || box.bottom > innerHeight + 1 || !link.textContent.trim();
+      }).map((link) => link.getAttribute('href'))`);
+      assert.deepEqual(hidden, [], `${label} unreachable menus`);
+      if (phone) {
+        await escape();
+        await waitFor(`!document.querySelector('#shell').classList.contains('menu-open') &&
+          document.activeElement?.dataset.action === 'menu'`, `${label} menu closes to its button`);
+      }
+    }
+
+    // Open the third ticket row, then leave by Esc or by the back button.
+    async function focusReturns(label, how) {
+      await evaluate(`location.hash = '#tickets'`);
+      await waitFor(`location.hash === '#tickets' && ${settled} && document.querySelectorAll('#main [data-open]').length > 2`, `${label} list`);
+      const id = await evaluate(`(() => { const link = document.querySelectorAll('#main [data-open]')[2]; link.click(); return link.dataset.open; })()`);
+      await waitFor(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail h2')`, `${label} detail`);
+      const layout = await evaluate(`({ position: getComputedStyle(document.querySelector('#item-detail')).position,
+        list: getComputedStyle(document.querySelector('.workspace')).display,
+        back: document.querySelector('#item-detail .back').innerText.trim() })`);
+      if (how === 'escape') {
+        await escape();
+      } else {
+        await evaluate(`document.querySelector('#item-detail .back').click()`);
+      }
+      await waitFor(`document.querySelector('#item-detail').hidden &&
+        document.activeElement?.closest('[data-row-id]')?.dataset.rowId === ${JSON.stringify(id)}`, `${label} ${how} focus`);
+      return layout;
+    }
+
+    await cdp.send('Page.navigate', { url: origin });
+    await waitFor(`document.readyState === 'complete'`, 'first page');
+    await signIn('admin');
+
+    for (const width of [1440, 1024, 768, 720, 375]) {
+      const phone = width <= 720;
+      await size(width, width === 720 ? 450 : 900);
+      const pages = await sweep(`ja ${width}`);
+      assert.ok(pages.includes('#audit') && pages.includes('#users'), 'administration menus are listed');
+      await reachable(`ja ${width}`, phone);
+      const rail = await evaluate(`({ side: document.querySelector('#sidebar').getBoundingClientRect().width,
+        tabs: getComputedStyle(document.querySelector('#tabbar')).display })`);
+      if (width === 1440) assert.ok(rail.side > 150 && rail.tabs === 'none', JSON.stringify(rail));
+      if (width === 1024 || width === 768) assert.ok(rail.side === 60 && rail.tabs === 'none', JSON.stringify(rail));
+      if (phone) assert.equal(rail.tabs, 'flex');
+      const layout = await focusReturns(`${width}`, width % 2 ? 'back' : 'escape');
+      if (width === 1024 || width === 768) assert.equal(layout.position, 'fixed', 'detail is a sheet');
+      if (phone) {
+        assert.equal(layout.list, 'none', 'detail replaces the list');
+        assert.equal(layout.back, '戻る');
+        await focusReturns(`${width} escape`, 'escape');
+      }
+    }
+
+    await evaluate(`import('/ui.js').then((ui) => ui.loadLanguage('en'))`);
+    await evaluate(`document.documentElement.dataset.theme = 'dark'`);
+    for (const width of [1024, 375]) {
+      await size(width);
+      await sweep(`en dark ${width}`);
+      await reachable(`en dark ${width}`, width <= 720);
+    }
+    assert.equal(await evaluate(`document.querySelector('#item-detail .back')?.innerText ?? 'Back'`), 'Back');
+
+    await evaluate(`import('/ui.js').then((ui) => ui.loadLanguage('ja'))`);
+    await signIn('requester');
+    await size(375);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#tabbar > *')].map((item) => item.getAttribute('href') ?? item.dataset.action)`),
+      ['#home', '#catalog', '#knowledge', 'menu']);
+    await sweep('requester 375');
+    await reachable('requester 375', true);
+  } finally {
+    await cdp?.close();
+    await stopChrome(chrome);
+    await app?.mf.dispose();
+    if (profile) await rm(profile, { recursive: true, force: true });
+    if (dir) await rm(dir, { recursive: true, force: true });
+  }
+});
