@@ -239,10 +239,13 @@ export function hideDetail(clear = true) {
   state.detailRecordId = null;
 }
 
-export function showDetail({ label, id, title, status = '', body }) {
+// `id` identifies the open record; `ref` is the label people use for it (INC-0006).
+// Pass ref: '' to hide an internal id such as a UUID.
+export function showDetail({ label, id, ref, title, status = '', body }) {
+  const shown = ref === undefined ? id : ref;
   detailPane.innerHTML = `<header class="detail-bar"><span><b>${e(t(label))}</b></span>
     <button class="back" type="button" data-action="close-detail" aria-label="${e(t('詳細を閉じる'))}" title="${e(t('詳細を閉じる'))} (Esc)">×</button></header>
-    <div class="detail-body">${id ? `<small class="mono">${e(id)}</small>` : ''}<h2 tabindex="-1">${e(title)}</h2>${status}${body}</div>`;
+    <div class="detail-body">${shown ? `<small class="mono">${e(shown)}</small>` : ''}<h2 tabindex="-1">${e(title)}</h2>${status}${body}</div>`;
   detailPane.hidden = false;
   shell.classList.add('reading');
   state.detailRecordId = id ?? null;
@@ -250,10 +253,10 @@ export function showDetail({ label, id, title, status = '', body }) {
   detailPane.querySelector('h2')?.focus({ preventScroll: true });
 }
 
-export function showDetailError({ label, id, title, error }) {
+export function showDetailError({ label, id, ref, title, error }) {
   const kind = error.status === 403 ? t('権限がありません。') : error.status === 404 ? t('対象を表示できません。') : t('ページを表示できません');
   showDetail({
-    label, id, title,
+    label, id, ref, title,
     body: `<div class="card padded"><h3>${e(kind)}</h3><p role="alert">${e(errorMessage(error))}</p></div>`,
   });
 }

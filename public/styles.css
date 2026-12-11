@@ -350,7 +350,9 @@ tbody tr.selected td { background: var(--ui-selected); }
   .list .operation-state,
   .approval-list .operation-state { grid-column: 1; grid-row: auto; justify-self: start; white-space: normal; overflow-wrap: anywhere; }
 }
-.row-labels, .detail-labels { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.detail-labels { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; min-width: 0; }
+/* A table cell must stay display:table-cell, or the row border and selected background stop at the chips. */
+td.row-labels { text-align: right; vertical-align: middle; }
 .ticket-label { display: inline-flex; align-items: center; gap: 5px; margin: 2px 3px; padding: 1px 6px; border: 1px solid var(--ui-edge); border-radius: 10px; background: var(--ui-canvas); color: var(--ui-neutral-text); font-size: 11px; vertical-align: middle; max-width: 100%; overflow-wrap: anywhere; }
 .ticket-label i { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; }
 
@@ -589,7 +591,6 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .ticket-subject strong { min-width: 0; overflow-wrap: anywhere; }
 .ticket-subject .badge { flex: none; }
 .ticket-table .label-column { width: 32%; text-align: right; }
-.ticket-table .row-labels { justify-content: flex-end; vertical-align: middle; }
 .ticket-table .date-column { white-space: nowrap; }
 .ticket-due { white-space: normal; }
 .ticket-due-overdue { color: var(--ui-urgent); }
@@ -604,12 +605,10 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .draft-links a { grid-template-columns: auto minmax(0, 1fr) auto; }
 @media (max-width: 760px) {
   .ticket-table .label-column { width: 38%; }
-  .ticket-table .row-labels { flex-wrap: wrap; }
 }
 @media (max-width: 460px) {
   .ticket-table .date-column { display: none; }
   .ticket-table .label-column { width: 40%; }
-  .ticket-table .row-labels { justify-content: flex-end; }
   .ticket-table th.label-column { text-align: right; }
 }
 

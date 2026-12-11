@@ -244,8 +244,8 @@ function extrasPlaceholder() {
   return `<div data-ticket-extras><p class="loading" role="status">${e(t('読み込み中…'))}</p></div>`;
 }
 
-function detailStatus(ticket) {
-  return `<div class="detail-meta"><span class="badge ${e(ticket.status)}"><i></i>${e(t(statuses[ticket.status]))}</span><span>${e(ticket.group_name)}</span></div>`;
+function ticketRef(ticket) {
+  return ticket && ticket.number != null ? number(ticket.number, ticket.kind) : '';
 }
 
 function detailBody(ticket, replies, truncated, user, params, conversationPage) {
@@ -986,7 +986,7 @@ async function renderListPage(params, signal, user) {
         cache.removeTicket(id);
         removeListItem(id);
       }
-      showDetailError({ label:'チケット詳細', id, title:t('チケット詳細'), error:detail });
+      showDetailError({ label:'チケット詳細', id, ref:'', title:t('チケット詳細'), error:detail });
     } else {
       detailVisible = true;
       state.current = detail.ticket;
@@ -994,8 +994,7 @@ async function renderListPage(params, signal, user) {
       const changed = Boolean(previous && previous.updated_at !== detail.ticket.updated_at);
       cache.patchTicket(detail.ticket);
       showDetail({
-        label:'チケット詳細', id: detail.ticket.id, title: detail.ticket.title,
-        status: detailStatus(detail.ticket),
+        label:'チケット詳細', id: detail.ticket.id, ref: ticketRef(detail.ticket), title: detail.ticket.title,
         body: detailBody(detail.ticket, detail.replies, detail.truncated, activeUser, params, detail.conversationPage),
       });
       const current = () => !signal.aborted && state.detailRecordId === detail.ticket.id;
@@ -1065,7 +1064,7 @@ export async function openDetail(id) {
   if (listContext) rememberDetailListPosition(listContext.user, listContext.search);
   selectRow(id);
   showDetail({
-    label:'チケット詳細', id, title: t('チケット詳細'),
+    label:'チケット詳細', id, ref: ticketRef(previous), title: t('チケット詳細'),
     body: `<p class="loading" role="status">${e(t('読み込み中…'))}</p>`,
   });
   const snapshot = listContext?.multiPage
@@ -1121,7 +1120,7 @@ export async function openDetail(id) {
         cache.removeTicket(id);
         removeListItem(id);
       }
-      showDetailError({ label:'チケット詳細', id, title:t('チケット詳細'), error:detail });
+      showDetailError({ label:'チケット詳細', id, ref:'', title:t('チケット詳細'), error:detail });
       if (!multiPageList && detail.status === 404 && !revisionFailed && !revisionChanged) {
         scheduleCurrentListRefresh(signal, () => sequence === detailSequence && !signal.aborted);
       }
@@ -1134,8 +1133,7 @@ export async function openDetail(id) {
         selectRow(id);
       }
       showDetail({
-        label:'チケット詳細', id: detail.ticket.id, title: detail.ticket.title,
-        status: detailStatus(detail.ticket),
+        label:'チケット詳細', id: detail.ticket.id, ref: ticketRef(detail.ticket), title: detail.ticket.title,
         body: detailBody(detail.ticket, detail.replies, detail.truncated, viewer, state.params, detail.conversationPage),
       });
       const current = () => sequence === detailSequence && !signal.aborted
@@ -1162,7 +1160,7 @@ export async function openDetail(id) {
       sessionExpired();
       return true;
     }
-    showDetailError({ label:'チケット詳細', id, title:t('チケット詳細'), error });
+    showDetailError({ label:'チケット詳細', id, ref:'', title:t('チケット詳細'), error });
     return true;
   } finally {
     if (sequence === detailSequence) detailRequest = null;
