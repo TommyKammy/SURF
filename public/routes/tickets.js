@@ -40,6 +40,11 @@ const cache = createTicketCache();
 let detailRequest;
 let detailSequence = 0;
 let listRefreshTimer;
+// Settles when the scheduled list refresh has finished or been dropped. The
+// view counts read every open deadline and the local D1 serves one query at a
+// time, so they are asked for only after the list.
+let listRefreshIdle = Promise.resolve();
+let endListRefresh = () => {};
 let listRefreshController;
 let currentListQuery = null;
 let viewCountQuery = null;
@@ -183,6 +188,7 @@ function clearListRefresh() {
   }
   listRefreshController?.abort();
   listRefreshController = null;
+  endListRefresh();
 }
 
 async function verifyUser(signal) {
@@ -637,11 +643,14 @@ function scheduleListRefresh(user, search, signal, isCurrent = () => true) {
   if (!cache.getList(user, search)) return;
   clearListRefresh();
   const generation = cache.generation;
+  let end;
+  listRefreshIdle = new Promise((resolve) => { end = resolve; });
+  endListRefresh = end;
   listRefreshTimer = setTimeout(() => {
     listRefreshTimer = null;
-    if (signal.aborted || generation !== cache.generation || !isCurrent()) return;
+    if (signal.aborted || generation !== cache.generation || !isCurrent()) return end();
     void refreshList(user, search, signal,
-      () => generation === cache.generation && isCurrent());
+      () => generation === cache.generation && isCurrent()).finally(end);
   }, 0);
 }
 
@@ -1609,6 +1618,8 @@ async function loadViewCounts(signal) {
   const query = viewCountQuery;
   viewCountQuery = null;
   if (!query || !document.querySelector('#main [data-view-count]')) return;
+  await listRefreshIdle;
+  if (signal.aborted) return;
   try {
     const data = await api('tickets/views' + (query.groupId ? '?' + new URLSearchParams(query) : ''), { signal });
     if (signal.aborted) return;

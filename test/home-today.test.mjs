@@ -1,8 +1,10 @@
 // Staff home "today" (UI refinement E).
 //
-// GET /home/today reuses the ticket view counts and the inbox snapshot, so the
-// home can never show a number the ticket list or inbox would not. The queue
-// is the union of the "mine" and "unassigned" views in their deadline order.
+// The home's counts band is GET /tickets/views itself, read after the page is
+// drawn (it evaluates every open deadline), and approvals and changes come
+// from the inbox snapshot, so the home can never show a number the ticket
+// list or inbox would not. The queue is the union of the "mine" and
+// "unassigned" views in their deadline order.
 // The staff home also has its own JS budget; it loads neither the requester
 // home nor the shared business dictionary.
 import assert from 'node:assert/strict';
@@ -82,7 +84,7 @@ test('the home queue is the mine and unassigned views in their deadline order', 
   const data = await json(await call('home/today', { cookie: cookies.agent }));
   const groupId = data.group.id;
   const views = (await json(await call('tickets/views?groupId=' + groupId, { cookie: cookies.agent }))).views;
-  assert.deepEqual(data.counts, views);
+  assert.equal('counts' in data, false, 'the slow view counts load after the page');
 
   const mine = await listAll({ queue: 'mine', due: 'any' }, cookies.agent);
   const unassigned = await listAll({ queue: 'unassigned', due: 'any', groupId }, cookies.agent);
@@ -130,15 +132,16 @@ test('the today view links each count to its view and offers accept only when un
   const ticket = (id, assignee) => ({ id, number: 3, kind: 'incident', title: 'T' + id, status: 'open', priority: 2, assignee, due });
   const html = today({
     group: { id: 'helpdesk', name: 'IT ヘルプデスク' },
-    counts: { mine: 2, unassigned: 1, overdue: 4, group: 3, all: 9 },
     queue: { total: 2, overdue: 2, dueSoon: 0, tickets: [ticket('a', null), ticket('b', '青木 直樹')], nextUnassigned: ticket('a', null) },
     approvals: { total: 0, items: [] },
     changes: { total: 1, items: [{ id: 'c1', number: 'CHG-0001', title: '切替', link: '#changes?id=c1',
       plannedStart: '2026-12-11T05:00:00.000Z', plannedEnd: '2026-12-11T06:00:00.000Z',
       ticket: { id: 'a', number: 3, kind: 'incident' } }] },
   });
-  assert.match(html, /<a href="#tickets\?queue=unassigned&amp;due=any&amp;groupId=helpdesk"><strong>1<\/strong>/);
-  assert.match(html, /<a href="#tickets\?due=any&amp;dueState=overdue"><strong>4<\/strong>/);
+  assert.match(html, /<nav class="today-band"[^>]*data-group="helpdesk">/);
+  assert.match(html, /<a href="#tickets\?queue=unassigned&amp;due=any&amp;groupId=helpdesk"><strong data-view-count="unassigned">—<\/strong>/);
+  assert.match(html, /<a href="#tickets\?due=any&amp;dueState=overdue"><strong data-view-count="overdue">—<\/strong>/);
+  assert.match(html, /<a href="#changes"><strong>1<\/strong>/);
   assert.match(html, /最も急ぐ未割当: <a href="#tickets\?id=a">INC-0003<\/a>（超過 1:15）/);
   assert.equal(html.match(/data-action="home-accept"/g).length, 1);
   assert.match(html, /data-action="home-accept" data-id="a"/);

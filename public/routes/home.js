@@ -23,6 +23,15 @@ export async function render() {
 
 const portal = () => import('../views/portal-search.js');
 
+// Staff counts band, after the page and not awaited (the shell keeps the
+// page busy until mount returns), as in the ticket list.
+export function mount() {
+  const band = document.querySelector('#main .today-band'), { signal } = state;
+  if (band) void api('tickets/views?groupId=' + encodeURIComponent(band.dataset.group), { signal }).then(({ views }) => {
+    if (!signal.aborted) for (const slot of band.querySelectorAll('[data-view-count]')) slot.textContent = views[slot.dataset.viewCount] ?? '—';
+  }, () => {});
+}
+
 export function input(event) {
   if (event.target.form?.id === 'portal-search') void portal().then((module) => module.search(event.target));
 }

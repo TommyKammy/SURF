@@ -136,6 +136,12 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
     await cdp.send('Page.navigate', { url: origin });
     await waitFor(`document.readyState === 'complete'`, 'first page');
     await signIn('admin');
+    // The staff home's counts band arrives after the page, from the same
+    // GET /tickets/views the ticket list tabs use.
+    await waitFor(`[...document.querySelectorAll('#main .today-band [data-view-count]')].every((slot) => /^\\d+$/.test(slot.textContent))`, 'home counts');
+    const band = await evaluate(`Object.fromEntries([...document.querySelectorAll('#main .today-band [data-view-count]')].map((slot) => [slot.dataset.viewCount, Number(slot.textContent)]))`);
+    const views = await evaluate(`fetch('/api/v1/tickets/views?groupId=' + encodeURIComponent(document.querySelector('#main .today-band').dataset.group)).then((response) => response.json()).then((data) => data.views)`);
+    for (const [key, value] of Object.entries(band)) assert.equal(value, views[key], key);
 
     for (const width of [1440, 1024, 768, 720, 375]) {
       const phone = width <= 720;

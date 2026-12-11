@@ -18,18 +18,18 @@ function summary(queue) {
   return `${e(t('期限超過'))} <strong>${queue.overdue}</strong> · ${e(t('4時間以内'))} <strong>${queue.dueSoon}</strong> · ${urgent}`;
 }
 
+// Slow view counts: filled after the page by routes/home.js.
 function band(data) {
-  const counts = data.counts ?? {};
   const group = data.group?.id ?? '';
   const items = [
-    ['自分の担当', counts.mine, viewLink({ queue: 'mine', due: 'any' })],
-    group ? ['未割当', counts.unassigned, viewLink({ queue: 'unassigned', due: 'any', groupId: group })] : null,
-    ['期限超過', counts.overdue, viewLink({ due: 'any', dueState: 'overdue' })],
+    ['自分の担当', 'mine', viewLink({ queue: 'mine', due: 'any' })],
+    group ? ['未割当', 'unassigned', viewLink({ queue: 'unassigned', due: 'any', groupId: group })] : null,
+    ['期限超過', 'overdue', viewLink({ due: 'any', dueState: 'overdue' })],
     ['承認待ち', data.approvals?.total ?? 0, '#inbox?filter=action'],
     ['今日の変更', data.changes?.total ?? 0, '#changes'],
   ].filter(Boolean);
-  return `<nav class="today-band" aria-label="${e(t('件数'))}">${items.map(([label, value, href]) =>
-    `<a href="${e(href)}"><strong>${e(value ?? '—')}</strong><span>${e(t(label))}</span></a>`).join('')}</nav>`;
+  return `<nav class="today-band" aria-label="${e(t('件数'))}" data-group="${e(group)}">${items.map(([label, value, href]) =>
+    `<a href="${e(href)}">${typeof value === 'number' ? `<strong>${value}</strong>` : `<strong data-view-count="${value}">—</strong>`}<span>${e(t(label))}</span></a>`).join('')}</nav>`;
 }
 
 function queueRow(ticket) {

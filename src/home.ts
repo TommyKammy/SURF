@@ -5,7 +5,7 @@ import { parseCalendar } from './reports.js';
 import { completedBusinessMinutes, type BusinessCalendar } from './sla-calendar.js';
 import { activeActor, rows, statement, visibleTicket, type Context } from './store.js';
 import { recentArticles } from './articles.js';
-import { recentTickets, staffViewCounts, todayQueue } from './tickets.js';
+import { recentTickets, todayQueue } from './tickets.js';
 
 const MAX_TIME = '9999-12-31T23:59:59.999Z';
 export const HOME_TICKET_LIMIT = 6;
@@ -243,8 +243,9 @@ export async function homeToday(ctx: Context, url: URL) {
       SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.group_id = g.id))
     ORDER BY g.name,g.id LIMIT 1`, ctx.actor.id).first<{ id: string; name: string }>();
   const groupId = group?.id ?? null;
-  const [counts, queue, inbox] = await Promise.all([
-    staffViewCounts(ctx, groupId),
+  // The view counts (GET /tickets/views) read every open deadline; the page
+  // asks for them after it is drawn, so they are not part of this response.
+  const [queue, inbox] = await Promise.all([
     todayQueue(ctx, groupId, TODAY_QUEUE_LIMIT, TODAY_SOON_MINUTES),
     inboxSnapshot(ctx, now),
   ]);
@@ -264,7 +265,6 @@ export async function homeToday(ctx: Context, url: URL) {
   return json({
     asOf: now,
     group: group ?? null,
-    counts,
     queue,
     approvals: { total: approvals.length, items: approvals.slice(0, TODAY_SIDE_LIMIT).map(side) },
     changes: { total: changes.length, items: changes.slice(0, TODAY_SIDE_LIMIT).map(side) },
