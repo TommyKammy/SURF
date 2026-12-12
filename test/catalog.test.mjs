@@ -63,7 +63,8 @@ async function detail(id, person = requester) {
 
 test('generates distinct trusted schemas and validates answers on the server', async () => {
   const { items } = await (await call('catalog',requester)).json();
-  assert.equal(items.length,3);
+  assert.deepEqual(items.map((item) => item.item_id),
+    ['access-grant','offboarding','onboarding','pc-loan','saas-account']);
   const laptop = (await (await call('catalog/pc-loan',requester)).json()).item;
   const saas = (await (await call('catalog/saas-account',requester)).json()).item;
   assert.deepEqual(laptop.fields.map((f) => f.key),['model','startDate','pickup','reason']);

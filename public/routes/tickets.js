@@ -268,6 +268,14 @@ function ticketRef(ticket) {
   return ticket && ticket.number != null ? number(ticket.number, ticket.kind) : '';
 }
 
+// Task information arrives beside the ticket in the detail payload.
+function withTasks(detail) {
+  if (!detail?.ticket) return detail;
+  const info = { tasks: detail.tasks, summary: detail.task_summary, task: detail.task, block: detail.resolution_block };
+  detail.ticket.fulfillment = info.tasks || info.task ? info : null;
+  return detail;
+}
+
 function detailBody(ticket, replies, truncated, user, params, conversationPage) {
   rememberConversation(ticket, replies, conversationPage, user);
   return view.ticketPanel(ticket, replies, truncated, user, { articles: [], citation: null, draft: replyDrafts.get(ticket.id) })
@@ -1080,6 +1088,7 @@ async function renderListPage(params, signal, user) {
       showDetailError({ label:'チケット詳細', id, ref:'', title:t('チケット詳細'), error:detail });
     } else {
       detailVisible = true;
+      withTasks(detail);
       state.current = detail.ticket;
       const previous = cache.findTicket(id);
       const changed = Boolean(previous && previous.updated_at !== detail.ticket.updated_at);
@@ -1219,6 +1228,7 @@ export async function openDetail(id) {
         scheduleCurrentListRefresh(signal, () => sequence === detailSequence && !signal.aborted);
       }
     } else {
+      withTasks(detail);
       state.current = detail.ticket;
       const changed = Boolean(previous && previous.updated_at !== detail.ticket.updated_at);
       cache.patchTicket(detail.ticket);

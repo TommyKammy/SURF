@@ -43,6 +43,7 @@ import {
   type Value,
 } from './store.js';
 import { insertTicket } from './tickets.js';
+import { fulfillmentDetail, fulfillmentPlan, fulfillmentStatements } from './fulfillment.js';
 
 // ---------------------------------------------------------------------------
 // Wire types
@@ -850,6 +851,11 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
     match ? route.steps[nextStepIndex]?.kind : undefined);
   const ticketId = plan.to === 'approved' ? crypto.randomUUID() : null;
   const ticketGroup = ticketId ? await activeFulfillmentGroup(ctx, row.fulfillment_group_id) : null;
+  // An item with a fulfillment template gets its child tasks in this batch.
+  const tasks = ticketId ? await fulfillmentPlan(ctx, {
+    itemId: row.item_id, requestTitle: row.title, fields: definition.fields,
+    answers: routeAnswers(row.answers_json) as Record<string, unknown>, at: new Date().toISOString(),
+  }) : null;
   const step = row.step_index === null ? null : route.steps[row.step_index] ?? null;
   const detailDecision = action === 'decision' ? decision : action;
   const gateBase = `SELECT 1 FROM catalog_requests r JOIN users viewer
@@ -870,12 +876,12 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
     detail: `json_object('item',?,'catalogRevision',?,'contentVersion',?,'from',?,'state',?,
       'workflowState',?,'step',?,'stepIndex',?,'stepKey',?,'approverId',?,'actorId',?,
       'delegatedFrom',?, 'authority',?,'decision',?,'reason',?,'workflowRevision',?,
-      'workflowDigest',?, 'routeDigest',?,'contentDigest',?,'transition',?,'workTicketId',?)`,
+      'workflowDigest',?, 'routeDigest',?,'contentDigest',?,'transition',?,'workTicketId',?,'fulfillment',json(?))`,
     detailArgs: [row.item_id, row.catalog_revision, contentVersion, row.state, plan.to,
       plan.to, step?.title ?? null, row.step_index, step?.key ?? null, step?.approver_id ?? null,
       ctx.actor.id, actor?.delegated_from ?? null, actor?.authority ?? null, detailDecision, reason,
       definition.workflow.revision, definition.workflowDigest, nextRouteDigest, row.content_digest,
-      plan.evidence.transition ?? null, ticketId],
+      plan.evidence.transition ?? null, ticketId, fulfillmentDetail(tasks)],
     write: (event, at) => {
       const writes = [];
       if (action === 'decision' && step && actor) {
@@ -905,6 +911,9 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
           group: ticketGroup ?? row.fulfillment_group_id,
           kind: 'request',
           routingSource: 'catalog',
+        }));
+        if (tasks) writes.push(...fulfillmentStatements(ctx, event, at, tasks, {
+          ticketId, requestId: id, requesterId: row.requester_id, category: row.ticket_category,
         }));
       }
       writes.push(statement(ctx, `UPDATE catalog_requests SET state = ?,workflow_state = ?,

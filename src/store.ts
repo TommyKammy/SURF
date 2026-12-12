@@ -30,8 +30,11 @@ export const staffTicketAs = (alias: string) => `(u.role = 'admin' OR (u.role = 
 
 export const staffTicket = staffTicketAs('t');
 
+// A child task of an onboarding/offboarding request (src/fulfillment.ts) is
+// work of the support groups: its requester sees progress on the parent
+// ticket only, never the task ticket itself.
 export const visibleTicketAs = (alias: string) =>
-  `(${alias}.requester_id = u.id OR ${staffTicketAs(alias)})`;
+  `((${alias}.requester_id = u.id AND ${alias}.parent_ticket_id IS NULL) OR ${staffTicketAs(alias)})`;
 
 export const visibleTicket = visibleTicketAs('t');
 

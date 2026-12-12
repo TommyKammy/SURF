@@ -390,6 +390,59 @@ function mergeNotice(ticket) {
   return `<div class="impact-box">${details}${link}</div>`;
 }
 
+// Onboarding/offboarding tasks (src/fulfillment.ts). The requester sees each
+// task's title, state and due date on the parent; staff also see the group,
+// assignee and a link, and on a task its parent, check and what blocks it.
+const taskChecks = { asset_recall: '資産の回収', account_disabled: 'アカウントの停止' };
+
+function jstToday() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+}
+
+function taskDue(dueOn, status) {
+  const late = (status === 'open' || status === 'pending') && dueOn < jstToday();
+  return `<span class="task-due${late ? ' late' : ''}">${e(t('期日'))} ${e(dueOn)}${late ? ` · ${e(t('期日超過'))}` : ''}</span>`;
+}
+
+function fulfillmentSection(ticket, user) {
+  const info = ticket.fulfillment;
+  if (!info) return '';
+  const staff = user?.role !== 'requester';
+  const parts = [];
+  if (info.tasks?.length) {
+    const summary = info.summary ?? { total: info.tasks.length, open: 0 };
+    parts.push(`<section class="card padded task-progress"><h2>${e(t('作業の進捗'))}
+        <span class="muted">${e(t('完了'))} ${e(summary.total - summary.open)} / ${e(summary.total)}</span></h2>
+      ${staff && info.block ? `<div class="impact-box">${e(t(info.block.message))}</div>` : ''}
+      <ol class="task-list">${info.tasks.map((task) => `<li class="task-item">
+        <span class="task-title">${staff && task.id
+          ? `<a href="#tickets?id=${e(task.id)}" data-open="${e(task.id)}">${e(task.title)}</a>`
+          : e(task.title)}</span>
+        ${badge(task.status)} ${taskDue(task.due_on, task.status)}
+        ${staff ? `<small class="muted">${e(task.group ?? '')}${task.assignee ? ` · ${e(task.assignee)}` : ` · ${e(t('未割り当て'))}`}${task.check && task.check !== 'none' ? ` · ${e(t(taskChecks[task.check]))}` : ''}</small>` : ''}
+      </li>`).join('')}</ol></section>`);
+  }
+  if (staff && info.task) {
+    const task = info.task;
+    const subject = task.subject;
+    const checkState = task.check === 'asset_recall' && subject
+      ? `${e(t('割り当て中の資産'))} ${e(subject.held_assets)} ${e(t('件'))}`
+      : task.check === 'account_disabled' && subject
+        ? e(t(subject.active ? '利用者は有効' : '利用者は無効'))
+        : '';
+    parts.push(`<section class="card padded task-progress"><h2>${e(t('入社・退職の作業'))}</h2>
+      ${info.block ? `<div class="impact-box">${e(t(info.block.message))}</div>` : ''}
+      <dl class="props">
+        ${task.parent ? `<dt>${e(t('作業チケット'))}</dt><dd><a href="#tickets?id=${e(task.parent.id)}" data-open="${e(task.parent.id)}">${number(task.parent.number, 'request')} ${e(task.parent.title)}</a></dd>` : ''}
+        <dt>${e(t('期日'))}</dt><dd>${taskDue(task.due_on, ticket.status)}</dd>
+        ${subject ? `<dt>${e(t('対象者'))}</dt><dd>${e(subject.name)}（${e(subject.email)}）</dd>` : ''}
+        ${task.check && task.check !== 'none' ? `<dt>${e(t('完了の確認'))}</dt><dd>${e(t(taskChecks[task.check]))}${checkState ? ` · ${checkState}` : ''}</dd>` : ''}
+        <dt>${e(t('テンプレート'))}</dt><dd>v${e(task.template_revision)}</dd>
+      </dl></section>`);
+  }
+  return parts.join('');
+}
+
 function ticketFlow(ticket, replies, truncated, user, context = {}) {
   return `<div class="detail-grid"><div class="detail-flow">
       ${actionBar(ticket, user)}
@@ -397,6 +450,7 @@ function ticketFlow(ticket, replies, truncated, user, context = {}) {
         ${mergeNotice(ticket)}
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
       </section>
+      ${fulfillmentSection(ticket, user)}
       ${ticketConversation(ticket, replies, truncated, { ...context, user })}
     </div>
     ${ticketInformation(ticket, user)}

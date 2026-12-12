@@ -21,6 +21,7 @@ import {
 } from './ticket-sla.js';
 import { workflowRuntimeRoute } from './workflow-runtime.js';
 import { replyTemplateRoute } from './reply-templates.js';
+import { fulfillmentTemplateRoute } from './fulfillment.js';
 
 const prefix = '/api/v1/';
 
@@ -58,6 +59,10 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
   // Reply templates: GET/POST /reply-templates, GET /reply-templates/stale,
   // GET/PATCH /reply-templates/:id and GET /reply-templates/:id/insert.
   if (collection === 'reply-templates') return replyTemplateRoute(ctx, url, path);
+
+  // Onboarding/offboarding task templates (admin): GET /fulfillment-templates,
+  // GET/PUT /fulfillment-templates/:itemId.
+  if (collection === 'fulfillment-templates') return fulfillmentTemplateRoute(ctx, path);
 
   if (collection === 'changes' && path.length === 3 && id !== undefined && uuid.test(id)
     && action === 'impacts' && method === 'GET') {

@@ -308,6 +308,39 @@ export function slaTargetsFor(policies: SlaPolicyTable, priority: number): SlaPo
   return target;
 }
 
+/** The JST calendar date (`YYYY-MM-DD`) of an instant. */
+export function jstDateKey(at: Instant): string {
+  return dateKey(dayIndex(toEpoch(at, 'at')));
+}
+
+/** True when a JST calendar date is a business day (weekday, not a holiday or year-end closure). */
+export function isBusinessDate(calendar: BusinessCalendar, date: string): boolean {
+  validateDateKey(date, 'date');
+  return windowForDay(calendar, Date.parse(date + 'T00:00:00Z') / DAY_MS) !== null;
+}
+
+/**
+ * Moves a JST calendar date by whole business days. A positive count moves
+ * forward, a negative count backward, each step landing on a business day;
+ * zero returns the date itself, business day or not.
+ */
+export function addBusinessDays(calendar: BusinessCalendar, date: string, days: number): string {
+  validateDateKey(date, 'date');
+  if (!Number.isInteger(days) || Math.abs(days) > 366) {
+    throw new SlaConfigError('days must be an integer between -366 and 366.');
+  }
+  let index = Date.parse(date + 'T00:00:00Z') / DAY_MS;
+  const step = Math.sign(days);
+  let remaining = Math.abs(days);
+  // A calendar always has at least one business weekday, so each step ends
+  // within a few weeks even across the year-end closure.
+  while (remaining > 0) {
+    index += step;
+    if (windowForDay(calendar, index) !== null) remaining -= 1;
+  }
+  return dateKey(index);
+}
+
 /** True while the instant is inside an open business window (start inclusive, end exclusive). */
 export function isBusinessTime(calendar: BusinessCalendar, at: Instant): boolean {
   const ms = toEpoch(at, 'at');

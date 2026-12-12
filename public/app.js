@@ -36,6 +36,7 @@ const routeModules = {
   reports: () => import('./routes/reports.js'),
   workflows: () => import('./routes/workflows.js'),
   automation: () => import('./routes/automation.js'),
+  fulfillment: () => import('./routes/fulfillment.js'),
   templates: () => import('./routes/templates.js'),
   audit: () => import('./routes/audit.js'),
   governance: () => import('./routes/governance.js'),
@@ -45,7 +46,7 @@ const routeModules = {
   departments: () => import('./routes/directory.js'),
   settings: () => import('./routes/settings.js'),
 };
-const adminPages = new Set(['workflows', 'users', 'groups', 'departments', 'integrations', 'edit']);
+const adminPages = new Set(['workflows', 'fulfillment', 'users', 'groups', 'departments', 'integrations', 'edit']);
 
 const routeDictionaries = {
   inbox: ['tickets'], tickets: ['tickets'], ticket: ['tickets'],

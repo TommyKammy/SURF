@@ -1,4 +1,4 @@
-import { conflict, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
+import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, staffTicket, staffTicketAs, statement,
   visibleTicket, type Context } from './store.js';
 import { viewTicket } from './tickets.js';
@@ -19,7 +19,7 @@ export async function deskQueues(ctx: Context) {
       count(*) FILTER (WHERE t.status = 'pending') AS pending_count,
       count(*) FILTER (WHERE t.status = 'resolved') AS resolved_count
       FROM tickets t JOIN users u ON ${activeActor}
-      WHERE t.requester_id = u.id`, ctx.actor.id).first();
+      WHERE t.requester_id = u.id AND t.parent_ticket_id IS NULL`, ctx.actor.id).first();
     return json({ groups: [], totals, role: ctx.actor.role });
   }
   const groups = await statement(ctx, `SELECT g.id,g.name,g.active,
@@ -108,6 +108,16 @@ interface MergeTicket {
   updated_at: string;
   merged_into_id: string | null;
   can_manage: number;
+}
+
+// Onboarding/offboarding parents and their tasks keep their own resolution
+// guards (src/fulfillment.ts), so neither side of a merge may be one.
+const taskLinkedMessage = '入社・退職の作業チケットとその作業は統合できません。';
+
+async function inTaskTree(ctx: Context, ...ids: string[]) {
+  const row = await statement(ctx, `SELECT 1 FROM tickets t WHERE t.id IN (?, ?) AND (t.parent_ticket_id IS NOT NULL
+    OR EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id)) LIMIT 1`, ids[0], ids[1] ?? ids[0]).first();
+  return Boolean(row);
 }
 
 async function mergeTicket(ctx: Context, id: string) {
@@ -271,6 +281,8 @@ export async function mergePreview(ctx: Context, id: string, url: URL) {
   if (['resolved','closed'].includes(target.status)) {
     warnings.push({ code: 'TARGET_TERMINAL', message: '統合先は解決済みまたはクローズ済みです。' });
   }
+  const taskLinked = await inTaskTree(ctx, id, targetId);
+  if (taskLinked) warnings.push({ code: 'TASK_LINKED', message: taskLinkedMessage });
   const moveReplies = source.requester_id === target.requester_id
     && source.group_id === target.group_id;
   const relations = {
@@ -294,7 +306,7 @@ export async function mergePreview(ctx: Context, id: string, url: URL) {
     labels: { source: sourceLabels.results, target: targetLabels.results, union },
     relations,
     warnings,
-    blocked: false,
+    blocked: taskLinked,
     preview: {
       id: target.id,
       number: target.number,
@@ -339,6 +351,9 @@ export async function mergeConfirm(ctx: Context, id: string) {
   if (!target) return missing();
   if (!target.can_manage) return forbidden();
   if (target.merged_into_id) return conflict();
+  if (await inTaskTree(ctx, id, targetId)) {
+    throw new HttpError(409, 'TASK_LINKED', taskLinkedMessage);
+  }
   const sameRequester = source.requester_id === target.requester_id;
   // Replies become part of the surviving conversation only when both the
   // requester and the handling group are shared. In a cross-group merge the
@@ -354,6 +369,8 @@ export async function mergeConfirm(ctx: Context, id: string) {
     gate: `SELECT 1 FROM tickets s JOIN tickets t ON t.id = ? JOIN users u ON ${activeActor}
       WHERE s.id = ? AND s.version = ? AND t.version = ?
       AND s.id != t.id AND s.merged_into_id IS NULL AND t.merged_into_id IS NULL
+      AND s.parent_ticket_id IS NULL AND t.parent_ticket_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id IN (s.id, t.id))
       AND ${staffTicketAs('s')} AND ${staffTicket}`,
     gateArgs: [targetId, ctx.actor.id, id, sourceVersion, targetVersion],
     detail: `json_object('sourceId',?,'targetId',?,'sourceNumber',?,'targetNumber',?,

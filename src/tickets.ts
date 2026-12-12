@@ -1,4 +1,5 @@
 import { automationFor, automationStatements } from './automation.js';
+import { taskResolutionBlock, taskResolutionGate, ticketTaskDetail } from './fulfillment.js';
 import { templateReadable, templateUseStatement } from './reply-templates.js';
 import { categories, previousStatuses, statuses } from './domain.js';
 import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
@@ -1036,6 +1037,7 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
   // reveal that another group's source exists behind the target.
   const ticket = statement(ctx, `SELECT ${summary}, t.description, t.impact, t.urgency, t.tags, t.group_id,
     t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
+    t.parent_ticket_id, EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id) AS has_tasks,
     CASE WHEN t.merged_into_id IS NOT NULL OR EXISTS (
       SELECT 1 FROM ticket_merges history
       JOIN tickets merged_source ON merged_source.id = history.source_ticket_id
@@ -1098,11 +1100,13 @@ export async function ticketReplyPage(ctx: Context, id: string, url: URL, env: E
 
 export async function ticketDetail(ctx: Context, id: string, env?: Env) {
   const data = await viewTicket(ctx, id, env);
+  const tasks = await ticketTaskDetail(ctx, data.ticket as unknown as { id: string });
   // The detail request already resolved and revalidated the actor. Returning
   // that same actor lets the UI detect an authz_version change without a second
   // /me round trip; every read and write still authorizes independently.
   return json({
     ...data,
+    ...tasks,
     viewer: {
       id: ctx.actor.id,
       role: ctx.actor.role,
@@ -1217,18 +1221,24 @@ export async function ticketUpdate(ctx: Context, id: string) {
   const tags = [...new Set(field(body.tags, 'タグ', 160, 0).split(',').map((tag) => tag.trim()).filter(Boolean))];
   if (tags.length > 10 || tags.some((tag) => tag.length > 24)) return invalid('タグは最大10件、1件24文字までです。');
   const from = previousStatuses(status);
+  // Onboarding/offboarding tasks: refuse with the reason first; the same
+  // condition is in the gate so a concurrent change cannot slip past it.
+  if ((status === 'resolved' || status === 'closed') && !['resolved', 'closed'].includes(String(current.ticket.status))) {
+    const block = await taskResolutionBlock(ctx, id);
+    if (block) throw new HttpError(409, block.code, block.message);
+  }
   const automation = await rules;
   const result = await commit(ctx, {
     action: 'ticket.update', target: id, input: [id, version, status, category, impact, urgency, group, assignee, tags],
     gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
       WHERE t.id = ? AND t.version = ? AND t.merged_into_id IS NULL AND ${staffTicket}
-      AND t.status IN (${from.map(() => '?').join(',')})
+      AND t.status IN (${from.map(() => '?').join(',')}) AND ${taskResolutionGate('t')}
       AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = ? AND g.active = 1 AND (
         u.role = 'admin' OR EXISTS (SELECT 1 FROM memberships m WHERE m.group_id = g.id AND m.user_id = u.id)
       ))
       AND (? IS NULL OR EXISTS (SELECT 1 FROM memberships m JOIN users a ON a.id = m.user_id
         WHERE m.user_id = ? AND m.group_id = ? AND a.active = 1 AND a.role IN ('admin','agent')))`,
-    gateArgs: [ctx.actor.id, id, version, ...from, group, assignee, assignee, group],
+    gateArgs: [ctx.actor.id, id, version, ...from, status, group, assignee, assignee, group],
     detail: `(SELECT json_object('fromStatus', status,'status',?,'fromGroup',group_id,'group',?,
       'fromAssignee',assignee_id,'assignee',?,'category',?,'impact',?,'urgency',?,'tagsChanged',tags != ?)
       FROM tickets WHERE id = ?)`,

@@ -995,3 +995,16 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .contract-facts { grid-template-columns: minmax(0, 1fr); }
   .contract-edit { margin-left: 0; }
 }
+
+/* Onboarding/offboarding tasks on the ticket detail and the template editor. */
+.task-progress h2 { display: flex; align-items: baseline; gap: 8px; justify-content: space-between; }
+.task-progress h2 .muted { font-size: 0.85rem; font-weight: 400; }
+.task-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.task-item { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--ui-line); }
+.task-item:first-child { border-top: 0; }
+.task-title { flex: 1 1 12rem; font-weight: 600; }
+.task-item small { flex-basis: 100%; }
+.task-due { font-size: 0.85rem; }
+.task-due.late { color: var(--ui-urgent); font-weight: 600; }
+.task-row { border: 1px solid var(--ui-line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; }
+.task-row legend { font-weight: 600; padding: 0 4px; }

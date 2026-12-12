@@ -75,6 +75,7 @@ export async function start({
     }
     await apply(db, new URL('./seed.sql', import.meta.url), 'local-seed-v1');
     await apply(db, new URL('./catalog-seed.sql', import.meta.url), 'local-catalog-seed-v1');
+    await apply(db, new URL('./fulfillment-seed.sql', import.meta.url), 'local-fulfillment-seed-v1');
     return { mf, db, url: await mf.ready };
   } catch (error) {
     await mf.dispose();

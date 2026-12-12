@@ -106,6 +106,7 @@ interface MessageRow {
 
 interface TicketContext {
   id: string;
+  parent_ticket_id: string | null;
   number: number;
   title: string;
   status: string;
@@ -265,7 +266,7 @@ function targetLink(type: 'ticket' | 'catalog_request', id: string) {
 
 async function ticketContext(db: Db, id: string) {
   return db.prepare(`SELECT t.id,t.number,t.title,t.status,t.kind,t.group_id,t.requester_id,t.assignee_id,
-    requester.name AS requester_name,g.name AS group_name
+    t.parent_ticket_id,requester.name AS requester_name,g.name AS group_name
     FROM tickets t JOIN users requester ON requester.id = t.requester_id
     JOIN support_groups g ON g.id = t.group_id WHERE t.id = ?`).bind(id).first<TicketContext>();
 }
@@ -570,7 +571,9 @@ async function eventRecipients(db: Db, event: EventRow) {
       if (!ticket) break;
       const kind = event.event_type === 'ticket.reply.public' ? 'public_reply'
         : event.event_type === 'ticket.sla.alert' ? 'sla_alert' : 'status_change';
-      await add(ticket.requester_id, kind, true);
+      // A child task of an onboarding/offboarding request is not the
+      // requester's ticket; they follow progress on the parent.
+      if (!ticket.parent_ticket_id) await add(ticket.requester_id, kind, true);
       if (ticket.assignee_id) await add(ticket.assignee_id, kind, true);
       else await addGroup(ticket.group_id, kind, true);
       if (event.event_type === 'ticket.created') await addGroup(ticket.group_id, kind, true);
@@ -615,7 +618,7 @@ async function eventRecipients(db: Db, event: EventRow) {
       const proposal = await supportContext(db, String(payload.proposalId ?? ''));
       if (!proposal) break;
       const ticket = await ticketContext(db, proposal.ticket_id);
-      await add(ticket?.requester_id, 'support_proposal', true);
+      if (!ticket?.parent_ticket_id) await add(ticket?.requester_id, 'support_proposal', true);
       await addGroup(ticket?.group_id, 'support_proposal', true);
       break;
     }
@@ -639,7 +642,7 @@ async function eventRecipients(db: Db, event: EventRow) {
       const job = await workContext(db, String(payload.jobId ?? ''));
       if (!job) break;
       const ticket = await ticketContext(db, job.ticket_id);
-      await add(ticket?.requester_id, 'work_result', true);
+      if (!ticket?.parent_ticket_id) await add(ticket?.requester_id, 'work_result', true);
       await addGroup(ticket?.group_id, 'work_result', true);
       break;
     }

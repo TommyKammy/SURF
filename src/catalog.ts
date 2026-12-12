@@ -1,5 +1,6 @@
 import { approvalInitial, approvalTransition, decisions, type RequestState } from './approval-state.js';
 import { normalizeCatalogAnswers, parseCatalogFields } from './catalog-schema.js';
+import { fulfillmentDetail, fulfillmentPlan, fulfillmentStatements } from './fulfillment.js';
 import { choice, conflict, field, HttpError, integer, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, rows, statement, visibleTicket, type Context } from './store.js';
 import { insertTicket } from './tickets.js';
@@ -267,6 +268,11 @@ async function legacyRequestAction(ctx: Context, id: string, action: 'decision' 
     : null;
   const ticketId = plan?.to === 'approved' ? crypto.randomUUID() : null;
   const ticketGroup = ticketId ? await activeFulfillmentGroup(ctx, row.fulfillment_group_id) : null;
+  // An item with a fulfillment template gets its child tasks in this batch.
+  const tasks = ticketId ? await fulfillmentPlan(ctx, {
+    itemId: row.item_id, requestTitle: row.title, fields: form(row),
+    answers: JSON.parse(row.answers_json) as Record<string, unknown>, at: new Date().toISOString(),
+  }) : null;
   const contentVersion = row.content_version + (action === 'resubmit' ? 1 : 0);
   const result = await commit(ctx, {
     action: 'catalog.' + action, target: id, input: [id, version, decision, reason, answers],
@@ -276,9 +282,10 @@ async function legacyRequestAction(ctx: Context, id: string, action: 'decision' 
       ${ticketId ? "AND EXISTS (SELECT 1 FROM catalog_approvals a WHERE a.request_id = r.id AND a.content_version = r.content_version AND a.step = 'manager' AND a.actor_id = r.manager_id AND a.decision = 'approve')" : ''}`
       : 'SELECT 1 WHERE 0',
     gateArgs: plan ? [ctx.actor.id,id,plan.expectedRecordVersion,row.content_version,plan.from] : [],
-    detail: "json_object('catalogRevision',?,'contentVersion',?,'from',?,'state',?,'step',?,'decision',?,'workflowRevision',?,'workflowDigest',?,'transition',?,'workTicketId',?)",
+    detail: "json_object('catalogRevision',?,'contentVersion',?,'from',?,'state',?,'step',?,'decision',?,'workflowRevision',?,'workflowDigest',?,'transition',?,'workTicketId',?,'fulfillment',json(?))",
     detailArgs: [row.revision,contentVersion,row.state,plan?.to ?? null,decision ? row.state : null,
-      decision,row.workflow_revision,plan?.evidence.definition.contentDigest ?? null, plan?.evidence.transition ?? null,ticketId],
+      decision,row.workflow_revision,plan?.evidence.definition.contentDigest ?? null, plan?.evidence.transition ?? null,ticketId,
+      fulfillmentDetail(tasks)],
     write: (event, now) => {
       if (!plan) return [];
       const statements = [];
@@ -297,6 +304,9 @@ async function legacyRequestAction(ctx: Context, id: string, action: 'decision' 
           id: ticketId, requester: row.requester_id, title: row.title, description: lines.join('\n'),
           category: row.ticket_category, impact: 1, urgency: 1, group: ticketGroup ?? row.fulfillment_group_id,
           kind: 'request', routingSource: 'catalog',
+        }));
+        if (tasks) statements.push(...fulfillmentStatements(ctx, event, now, tasks, {
+          ticketId, requestId: id, requesterId: row.requester_id, category: row.ticket_category,
         }));
       }
       statements.push(statement(ctx, `UPDATE catalog_requests SET state = ?,version = version+1,
