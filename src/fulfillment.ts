@@ -19,8 +19,9 @@ import {
   addBusinessDays, createBusinessCalendar, jstDateKey, SlaConfigError, type BusinessCalendar,
 } from './sla-calendar.js';
 import { activeActor, commit, committed, rows, statement, staffTicketAs, type Context, type Value } from './store.js';
+import { seatsHeldBy } from './licenses.js';
 
-export const checkKinds = ['none', 'asset_recall', 'account_disabled'] as const;
+export const checkKinds = ['none', 'asset_recall', 'account_disabled', 'license_recall'] as const;
 export type CheckKind = typeof checkKinds[number];
 
 export interface TemplateTask {
@@ -341,6 +342,9 @@ export async function fulfillmentPlan(ctx: Context, input: {
       `SELECT id,asset_tag,name FROM assets WHERE assigned_user_id = ? ORDER BY asset_tag LIMIT ${maxRecalledAssets}`,
       subject.id))
     : [];
+  const seats = subject && template.tasks.some((task) => task.check === 'license_recall')
+    ? await seatsHeldBy(ctx, subject.id)
+    : [];
   const details = input.fields
     .filter((entry) => !entry.approvalOnly && answer(entry.key))
     .map((entry) => `${entry.label}：${answer(entry.key)}`);
@@ -370,6 +374,11 @@ export async function fulfillmentPlan(ctx: Context, input: {
       for (const asset of assets) lines.push(`- ${asset.asset_tag} ${asset.name}`);
     }
     if (task.check === 'account_disabled') lines.push('', '対象者の利用者が無効になると完了できます。');
+    if (task.check === 'license_recall') {
+      lines.push('', seats.length ? '解除するライセンス（承認時点）：' : '解除するライセンス：承認時点で対象者に割り当てられた席はありません。');
+      for (const seat of seats) lines.push(`- ${seat.name}`);
+      lines.push('', 'SaaS ライセンス台帳で対象者の席がすべて解除されると完了できます。');
+    }
     if (details.length) lines.push('', ...details);
     tasks.push({
       id: crypto.randomUUID(), key: task.key, position, taskTitle: task.title,
@@ -429,7 +438,10 @@ const unmetCheck = (alias: string) => `EXISTS (SELECT 1 FROM ticket_tasks task W
   AND ((task.check_kind = 'asset_recall' AND EXISTS (
       SELECT 1 FROM assets held WHERE held.assigned_user_id = task.subject_user_id))
     OR (task.check_kind = 'account_disabled' AND EXISTS (
-      SELECT 1 FROM users subject WHERE subject.id = task.subject_user_id AND subject.active = 1))))`;
+      SELECT 1 FROM users subject WHERE subject.id = task.subject_user_id AND subject.active = 1))
+    OR (task.check_kind = 'license_recall' AND EXISTS (
+      SELECT 1 FROM saas_license_assignments seat WHERE seat.user_id = task.subject_user_id
+        AND seat.released_at IS NULL))))`;
 
 /**
  * Gate fragment for a status write: moving a ticket into resolved/closed from
@@ -445,6 +457,7 @@ interface BlockRow {
   open_tasks: number;
   check_kind: CheckKind | null;
   held_assets: number;
+  held_seats: number;
   subject_active: number | null;
   subject_name: string | null;
 }
@@ -456,6 +469,7 @@ export async function taskResolutionBlock(ctx: Context, ticketId: string) {
         AND child.status IN ('open','pending') AND child.merged_into_id IS NULL) AS open_tasks,
       task.check_kind,
       (SELECT count(*) FROM assets held WHERE held.assigned_user_id = task.subject_user_id) AS held_assets,
+      (SELECT count(*) FROM saas_license_assignments seat WHERE seat.user_id = task.subject_user_id AND seat.released_at IS NULL) AS held_seats,
       subject.active AS subject_active, subject.name AS subject_name
     FROM tickets t LEFT JOIN ticket_tasks task ON task.ticket_id = t.id
     LEFT JOIN users subject ON subject.id = task.subject_user_id
@@ -471,6 +485,10 @@ function blockReason(row: BlockRow | null) {
   if (row.check_kind === 'asset_recall' && Number(row.held_assets) > 0) {
     return { code: 'ASSETS_OUTSTANDING',
       message: `${row.subject_name ?? '対象者'}さんに割り当てられた資産が${row.held_assets}件残っています。資産台帳で割り当てを外してから解決してください。` };
+  }
+  if (row.check_kind === 'license_recall' && Number(row.held_seats) > 0) {
+    return { code: 'LICENSES_OUTSTANDING',
+      message: `${row.subject_name ?? '対象者'}さんに割り当てられた SaaS ライセンスの席が${row.held_seats}件残っています。ライセンス台帳で解除してから解決してください。` };
   }
   if (row.check_kind === 'account_disabled' && Number(row.subject_active) === 1) {
     return { code: 'ACCOUNT_ACTIVE',
@@ -521,6 +539,7 @@ export async function ticketTaskDetail(ctx: Context, ticket: {
         subject.id AS subject_id,subject.name AS subject_name,subject.email AS subject_email,
         subject.active AS subject_active,
         (SELECT count(*) FROM assets held WHERE held.assigned_user_id = k.subject_user_id) AS held_assets,
+        (SELECT count(*) FROM saas_license_assignments seat WHERE seat.user_id = k.subject_user_id AND seat.released_at IS NULL) AS held_seats,
         0 AS open_tasks
       FROM ticket_tasks k JOIN tickets p ON p.id = k.parent_ticket_id
       LEFT JOIN users subject ON subject.id = k.subject_user_id JOIN users u ON ${activeActor}
@@ -540,7 +559,7 @@ export async function ticketTaskDetail(ctx: Context, ticket: {
     out.task_summary = { total: children.length, open };
     if (staff && open > 0) {
       out.resolution_block = blockReason({
-        open_tasks: open, check_kind: null, held_assets: 0, subject_active: null, subject_name: null,
+        open_tasks: open, check_kind: null, held_assets: 0, held_seats: 0, subject_active: null, subject_name: null,
       });
     }
   }
@@ -553,7 +572,7 @@ export async function ticketTaskDetail(ctx: Context, ticket: {
         parent: task.parent_visible ? { id: task.parent_id, number: task.parent_number, title: task.parent_title } : null,
         subject: task.subject_id ? {
           name: task.subject_name, email: task.subject_email, active: Number(task.subject_active) === 1,
-          held_assets: Number(task.held_assets),
+          held_assets: Number(task.held_assets), held_seats: Number(task.held_seats),
         } : null,
       };
       out.resolution_block = blockReason(task as unknown as BlockRow);

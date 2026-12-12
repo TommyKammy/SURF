@@ -14,8 +14,9 @@ const checks = {
   none: '確認なし',
   asset_recall: '資産の回収（対象者の資産がなくなると完了できる）',
   account_disabled: 'アカウントの停止（対象者の利用者が無効になると完了できる）',
+  license_recall: 'ライセンスの回収（対象者の SaaS の席がなくなると完了できる）',
 };
-const checkShort = { asset_recall: '資産の回収', account_disabled: 'アカウントの停止' };
+const checkShort = { asset_recall: '資産の回収', account_disabled: 'アカウントの停止', license_recall: 'ライセンスの回収' };
 
 function option(value, text, selected) {
   return `<option value="${e(value)}"${value === selected ? ' selected' : ''}>${e(text)}</option>`;

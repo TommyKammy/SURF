@@ -108,16 +108,17 @@ test('offboarding: one approval creates the tasks, hides them from the requester
   });
   const parentId = await approveAll(requestId);
 
-  // One batch: parent, four tasks from template revision 1, due dates in business days.
+  // One batch: parent, four tasks from the starter template (v2 since the license
+  // ledger added the license recall check), due dates in business days.
   const tasks = await tasksOf(parentId);
   assert.deepEqual(tasks.map((task) => [task.task_key, task.group_id, task.due_on, task.check_kind]), [
     ['handover', 'helpdesk', '2027-01-06', 'none'],
     ['account', 'platform', '2027-01-08', 'account_disabled'],
     ['assets', 'helpdesk', '2027-01-08', 'asset_recall'],
-    ['licenses', 'platform', '2027-01-11', 'none'],
+    ['licenses', 'platform', '2027-01-11', 'license_recall'],
   ]);
   for (const task of tasks) {
-    assert.equal(task.template_revision, 1);
+    assert.equal(task.template_revision, 2);
     assert.equal(task.request_id, requestId);
     assert.equal(task.requester_id, 'requester');
     assert.equal(task.status, 'open');
@@ -127,7 +128,7 @@ test('offboarding: one approval creates the tasks, hides them from the requester
   const operation = await first(`SELECT detail FROM operations WHERE action = 'catalog.decision'
     AND json_extract(detail,'$.workTicketId') = ?`, parentId);
   const detail = JSON.parse(operation.detail);
-  assert.equal(detail.fulfillment.revision, 1);
+  assert.equal(detail.fulfillment.revision, 2);
   assert.deepEqual(detail.fulfillment.tasks, tasks.map((task) => task.ticket_id));
   const recall = tasks[2].ticket_id;
   const linked = await all('SELECT asset_id FROM asset_tickets WHERE ticket_id = ? ORDER BY asset_id', recall);
@@ -229,9 +230,9 @@ test('an offboarding request whose subject cannot be resolved is not approved', 
 test('templates are saved as revisions by administrators only, and an item without one is unchanged', async () => {
   const listed = await call('admin', 'fulfillment-templates');
   const offItem = listed.items.find((item) => item.item_id === 'offboarding');
-  assert.equal(offItem.revision, 1);
+  assert.equal(offItem.revision, 2);
   assert.equal(offItem.task_count, 4);
-  assert.deepEqual(offItem.checks.sort(), ['account_disabled', 'asset_recall']);
+  assert.deepEqual(offItem.checks.sort(), ['account_disabled', 'asset_recall', 'license_recall']);
   assert.equal((await raw('agent', 'fulfillment-templates')).status, 403);
 
   const read = await call('admin', 'fulfillment-templates/onboarding');

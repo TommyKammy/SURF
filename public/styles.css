@@ -1008,3 +1008,18 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .task-due.late { color: var(--ui-urgent); font-weight: 600; }
 .task-row { border: 1px solid var(--ui-line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; }
 .task-row legend { font-weight: 600; padding: 0 4px; }
+
+/* SaaS license ledger (#licenses) */
+.license-list .operation-row { grid-template-columns: 20px minmax(0, 1fr) 72px; }
+.operation-row .seat-meter { align-self: center; inline-size: 72px; block-size: 8px; }
+.seat-who { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.seat-list { margin: 0; padding: 0; }
+.seat-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 16px; border-bottom: 1px solid var(--ui-line); }
+.seat-row > span { display: grid; gap: 2px; min-width: 0; }
+.seat-row:last-child { border-bottom: 0; }
+.detail-body .seat-row { padding-inline: 0; }
+.detail-body #license-assign { padding-inline: 0; }
+@container (max-width: 220px) {
+  .license-list .operation-row { grid-template-columns: minmax(0, 1fr); }
+  .license-list .seat-meter { display: none; }
+}

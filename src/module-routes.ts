@@ -22,6 +22,7 @@ import {
 import { workflowRuntimeRoute } from './workflow-runtime.js';
 import { replyTemplateRoute } from './reply-templates.js';
 import { fulfillmentTemplateRoute } from './fulfillment.js';
+import { licenseRoute } from './licenses.js';
 
 const prefix = '/api/v1/';
 
@@ -63,6 +64,10 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
   // Onboarding/offboarding task templates (admin): GET /fulfillment-templates,
   // GET/PUT /fulfillment-templates/:itemId.
   if (collection === 'fulfillment-templates') return fulfillmentTemplateRoute(ctx, path);
+
+  // SaaS license ledger: GET/POST /licenses, GET/PATCH /licenses/:id,
+  // POST /licenses/:id/seats and /licenses/:id/seats/:seatId/release.
+  if (collection === 'licenses') return licenseRoute(ctx, url, path) ?? missing();
 
   if (collection === 'changes' && path.length === 3 && id !== undefined && uuid.test(id)
     && action === 'impacts' && method === 'GET') {

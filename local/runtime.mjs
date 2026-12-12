@@ -76,6 +76,10 @@ export async function start({
     await apply(db, new URL('./seed.sql', import.meta.url), 'local-seed-v1');
     await apply(db, new URL('./catalog-seed.sql', import.meta.url), 'local-catalog-seed-v1');
     await apply(db, new URL('./fulfillment-seed.sql', import.meta.url), 'local-fulfillment-seed-v1');
+    // Startup tests may apply only some migrations; the ledger seed needs its tables.
+    if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saas_license_assignments'").first()) {
+      await apply(db, new URL('./license-seed.sql', import.meta.url), 'local-license-seed-v1');
+    }
     return { mf, db, url: await mf.ready };
   } catch (error) {
     await mf.dispose();

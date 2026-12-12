@@ -393,7 +393,7 @@ function mergeNotice(ticket) {
 // Onboarding/offboarding tasks (src/fulfillment.ts). The requester sees each
 // task's title, state and due date on the parent; staff also see the group,
 // assignee and a link, and on a task its parent, check and what blocks it.
-const taskChecks = { asset_recall: '資産の回収', account_disabled: 'アカウントの停止' };
+const taskChecks = { asset_recall: '資産の回収', account_disabled: 'アカウントの停止', license_recall: 'ライセンスの回収' };
 
 function jstToday() {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
@@ -429,7 +429,9 @@ function fulfillmentSection(ticket, user) {
       ? `${e(t('割り当て中の資産'))} ${e(subject.held_assets)} ${e(t('件'))}`
       : task.check === 'account_disabled' && subject
         ? e(t(subject.active ? '利用者は有効' : '利用者は無効'))
-        : '';
+        : task.check === 'license_recall' && subject
+          ? `${e(t('割り当て中の席'))} ${e(subject.held_seats)} ${e(t('件'))} · <a href="#licenses${subject.active ? '' : '?view=reclaim'}">${e(t('ライセンス台帳'))}</a>`
+          : '';
     parts.push(`<section class="card padded task-progress"><h2>${e(t('入社・退職の作業'))}</h2>
       ${info.block ? `<div class="impact-box">${e(t(info.block.message))}</div>` : ''}
       <dl class="props">
