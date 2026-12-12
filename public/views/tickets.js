@@ -373,7 +373,8 @@ function ticketInformation(ticket, user) {
       <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
         ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
       ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}
-      ${staff ? outageRow(ticket, merged) : ''}</dl>
+      ${staff ? outageRow(ticket, merged) : ''}
+      ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}</dl>
     ${tools(ticket)}
   </aside>`;
 }

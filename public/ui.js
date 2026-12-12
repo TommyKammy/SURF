@@ -21,6 +21,7 @@ const paths = {
   menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   grid: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
   alert: '<path d="M12 4 3 20h18ZM12 10v4m0 3v1"/>',
+  repeat: '<path d="M4 11V9a3 3 0 0 1 3-3h12l-3-3m4 10v2a3 3 0 0 1-3 3H5l3 3"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/>',
   box: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
   swap: '<path d="M4 8h14l-3-3M20 16H6l3 3"/>',
@@ -117,11 +118,9 @@ function inline(content) {
 }
 
 // ---- Interface language ----
-// Japanese source strings are the dictionary keys. The English core dictionary
-// covers the shell, login, home and account menu. Business dictionaries are
-// split by screen and imported only when an English session needs them, so
-// neither anonymous/Japanese visits nor an English cold home download the whole
-// glossary. Japanese sessions never import an English module.
+// Japanese strings are the keys. The English core dictionary covers the shell,
+// login, home and account menu; screen dictionaries load only for English
+// sessions that need them. Japanese sessions never import English modules.
 const translations = Object.create(null);
 const loadedParts = new Set();
 const partLoads = new Map();

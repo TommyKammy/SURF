@@ -1037,3 +1037,12 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .outage-notice { border-inline-start: 4px solid var(--ui-urgent); }
 .outage-pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .outage-pick select { max-inline-size: 220px; }
+
+/* Scheduled tickets (#schedules) */
+.weekday-pick { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; border: 0; }
+.weekday-pick legend { inline-size: 100%; margin-block-end: 4px; }
+.inline-unit { display: flex; align-items: center; gap: 8px; }
+.inline-unit input { max-inline-size: 6em; }
+.schedule-runs, .schedule-plan { margin: 0; padding: 0; list-style: none; }
+.schedule-runs li, .schedule-plan li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 8px 0; border-bottom: 1px solid var(--ui-line); }
+.schedule-runs li:last-child, .schedule-plan li:last-child { border-bottom: 0; }

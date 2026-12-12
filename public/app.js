@@ -40,6 +40,7 @@ const routeModules = {
   licenses: () => import('./routes/licenses.js'),
   outages: () => import('./routes/outages.js'),
   templates: () => import('./routes/templates.js'),
+  schedules: () => import('./routes/schedules.js'),
   audit: () => import('./routes/audit.js'),
   governance: () => import('./routes/governance.js'),
   integrations: () => import('./routes/integrations.js'),
@@ -288,9 +289,8 @@ document.addEventListener('click', async (event) => {
     }
     params.set('id', opener.dataset.open);
     const hash = '#' + path + (params.size ? '?' + params : '');
-    // Ticket rows open into the persistent detail pane. Keeping the current
-    // list mounted avoids fetching the same list/queues/labels again and
-    // preserves the filter inputs and list scroll position.
+    // Rows open into the detail pane; the mounted list keeps its data,
+    // filters and scroll position.
     if (path === state.page && activeModule?.openDetail) {
       state.params = params;
       if (location.hash !== hash) {

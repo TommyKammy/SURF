@@ -8,6 +8,7 @@ import { activeActor, commit, committed, rows, staffTicket, statement, visibleAr
 import type { SlaTargetResult } from './sla-calendar.js';
 import { businessHorizons, readTicketSlaBatch, slaDueBasis, storeSlaDue, type TicketSlaView } from './ticket-sla.js';
 import { ticketOutageDetail } from './outages.js';
+import { ticketScheduleColumns } from './schedules.js';
 
 const kinds = ['incident', 'request'] as const;
 const queues = ['all', 'mine', 'group', 'unassigned'] as const;
@@ -1040,7 +1041,7 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
     t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
     t.parent_ticket_id, EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id) AS has_tasks,
     (SELECT ot.outage_id FROM outage_tickets ot JOIN outages linked ON linked.id = ot.outage_id
-      WHERE ot.ticket_id = t.id AND (linked.published = 1 OR ${staffTicket})) AS outage_id,
+      WHERE ot.ticket_id = t.id AND (linked.published = 1 OR ${staffTicket})) AS outage_id,${ticketScheduleColumns(staffTicket)}
     CASE WHEN t.merged_into_id IS NOT NULL OR EXISTS (
       SELECT 1 FROM ticket_merges history
       JOIN tickets merged_source ON merged_source.id = history.source_ticket_id
