@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Local scheduler stand-in for the Stage 3 outbox. It logs in with a synthetic
 // local persona and calls the same-origin processing endpoints, which perform
-// SLA deadline scanning, fan-out, local mail/chat simulation and approved work
-// jobs. Both processing requests carry automatic:true so the server can keep a
+// SLA deadline scanning, idle automation rules, fan-out, local mail/chat
+// simulation and approved work jobs. Both processing requests carry automatic:true so the server can keep a
 // pure empty tick un-audited while still auditing an operator's manual press.
 // It never sends an external message and never executes a host command.
 //
@@ -51,7 +51,7 @@ function usage() {
   --interval  連続実行の間隔ミリ秒 (既定 60000)
   --limit     1回に配送する上限 (既定 50)
   --once      1回だけ実行して終了
-  --no-sla    期限スキャンをせず配送と承認済み作業だけを処理`);
+  --no-sla    期限スキャンと自動化の時間経過評価をせず配送と承認済み作業だけを処理`);
 }
 
 async function login() {
@@ -103,6 +103,15 @@ async function cycle() {
         skipped: Array.isArray(result.skipped) ? result.skipped.length : 0,
       },
     }));
+  }
+  if (slaEnabled) {
+    const result = await post('/api/v1/automation/scan', { automatic: true });
+    if (result.operationId) {
+      console.log(JSON.stringify({
+        at: new Date().toISOString(),
+        automation: { candidates: result.candidates ?? 0, applied: result.applied ?? 0 },
+      }));
+    }
   }
   const body = await post('/api/v1/deliveries/process', { limit, automatic: true });
   console.log(JSON.stringify({ at: new Date().toISOString(), ...body }));

@@ -1,0 +1,273 @@
+// Ticket automation rules (SMB operations automation, item 1).
+//
+// Rules are a versioned, ordered set: a draft is saved, tried read-only and
+// published as an immutable revision. Published rules run in the same D1
+// batch as the ticket create/update (or the scheduled idle scan) and leave an
+// append-only run record per applied rule.
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import { start } from '../local/runtime.mjs';
+
+let app;
+let origin;
+const cookies = {};
+
+before(async () => {
+  app = await start();
+  origin = app.url.origin;
+  // Two more helpdesk agents so round robin and "fewest open" have a choice.
+  await app.db.batch([
+    app.db.prepare(`INSERT INTO users (id,issuer,subject,name,role,department) VALUES
+      ('agent-b','urn:surf:local','agent-b','B 担当','agent','IT'),
+      ('agent-c','urn:surf:local','agent-c','C 担当','agent','IT')`),
+    app.db.prepare(`INSERT INTO memberships (user_id,group_id) VALUES ('agent-b','helpdesk'),('agent-c','helpdesk')`),
+  ]);
+  for (const persona of ['admin', 'agent', 'requester', 'platform-agent']) cookies[persona] = await login(persona);
+});
+
+after(async () => app?.mf.dispose());
+
+async function login(persona) {
+  const response = await call('local/login', { method: 'POST', body: { persona } });
+  assert.equal(response.status, 200, persona);
+  return response.headers.get('set-cookie').split(';')[0];
+}
+
+function call(path, { cookie, body, method = 'GET', key } = {}) {
+  const headers = { origin };
+  if (cookie) headers.cookie = cookie;
+  if (key || method !== 'GET') headers['idempotency-key'] = key ?? crypto.randomUUID();
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  return fetch(origin + '/api/v1/' + path, {
+    method, headers, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+async function json(response) {
+  const value = await response.json();
+  assert.ok(response.ok, `${response.status}: ${JSON.stringify(value)}`);
+  return value;
+}
+
+function rule(name, trigger, conditions, actions, extra = {}) {
+  return { id: crypto.randomUUID(), name, enabled: true, trigger, stop: false, conditions, actions, ...extra };
+}
+
+async function publish(rules) {
+  const current = await json(await call('automation', { cookie: cookies.admin }));
+  const saved = await json(await call('automation/draft', {
+    method: 'PUT', cookie: cookies.admin, body: { version: current.draft.version, rules },
+  }));
+  return json(await call('automation/publish', {
+    method: 'POST', cookie: cookies.admin, body: { draftVersion: saved.draft.version },
+  }));
+}
+
+async function create(title, { category = 'other', description = '自動化の試験です。', impact = 1, urgency = 1 } = {}) {
+  const result = await json(await call('tickets', {
+    method: 'POST', cookie: cookies.requester,
+    body: { title, description, category, impact, urgency },
+  }));
+  return result.targetId;
+}
+
+const ticket = (id) => app.db.prepare('SELECT * FROM tickets WHERE id = ?').bind(id).first();
+const runs = (id) => app.db.prepare('SELECT * FROM automation_runs WHERE ticket_id = ? ORDER BY created_at')
+  .bind(id).all().then((result) => result.results);
+
+test('only administrators read, save and publish rules, and invalid rules are refused', async () => {
+  for (const persona of ['agent', 'requester']) {
+    assert.equal((await call('automation', { cookie: cookies[persona] })).status, 403, persona);
+    assert.equal((await call('automation/publish', {
+      method: 'POST', cookie: cookies[persona], body: { draftVersion: 1 },
+    })).status, 403, persona);
+  }
+  const current = await json(await call('automation', { cookie: cookies.admin }));
+  const bad = [
+    [rule('グループなし', 'ticket.created', {}, { groupId: 'no-such-group' }), '担当グループ'],
+    [rule('処理なし', 'ticket.created', {}, {}), '処理を1つ以上'],
+    [rule('時間なし', 'ticket.idle', {}, { priority: 2 }), '時間'],
+    [rule('起票で状態', 'ticket.created', { statuses: ['open'] }, { priority: 2 }), '状態'],
+    [rule('所属外の担当者', 'ticket.created', {}, { groupId: 'platform', assign: 'fixed', assigneeId: 'agent' }), '所属'],
+  ];
+  for (const [entry, message] of bad) {
+    const response = await call('automation/draft', {
+      method: 'PUT', cookie: cookies.admin, body: { version: current.draft.version, rules: [entry] },
+    });
+    assert.equal(response.status, 400, entry.name);
+    assert.match((await response.json()).message, new RegExp(message), entry.name);
+  }
+  const stale = await call('automation/draft', {
+    method: 'PUT', cookie: cookies.admin, body: { version: current.draft.version + 5, rules: [] },
+  });
+  assert.equal(stale.status, 409);
+});
+
+test('a created ticket is routed, prioritised, labelled and recorded in the same batch', async () => {
+  const published = await publish([
+    rule('VPN は基盤へ', 'ticket.created', { keywords: ['vpn'] },
+      { groupId: 'platform', priority: 2, labelIds: ['network'], note: 'VPN の切り分け手順を確認' }),
+  ]);
+  const id = await create('VPN に接続できない', { category: 'network' });
+  const row = await ticket(id);
+  assert.equal(row.group_id, 'platform');
+  assert.equal(row.priority, 2);
+  const sla = await app.db.prepare('SELECT priority,first_response_minutes FROM ticket_sla WHERE ticket_id = ?')
+    .bind(id).first();
+  assert.equal(sla.priority, 2, 'a priority set at intake moves the SLA targets with it');
+  const label = await app.db.prepare('SELECT assigned_by FROM ticket_label_links WHERE ticket_id = ? AND label_id = ?')
+    .bind(id, 'network').first();
+  assert.ok(label);
+  assert.equal(label.assigned_by, null);
+  const [run] = await runs(id);
+  assert.equal(run.revision, published.revision);
+  assert.equal(run.trigger, 'ticket.created');
+  assert.equal(run.note, 'VPN の切り分け手順を確認');
+  const result = await app.db.prepare('SELECT * FROM automation_run_results WHERE run_id = ?').bind(run.id).first();
+  assert.equal(result.group_id, 'platform');
+  const op = await app.db.prepare('SELECT action FROM operations WHERE event_id = ?').bind(run.event_id).first();
+  assert.equal(op.action, 'ticket.create');
+
+  const other = await create('プリンターの紙詰まり', { category: 'device' });
+  assert.equal((await ticket(other)).group_id, 'helpdesk');
+  assert.equal((await runs(other)).length, 0);
+
+  const audit = await json(await call('audit', { cookie: cookies.admin }));
+  const event = audit.events.find((entry) => entry.event_id === run.id);
+  assert.equal(event.action, 'automation.apply');
+  assert.equal(event.actor, '自動化');
+  assert.equal(event.target_link, `#tickets?id=${id}`);
+  assert.equal(JSON.parse(event.detail).revision, published.revision);
+
+  // Staff of the ticket's group see its runs; others do not.
+  const seen = await json(await call(`tickets/${id}/automation`, { cookie: cookies['platform-agent'] }));
+  assert.equal(seen.runs.length, 1);
+  assert.equal(seen.runs[0].group_name !== undefined, true);
+  assert.equal((await call(`tickets/${id}/automation`, { cookie: cookies.requester })).status, 404);
+  assert.equal((await call(`tickets/${id}/automation`, { cookie: cookies.agent })).status, 404);
+});
+
+test('round robin gives eight concurrent tickets to the active members without duplicates', async () => {
+  await publish([
+    rule('端末は順番に', 'ticket.created', { categories: ['device'] }, { assign: 'round_robin' }, { stop: true }),
+  ]);
+  const ids = await Promise.all(Array.from({ length: 8 }, (_, index) =>
+    create(`端末の不具合 ${index}`, { category: 'device' })));
+  const assignees = await Promise.all(ids.map(async (id) => (await ticket(id)).assignee_id));
+  assert.ok(assignees.every((id) => ['agent', 'agent-b', 'agent-c'].includes(id)), assignees.join(','));
+  const counts = Object.values(Object.groupBy(assignees, (id) => id)).map((list) => list.length).sort();
+  assert.deepEqual(counts, [2, 3, 3]);
+
+  // A deactivated member is skipped, and so is one removed from the group.
+  await app.db.prepare(`UPDATE users SET active = 0 WHERE id = 'agent-c'`).run();
+  await app.db.prepare(`DELETE FROM memberships WHERE user_id = 'agent-b' AND group_id = 'helpdesk'`).run();
+  const later = await Promise.all(Array.from({ length: 3 }, (_, index) =>
+    create(`端末の追加 ${index}`, { category: 'device' })));
+  for (const id of later) assert.equal((await ticket(id)).assignee_id, 'agent');
+  await app.db.prepare(`UPDATE users SET active = 1 WHERE id = 'agent-c'`).run();
+  await app.db.prepare(`INSERT INTO memberships (user_id,group_id) VALUES ('agent-b','helpdesk')`).run();
+});
+
+test('stop ends processing, update rules run once per update and never re-trigger', async () => {
+  await publish([
+    rule('ソフトは P3', 'ticket.created', { categories: ['software'] }, { priority: 3 }, { stop: true }),
+    rule('ここまで来ない', 'ticket.created', { categories: ['software'] }, { labelIds: ['device'] }),
+    rule('保留はラベル', 'ticket.updated', { statuses: ['pending'] }, { labelIds: ['access'] }),
+    rule('ラベル後も一度だけ', 'ticket.updated', { statuses: ['pending'] }, { priority: 1 }),
+  ]);
+  const id = await create('ソフトの更新', { category: 'software' });
+  const created = await runs(id);
+  assert.deepEqual(created.map((run) => run.rule_name), ['ソフトは P3']);
+  assert.equal((await ticket(id)).priority, 3);
+
+  const before = await ticket(id);
+  const updated = await json(await call(`tickets/${id}`, {
+    method: 'PATCH', cookie: cookies.agent,
+    body: { version: before.version, status: 'pending', category: 'software', impact: before.impact,
+      urgency: before.urgency, groupId: 'helpdesk', assigneeId: 'agent', tags: '' },
+  }));
+  const after = await runs(id);
+  const fromUpdate = after.filter((run) => run.trigger === 'ticket.updated');
+  assert.deepEqual(fromUpdate.map((run) => run.rule_name).sort(), ['ラベル後も一度だけ', '保留はラベル']);
+  assert.ok(fromUpdate.every((run) => run.event_id === fromUpdate[0].event_id));
+  const op = await app.db.prepare('SELECT operation_id FROM operations WHERE event_id = ?')
+    .bind(fromUpdate[0].event_id).first();
+  assert.equal(op.operation_id, updated.operationId);
+  const row = await ticket(id);
+  assert.equal(row.priority, 1);
+  const sla = await app.db.prepare('SELECT priority FROM ticket_sla WHERE ticket_id = ?').bind(id).first();
+  assert.equal(sla.priority, 3, 'a later priority change keeps the creation-time SLA');
+  assert.equal(row.version, before.version + 2, 'the update and one automation write');
+});
+
+test('an idle rule applies once per idle period, keeps the idle clock and writes nothing when idle', async () => {
+  await publish([
+    rule('放置の未割当', 'ticket.idle', { assigned: 'unassigned', idleMinutes: 60, categories: ['account'] },
+      { assign: 'least_open', labelIds: ['access'], note: '1時間更新なし' }),
+  ]);
+  const id = await create('アカウントの権限', { category: 'account' });
+  const old = new Date(Date.now() - 2 * 3600_000).toISOString();
+  await app.db.prepare('UPDATE tickets SET updated_at = ?, assignee_id = NULL WHERE id = ?').bind(old, id).run();
+
+  const first = await json(await call('automation/scan', { method: 'POST', cookie: cookies.admin, body: { automatic: true } }));
+  assert.ok(first.applied >= 1);
+  const row = await ticket(id);
+  const members = (await app.db.prepare('SELECT user_id FROM memberships WHERE group_id = ?')
+    .bind(row.group_id).all()).results.map((member) => member.user_id);
+  assert.ok(row.assignee_id && members.includes(row.assignee_id), `${row.group_id}: ${row.assignee_id}`);
+  assert.equal(row.updated_at, old, 'the idle clock is not reset by automation');
+  assert.equal((await runs(id)).length, 1);
+
+  // Same idle period: nothing to do, and an automatic tick leaves no audit row.
+  const operations = await app.db.prepare(`SELECT count(*) AS n FROM operations WHERE action = 'automation.scan'`).first();
+  const second = await json(await call('automation/scan', { method: 'POST', cookie: cookies.admin, body: { automatic: true } }));
+  assert.equal(second.operationId, null);
+  assert.equal((await app.db.prepare(`SELECT count(*) AS n FROM operations WHERE action = 'automation.scan'`).first()).n,
+    operations.n);
+
+  // A new idle period (the ticket was updated, then left again) applies again.
+  const older = new Date(Date.now() - 3 * 3600_000).toISOString();
+  await app.db.prepare('UPDATE tickets SET updated_at = ?, assignee_id = NULL WHERE id = ?').bind(older, id).run();
+  await json(await call('automation/scan', { method: 'POST', cookie: cookies.admin, body: { automatic: true } }));
+  assert.equal((await runs(id)).length, 2);
+
+  assert.equal((await call('automation/scan', { method: 'POST', cookie: cookies.agent, body: {} })).status, 403);
+});
+
+test('a trial shows matching tickets without writing anything', async () => {
+  const current = await json(await call('automation', { cookie: cookies.admin }));
+  await json(await call('automation/draft', {
+    method: 'PUT', cookie: cookies.admin, body: {
+      version: current.draft.version,
+      rules: [rule('端末の試行', 'ticket.created', { categories: ['device'] }, { priority: 1 })],
+    },
+  }));
+  const before = await app.db.prepare('SELECT count(*) AS n FROM automation_runs').first();
+  const versions = await app.db.prepare('SELECT sum(version) AS n FROM tickets').first();
+  const trial = await json(await call('automation/preview', { cookie: cookies.admin }));
+  assert.equal(trial.source, 'draft');
+  assert.ok(trial.rules[0].matched > 0);
+  const matched = trial.tickets.filter((entry) => entry.rules.length);
+  assert.ok(matched.length > 0);
+  assert.ok(matched.every((entry) => entry.rules[0].name === '端末の試行'));
+  assert.equal((await app.db.prepare('SELECT count(*) AS n FROM automation_runs').first()).n, before.n);
+  assert.equal((await app.db.prepare('SELECT sum(version) AS n FROM tickets').first()).n, versions.n);
+  assert.equal((await call('automation/preview', { cookie: cookies.agent })).status, 403);
+
+  const published = await json(await call('automation', { cookie: cookies.admin }));
+  assert.equal(published.draft.changed, true);
+  assert.notEqual(published.published.rules[0].name, '端末の試行', 'saving a draft does not change the published set');
+});
+
+test('an unchanged draft cannot be published twice and revisions are append-only', async () => {
+  const data = await json(await call('automation', { cookie: cookies.admin }));
+  await json(await call('automation/publish', {
+    method: 'POST', cookie: cookies.admin, body: { draftVersion: data.draft.version },
+  }));
+  const again = await call('automation/publish', {
+    method: 'POST', cookie: cookies.admin, body: { draftVersion: data.draft.version },
+  });
+  assert.equal(again.status, 400);
+  await assert.rejects(app.db.prepare('UPDATE automation_revisions SET rules = ? WHERE revision = 1').bind('[]').run());
+  await assert.rejects(app.db.prepare('DELETE FROM automation_runs').run());
+});

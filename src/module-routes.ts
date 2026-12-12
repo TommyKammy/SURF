@@ -8,6 +8,7 @@ import {
 import {
   assetRelationCreate, assetRelationUnlink, assetRelations, changeImpacts,
 } from './cmdb.js';
+import { automationRoute, ticketAutomationRuns } from './automation.js';
 import { catalogDesignerRoute } from './catalog-publication.js';
 import { categories } from './domain.js';
 import { missing, uuid } from './http.js';
@@ -48,6 +49,10 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
   if (collection === 'approval-delegations') {
     return workflowRuntimeRoute(ctx, url).then((response) => response ?? missing());
   }
+
+  // Ticket automation rules: GET /automation, PUT /automation/draft,
+  // GET /automation/preview, POST /automation/publish and /automation/scan.
+  if (collection === 'automation') return automationRoute(ctx, url, path);
 
   if (collection === 'changes' && path.length === 3 && id !== undefined && uuid.test(id)
     && action === 'impacts' && method === 'GET') {
@@ -106,6 +111,7 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
   if (collection === 'tickets' && id !== undefined && uuid.test(id)) {
     if (path.length === 3 && action === 'assets' && method === 'GET') return ticketAssets(ctx, id);
     if (path.length === 3 && action === 'sla' && method === 'GET') return ticketSlaRead(ctx, id);
+    if (path.length === 3 && action === 'automation' && method === 'GET') return ticketAutomationRuns(ctx, id);
     if (path.length === 3 && action === 'route' && method === 'POST') return routeTicketByCategory(ctx, id);
     if (path.length === 3 && action === 'sla' && method === 'POST') {
       return ticketSlaTicketAlertScan(ctx, id);

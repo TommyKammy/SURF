@@ -216,7 +216,8 @@ function auditLink(eventId: string | null | undefined) {
 
 export function auditTargetLink(action: string, targetId: string) {
   const encoded = encodeURIComponent(targetId);
-  if (action.startsWith('ticket.')) return `#tickets?id=${encoded}`;
+  if (action.startsWith('ticket.') || action === 'automation.apply') return `#tickets?id=${encoded}`;
+  if (action.startsWith('automation.')) return '#automation';
   if (action.startsWith('catalog.') || action.startsWith('request.')) return `#requests?id=${encoded}`;
   if (action.startsWith('user.')) return `#users?id=${encoded}`;
   if (action.startsWith('group.')) return `#groups?id=${encoded}`;

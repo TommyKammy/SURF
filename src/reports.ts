@@ -415,14 +415,26 @@ export async function auditLog(ctx: Context) {
   const toValue = url.searchParams.get('to');
   const window = auditorLogWindow(grant, fromValue, toValue);
   await recordAuditRead(ctx, grant, { from: window.from, to: window.to, limit: 100 });
-  const events = await rows<Row>(statement(ctx, `SELECT o.event_id,o.occurred_at,o.action,o.target_id,
-    o.detail,o.correlation_id,a.name AS actor,o.policy_revision
+  // Applied automation rules are listed beside the operations that caused
+  // them, with "自動化" as the actor and the triggering event in the detail.
+  const events = await rows<Row>(statement(ctx, `SELECT * FROM (
+    SELECT o.event_id,o.occurred_at,o.action,o.target_id,
+      o.detail,o.correlation_id,a.name AS actor,o.policy_revision
     FROM operations o
     JOIN users a ON a.id = o.actor_id
-    JOIN users u ON u.id = ? AND u.active = 1
     WHERE o.occurred_at >= ? AND o.occurred_at <= ?
-    ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 100`,
-  ctx.actor.id, window.from, window.to));
+    UNION ALL
+    SELECT r.id,r.created_at,'automation.apply',r.ticket_id,
+      json_object('ruleId',r.rule_id,'ruleName',r.rule_name,'revision',r.revision,'trigger',r.trigger,
+        'sourceEvent',r.event_id,'actions',json(r.actions),'groupId',res.group_id,
+        'assigneeId',res.assignee_id,'priority',res.priority),
+      o.correlation_id,'自動化',o.policy_revision
+    FROM automation_runs r JOIN operations o ON o.event_id = r.event_id
+    LEFT JOIN automation_run_results res ON res.run_id = r.id
+    WHERE r.created_at >= ? AND r.created_at <= ?
+  ) WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1)
+  ORDER BY occurred_at DESC,event_id DESC LIMIT 100`,
+  window.from, window.to, window.from, window.to, ctx.actor.id));
   return json({
     events: events.map((event) => ({
       ...event,

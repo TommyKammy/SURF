@@ -200,13 +200,13 @@ export const navGroups = [
   { cap:'ワークスペース', links: [['home','home','ホーム'],['inbox','inbox','受信箱'],['tickets','tickets','チケット'],['requests','check','申請・承認'],['knowledge','book','ナレッジ']] },
   { cap:'サービス', links: [['catalog','grid','サービスカタログ'],['assets','box','資産・CMDB'],['changes','swap','変更管理'],['sla','clock','SLA・ルーティング'],['reports','chart','レポート']] },
 ];
-export const adminLinks = [['users','users','ユーザー管理'],['groups','group','グループ管理'],['departments','building','部署管理'],['workflows','tickets','ワークフロー設定'],['audit','shield','監査ログ'],['governance','lock','権限棚卸し'],['integrations','group','ローカル連携']];
+export const adminLinks = [['users','users','ユーザー管理'],['groups','group','グループ管理'],['departments','building','部署管理'],['workflows','tickets','ワークフロー設定'],['automation','bolt','自動化ルール'],['audit','shield','監査ログ'],['governance','lock','権限棚卸し'],['integrations','group','ローカル連携']];
 export const sectionOf = { ticket:'tickets', article:'knowledge', edit:'knowledge', request:'requests', settings:'', catalog:'catalog', inbox:'inbox', asset:'assets', sla:'sla', changes:'changes', governance:'governance', integrations:'integrations' };
 export const pageTitle = {
   home:'ホーム', inbox:'受信箱', tickets:'チケット', ticket:'チケット詳細', catalog:'サービスカタログ', requests:'申請・承認',
   request:'申請詳細', knowledge:'ナレッジ', article:'記事', edit:'記事を編集', reports:'運用・レポート',
   assets:'資産・CMDB', asset:'資産詳細', sla:'SLA・ルーティング', changes:'変更管理',
-  workflows:'ワークフロー設定', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
+  workflows:'ワークフロー設定', automation:'自動化ルール', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
   users:'ユーザー管理', groups:'グループ管理', departments:'部署管理', settings:'アカウント設定',
 };
 

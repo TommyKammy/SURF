@@ -3,6 +3,7 @@
 export default {
   // Stage 2/3 normal screens
   '記事の下書きを作成': 'Create article draft',
+  '自動化ルールの適用': 'Automation rules applied',
   '依頼者に公開する返信': 'Public reply to requester',
   '担当者のみの非公開メモ': 'Private staff note',
   '件名またはチケット番号': 'Subject or ticket number',

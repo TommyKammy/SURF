@@ -1,3 +1,4 @@
+import { automationFor, automationStatements } from './automation.js';
 import { categories, previousStatuses, statuses } from './domain.js';
 import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
@@ -1164,6 +1165,10 @@ export function insertTicket(ctx: Context, event: string, now: string, ticket: {
 }
 
 export async function ticketCreate(ctx: Context) {
+  // The published rules are read while the body is parsed; a refused body
+  // leaves the read unobserved, so its failure is not an unhandled rejection.
+  const rules = automationFor(ctx.db, 'ticket.created');
+  rules.catch(() => undefined);
   const body = await jsonInput(ctx.request, ['title','description','category','impact','urgency','kind']);
   const title = field(body.title, '件名', 140);
   const description = field(body.description, '詳細', 8000);
@@ -1172,6 +1177,7 @@ export async function ticketCreate(ctx: Context) {
   const impact = integer(body.impact, 1, 3);
   const urgency = integer(body.urgency, 1, 3);
   const id = crypto.randomUUID();
+  const automation = await rules;
   const result = await commit(ctx, {
     action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind],
     gate: `SELECT 1 FROM users u WHERE ${activeActor}
@@ -1185,12 +1191,17 @@ export async function ticketCreate(ctx: Context) {
     write: (event, now) => [insertTicket(ctx, event, now, {
       id, requester: ctx.actor.id, title, description, category, impact, urgency, group: 'helpdesk', kind,
       autoRoute: true,
+    }), ...automationStatements(ctx.db, automation, {
+      event, now, ticketId: id, trigger: 'ticket.created',
+      facts: { category, kind, text: `${title}\n${description}`, department: ctx.actor.department },
     })],
   });
   return json({ ...result, ...await viewTicket(ctx, result.targetId) }, result.replay ? 200 : 201);
 }
 
 export async function ticketUpdate(ctx: Context, id: string) {
+  const rules = automationFor(ctx.db, 'ticket.updated');
+  rules.catch(() => undefined);
   const current = await viewTicket(ctx, id);
   if (!current.ticket.can_manage) return forbidden();
   if (current.ticket.merged) return conflict();
@@ -1205,6 +1216,7 @@ export async function ticketUpdate(ctx: Context, id: string) {
   const tags = [...new Set(field(body.tags, 'タグ', 160, 0).split(',').map((tag) => tag.trim()).filter(Boolean))];
   if (tags.length > 10 || tags.some((tag) => tag.length > 24)) return invalid('タグは最大10件、1件24文字までです。');
   const from = previousStatuses(status);
+  const automation = await rules;
   const result = await commit(ctx, {
     action: 'ticket.update', target: id, input: [id, version, status, category, impact, urgency, group, assignee, tags],
     gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
@@ -1227,7 +1239,10 @@ export async function ticketUpdate(ctx: Context, id: string) {
       resolved_at = CASE WHEN ? IN ('open','pending') THEN NULL
         WHEN ? = 'resolved' AND resolved_at IS NULL THEN ? ELSE resolved_at END
       WHERE id = ? AND ${committed}`, status, category, impact, urgency, group, assignee,
-    group, assignee, tags.join(', '), now, status, status, now, id, event)],
+    group, assignee, tags.join(', '), now, status, status, now, id, event),
+    ...automationStatements(ctx.db, automation, {
+      event, now, ticketId: id, trigger: 'ticket.updated', facts: { category },
+    })],
   });
   return json(result);
 }

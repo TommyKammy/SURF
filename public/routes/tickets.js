@@ -3,7 +3,7 @@ import {
   createArticleSuggestionController, intakeSuggestionTerm, isComposingInput,
 } from '../article-suggestions.js';
 import { authorizationKey, createTicketCache, filterKey, listKey } from '../tickets-cache.js';
-import { categories, escape as e, getLanguage, number, options, statuses, t } from '../ui.js';
+import { categories, escape as e, getLanguage, number, options, statuses, t, time } from '../ui.js';
 import { header } from '../views/common.js';
 import { articleLinks, articleEditor } from '../views/knowledge.js';
 import * as view from '../views/tickets.js';
@@ -789,6 +789,7 @@ async function ticketExtras(ticket, signal) {
   html += `<div class="card padded ticket-attachment-host" data-ticket-attachments></div>`;
   if (ticket.can_manage && staff()) {
     html += `<section class="card padded" data-ticket-delivery aria-label="${e(t('支援提案と作業実行'))}"></section>`;
+    html += `<section class="card padded" data-ticket-automation hidden></section>`;
   }
   return html;
 }
@@ -836,6 +837,19 @@ async function mountTicketIntegration(ticket, selector, signal, isCurrent = () =
       }
     });
   }
+  const automationHost = root.querySelector('[data-ticket-automation]');
+  if (automationHost && ticket.can_manage && staff()) {
+    mountWhenVisible(automationHost.previousElementSibling ?? automationHost, signal, isCurrent, async () => {
+      try {
+        const data = await api('tickets/' + encodeURIComponent(ticket.id) + '/automation', { signal });
+        if (signal.aborted || !isCurrent() || !automationHost.isConnected || !data.runs?.length) return;
+        automationHost.innerHTML = automationPanel(data.runs);
+        automationHost.hidden = false;
+      } catch (error) {
+        if (error?.status === 401) throw error;
+      }
+    });
+  }
   const deliveryHost = root.querySelector('[data-ticket-delivery]');
   if (deliveryHost && ticket.can_manage && staff()) {
     mountWhenVisible(deliveryHost, signal, isCurrent, async () => {
@@ -853,6 +867,18 @@ async function mountTicketIntegration(ticket, selector, signal, isCurrent = () =
       }
     });
   }
+}
+
+// Applied automation rules, for staff. The panel stays hidden when no rule
+// has touched the ticket, so ordinary tickets show nothing extra.
+function automationPanel(runs) {
+  const items = runs.map((run) => {
+    const result = [run.group_name, run.assignee_name ?? t('未割当'), run.priority ? 'P' + run.priority : '']
+      .filter(Boolean).join(' · ');
+    return `<li><strong>${e(run.rule_name)}</strong> <span class="muted">${time(run.created_at)}</span>
+      <br><small>${e(result)}</small>${run.note ? `<br><small>${e(run.note)}</small>` : ''}</li>`;
+  });
+  return `<h2>${e(t('自動化ルールの適用'))}</h2><ul class="article-links">${items.join('')}</ul>`;
 }
 
 function statusPayload(ticket, status) {

@@ -634,6 +634,7 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .invalid-row { background: color-mix(in srgb, var(--ui-urgent) 8%, transparent); }
 .suggestion-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--ui-line); }
 .suggestion-row:first-of-type { border-top: 0; }
+.form-stack .field-label { display: block; margin-bottom: 4px; font-size: .87rem; font-weight: 600; }
 .form-stack label.check, .card label.check { display: flex; align-items: center; gap: 8px; min-height: 32px; font-weight: 500; }
 .form-stack label.check input, .card label.check input { width: auto; min-height: 0; }
 

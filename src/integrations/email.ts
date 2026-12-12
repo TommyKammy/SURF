@@ -2,6 +2,7 @@ import { conflict, field, HttpError, json, jsonInput } from '../http.js';
 import type { Actor } from '../identity.js';
 import { committed, statement, type Context } from '../store.js';
 import { insertTicket, viewTicket } from '../tickets.js';
+import { automationFor, automationStatements } from '../automation.js';
 import { localContract } from './contracts.js';
 import {
   activeUserByEmail, digest, emailInput, nowIso, optionalText, requireConnection, type Db,
@@ -265,6 +266,7 @@ async function createTicket(
       name: input.sender.name, department: input.sender.department,
     },
   };
+  const automation = await automationFor(ctx.db, 'ticket.created');
   try {
     await ctx.db.batch([
       await operationStatement(ctx, event, input.sender.id, operationId, 'integration.email.ticket.create',
@@ -281,6 +283,11 @@ async function createTicket(
         crypto.randomUUID(), input.messageId, input.threadKey, input.inReplyTo, input.sender.email,
         input.sender.id, input.subject, input.text, input.hash, ticketId, now, event,
       ),
+      ...automationStatements(ctx.db, automation, {
+        event, now, ticketId, trigger: 'ticket.created',
+        facts: { category, kind: 'incident', text: `${input.subject}\n${input.text}`,
+          department: input.sender.department ?? null },
+      }),
     ]);
   } catch (error) {
     const row = await existing(ctx.db, input.messageId);

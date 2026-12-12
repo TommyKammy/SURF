@@ -20,6 +20,7 @@ export default {
   'グループ管理': 'Groups',
   '部署管理': 'Departments',
   'ワークフロー設定': 'Workflows',
+  '自動化ルール': 'Automation rules',
   'ワークフロー': 'Workflows',
   '監査ログ': 'Audit log',
   '監査・連携': 'Audit & integrations',

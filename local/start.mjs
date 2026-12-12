@@ -78,7 +78,7 @@ async function shutdown() {
 
 console.log(`SURF ITSM  |  ${url.origin}  |  ローカルデモ`);
 console.log(runnerEnabled
-  ? `自動処理    |  SLA期限スキャン + 模擬配送/承認済み作業  |  ${interval}ms`
+  ? `自動処理    |  SLA期限スキャン + 自動化の時間経過 + 模擬配送/承認済み作業  |  ${interval}ms`
   : '自動処理    |  SURF_OPERATIONS_RUNNER により停止中');
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
