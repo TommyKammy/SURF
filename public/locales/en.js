@@ -36,6 +36,7 @@ export default {
   // Stage 5/6 operations screens
   '運用・レポート': 'Operations & reports',
   '変更管理': 'Change management',
+  '障害のお知らせ': 'Outages',
   '監査・権限棚卸し': 'Audit & access review',
   '権限棚卸し': 'Access review',
   'ローカル連携': 'Local integrations',

@@ -372,9 +372,36 @@ function ticketInformation(ticket, user) {
       <dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd><dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>
       <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
         ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
-      ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}</dl>
+      ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}
+      ${staff ? outageRow(ticket, merged) : ''}</dl>
     ${tools(ticket)}
   </aside>`;
+}
+
+// Outage announcements (src/outages.ts). Staff see the linked outage in the
+// information panel and can link one; the requester sees a published
+// outage's state, workaround and public updates on their ticket.
+const outageStates = { investigating: '調査中', identified: '原因特定', monitoring: '経過観察', resolved: '解決済み' };
+
+function outageRow(ticket, merged) {
+  const outage = ticket.outage;
+  if (outage) {
+    return `<dt>${e(t('障害'))}</dt><dd><a href="#outages?id=${e(outage.id)}">${e(outage.title)}</a> · ${e(t(outageStates[outage.status]))}</dd>`;
+  }
+  if (!ticket.can_manage || merged) return '';
+  return `<dt>${e(t('障害'))}</dt><dd data-outage-slot><button type="button" class="linkbtn" data-action="outage-link-open" data-ticket="${e(ticket.id)}">${e(t('紐付ける'))}</button>
+    · <a href="#outages?id=new&from=${e(ticket.id)}">${e(t('障害を登録'))}</a></dd>`;
+}
+
+function outageSection(ticket, user) {
+  const outage = ticket.outage;
+  if (!outage || user?.role !== 'requester') return '';
+  return `<section class="card padded outage-notice"><h2>${e(t('障害のお知らせ'))}：${e(outage.title)}</h2>
+    <p><span class="badge ${outage.status === 'resolved' ? 'resolved' : 'pending'}"><i></i>${e(t(outageStates[outage.status]))}</span></p>
+    ${outage.workaround && outage.status !== 'resolved' ? `<p class="body-text"><strong>${e(t('回避策'))}</strong>：${e(outage.workaround)}</p>` : ''}
+    ${outage.updates?.length ? `<ol class="plain-list outage-timeline">${outage.updates.map((update) =>
+      `<li><small class="muted">${time(update.postedAt)} · ${e(t(outageStates[update.status]))}</small><p class="body-text">${e(update.body)}</p></li>`).join('')}</ol>` : ''}
+  </section>`;
 }
 
 function mergeNotice(ticket) {
@@ -453,6 +480,7 @@ function ticketFlow(ticket, replies, truncated, user, context = {}) {
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
       </section>
       ${fulfillmentSection(ticket, user)}
+      ${outageSection(ticket, user)}
       ${ticketConversation(ticket, replies, truncated, { ...context, user })}
     </div>
     ${ticketInformation(ticket, user)}

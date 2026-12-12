@@ -47,12 +47,15 @@ function request(item) {
 const links = (list, href, sub) => list.map((row) =>
   `<li><a href="${href(row)}"><strong>${e(row.title)}</strong><small>${e(sub(row))}</small></a></li>`).join('');
 
-export function portal(data) {
+// The outage banner module loads only while a published outage is shown.
+export async function portal(data) {
+  if (data.outages?.length) data.outageBanner = (await import('./outage-banner.js')).banner(data.outages);
   const items = data.items ?? [];
   return `<section class="portal-ask"><h1>${e(t('何にお困りですか？'))}</h1>
       <form id="portal-search" role="search"><label>${icon('search')}<input type="search" name="q" autocomplete="off"
         aria-label="${e(t('記事とサービスを検索'))}" placeholder="${e(t('例：VPN につながらない、PC を借りたい'))}"></label>${newTicket()}</form>
       <div class="portal-results" data-portal-results aria-live="polite"></div></section>
+    ${data.outageBanner ?? ''}
     <div class="portal-grid"><section class="card"><div class="card-heading"><div><h2>${e(t('あなたの依頼'))}</h2>
         <p class="muted">${data.waiting ? say('{name} 件があなたの回答を待っています', String(data.waiting)) : e(t('回答が必要な依頼はありません'))}</p></div>
         <a href="#tickets">${e(t('すべて見る'))} ${icon('arrow')}</a></div>

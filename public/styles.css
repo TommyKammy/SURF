@@ -1023,3 +1023,17 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .license-list .operation-row { grid-template-columns: minmax(0, 1fr); }
   .license-list .seat-meter { display: none; }
 }
+
+/* Outage announcements (#outages, portal home, ticket detail) */
+.portal-outages { display: grid; gap: 10px; margin: 0 0 16px; }
+.outage-banner { border-inline-start: 4px solid var(--ui-urgent); }
+.outage-banner.done { border-inline-start-color: var(--ui-line); }
+.outage-banner h2 { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 1rem; }
+.outage-banner p { margin: 0 0 8px; }
+.outage-timeline { margin: 0; padding: 0; list-style: none; }
+.outage-timeline li { padding: 8px 0; border-bottom: 1px solid var(--ui-line); }
+.outage-timeline li:last-child { border-bottom: 0; }
+.outage-timeline .body-text { margin: 4px 0 0; }
+.outage-notice { border-inline-start: 4px solid var(--ui-urgent); }
+.outage-pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.outage-pick select { max-inline-size: 220px; }

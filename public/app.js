@@ -38,6 +38,7 @@ const routeModules = {
   automation: () => import('./routes/automation.js'),
   fulfillment: () => import('./routes/fulfillment.js'),
   licenses: () => import('./routes/licenses.js'),
+  outages: () => import('./routes/outages.js'),
   templates: () => import('./routes/templates.js'),
   audit: () => import('./routes/audit.js'),
   governance: () => import('./routes/governance.js'),
@@ -69,10 +70,7 @@ async function loadRouteTranslations(page) {
 
 let activeModule = null;
 
-// Intake dialogs can be opened from any screen. Their forms are handled by the
-// owning route module instead of whatever route happens to be active behind the
-// dialog, so submit, draft save, suggestions and change events do not depend on
-// the caller.
+// Intake dialog forms (openable anywhere) go to their owning route module.
 const dialogFormModules = {
   'create-ticket': () => import('./routes/tickets.js'),
   'save-article': () => import('./routes/knowledge.js'),
@@ -153,9 +151,8 @@ async function loadSession() {
     const session = await api('me', { signal });
     if (signal.aborted) return;
     state.user = session.user;
-    // Permissions and the login actor list are part of the session boundary,
-    // not page chrome. Resolve both before render() replaces state.signal; a
-    // deferred load would be aborted by reset() and could hide auditor links.
+    // Session boundary: load before render() replaces state.signal (reset()
+    // would abort a deferred load and could hide auditor links).
     await Promise.all([loadLoginAccounts(signal), loadAuditorStatus(signal)]);
     if (signal.aborted) return;
     await applyLanguage();

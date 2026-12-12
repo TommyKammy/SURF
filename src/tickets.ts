@@ -7,6 +7,7 @@ import type { Env } from './identity.js';
 import { activeActor, commit, committed, rows, staffTicket, statement, visibleArticle, visibleTicket, visibleTicketAs, type Context, type Value } from './store.js';
 import type { SlaTargetResult } from './sla-calendar.js';
 import { businessHorizons, readTicketSlaBatch, slaDueBasis, storeSlaDue, type TicketSlaView } from './ticket-sla.js';
+import { ticketOutageDetail } from './outages.js';
 
 const kinds = ['incident', 'request'] as const;
 const queues = ['all', 'mine', 'group', 'unassigned'] as const;
@@ -1038,6 +1039,8 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
   const ticket = statement(ctx, `SELECT ${summary}, t.description, t.impact, t.urgency, t.tags, t.group_id,
     t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
     t.parent_ticket_id, EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id) AS has_tasks,
+    (SELECT ot.outage_id FROM outage_tickets ot JOIN outages linked ON linked.id = ot.outage_id
+      WHERE ot.ticket_id = t.id AND (linked.published = 1 OR ${staffTicket})) AS outage_id,
     CASE WHEN t.merged_into_id IS NOT NULL OR EXISTS (
       SELECT 1 FROM ticket_merges history
       JOIN tickets merged_source ON merged_source.id = history.source_ticket_id
@@ -1100,13 +1103,17 @@ export async function ticketReplyPage(ctx: Context, id: string, url: URL, env: E
 
 export async function ticketDetail(ctx: Context, id: string, env?: Env) {
   const data = await viewTicket(ctx, id, env);
-  const tasks = await ticketTaskDetail(ctx, data.ticket as unknown as { id: string });
+  const [tasks, outage] = await Promise.all([
+    ticketTaskDetail(ctx, data.ticket as unknown as { id: string }),
+    ticketOutageDetail(ctx, data.ticket as unknown as { id: string }),
+  ]);
   // The detail request already resolved and revalidated the actor. Returning
   // that same actor lets the UI detect an authz_version change without a second
   // /me round trip; every read and write still authorizes independently.
   return json({
     ...data,
     ...tasks,
+    ...outage,
     viewer: {
       id: ctx.actor.id,
       role: ctx.actor.role,

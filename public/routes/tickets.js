@@ -273,6 +273,7 @@ function withTasks(detail) {
   if (!detail?.ticket) return detail;
   const info = { tasks: detail.tasks, summary: detail.task_summary, task: detail.task, block: detail.resolution_block };
   detail.ticket.fulfillment = info.tasks || info.task ? info : null;
+  detail.ticket.outage = detail.outage ?? null;
   return detail;
 }
 
@@ -1335,6 +1336,7 @@ async function toggleConversationTimeline(button) {
 }
 
 export async function action(name, button) {
+  if (name === 'outage-link-open' || name === 'outage-link-confirm') return (await import('../outage-link.js')).action(name, button);
   if (name === 'reply-template-open') {
     const textarea = document.querySelector('#reply textarea[name="body"]');
     if (textarea) openTemplatePicker(textarea, false);

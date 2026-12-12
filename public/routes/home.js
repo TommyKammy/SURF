@@ -43,7 +43,7 @@ export async function submitForm(form, values) {
 
 export async function action(name, button) {
   if (name === 'home-accept') return (await import('../views/today-accept.js')).accept(button);
-  if (name === 'portal-answer') return (await portal()).answer(button);
+  if (name === 'portal-answer' || name === 'outage-report') return (await portal())[name.slice(7)](button);
   if (name !== 'portal-ask') return false;
   await loadTranslations(['tickets']);
   if (!button.isConnected) return;

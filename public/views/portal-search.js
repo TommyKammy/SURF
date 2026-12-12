@@ -41,6 +41,11 @@ export function search(input) {
   controller.update(input.value.slice(0, 100));
 }
 
+// "I am affected" on an outage banner (routes/outages.js reports it).
+export async function report(button) {
+  return (await import('../routes/outages.js')).action('outage-report', button);
+}
+
 export function answer(button) {
   const row = button.closest('.portal-request');
   openDialog(t('回答する'), `<form id="portal-answer" class="form-stack" data-id="${e(button.dataset.id)}">

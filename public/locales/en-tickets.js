@@ -206,4 +206,15 @@ export default {
   '⌘/Ctrl + Enter で送信': '⌘/Ctrl + Enter to send',
   '投稿しました。状態は変更できませんでした。': 'Posted. The status could not be changed.',
   '投稿して状態を変更しました。': 'Posted and changed the status.',
+  // Outage links and the requester's outage notice
+  '障害': 'Outage',
+  '紐付ける': 'Link',
+  '障害を登録': 'Record an outage',
+  '障害に紐付けました。': 'Linked to the outage.',
+  '対応中の障害はありません。': 'No active outages.',
+  '障害のお知らせ': 'Outage',
+  '調査中': 'Investigating',
+  '原因特定': 'Identified',
+  '経過観察': 'Monitoring',
+  '回避策': 'Workaround',
 };

@@ -6,6 +6,7 @@ import { completedBusinessMinutes, type BusinessCalendar } from './sla-calendar.
 import { activeActor, rows, statement, visibleTicket, type Context } from './store.js';
 import { recentArticles } from './articles.js';
 import { recentTickets, todayQueue } from './tickets.js';
+import { portalOutages } from './outages.js';
 
 const MAX_TIME = '9999-12-31T23:59:59.999Z';
 export const HOME_TICKET_LIMIT = 6;
@@ -295,7 +296,7 @@ interface PortalTicketRow extends Record<string, unknown> {
 export async function homePortal(ctx: Context) {
   const now = new Date();
   const since = new Date(now.getTime() - PORTAL_RESOLVED_DAYS * 86_400_000).toISOString();
-  const [tickets, inbox, articles, services] = await Promise.all([
+  const [tickets, inbox, articles, services, outages] = await Promise.all([
     rows<PortalTicketRow>(statement(ctx, `SELECT t.id,t.number,t.kind,t.title,t.status,t.updated_at,
         assigned.name AS assignee,author.name AS reply_author,substr(r.body,1,160) AS reply_body
       FROM tickets t JOIN users u ON ${activeActor}
@@ -312,6 +313,7 @@ export async function homePortal(ctx: Context) {
       FROM catalog_items i JOIN catalog_revisions v ON v.item_id = i.item_id AND v.revision = i.current_revision
       JOIN support_groups g ON g.id = v.fulfillment_group_id AND g.active = 1 JOIN users u ON ${activeActor}
       ORDER BY v.item_id LIMIT ?`, ctx.actor.id, PORTAL_SERVICE_LIMIT)),
+    portalOutages(ctx),
   ]);
   const ticketItems = tickets.map((row) => {
     // A requester's public reply reopens a pending ticket (and resumes its
@@ -347,5 +349,6 @@ export async function homePortal(ctx: Context) {
     items: items.slice(0, PORTAL_REQUEST_LIMIT),
     articles,
     services,
+    outages,
   });
 }

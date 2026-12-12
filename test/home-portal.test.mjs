@@ -102,8 +102,8 @@ test('answering from the home reaches the assignee inbox as unread', async () =>
   assert.deepEqual(item.next, { step: 'working', from: '青木 直樹' });
 });
 
-test('the requester home shows next steps and progress, highlighting what waits on the requester', () => {
-  const html = portal({
+test('the requester home shows next steps and progress, highlighting what waits on the requester', async () => {
+  const html = await portal({
     waiting: 1, total: 3,
     items: [
       { type: 'ticket', id: 'a', number: 2, kind: 'request', title: 'アカウント発行', status: 'pending', link: '#tickets?id=a',
@@ -127,6 +127,27 @@ test('the requester home shows next steps and progress, highlighting what waits 
   assert.match(html, /青木 直樹が対応しています。/);
   assert.match(html, /href="#catalog\?id=pc"/);
   assert.doesNotMatch(html, /dashboard-grid|metric/);
+  assert.doesNotMatch(html, /portal-outages/);
+});
+
+test('the requester home shows published outages with a report button or a link to the report', async () => {
+  const base = { waiting: 0, total: 0, items: [], articles: [], services: [] };
+  const html = await portal({ ...base, outages: [
+    { id: 'o1', title: 'メール<障害>', status: 'identified', symptoms: '送れない', workaround: 'Web 版を使う',
+      latest: { body: '復旧作業中です。', postedAt: '2026-12-12T01:00:00Z' }, reportedTicketId: null },
+    { id: 'o2', title: 'VPN', status: 'investigating', symptoms: '接続できない', workaround: '', latest: null, reportedTicketId: 't9' },
+    { id: 'o3', title: 'プリンター', status: 'resolved', symptoms: '', workaround: '再起動', latest: { body: '復旧しました。' }, reportedTicketId: null },
+  ] });
+  assert.equal(html.match(/class="card padded outage-banner/g).length, 3);
+  assert.match(html, /メール&lt;障害&gt;/);
+  assert.match(html, /<p>復旧作業中です。<\/p>/);
+  assert.match(html, /<strong>回避策<\/strong>：Web 版を使う/);
+  assert.match(html, /data-action="outage-report" data-id="o1"/);
+  assert.match(html, /<p>接続できない<\/p>/);
+  assert.match(html, /href="#tickets\?id=t9">報告済み/);
+  assert.doesNotMatch(html, /data-id="o2"|data-id="o3"/);
+  assert.doesNotMatch(html, /再起動/);
+  assert.match(html, /outage-banner done/);
 });
 
 test('the requester ticket detail does not name the support group', () => {
