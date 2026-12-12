@@ -9,6 +9,7 @@ import { departmentCreate, departmentList, departmentRead, departmentUpdate, dir
 import { auditorReadOnlyGate, governanceRoute } from './governance.js';
 import { choice, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
+import { chatEventRoute } from './integrations/chat.js';
 import { integrationAnonymousRoute, integrationRoute } from './integrations/router.js';
 import { home, homeMetrics, homePortal, homeRecent, homeToday } from './home.js';
 import { moduleRoute } from './module-routes.js';
@@ -180,6 +181,10 @@ export default {
     const correlation = crypto.randomUUID();
     let actor: Actor | null = null;
     try {
+      // A signed Slack / Teams mock event carries no cookie and no Origin; its
+      // signature is checked before anything else is read.
+      const chat = await chatEventRoute(request, env, db, url, correlation);
+      if (chat !== undefined) return harden(chat);
       if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
         throw new HttpError(403, 'ORIGIN_DENIED', '同じオリジンから送信してください。');
       }

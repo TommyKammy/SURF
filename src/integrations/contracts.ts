@@ -49,14 +49,16 @@ export const sourceDefinitions: Record<IntegrationSource, SourceDefinition> = {
   slack: {
     kind: 'chat',
     label: 'Slack',
-    capabilities: ['chat.outbox', 'destination.authorization', 'retry'],
-    boundary: '通知はD1 outboxからローカル受信箱へだけ配送します。Slack APIは呼びません。',
+    capabilities: ['chat.outbox', 'destination.authorization', 'retry', 'chat.inbound.ticket',
+      'chat.article.suggestions', 'chat.thread.reply', 'chat.approval.action', 'signature.verification'],
+    boundary: '署名付きのローカル模擬イベントだけを受け、通知はD1 outboxからローカル受信箱へだけ配送します。Slack APIは呼びません。',
   },
   teams: {
     kind: 'chat',
     label: 'Microsoft Teams',
-    capabilities: ['chat.outbox', 'destination.authorization', 'retry'],
-    boundary: '通知はD1 outboxからローカル受信箱へだけ配送します。Teams APIは呼びません。',
+    capabilities: ['chat.outbox', 'destination.authorization', 'retry', 'chat.inbound.ticket',
+      'chat.article.suggestions', 'chat.thread.reply', 'chat.approval.action', 'signature.verification'],
+    boundary: '署名付きのローカル模擬イベントだけを受け、通知はD1 outboxからローカル受信箱へだけ配送します。Teams APIは呼びません。',
   },
   okta: {
     kind: 'workforce',

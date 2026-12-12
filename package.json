@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=browser --format=esm --target=es2023 --minify --charset=utf8 --tree-shaking=true --outfile=dist/index.js",
     "dev": "npm run build && node local/start.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
+    "chat:drill": "npm run build && node local/chat-drill.mjs",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

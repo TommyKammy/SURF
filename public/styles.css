@@ -896,6 +896,19 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .integration-badge { display: inline-block; padding: 2px 6px; border-radius: 10px; background: var(--ui-neutral); color: var(--ui-neutral-text); font-size: .72rem; font-weight: 650; white-space: nowrap; }
 .integration-badge.state-passed, .integration-badge.state-succeeded, .integration-badge.state-available, .integration-badge.state-delivered { background: #e3f4ea; color: #236046; }
 .integration-badge.state-failed, .integration-badge.state-failed_delivery, .integration-badge.state-rejected { background: #fbe9e4; color: #8b3d2f; }
+.chat-threads { display: grid; gap: 12px; }
+.chat-thread { border: 1px solid var(--ui-line); border-radius: 8px; padding: 10px 12px; display: grid; gap: 8px; min-width: 0; }
+.chat-thread > header { display: grid; gap: 2px; }
+.chat-thread > header small { color: var(--ui-muted); font-size: .72rem; overflow-wrap: anywhere; }
+.chat-entries { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.chat-entry { border-left: 3px solid var(--ui-line); padding: 2px 0 2px 8px; display: grid; gap: 4px; min-width: 0; font-size: .8rem; }
+.chat-entry.from-in { border-left-color: var(--ui-accent); }
+.chat-entry.from-out { border-left-color: #6a8fb5; }
+.chat-entry p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-meta { color: var(--ui-muted); font-size: .72rem; }
+.chat-articles { margin: 0; padding-left: 18px; }
+.chat-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.chat-button { border: 1px solid var(--ui-line); border-radius: 6px; padding: 2px 8px; font-size: .74rem; color: var(--ui-muted); }
 .integration-badge.state-queued, .integration-badge.state-retry, .integration-badge.state-manual_required { background: var(--ui-attention); color: var(--ui-attention-text); }
 :root[data-theme="dark"] .integration-badge.state-passed, :root[data-theme="dark"] .integration-badge.state-succeeded, :root[data-theme="dark"] .integration-badge.state-available, :root[data-theme="dark"] .integration-badge.state-delivered { background: #203e30; color: #9fe2bb; }
 :root[data-theme="dark"] .integration-badge.state-failed, :root[data-theme="dark"] .integration-badge.state-failed_delivery, :root[data-theme="dark"] .integration-badge.state-rejected { background: #42241e; color: #ffb3a3; }

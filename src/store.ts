@@ -9,6 +9,13 @@ export interface Context {
   request: Request;
   correlation: string;
   session: string;
+  /**
+   * Set only for a signed chat event (src/integrations/chat.ts). The actor has
+   * no sign-in session there; commit() instead requires, in the same batch,
+   * that the actor still owns this active chat delivery address and that the
+   * chat connection is available.
+   */
+  chat?: { source: 'slack' | 'teams'; address: string };
 }
 
 export const activeActor = 'u.id = ? AND u.active = 1';
@@ -116,17 +123,24 @@ export async function commit(ctx: Context, command: {
   const hash = await requestHash(command.action, command.input);
   const event = crypto.randomUUID();
   const now = new Date().toISOString();
+  const principal = ctx.chat
+    ? `SELECT 1 FROM delivery_destinations d JOIN users viewer ON viewer.id = d.user_id
+      JOIN integration_connections c ON c.source = d.channel AND c.status = 'available'
+      WHERE d.channel = ? AND d.address = ? AND d.active = 1 AND d.user_id = ?
+      AND viewer.active = 1 AND viewer.authz_version = ?`
+    : `SELECT 1 FROM local_sessions s JOIN users viewer ON viewer.id = s.user_id
+      WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
+      AND viewer.active = 1 AND viewer.authz_version = ?`;
+  const principalArgs: Value[] = ctx.chat
+    ? [ctx.chat.source, ctx.chat.address, ctx.actor.id, ctx.actor.authz_version]
+    : [ctx.session, ctx.actor.id, ctx.actor.authz_version];
   const audit = statement(ctx, `INSERT INTO operations
     (event_id, actor_id, operation_id, action, target_id, request_hash, correlation_id, occurred_at, detail)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${command.detail ?? "'{}'"}
-    WHERE EXISTS (${command.gate}) AND EXISTS (
-      SELECT 1 FROM local_sessions s JOIN users viewer ON viewer.id = s.user_id
-      WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
-      AND viewer.active = 1 AND viewer.authz_version = ?
-    )
+    WHERE EXISTS (${command.gate}) AND EXISTS (${principal})
     ON CONFLICT(actor_id, operation_id) DO NOTHING`,
   event, ctx.actor.id, operation, command.action, command.target, hash, ctx.correlation, now,
-  ...(command.detailArgs ?? []), ...command.gateArgs, ctx.session, ctx.actor.id, ctx.actor.authz_version);
+  ...(command.detailArgs ?? []), ...command.gateArgs, ...principalArgs);
 
   await ctx.db.batch([audit, ...command.write(event, now)]);
   const receipt = await statement(ctx, `SELECT operation_id, target_id, request_hash, event_id FROM operations

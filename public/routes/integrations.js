@@ -27,14 +27,18 @@ function isAbort(error) {
   return state.signal.aborted || error?.name === 'AbortError';
 }
 
-function sourceDetail(data, source) {
+const chatSources = ['slack', 'teams'];
+
+function sourceDetail(data, source, threads) {
   const jobs = (data.jobs ?? []).filter((job) => job.source === source.source);
-  const inbound = source.source === 'email' ? (data.inbound ?? []) : [];
+  const inbound = (data.inbound ?? []).filter((row) => (row.source ?? 'email') === source.source);
+  const chat = chatSources.includes(source.source);
   return `<section class="integration-detail-body" data-integration-detail="${e(source.source)}">
     <p class="muted">${e(t('一覧のカードと同じローカル契約を使用します。外部へは接続しません。'))}</p>
     ${sourceCards({ sources: [source] })}
     ${jobs.length ? jobsSection({ jobs }) : ''}
-    ${inbound.length ? inboundSection({ inbound }) : ''}
+    ${inbound.length || chat ? inboundSection({ inbound, source: source.source }) : ''}
+    ${chat ? threadsSection(threads) : ''}
   </section>`;
 }
 
@@ -43,12 +47,14 @@ function sourceDetail(data, source) {
 let sourceCards = () => '';
 let jobsSection = () => '';
 let inboundSection = () => '';
+let threadsSection = () => '';
 
 async function decorate() {
   const ui = await integrationsUi();
   sourceCards = ui.renderSourceCards;
   jobsSection = ui.renderJobs;
   inboundSection = ui.renderInbound;
+  threadsSection = ui.renderChatThreads;
 }
 
 export async function render() {
@@ -80,11 +86,16 @@ export async function render() {
   const sourceId = params.get('source');
   currentSource = sourceId ? (data.sources ?? []).find((source) => source.source === sourceId) : null;
   if (currentSource) {
+    let threads = [];
+    if (chatSources.includes(currentSource.source)) {
+      threads = (await api(`integrations/chat/threads?source=${encodeURIComponent(currentSource.source)}`, { signal })).threads;
+      if (signal.aborted) return null;
+    }
     showDetail({
       label: t('ローカル連携'),
       id: currentSource.source,
       title: currentSource.label ?? currentSource.source,
-      body: sourceDetail(data, currentSource),
+      body: sourceDetail(data, currentSource, threads),
     });
   } else {
     closeDetail(false);

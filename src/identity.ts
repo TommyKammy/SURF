@@ -5,6 +5,8 @@ export interface Env {
   ASSETS: Fetcher;
   ATTACHMENTS: R2Bucket;
   ATTACHMENT_SIGNING_KEY: string;
+  /** Local mock signing secret for Slack / Teams events (src/integrations/chat.ts). */
+  CHAT_SIGNING_SECRET?: string;
 }
 
 export type Role = 'requester' | 'agent' | 'admin';

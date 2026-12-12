@@ -16,8 +16,8 @@ export async function integrationDashboard(ctx: Context) {
         FROM integration_test_runs ORDER BY finished_at DESC,id DESC LIMIT 100`),
       statement(ctx, `SELECT id,source,kind,state,summary,started_at,finished_at
         FROM integration_sync_runs ORDER BY finished_at DESC,id DESC LIMIT 20`),
-      statement(ctx, `SELECT id,external_message_id,thread_key,sender,sender_user_id,subject,
-        ticket_id,reply_id,status,reason,created_at FROM integration_inbound_messages
+      statement(ctx, `SELECT id,source,kind,action,external_message_id,thread_key,sender,sender_user_id,subject,
+        ticket_id,reply_id,catalog_request_id,status,reason,created_at FROM integration_inbound_messages
         ORDER BY created_at DESC,id DESC LIMIT 20`),
       statement(ctx, `SELECT id,source,kind,operation_key,external_id,state,attempts,max_attempts,
         next_attempt_at,last_error,result,created_at,updated_at FROM integration_jobs

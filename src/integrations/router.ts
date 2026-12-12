@@ -2,6 +2,7 @@ import { uuid } from '../http.js';
 import type { Context } from '../store.js';
 import { aiPreferencesRead, aiPreferencesUpdate, aiSearch } from './ai.js';
 import { integrationConnectionUpdate, integrationDashboard } from './dashboard.js';
+import { chatThreads } from './chat.js';
 import { inboundEmail } from './email.js';
 import { idpExchange, idpIssueAssertion, idpReadSession, idpRevoke } from './idp.js';
 import {
@@ -64,6 +65,10 @@ export function integrationRoute(ctx: Context, url: URL): Response | Promise<Res
 
   if (parts.length === 2 && parts[0] === 'email' && parts[1] === 'inbound' && method === 'POST') {
     return inboundEmail(ctx);
+  }
+
+  if (parts.length === 2 && parts[0] === 'chat' && parts[1] === 'threads' && method === 'GET') {
+    return chatThreads(ctx, url);
   }
 
   if (parts[0] === 'deliveries') {

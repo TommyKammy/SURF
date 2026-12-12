@@ -72,7 +72,7 @@ async function ticketByNumber(db: Db, number: string, kind: string) {
     .bind(number, kind).first<TicketAuthRow>();
 }
 
-function categoryFor(text: string) {
+export function categoryFor(text: string) {
   const value = text.toLowerCase();
   if (/(vpn|network|wifi|wi-fi|dns|proxy|接続|通信)/.test(value)) return 'network';
   if (/(pc|端末|プリンター|printer|monitor|ディスプレイ|キーボード|device)/.test(value)) return 'device';

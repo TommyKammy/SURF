@@ -13,6 +13,7 @@ const stateLabel = {
   succeeded: '成功', manual_required: '手動継続', retry: '再試行待ち',
   queued: '待機', running: '実行中', failed_delivery: '失敗',
   ticket_created: '起票', reply_created: '返信', rejected: '拒否',
+  suggested: '記事を提示', deflected: '自己解決', decision_recorded: '判断',
   delivered: '配送済み', pending: '待機', processing: '処理中', failed: '失敗',
 };
 
@@ -40,7 +41,7 @@ function summaryCards(data) {
   const cards = [
     ['手動継続', summary.openManual ?? 0, '未解決の障害・競合'],
     ['ジョブ', summary.pendingJobs ?? 0, '待機・再試行・手動'],
-    ['受信メール', summary.rejectedInbound ?? 0, '直近の拒否'],
+    ['受信', summary.rejectedInbound ?? 0, 'メール・チャットの直近の拒否'],
     ['配送失敗', failed, 'outbox の失敗'],
   ];
   return `<section class="integration-summary">${cards.map(([label, value, note]) =>
@@ -85,13 +86,47 @@ export function renderManualQueue(data) {
   </section>`;
 }
 
+const chatActionLabel = { create_ticket: '起票する', dismiss: '解決した', approve: '承認', return: '差し戻し' };
+
 export function renderInbound(data) {
   const rows = Array.isArray(data?.inbound) ? data.inbound : [];
-  return `<section class="card padded"><header class="integration-section-head"><h2>受信メール</h2><span class="muted">送信者認可とスレッド照合</span></header>
+  const chat = data?.source === 'slack' || data?.source === 'teams';
+  const title = chat ? '受信イベント' : '受信メール';
+  return `<section class="card padded"><header class="integration-section-head"><h2>${title}</h2><span class="muted">${chat ? '署名検証・送信者認可・重複排除' : '送信者認可とスレッド照合'}</span></header>
     ${rows.length ? `<div class="integration-list">${rows.map((row) => `<div class="integration-row">
-      <div><strong>${e(row.subject)}</strong><small>${e(row.sender)} · ${e(row.thread_key)} · ${e(row.reason || '認可済み')}</small></div>
+      <div><strong>${e(row.kind === 'action' ? `［${chatActionLabel[row.action] ?? row.action}］` : row.subject)}</strong><small>${e(row.sender)} · ${e(row.thread_key)} · ${e(row.reason || '認可済み')}</small></div>
       <div class="integration-row-state">${badge(row.status)}<small>${e(date(row.created_at))}</small></div>
-    </div>`).join('')}</div>` : '<p class="muted">受信メールはありません。</p>'}
+    </div>`).join('')}</div>` : `<p class="muted">${title}はありません。</p>`}
+  </section>`;
+}
+
+const chatDirection = { in: '利用者', bot: 'SURF の応答', out: 'SURF の通知' };
+
+function chatTarget(target) {
+  if (!target) return '<span>チケット・申請なし</span>';
+  const hash = target.type === 'ticket' ? '#tickets?id=' : '#requests?id=';
+  return `<a href="${e(hash + encodeURIComponent(target.id))}">${e(target.label)}</a>`;
+}
+
+/**
+ * Each person's threads with the bot: their messages and button presses, the
+ * bot's answers and the notices delivered into the thread. The buttons are
+ * shown, not pressed: an event can only come from a signed mock sender.
+ */
+export function renderChatThreads(threads) {
+  const rows = Array.isArray(threads) ? threads : [];
+  return `<section class="card padded"><header class="integration-section-head"><h2>チャットのスレッド</h2><span class="muted">受信イベントと配送の記録から再構成</span></header>
+    ${rows.length ? `<div class="chat-threads">${rows.map((thread) => `<article class="chat-thread">
+      <header><strong>${e(thread.person)}</strong><small>${chatTarget(thread.target)} · ${e(thread.threadKey)}</small></header>
+      <ol class="chat-entries">${(thread.entries ?? []).map((entry) => `<li class="chat-entry from-${e(entry.direction)}">
+        <small class="chat-meta">${e(chatDirection[entry.direction] ?? entry.direction)} · ${e(date(entry.at))}${entry.status && entry.direction !== 'bot' ? ` · ${badge(entry.status)}` : ''}${entry.reason ? ` · ${e(entry.reason)}` : ''}</small>
+        <p>${e(entry.text)}</p>
+        ${entry.articles?.length ? `<ul class="chat-articles">${entry.articles.map((article) =>
+          `<li><a href="${e(article.link)}">${e(article.title)}</a></li>`).join('')}</ul>` : ''}
+        ${entry.actions?.length ? `<div class="chat-buttons">${entry.actions.map((action) =>
+          `<span class="chat-button">${e(action.label)}</span>`).join('')}</div>` : ''}
+      </li>`).join('')}</ol>
+    </article>`).join('')}</div>` : '<p class="muted">スレッドはありません。</p>'}
   </section>`;
 }
 

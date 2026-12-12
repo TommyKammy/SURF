@@ -283,7 +283,7 @@ async function userBrief(db: Db, id: string | null) {
     .first<{ id: string; name: string; role: string; active: number }>();
 }
 
-interface CatalogRequestContext {
+export interface CatalogRequestContext {
   id: string;
   item_id: string;
   state: string;
@@ -304,7 +304,7 @@ interface CatalogEffectiveApprover {
   authority: 'direct' | 'handover';
 }
 
-async function catalogContext(db: Db, id: string) {
+export async function catalogContext(db: Db, id: string) {
   return db.prepare(`SELECT r.id,r.item_id,r.state,r.requester_id,r.manager_id,r.owner_id,r.ticket_id,
     r.workflow_state,r.step_index,r.content_version,r.route_json,v.title,requester.name AS requester_name
     FROM catalog_requests r
@@ -329,7 +329,7 @@ function catalogRouteStep(request: CatalogRequestContext) {
 // The extended catalog runtime pins the original approver in route_json and
 // records manager/owner handovers separately. Resolve the same effective
 // approver as src/workflow-runtime.ts before selecting notification recipients.
-async function catalogEffectiveApprover(
+export async function catalogEffectiveApprover(
   db: Db, request: CatalogRequestContext,
 ): Promise<CatalogEffectiveApprover | null> {
   const step = catalogRouteStep(request);
@@ -354,7 +354,7 @@ async function catalogEffectiveApprover(
   return { approver_id: user.id, authority: handover ? 'handover' : 'direct' };
 }
 
-async function catalogDelegates(db: Db, approverId: string, at: string) {
+export async function catalogDelegates(db: Db, approverId: string, at: string) {
   return rows<{ delegate_id: string }>(db.prepare(`SELECT d.delegate_id
     FROM catalog_approval_delegations d
     JOIN users u ON u.id = d.delegate_id AND u.active = 1 AND u.role IN ('agent','admin')
@@ -367,6 +367,19 @@ async function catalogApprovalScope(db: Db, event: EventRow) {
   if (!['catalog.requested', 'catalog.approval_required'].includes(event.event_type)) return null;
   const request = await catalogContext(db, event.aggregate_id);
   if (!request) return null;
+  const payload = parseObject(event.payload);
+  return catalogStageScope(db, request,
+    payload.source === 'handover' && Number.isSafeInteger(Number(payload.handoverSeq))
+      ? Number(payload.handoverSeq) : null);
+}
+
+/**
+ * The approval stage a request is waiting on, as the key its notices share.
+ * A chat decision compares the key stored with the notice against the key of
+ * the request now, so a decision, a resubmission or a handover after the
+ * notice makes the notice's buttons stale.
+ */
+export async function catalogStageScope(db: Db, request: CatalogRequestContext, handoverSeq: number | null = null) {
   // A handover or a concurrent state/workflow trigger can inspect the same
   // pending stage through different events. Key ordinary stage messages by the
   // stage, not by the event, so the current approver receives one copy.
@@ -378,11 +391,10 @@ async function catalogApprovalScope(db: Db, event: EventRow) {
   const stage = request.route_json && request.workflow_state?.startsWith('step-')
     ? `workflow:${request.content_version}:${request.step_index ?? 0}:${request.workflow_state}`
     : `legacy:${request.content_version}:${request.state}`;
-  const payload = parseObject(event.payload);
   let generation = 0;
   if (request.step_index !== null && request.step_index >= 0) {
-    if (payload.source === 'handover' && Number.isSafeInteger(Number(payload.handoverSeq))) {
-      generation = Number(payload.handoverSeq);
+    if (handoverSeq !== null) {
+      generation = handoverSeq;
     } else {
       const latest = await db.prepare(`SELECT COALESCE(MAX(event_seq),0) AS seq
         FROM catalog_approver_handovers
@@ -665,6 +677,31 @@ function destinationAddress(
   return `@${userId}.${channel}.mock`;
 }
 
+// Events a requester's chat thread may carry. Assignment, SLA, support
+// proposals and work jobs are about the support group's own work.
+const requesterChatEvents = new Set(['ticket.created', 'ticket.reply.public', 'ticket.status.changed']);
+
+/**
+ * The person's chat thread about a ticket or a request: the thread they
+ * opened it from, else one the first notice opens. The notice thread's key is
+ * derived from the target, so two fan-outs agree on it.
+ */
+async function chatThread(
+  db: Db, channel: DeliveryChannel, userId: string, targetType: string, targetId: string,
+) {
+  const existing = await db.prepare(`SELECT thread_key FROM chat_threads
+    WHERE source = ? AND user_id = ? AND target_type = ? AND target_id = ?
+    ORDER BY origin = 'intake' DESC, created_at, thread_key LIMIT 1`)
+    .bind(channel, userId, targetType, targetId).first<{ thread_key: string }>();
+  if (existing) return { key: existing.thread_key, created: false };
+  return { key: `notice:${targetType}:${targetId}`, created: true };
+}
+
+async function approvalAuthority(db: Db, requestId: string) {
+  const request = await catalogContext(db, requestId);
+  return request ? catalogEffectiveApprover(db, request) : null;
+}
+
 export async function fanoutDeliveryEvents(db: Db, options: {
   now?: string; consumer?: string; limit?: number;
 } = {}) {
@@ -681,7 +718,10 @@ export async function fanoutDeliveryEvents(db: Db, options: {
     const recipients = await eventRecipients(db, event);
     const approvalScope = await catalogApprovalScope(db, event);
     const destinations = await destinationMap(db);
+    const ticket = copy.target_type === 'ticket' ? await ticketContext(db, copy.target_id) : null;
+    const approval = approvalScope ? await approvalAuthority(db, copy.target_id) : null;
     const statements: D1PreparedStatement[] = [];
+    const threadStatements: D1PreparedStatement[] = [];
     for (const recipient of recipients) {
       const preferences = await preferenceMap(db, recipient.kind);
       const stored = preferences.get(recipient.id);
@@ -693,25 +733,57 @@ export async function fanoutDeliveryEvents(db: Db, options: {
         if (preference[channel] !== 1) continue;
         const address = destinationAddress(destinations, recipient.id, channel);
         if (!address) continue;
+        let { subject, body } = copy;
+        let threadKey: string | null = null;
+        let chatActions: string | null = null;
+        if (channel !== 'email') {
+          // A requester's chat thread carries only what the requester sees on
+          // the ticket screen: the receipt, public replies and the status.
+          if (ticket && recipient.id === ticket.requester_id) {
+            if (!requesterChatEvents.has(event.event_type)) continue;
+            if (event.event_type === 'ticket.created') {
+              body = `${ticketLabel(ticket)}「${ticket.title}」を受け付けました。\n${targetLink('ticket', ticket.id)}`;
+            }
+          }
+          const thread = await chatThread(db, channel, recipient.id, copy.target_type, copy.target_id);
+          threadKey = thread.key;
+          if (thread.created) {
+            threadStatements.push(db.prepare(`INSERT OR IGNORE INTO chat_threads
+              (source,user_id,thread_key,target_type,target_id,origin,created_at)
+              VALUES (?,?,?,?,?,'notice',?)`).bind(
+              channel, recipient.id, thread.key, copy.target_type, copy.target_id, now,
+            ));
+          }
+          if (approvalScope && approval && recipient.kind === 'approval_request') {
+            chatActions = JSON.stringify({
+              actions: ['approve', 'return'],
+              scope: approvalScope,
+              as: recipient.id === approval.approver_id ? 'approver' : 'delegate',
+              delegator: approval.approver_id,
+            });
+          }
+        }
         const id = crypto.randomUUID();
         const dedupeKey = approvalScope
           ? `${approvalScope}:${channel}:${recipient.id}:${recipient.kind}`
           : `${event.id}:${channel}:${recipient.id}:${recipient.kind}`;
         statements.push(db.prepare(`INSERT OR IGNORE INTO delivery_messages
           (id,event_id,channel,recipient_user_id,recipient_name,address,subject,body,target_type,target_id,
-           target_label,dedupe_key,status,attempts,next_attempt_at,created_at,updated_at)
-          VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending',0,?,?,?)`).bind(
-          id, event.id, channel, recipient.id, recipient.name, address, copy.subject, copy.body,
+           target_label,dedupe_key,status,attempts,next_attempt_at,created_at,updated_at,thread_key,chat_actions)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'pending',0,?,?,?,?,?)`).bind(
+          id, event.id, channel, recipient.id, recipient.name, address, subject, body,
           copy.target_type, copy.target_id, copy.target_label,
-          dedupeKey, now, now, now,
+          dedupeKey, now, now, now, threadKey, chatActions,
         ));
       }
     }
+    const messageCount = statements.length;
+    statements.push(...threadStatements);
     statements.push(db.prepare(`INSERT OR IGNORE INTO delivery_event_dispatches
       (event_id,dispatched_at,message_count,consumer_id) VALUES (?,?,?,?)`)
-      .bind(event.id, now, statements.length, consumer));
+      .bind(event.id, now, messageCount, consumer));
     const result = await db.batch(statements);
-    messages += result.slice(0, -1).reduce((total, item) => total + (item.meta.changes ?? 0), 0);
+    messages += result.slice(0, messageCount).reduce((total, item) => total + (item.meta.changes ?? 0), 0);
   }
   return { events: events.length, messages, consumer };
 }

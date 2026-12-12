@@ -33,6 +33,7 @@ async function apply(db, file, version) {
 export async function start({
   port = 0, persist = false, modules, modulesRoot,
   migrationsDir = new URL('../migrations/', import.meta.url),
+  chatSigningSecret = process.env.SURF_CHAT_SIGNING_SECRET,
 } = {}) {
   const workerModules = modules ?? [{ type: 'ESModule', path: root + 'dist/index.js' }];
   const workerModulesRoot = modulesRoot ?? (modules === undefined ? root + 'dist' : root);
@@ -41,6 +42,10 @@ export async function start({
   // value is only for a local process that must accept an existing link.
   const attachmentSigningKey = process.env.SURF_ATTACHMENT_SIGNING_KEY ??
     randomBytes(32).toString('hex');
+  // The Slack / Teams mock events are signed with this secret. Like the
+  // attachment key it is random for each process unless it is given, so only
+  // a local sender started with the same SURF_CHAT_SIGNING_SECRET can sign.
+  const chatSecret = chatSigningSecret || randomBytes(32).toString('hex');
   const mf = new Miniflare({ ...convertV4MiniflareOptions({
     host: '127.0.0.1',
     port,
@@ -52,7 +57,7 @@ export async function start({
     // Without a persistence path Miniflare keeps this bucket for the lifetime
     // of the process. With one, D1 and R2 are stored side by side.
     r2Buckets: { ATTACHMENTS: 'surf-attachments-local' },
-    bindings: { ATTACHMENT_SIGNING_KEY: attachmentSigningKey },
+    bindings: { ATTACHMENT_SIGNING_KEY: attachmentSigningKey, CHAT_SIGNING_SECRET: chatSecret },
     resourcePersistencePath: persist || undefined,
     assets: {
       directory: root + 'public',

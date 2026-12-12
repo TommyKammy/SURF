@@ -105,6 +105,16 @@ async function sourceChecks(db: Db, source: string): Promise<Check[]> {
         await tableExists(db, 'delivery_messages') && await tableExists(db, 'delivery_sink'),
         'D1 outbox の配送試行だけを記録します。'),
     );
+    const inbound = await tableColumns(db, 'integration_inbound_messages');
+    const notices = await tableColumns(db, 'delivery_messages');
+    results.push(
+      check('inbound_contract',
+        inbound.has('kind') && inbound.has('action') && inbound.has('response') && inbound.has('operation_id'),
+        '署名付きイベントを受信記録に1回だけ記録し、再送には同じ応答を返します。'),
+      check('thread_contract',
+        await tableExists(db, 'chat_threads') && notices.has('thread_key') && notices.has('chat_actions'),
+        'スレッドを利用者ごとに照合し、承認依頼には段階と権限を付けて配送します。'),
+    );
   } else if (kind === 'workforce' || kind === 'device') {
     const jobSql = await tableSql(db, 'integration_jobs');
     results.push(

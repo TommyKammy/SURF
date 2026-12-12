@@ -97,6 +97,44 @@ async function selectArticles(
     ORDER BY v.created_at DESC, a.id LIMIT ?`, ...args));
 }
 
+/**
+ * Search terms in a free chat sentence. Japanese has no spaces, so besides
+ * words split by spaces and punctuation it keeps runs of Latin letters and
+ * digits, katakana and kanji: 「VPNに接続できません」 gives VPN and 接続.
+ */
+export function chatSearchTerms(text: string) {
+  const terms = new Set<string>();
+  const pattern = /[A-Za-z0-9][A-Za-z0-9.+#_-]*|[ァ-ヶー]{2,}|[一-龯々]{2,}/g;
+  for (const match of text.normalize('NFKC').matchAll(pattern)) {
+    const term = match[0].replace(/[.+#_-]+$/, '');
+    if (term.length >= 2 && term.length <= 40) terms.add(term);
+    if (terms.size >= 6) break;
+  }
+  return [...terms];
+}
+
+/**
+ * Up to three published articles the person can read, for a chat message.
+ * It uses the same query as the portal's "related knowledge" suggestions and
+ * orders the matches by how many of the terms they contain, title first.
+ */
+export async function chatArticleSuggestions(ctx: Context, text: string, limit = 3) {
+  const terms = chatSearchTerms(text);
+  if (!terms.length) return [];
+  const found = await selectArticles(ctx, { terms, category: '', admin: false, suggest: true, limit: 20 });
+  const score = (row: ArticleListRow) => terms.reduce((total, term) => {
+    const needle = term.toLowerCase();
+    return total + (String(row.title).toLowerCase().includes(needle) ? 2 : 0)
+      + (String(row.snippet ?? '').toLowerCase().includes(needle) ? 1 : 0);
+  }, 0);
+  return found.map((row) => ({ row, score: score(row) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ row }) => ({
+      id: row.id, title: String(row.title), category: String(row.category), version: Number(row.version),
+    }));
+}
+
 export async function recentArticles(ctx: Context, limit: number) {
   return selectArticles(ctx, { terms: [], category: '', admin: false, suggest: false, limit });
 }
