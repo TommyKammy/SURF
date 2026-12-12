@@ -21,6 +21,7 @@ export default {
   '部署管理': 'Departments',
   'ワークフロー設定': 'Workflows',
   '自動化ルール': 'Automation rules',
+  '定型返信': 'Reply templates',
   'ワークフロー': 'Workflows',
   '監査ログ': 'Audit log',
   '監査・連携': 'Audit & integrations',

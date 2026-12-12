@@ -3,7 +3,8 @@ import {
   createArticleSuggestionController, intakeSuggestionTerm, isComposingInput,
 } from '../article-suggestions.js';
 import { authorizationKey, createTicketCache, filterKey, listKey } from '../tickets-cache.js';
-import { categories, escape as e, getLanguage, number, options, statuses, t, time } from '../ui.js';
+import { categories, escape as e, getLanguage, locale, number, options, statuses, t, time } from '../ui.js';
+import { expandTemplate } from '../reply-template-vars.js';
 import { header } from '../views/common.js';
 import { articleLinks, articleEditor } from '../views/knowledge.js';
 import * as view from '../views/tickets.js';
@@ -58,6 +59,11 @@ let conversationTimeline = null;
 let timelineGeneration = 0;
 let savedListPosition = null;
 const citationLoads = new WeakMap();
+// Where a picked reply template goes in the reply box: the ticket and the
+// text range it replaces (the "/" that opened the picker, or the selection).
+let templateInsertion = null;
+let templateSearchTimer = 0;
+let templateSearchSeq = 0;
 let detailListPosition = null;
 
 function failed(result) {
@@ -906,7 +912,14 @@ function saveReplyDraft(form) {
     body: String(data.get('body') ?? ''),
     visibility: String(data.get('visibility') ?? 'public'),
     nextStatus: String(data.get('nextStatus') ?? ''),
+    templateId: String(data.get('templateId') ?? ''),
   };
+  // Emptying the box drops the template, so the use is not counted for a
+  // reply written from scratch.
+  if (!draft.body && draft.templateId && form.elements.templateId) {
+    form.elements.templateId.value = '';
+    draft.templateId = '';
+  }
   if (!draft.body && draft.visibility === 'public' && !draft.nextStatus) replyDrafts.delete(id);
   else replyDrafts.set(id, draft);
 }
@@ -1312,6 +1325,23 @@ async function toggleConversationTimeline(button) {
 }
 
 export async function action(name, button) {
+  if (name === 'reply-template-open') {
+    const textarea = document.querySelector('#reply textarea[name="body"]');
+    if (textarea) openTemplatePicker(textarea, false);
+    return true;
+  }
+  if (name === 'reply-template-pick') {
+    button.disabled = true;
+    try {
+      await pickTemplate(button.dataset.id);
+    } catch (error) {
+      if (error.status === 401) return sessionExpired();
+      notify(error.message);
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+    return true;
+  }
   if (name === 'ticket-timeline-toggle') return toggleConversationTimeline(button);
   if (name === 'ticket-load-more') return loadMoreTickets(button);
   if (name === 'manage-ticket') {
@@ -1515,7 +1545,95 @@ async function replyCitation(form) {
   return { value: select.value };
 }
 
+function openTemplatePicker(textarea, fromSlash) {
+  const start = textarea.selectionStart ?? textarea.value.length;
+  const end = textarea.selectionEnd ?? start;
+  templateInsertion = { ticketId: state.current?.id, start: fromSlash ? Math.max(0, start - 1) : start, end, slash: fromSlash };
+  openDialog(t('定型返信を挿入'), view.replyTemplatePicker());
+  document.querySelector('#reply-template-search [name="q"]')?.focus();
+  void searchTemplates('');
+}
+
+async function searchTemplates(q) {
+  const seq = ++templateSearchSeq;
+  try {
+    const data = await api('reply-templates' + (q ? '?' + new URLSearchParams({ q }) : ''), { signal: state.signal });
+    const slot = document.querySelector('[data-template-results]');
+    if (seq !== templateSearchSeq || !slot) return;
+    slot.innerHTML = view.replyTemplateResults(data.templates ?? []);
+  } catch (error) {
+    if (state.signal.aborted) return;
+    if (error.status === 401) return sessionExpired();
+    const slot = document.querySelector('[data-template-results]');
+    if (slot) slot.innerHTML = `<p role="alert">${e(error.message)}</p>`;
+  }
+}
+
+const plainTime = (iso) => new Intl.DateTimeFormat(locale(), {
+  month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo',
+}).format(new Date(iso));
+
+const citationProblems = {
+  unreadable: '引用する記事版を閲覧できないため、引用は付けませんでした。',
+  withdrawn: '記事が公開停止されているため、引用は付けませんでした。',
+  superseded: '記事の新しい版が公開されているため、引用は付けませんでした。必要なら記事版を選び直してください。',
+  requester: '依頼者が閲覧できない記事版のため、公開返信には引用を付けませんでした。',
+};
+
+// Insert a template: expand its variables with this ticket's values and put
+// the text in the reply box for the agent to edit. Nothing is sent here.
+async function pickTemplate(id) {
+  const form = document.querySelector('#reply');
+  const insertion = templateInsertion;
+  const ticketId = state.current?.id;
+  if (!form || !insertion || !ticketId || insertion.ticketId !== ticketId) {
+    document.querySelector('#dialog')?.close();
+    return;
+  }
+  const visibility = String(new FormData(form).get('visibility') ?? 'public');
+  const data = await api(`reply-templates/${encodeURIComponent(id)}/insert?` +
+    new URLSearchParams({ ticketId, visibility }), { signal: state.signal });
+  if (!form.isConnected || state.current?.id !== ticketId) return;
+  const { text, unknown } = expandTemplate(data.template.body, data.values, {
+    number, time: plainTime, unassigned: t('未割当'), noDue: t('期限なし'),
+  });
+  const textarea = form.elements.body;
+  let start = Math.min(insertion.start, textarea.value.length);
+  let end = Math.min(Math.max(insertion.end, start), textarea.value.length);
+  // The "/" is replaced only if it is still where it was typed.
+  if (insertion.slash && textarea.value.slice(start, end) !== '/') start = end;
+  textarea.setRangeText(text, start, end, 'end');
+  form.elements.templateId.value = data.template.id;
+  const next = form.elements.nextStatus;
+  if (next && data.template.nextStatus && [...next.options].some((entry) => entry.value === data.template.nextStatus)) {
+    next.value = data.template.nextStatus;
+  }
+  const messages = [];
+  const select = form.querySelector('[data-ticket-citation]');
+  if (data.citation && select) {
+    const value = `${data.citation.articleId}:${data.citation.version}`;
+    if (![...select.options].some((entry) => entry.value === value)) {
+      select.add(new Option(`${data.citation.title ?? ''} v${data.citation.version}`, value));
+    }
+    select.value = value;
+    const loadState = citationLoads.get(select);
+    if (loadState) loadState.touched = true;
+  }
+  if (data.citationProblem) messages.push(t(citationProblems[data.citationProblem] ?? citationProblems.unreadable));
+  if (unknown.length) messages.push(t('次の差し込み変数は分からないため、そのまま残しました:') + ' ' + unknown.join(' '));
+  templateInsertion = null;
+  document.querySelector('#dialog')?.close();
+  textarea.focus();
+  saveReplyDraft(form);
+  notify([t('定型返信を挿入しました。内容を確認してから送信してください。'), ...messages].join(' '));
+}
+
 export function submitForm(form, values, formData) {
+  if (form.id === 'reply-template-search') {
+    const first = document.querySelector('[data-template-results] [data-action="reply-template-pick"]');
+    if (first) first.click();
+    return true;
+  }
   if (form.id === 'create-ticket') {
     submit(form,'tickets','POST',{ ...values, impact:Number(values.impact), urgency:Number(values.urgency) }, (result) => {
       view.clearTicketDraft();
@@ -1542,6 +1660,7 @@ export function submitForm(form, values, formData) {
         return;
       }
       let payload = { body:values.body, visibility:values.visibility ?? 'public' };
+      if (staff() && values.templateId) payload = { ...payload, templateId: values.templateId };
       if (staff() && citation.value) {
         const [articleId, versionValue] = String(citation.value).split(':');
         const articleVersion = Number(versionValue);
@@ -1619,7 +1738,20 @@ export function submitForm(form, values, formData) {
 export function input(event) {
   const form = event.target.form;
   if (form?.id === 'reply') {
+    const target = event.target;
+    // "/" typed at the start of a line opens the reply template picker.
+    if (staff() && target.name === 'body' && event.inputType === 'insertText' && event.data === '/') {
+      const caret = target.selectionStart ?? target.value.length;
+      const before = target.value.slice(0, Math.max(0, caret - 1));
+      if (before === '' || before.endsWith('\n')) openTemplatePicker(target, true);
+    }
     saveReplyDraft(form);
+    return true;
+  }
+  if (form?.id === 'reply-template-search') {
+    clearTimeout(templateSearchTimer);
+    const q = String(event.target.value ?? '').trim();
+    templateSearchTimer = setTimeout(() => { void searchTemplates(q); }, 200);
     return true;
   }
   if (form?.id === 'create-ticket') {

@@ -1,4 +1,5 @@
 import { automationFor, automationStatements } from './automation.js';
+import { templateReadable, templateUseStatement } from './reply-templates.js';
 import { categories, previousStatuses, statuses } from './domain.js';
 import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
@@ -1249,10 +1250,18 @@ export async function ticketUpdate(ctx: Context, id: string) {
 
 export async function replyCreate(ctx: Context, id: string) {
   const current = await viewTicket(ctx, id);
-  const body = await jsonInput(ctx.request, ['body','visibility','articleId','articleVersion']);
+  const body = await jsonInput(ctx.request, ['body','visibility','articleId','articleVersion','templateId']);
   const message = field(body.body, '返信', 8000);
   const visibility = choice(body.visibility, ['public','private'] as const);
   if (visibility === 'private' && !current.ticket.can_manage) return forbidden();
+  // A reply sent from a reply template names it only so the use is counted;
+  // the reply itself keeps nothing about the template.
+  let templateId: string | null = null;
+  if (body.templateId !== undefined && body.templateId !== null) {
+    if (ctx.actor.role === 'requester') return forbidden();
+    templateId = field(body.templateId, '定型返信', 80);
+    if (!await templateReadable(ctx, templateId)) return invalid('この定型返信は使用できません。');
+  }
   if ((body.articleId === undefined) !== (body.articleVersion === undefined)) {
     return invalid('引用する記事と版を両方指定してください。');
   }
@@ -1277,7 +1286,9 @@ export async function replyCreate(ctx: Context, id: string) {
     }
   }
   const result = await commit(ctx, {
-    action: 'ticket.reply', target: id, input: [id, message, visibility, citationId, citationVersion],
+    action: 'ticket.reply', target: id,
+    input: templateId ? [id, message, visibility, citationId, citationVersion, templateId]
+      : [id, message, visibility, citationId, citationVersion],
     gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
       WHERE t.id = ? AND t.status != 'closed' AND t.merged_into_id IS NULL AND ${visibleTicket}
       AND (? = 'public' OR ${staffTicket})`,
@@ -1291,6 +1302,7 @@ export async function replyCreate(ctx: Context, id: string) {
       event, id, ctx.actor.id, visibility, message, now, citationId, citationVersion, event),
       statement(ctx, `UPDATE tickets SET updated_at = ?, version = version + 1
         WHERE id = ? AND ${committed} AND ? = 'public'`, now, id, event, visibility),
+      ...(templateId ? [templateUseStatement(ctx, { event, now, templateId, ticketId: id })] : []),
     ],
   });
   return json({ ...result, ...await viewTicket(ctx, id) }, result.replay ? 200 : 201);

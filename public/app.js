@@ -36,6 +36,7 @@ const routeModules = {
   reports: () => import('./routes/reports.js'),
   workflows: () => import('./routes/workflows.js'),
   automation: () => import('./routes/automation.js'),
+  templates: () => import('./routes/templates.js'),
   audit: () => import('./routes/audit.js'),
   governance: () => import('./routes/governance.js'),
   integrations: () => import('./routes/integrations.js'),

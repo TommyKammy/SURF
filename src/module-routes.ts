@@ -20,6 +20,7 @@ import {
   ticketSlaSettingsUpdate, ticketSlaTicketAlertScan,
 } from './ticket-sla.js';
 import { workflowRuntimeRoute } from './workflow-runtime.js';
+import { replyTemplateRoute } from './reply-templates.js';
 
 const prefix = '/api/v1/';
 
@@ -53,6 +54,10 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
   // Ticket automation rules: GET /automation, PUT /automation/draft,
   // GET /automation/preview, POST /automation/publish and /automation/scan.
   if (collection === 'automation') return automationRoute(ctx, url, path);
+
+  // Reply templates: GET/POST /reply-templates, GET /reply-templates/stale,
+  // GET/PATCH /reply-templates/:id and GET /reply-templates/:id/insert.
+  if (collection === 'reply-templates') return replyTemplateRoute(ctx, url, path);
 
   if (collection === 'changes' && path.length === 3 && id !== undefined && uuid.test(id)
     && action === 'impacts' && method === 'GET') {

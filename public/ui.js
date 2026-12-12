@@ -23,6 +23,7 @@ const paths = {
   box: '<path d="m12 3 8 4.5v9L12 21l-8-4.5v-9Z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/>',
   swap: '<path d="M4 8h14l-3-3M20 16H6l3 3"/>',
   bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6Z"/>',
+  reply: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 6 6v4"/>',
   filter: '<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>',
 };
 

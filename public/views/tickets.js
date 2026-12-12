@@ -258,6 +258,9 @@ function replyForm(ticket, context) {
       </fieldset>` : ''}
       <label>${e(t('返信内容'))}
         <textarea name="body" required maxlength="8000" rows="4" data-submit-shortcut>${e(draft.body ?? '')}</textarea></label>
+      ${staff ? `<div class="reply-tools"><button type="button" class="button secondary" data-action="reply-template-open">${icon('reply')} ${e(t('定型返信'))}</button>
+        <small class="muted">${e(t('本文の行頭で「/」を入力しても検索できます'))}</small>
+        <input type="hidden" name="templateId" value="${e(draft.templateId ?? '')}"></div>` : ''}
       ${staff ? `<p class="reply-audience" data-audience="public">${e(t('表示先'))}: ${e(requester)}</p>
       <p class="reply-audience" data-audience="private">${icon('lock')}${e(t('担当者と管理者だけに表示'))}</p>` : ''}
       ${errorSlot}
@@ -267,6 +270,31 @@ function replyForm(ticket, context) {
         <span class="reply-send"><small class="muted">${e(t('⌘/Ctrl + Enter で送信'))}</small><button class="button primary">${e(t('送信'))}</button></span>
       </div>
     </form>`;
+}
+
+// The reply template picker. Results are buttons; the search field filters
+// by title and text. Names of templates appear only on staff screens.
+export function replyTemplatePicker() {
+  return `<form id="reply-template-search" class="form-stack" role="search">
+      <label>${e(t('定型返信を検索'))}<input name="q" type="search" maxlength="80" autocomplete="off"></label>
+    </form>
+    <div class="list reply-template-results" data-template-results aria-live="polite"><p class="muted">${e(t('読み込み中…'))}</p></div>`;
+}
+
+function templateScope(template) {
+  if (template.scope === 'personal') return t('個人');
+  if (template.scope === 'global') return t('全体');
+  return `${t('グループ')}: ${template.groupName ?? template.groupId}`;
+}
+
+export function replyTemplateResults(templates) {
+  if (!templates.length) return empty(t('一致する定型返信はありません。'));
+  return templates.map((template) => `<button type="button" class="row operation-row" data-action="reply-template-pick" data-id="${e(template.id)}">
+      <span class="normal" aria-hidden="true">${icon('reply')}</span>
+      <span class="operation-info"><strong>${e(template.title)}</strong>
+        <span class="operation-state">${e(templateScope(template))}</span>
+        <small>${e(String(template.body).split('\n')[0].slice(0, 80))}</small></span>
+    </button>`).join('');
 }
 
 function ticketConversation(ticket, replies, truncated, context = {}) {
