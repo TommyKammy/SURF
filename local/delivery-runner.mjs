@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Local scheduler stand-in for the Stage 3 outbox. It logs in with a synthetic
 // local persona and calls the same-origin processing endpoints, which perform
-// SLA deadline scanning, idle automation rules, scheduled tickets, fan-out, local mail/chat
+// SLA deadline scanning, idle automation rules, scheduled tickets, absence handovers, fan-out, local mail/chat
 // simulation and approved work jobs. Both processing requests carry automatic:true so the server can keep a
 // pure empty tick un-audited while still auditing an operator's manual press.
 // It never sends an external message and never executes a host command.
@@ -51,7 +51,7 @@ function usage() {
   --interval  連続実行の間隔ミリ秒 (既定 60000)
   --limit     1回に配送する上限 (既定 50)
   --once      1回だけ実行して終了
-  --no-sla    期限スキャン、自動化の時間経過評価、定期起票をせず配送と承認済み作業だけを処理`);
+  --no-sla    期限スキャン、自動化の時間経過評価、定期起票、不在の振り替えをせず配送と承認済み作業だけを処理`);
 }
 
 async function login() {
@@ -120,6 +120,15 @@ async function cycle() {
       console.log(JSON.stringify({
         at: new Date().toISOString(),
         schedules: { created: runs.filter((run) => run.outcome === 'created').length, skipped: runs.filter((run) => run.outcome !== 'created').length },
+      }));
+    }
+    const absences = await post('/api/v1/absences/scan', { automatic: true });
+    if (absences.operationId) {
+      const items = Array.isArray(absences.absences) ? absences.absences : [];
+      console.log(JSON.stringify({
+        at: new Date().toISOString(),
+        absences: { moved: items.reduce((sum, item) => sum + (item.started ? item.moved : 0), 0),
+          returned: items.reduce((sum, item) => sum + (item.ended ? item.returned : 0), 0) },
       }));
     }
   }

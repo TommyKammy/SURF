@@ -1367,7 +1367,7 @@ export async function action(name, button) {
       const form = document.querySelector('#manage-ticket');
       form.elements.groupId.addEventListener('change', () => {
         form.elements.assigneeId.innerHTML = options(Object.fromEntries(agents.filter((agent) =>
-          agent.group_id === form.elements.groupId.value).map((agent) => [agent.id,agent.name])), '', t('未割り当て'));
+          agent.group_id === form.elements.groupId.value).map((agent) => [agent.id,view.agentLabel(agent)])), '', t('未割り当て'));
       });
     } catch (error) {
       if (!signal.aborted) notify(error.message);

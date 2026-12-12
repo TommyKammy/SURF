@@ -33,9 +33,8 @@ export const state = {
 
 export const channel = new BroadcastChannel('surf-local-session');
 
-// Route modules can protect unsaved input while the browser hash changes for a
-// nav link, tab switch, or the back button. The guard returns false to cancel
-// the pending navigation; app.js then restores the last committed hash.
+// A route can guard unsaved input on hash changes; returning false cancels
+// the navigation and app.js restores the last committed hash.
 let navigationGuard = null;
 let rememberedLocation = globalThis.location?.hash || '#home';
 
@@ -197,7 +196,7 @@ export function updateThemeLabel() {
 }
 
 export const navGroups = [
-  { cap:'ワークスペース', links: [['home','home','ホーム'],['inbox','inbox','受信箱'],['tickets','tickets','チケット'],['requests','check','申請・承認'],['knowledge','book','ナレッジ'],['templates','reply','定型返信'],['schedules','repeat','定期起票']] },
+  { cap:'ワークスペース', links: [['home','home','ホーム'],['inbox','inbox','受信箱'],['tickets','tickets','チケット'],['requests','check','申請・承認'],['knowledge','book','ナレッジ'],['templates','reply','定型返信'],['schedules','repeat','定期起票'],['absences','user','不在・当番']] },
   { cap:'サービス', links: [['catalog','grid','サービスカタログ'],['assets','box','資産・CMDB'],['licenses','key','SaaS ライセンス'],['changes','swap','変更管理'],['outages','alert','障害のお知らせ'],['sla','clock','SLA・ルーティング'],['reports','chart','レポート']] },
 ];
 export const adminLinks = [['users','users','ユーザー管理'],['groups','group','グループ管理'],['departments','building','部署管理'],['workflows','tickets','ワークフロー設定'],['automation','bolt','自動化ルール'],['fulfillment','check','入社・退職の作業'],['audit','shield','監査ログ'],['governance','lock','権限棚卸し'],['integrations','group','ローカル連携']];
@@ -206,7 +205,7 @@ export const pageTitle = {
   home:'ホーム', inbox:'受信箱', tickets:'チケット', ticket:'チケット詳細', catalog:'サービスカタログ', requests:'申請・承認',
   request:'申請詳細', knowledge:'ナレッジ', article:'記事', edit:'記事を編集', reports:'運用・レポート',
   assets:'資産・CMDB', asset:'資産詳細', licenses:'SaaS ライセンス', outages:'障害のお知らせ', sla:'SLA・ルーティング', changes:'変更管理',
-  workflows:'ワークフロー設定', automation:'自動化ルール', fulfillment:'入社・退職の作業', templates:'定型返信', schedules:'定期起票', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
+  workflows:'ワークフロー設定', automation:'自動化ルール', fulfillment:'入社・退職の作業', templates:'定型返信', schedules:'定期起票', absences:'不在・当番', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
   users:'ユーザー管理', groups:'グループ管理', departments:'部署管理', settings:'アカウント設定',
 };
 
@@ -221,9 +220,7 @@ export function refreshChrome(page) {
   } else if (state.user?.role === 'admin') {
     groups.push({ cap:'管理', links: adminLinks });
   } else if (state.user?.role === 'agent') {
-    // An agent may be named as an independent access-review supervisor. The
-    // screen and list API return only reviews assigned to that actor; audit,
-    // directory, grants and restore management stay admin/auditor-only.
+    // An agent named as an access-review supervisor sees only their reviews.
     groups.push({ cap:'管理', links: adminLinks.filter(([id]) => id === 'governance') });
   }
   // Side navigation (titles name the rail icons) and the phone bottom tabs.

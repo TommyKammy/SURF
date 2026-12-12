@@ -78,8 +78,8 @@ const triggerLabel = {
   en: { 'ticket.created': 'When a ticket is created', 'ticket.updated': 'When staff update a ticket', 'ticket.idle': 'When a ticket stays idle' },
 };
 const assignLabel = {
-  ja: { none: '変更しない', fixed: '担当者を指定', round_robin: 'グループ内で順番に（ラウンドロビン）', least_open: '未解決件数の少ない人' },
-  en: { none: 'Keep', fixed: 'Specific person', round_robin: 'Round robin within the group', least_open: 'Fewest open tickets' },
+  ja: { none: '変更しない', fixed: '担当者を指定', round_robin: 'グループ内で順番に（ラウンドロビン）', least_open: '未解決件数の少ない人', oncall: 'グループの当番' },
+  en: { none: 'Keep', fixed: 'Specific person', round_robin: 'Round robin within the group', least_open: 'Fewest open tickets', oncall: 'Group on-call' },
 };
 const assignedLabel = {
   ja: { any: '問わない', unassigned: '未割当', assigned: '割当済み' },

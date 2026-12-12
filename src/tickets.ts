@@ -9,6 +9,7 @@ import type { SlaTargetResult } from './sla-calendar.js';
 import { businessHorizons, readTicketSlaBatch, slaDueBasis, storeSlaDue, type TicketSlaView } from './ticket-sla.js';
 import { ticketOutageDetail } from './outages.js';
 import { ticketScheduleColumns } from './schedules.js';
+import { absentUntilColumn, ticketAbsenceColumn } from './absences.js';
 
 const kinds = ['incident', 'request'] as const;
 const queues = ['all', 'mine', 'group', 'unassigned'] as const;
@@ -1041,7 +1042,7 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
     t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
     t.parent_ticket_id, EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id) AS has_tasks,
     (SELECT ot.outage_id FROM outage_tickets ot JOIN outages linked ON linked.id = ot.outage_id
-      WHERE ot.ticket_id = t.id AND (linked.published = 1 OR ${staffTicket})) AS outage_id,${ticketScheduleColumns(staffTicket)}
+      WHERE ot.ticket_id = t.id AND (linked.published = 1 OR ${staffTicket})) AS outage_id,${ticketScheduleColumns(staffTicket)}${ticketAbsenceColumn(staffTicket)}
     CASE WHEN t.merged_into_id IS NOT NULL OR EXISTS (
       SELECT 1 FROM ticket_merges history
       JOIN tickets merged_source ON merged_source.id = history.source_ticket_id
@@ -1062,6 +1063,7 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
   const ticketRecord = decorated(record.results[0]);
   ticketRecord.can_manage = Boolean(ticketRecord.can_manage);
   ticketRecord.has_merge_history = Boolean(ticketRecord.has_merge_history);
+  if (typeof ticketRecord.assignee_absence === 'string') ticketRecord.assignee_absence = JSON.parse(ticketRecord.assignee_absence);
   const visible = notes.results as ReplyRow[];
   return {
     ticket: ticketRecord,
@@ -1131,7 +1133,7 @@ export async function ticketOptions(ctx: Context) {
       WHERE g.active = 1 AND (u.role = 'admin' OR (u.role = 'agent' AND EXISTS (
         SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.group_id = g.id
       ))) ORDER BY g.name`, ctx.actor.id),
-    statement(ctx, `SELECT a.id, a.name, m.group_id FROM memberships m JOIN users a
+    statement(ctx, `SELECT a.id, a.name, m.group_id, ${absentUntilColumn} FROM memberships m JOIN users a
       ON a.id = m.user_id AND a.active = 1 AND a.role IN ('agent','admin')
       JOIN users u ON ${activeActor}
       WHERE u.role = 'admin' OR (u.role = 'agent' AND EXISTS (

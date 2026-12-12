@@ -15,6 +15,7 @@ import {
   choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid,
 } from './http.js';
 import { catalogEffectiveApproverSql as sharedEffectiveApproverSql } from './catalog-approver.js';
+import { oncallAt } from './absences.js';
 import {
   activeActor, commit, committed, replayed, rows, statement, staffTicket, visibleTicket,
   type Context, type Value,
@@ -355,6 +356,21 @@ export async function catalogEffectiveApprover(
   return { approver_id: user.id, authority: handover ? 'handover' : 'direct' };
 }
 
+/** Stand-ins of the user's absence at `at` who can open the group's tickets. */
+async function absenceStandIns(db: Db, userId: string, groupId: string, at: string) {
+  return (await rows<{ stand_in_id: string }>(db.prepare(`SELECT ab.stand_in_id FROM agent_absences ab
+    JOIN users s ON s.id = ab.stand_in_id
+    WHERE ab.user_id = ? AND ab.state = 'active' AND ab.starts_at <= ? AND ab.ends_at > ?
+      AND (s.role = 'admin' OR EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = s.id AND m.group_id = ?))`)
+    .bind(userId, at, at, groupId))).map((row) => row.stand_in_id);
+}
+
+async function onCallUser(db: Db, groupId: string, at: string) {
+  const found = await db.prepare(`SELECT ${oncallAt('p.g', 'p.at')} AS id FROM (SELECT ? AS g, ? AS at) p`)
+    .bind(groupId, at).first<{ id: string | null }>();
+  return found?.id ?? null;
+}
+
 export async function catalogDelegates(db: Db, approverId: string, at: string) {
   return rows<{ delegate_id: string }>(db.prepare(`SELECT d.delegate_id
     FROM catalog_approval_delegations d
@@ -574,8 +590,17 @@ async function eventRecipients(db: Db, event: EventRow) {
       // A child task of an onboarding/offboarding request is not the
       // requester's ticket; they follow progress on the parent.
       if (!ticket.parent_ticket_id) await add(ticket.requester_id, kind, true);
-      if (ticket.assignee_id) await add(ticket.assignee_id, kind, true);
-      else await addGroup(ticket.group_id, kind, true);
+      // Absences and on-call (item 8) are read as of the event: an absent
+      // assignee's stand-in is told too, and an unassigned ticket's notice
+      // goes to the group's on-call person when the group has one.
+      if (ticket.assignee_id) {
+        await add(ticket.assignee_id, kind, true);
+        for (const standIn of await absenceStandIns(db, ticket.assignee_id, ticket.group_id, event.created_at)) await add(standIn, kind, true);
+      } else {
+        const onCall = event.event_type === 'ticket.created' ? null : await onCallUser(db, ticket.group_id, event.created_at);
+        if (onCall) await add(onCall, kind, true);
+        else await addGroup(ticket.group_id, kind, true);
+      }
       if (event.event_type === 'ticket.created') await addGroup(ticket.group_id, kind, true);
       break;
     }

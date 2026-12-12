@@ -1,4 +1,4 @@
-import { badge, categories, escape as e, icon, kinds, levels, number, options, statuses, t, time, transitions } from '../ui.js';
+import { badge, categories, escape as e, icon, kinds, levels, locale, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
 import { dueLabel } from './due.js';
 import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
@@ -368,7 +368,7 @@ function ticketInformation(ticket, user) {
   const staff = user?.role !== 'requester';
   const merged = isMerged(ticket);
   return `<aside class="card padded details"><h2>${e(t('チケット情報'))}</h2>
-    <dl>${staff ? `<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>` : ''}<dt>${e(t('担当者'))}</dt><dd>${e(ticket.assignee ?? t('未割り当て'))}</dd>
+    <dl>${staff ? `<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>` : ''}<dt>${e(t('担当者'))}</dt><dd>${e(ticket.assignee ?? t('未割り当て'))}${staff && ticket.assignee_absence ? `<small class="muted assignee-away">${e(t('不在'))} 〜${time(ticket.assignee_absence.until)} · ${e(t('代理担当'))}: ${e(ticket.assignee_absence.standIn)}</small>` : ''}</dd>
       <dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd><dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>
       <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
         ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
@@ -498,9 +498,14 @@ export function ticketPanel(ticket, replies, truncated, user, context = {}) {
   return ticketFlow(ticket, replies, truncated, user, context);
 }
 
+/** An agent's name in the assignee list (plain text), marked while they are away. */
+export const agentLabel = (person) => person.absent_until
+  ? `${person.name}（${t('不在')} 〜${new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' }).format(new Date(person.absent_until))}）`
+  : person.name;
+
 export function ticketManageForm(ticket, groups, agents) {
   const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
-  const agentOptions = Object.fromEntries(agents.filter((person) => person.group_id === ticket.group_id).map((person) => [person.id, person.name]));
+  const agentOptions = Object.fromEntries(agents.filter((person) => person.group_id === ticket.group_id).map((person) => [person.id, agentLabel(person)]));
   return `<form id="manage-ticket" class="form-stack">
     <div class="form-grid">${field('ステータス', select('status', Object.fromEntries(transitions[ticket.status].map((state) => [state, statuses[state]])), ticket.status))}
     ${field('カテゴリ', select('category', categories, ticket.category))}</div>${effort(ticket.impact, ticket.urgency)}

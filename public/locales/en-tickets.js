@@ -217,4 +217,6 @@ export default {
   '原因特定': 'Identified',
   '経過観察': 'Monitoring',
   '回避策': 'Workaround',
+  '不在': 'Away',
+  '代理担当': 'Stand-in',
 };

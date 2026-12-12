@@ -41,6 +41,7 @@ const routeModules = {
   outages: () => import('./routes/outages.js'),
   templates: () => import('./routes/templates.js'),
   schedules: () => import('./routes/schedules.js'),
+  absences: () => import('./routes/absences.js'),
   audit: () => import('./routes/audit.js'),
   governance: () => import('./routes/governance.js'),
   integrations: () => import('./routes/integrations.js'),

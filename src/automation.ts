@@ -23,13 +23,14 @@
  */
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { categories, statuses } from './domain.js';
+import { absentAt, nowSql, oncallAt, standInAt } from './absences.js';
 import {
   activeActor, commit, committed, replayed, rows, staffTicket, statement, type Context, type Value,
 } from './store.js';
 
 export const triggers = ['ticket.created', 'ticket.updated', 'ticket.idle'] as const;
 export type Trigger = typeof triggers[number];
-const assignModes = ['none', 'fixed', 'round_robin', 'least_open'] as const;
+const assignModes = ['none', 'fixed', 'round_robin', 'least_open', 'oncall'] as const;
 type AssignMode = typeof assignModes[number];
 const kinds = ['incident', 'request'] as const;
 const assignedStates = ['any', 'unassigned', 'assigned'] as const;
@@ -344,10 +345,11 @@ export async function automationFor(db: Db, trigger: Trigger): Promise<Loaded | 
   return rules.length ? { revision: loaded.revision, rules } : null;
 }
 
+// Members who are absent now are not assigned (item 8).
 const memberBase = (group: string) => `FROM memberships m
   JOIN users a ON a.id = m.user_id AND a.active = 1 AND a.role IN ('agent','admin')
   JOIN support_groups sg ON sg.id = m.group_id AND sg.active = 1
-  WHERE m.group_id = ${group}`;
+  WHERE m.group_id = ${group} AND NOT ${absentAt('m.user_id', nowSql)}`;
 
 /**
  * The values one rule leaves on the ticket, computed from `t0` (the ticket as
@@ -380,10 +382,19 @@ function pickFor(a: RuleActions): Fragment {
     : { sql: 't0.assignee_id', args: [] };
   let assignee: Fragment = kept;
   if (a.assign === 'fixed' && a.assigneeId) {
+    // An absent assignee hands the ticket to their stand-in when the stand-in
+    // is in the group; otherwise the rule leaves the assignee as it was.
     const member = isMember({ sql: '?', args: [a.assigneeId] });
+    const standIn: Fragment = { sql: standInAt('?', nowSql), args: [a.assigneeId] };
+    const standInMember = isMember(standIn);
     assignee = {
-      sql: `(CASE WHEN ${member.sql} THEN ? ELSE ${kept.sql} END)`,
-      args: [...member.args, a.assigneeId, ...kept.args],
+      sql: `(CASE WHEN ${member.sql} THEN ? WHEN ${standInMember.sql} THEN ${standIn.sql} ELSE ${kept.sql} END)`,
+      args: [...member.args, a.assigneeId, ...standInMember.args, ...standIn.args, ...kept.args],
+    };
+  } else if (a.assign === 'oncall') {
+    assignee = {
+      sql: `COALESCE(${oncallAt(group.sql, nowSql)}, ${kept.sql})`,
+      args: [...group.args, ...kept.args],
     };
   } else if (a.assign === 'round_robin') {
     assignee = {

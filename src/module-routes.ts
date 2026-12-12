@@ -25,6 +25,7 @@ import { fulfillmentTemplateRoute } from './fulfillment.js';
 import { licenseRoute } from './licenses.js';
 import { outageRoute } from './outages.js';
 import { scheduleRoute } from './schedules.js';
+import { absenceRoute, oncallRoute } from './absences.js';
 
 const prefix = '/api/v1/';
 
@@ -78,6 +79,8 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
   // Scheduled tickets: GET/POST /schedules, GET/PATCH /schedules/:id,
   // POST /schedules/:id/run and the periodic POST /schedules/scan.
   if (collection === 'schedules') return scheduleRoute(ctx, url, path) ?? missing();
+  if (collection === 'absences') return absenceRoute(ctx, url, path) ?? missing();
+  if (collection === 'oncall') return oncallRoute(ctx, path) ?? missing();
 
   if (collection === 'changes' && path.length === 3 && id !== undefined && uuid.test(id)
     && action === 'impacts' && method === 'GET') {
