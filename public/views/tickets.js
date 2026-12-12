@@ -374,7 +374,8 @@ function ticketInformation(ticket, user) {
         ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
       ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}
       ${staff ? outageRow(ticket, merged) : ''}
-      ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}</dl>
+      ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}
+      ${staff && ticket.survey ? `<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>` : ''}</dl>
     ${tools(ticket)}
   </aside>`;
 }
@@ -403,6 +404,32 @@ function outageSection(ticket, user) {
     ${outage.updates?.length ? `<ol class="plain-list outage-timeline">${outage.updates.map((update) =>
       `<li><small class="muted">${time(update.postedAt)} · ${e(t(outageStates[update.status]))}</small><p class="body-text">${e(update.body)}</p></li>`).join('')}</ol>` : ''}
   </section>`;
+}
+
+// Satisfaction survey (src/surveys.ts): the requester rates a resolved ticket
+// once, within 14 days of the resolution; staff see the answer in the panel.
+const surveyRatings = { 1: 'とても不満', 2: '不満', 3: 'ふつう', 4: '満足', 5: 'とても満足' };
+
+function surveySection(ticket, user) {
+  if (user?.role === 'requester' || ticket.requester_id === user?.id) {
+    if (ticket.survey && ticket.requester_id === user?.id) {
+      return `<section class="card padded survey-card"><h2>${e(t('対応の満足度'))}</h2>
+        <p><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))} · ${e(t('ご回答ありがとうございました。'))}</p>
+        ${ticket.survey.comment ? `<p class="body-text">${e(ticket.survey.comment)}</p>` : ''}</section>`;
+    }
+    if (!ticket.can_answer_survey) return '';
+    const closes = new Date(Date.parse(ticket.resolved_at) + 14 * 86_400_000).toISOString();
+    return `<section class="card padded survey-card"><h2>${e(t('対応の満足度を教えてください'))}</h2>
+      <p class="muted">${e(t('今後の改善に使います。回答は1回だけで、担当者が読みます。'))} ${e(t('回答期限'))} ${time(closes)}</p>
+      <form id="ticket-survey" class="form-stack">
+        <fieldset class="survey-scale"><legend>${e(t('満足度'))}</legend>
+          ${[5, 4, 3, 2, 1].map((rating) => `<label><input type="radio" name="rating" value="${rating}" required> <span class="survey-score${rating <= 2 ? ' low' : ''}">${rating}</span> ${e(t(surveyRatings[rating]))}</label>`).join('')}
+        </fieldset>
+        <label>${e(t('コメント（任意）'))}<textarea name="comment" maxlength="1000" rows="3"></textarea></label>
+        <div class="form-actions"><button class="button primary" type="submit">${e(t('回答する'))}</button></div>
+      </form></section>`;
+  }
+  return '';
 }
 
 function mergeNotice(ticket) {
@@ -482,6 +509,7 @@ function ticketFlow(ticket, replies, truncated, user, context = {}) {
       </section>
       ${fulfillmentSection(ticket, user)}
       ${outageSection(ticket, user)}
+      ${surveySection(ticket, user)}
       ${ticketConversation(ticket, replies, truncated, { ...context, user })}
     </div>
     ${ticketInformation(ticket, user)}

@@ -16,6 +16,7 @@ import {
 } from './http.js';
 import { catalogEffectiveApproverSql as sharedEffectiveApproverSql } from './catalog-approver.js';
 import { oncallAt } from './absences.js';
+import { surveyDays } from './surveys.js';
 import {
   activeActor, commit, committed, replayed, rows, statement, staffTicket, visibleTicket,
   type Context, type Value,
@@ -477,7 +478,10 @@ async function eventCopy(db: Db, event: EventRow) {
       if (!ticket) break;
       return {
         subject: `状態変更: ${ticketLabel(ticket)} ${String(payload.status ?? ticket.status)}`,
-        body: `${ticketLabel(ticket)}「${ticket.title}」の状態が ${String(payload.fromStatus ?? '')} から ${String(payload.status ?? '')} に変わりました。\n${targetLink('ticket', ticket.id)}`,
+        body: `${ticketLabel(ticket)}「${ticket.title}」の状態が ${String(payload.fromStatus ?? '')} から ${String(payload.status ?? '')} に変わりました。\n${
+          // The satisfaction survey (src/surveys.ts) opens when a requester's ticket resolves.
+          payload.status === 'resolved' && !ticket.parent_ticket_id ? `依頼者の方は、チケットの画面で対応の満足度をお知らせください（${surveyDays}日以内）。\n` : ''
+        }${targetLink('ticket', ticket.id)}`,
         target_type: 'ticket' as const, target_id: ticket.id,
         target_label: `${ticketLabel(ticket)} ${ticket.title}`,
       };

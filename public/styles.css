@@ -1051,3 +1051,18 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .assignee-away { display: block; }
 .oncall-body { padding: 14px 18px 16px; }
 .oncall-body > p { margin: 0; }
+.survey-score { display: inline-grid; place-items: center; min-width: 1.6em; height: 1.6em; padding: 0 4px; border-radius: 6px; background: #e2f4ea; color: #256b4c; font-weight: 700; font-variant-numeric: tabular-nums; }
+.survey-score.low { background: #fde4e1; color: #9b2c1f; }
+:root[data-theme="dark"] .survey-score { background: #233f33; color: #a6e3c4; }
+:root[data-theme="dark"] .survey-score.low { background: #4a2420; color: #ffc2b8; }
+.survey-scale { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 0; padding: 0; border: 0; }
+.survey-scale legend { margin-bottom: 6px; font-weight: 600; }
+.survey-scale label { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; font-weight: 500; white-space: nowrap; }
+.survey-scale input { width: auto; min-height: 0; margin: 0; }
+.survey-comment { display: block; white-space: pre-wrap; }
+.monthly-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 12px; }
+@media (max-width: 760px) { .monthly-grid { grid-template-columns: 1fr; } }
+.recipient-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--ui-line); }
+.metric small { display: block; margin-top: 2px; font-size: .72rem; }
+.low-rating { display: flex; align-items: flex-start; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--ui-line); }
+.low-rating p { margin: 4px 0 0; }

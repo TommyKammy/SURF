@@ -26,6 +26,7 @@ import { licenseRoute } from './licenses.js';
 import { outageRoute } from './outages.js';
 import { scheduleRoute } from './schedules.js';
 import { absenceRoute, oncallRoute } from './absences.js';
+import { monthlyRoute, surveyAnswer } from './surveys.js';
 
 const prefix = '/api/v1/';
 
@@ -81,6 +82,15 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
   if (collection === 'schedules') return scheduleRoute(ctx, url, path) ?? missing();
   if (collection === 'absences') return absenceRoute(ctx, url, path) ?? missing();
   if (collection === 'oncall') return oncallRoute(ctx, path) ?? missing();
+
+  // Satisfaction surveys and monthly reports: POST /tickets/:id/survey,
+  // GET/POST /reports/monthly, POST /reports/monthly/scan and
+  // GET/PUT /reports/monthly/recipients[/:userId].
+  if (collection === 'tickets' && path.length === 3 && id !== undefined && uuid.test(id)
+    && action === 'survey' && method === 'POST') {
+    return surveyAnswer(ctx, id);
+  }
+  if (collection === 'reports') return monthlyRoute(ctx, url, path) ?? missing();
 
   if (collection === 'changes' && path.length === 3 && id !== undefined && uuid.test(id)
     && action === 'impacts' && method === 'GET') {

@@ -220,10 +220,31 @@ export async function report(ctx: Context) {
   const category = categoryValue === '' ? null : choice(categoryValue, categories);
   const selectedGroup = groupId === '' ? null : groupId.slice(0, 80);
   const selectedAssignee = assigneeId === '' ? null : assigneeId.slice(0, 80);
+  return json(await buildReport(ctx, {
+    from: window.from, to: window.to, bounded: window.bounded,
+    groupId: selectedGroup, assigneeId: selectedAssignee, category, grant,
+  }));
+}
+
+/**
+ * The SLA report over tickets created in [from, to] that the actor can read
+ * (src/store.ts visibleTicket), also used by the monthly report
+ * (src/surveys.ts) with the month's bounds.
+ */
+export async function buildReport(ctx: Context, options: {
+  from: string; to: string; bounded?: boolean; groupId?: string | null; assigneeId?: string | null;
+  category?: string | null; grant?: Awaited<ReturnType<typeof auditorGrantFor>> | null;
+}) {
+  const window = { from: options.from, to: options.to, bounded: options.bounded ?? false };
+  const selectedGroup = options.groupId ?? null;
+  const selectedAssignee = options.assigneeId ?? null;
+  const category = options.category ?? null;
+  const grant = options.grant ?? null;
   const now = new Date();
   const asOf = window.to === MAX_TIME
     ? now.toISOString()
     : new Date(Math.min(now.getTime(), Date.parse(window.to))).toISOString();
+  const pastWindow = asOf < now.toISOString();
   const filters = {
     from: window.from,
     to: window.to,
@@ -236,7 +257,7 @@ export async function report(ctx: Context) {
     as_of: asOf,
     bounded_by_auditor_grant: window.bounded,
   };
-  if (window.from > window.to) return json(emptyReport(filters, asOf));
+  if (window.from > window.to) return emptyReport(filters, asOf);
 
   const where = [
     `u.active = 1`, `s.created_at >= ?`, `s.created_at <= ?`, visibleTicket,
@@ -269,7 +290,7 @@ export async function report(ctx: Context) {
       FROM sla_calendar_revisions ORDER BY revision`).all<CalendarRow>(),
   ]);
   const tickets = ticketResult.results;
-  if (!tickets.length) return json(emptyReport(filters, asOf));
+  if (!tickets.length) return emptyReport(filters, asOf);
 
   const calendars = new Map<number, BusinessCalendar>();
   for (const row of calendarResult.results) calendars.set(Number(row.revision), parseCalendar(row));
@@ -308,13 +329,18 @@ export async function report(ctx: Context) {
     }
     let evaluation;
     try {
+      // A window that ends in the past judges the SLA as of its end: a
+      // response, resolution or pause after it has not happened yet (such a
+      // ticket used to be skipped as SLA_STATE_INVALID). Up to now, a time
+      // after now stays invalid data.
+      const by = (at: string | null) => (at !== null && (!pastWindow || at <= asOf) ? at : null);
       evaluation = evaluateSla(calendar, policies, Number(row.priority), {
         createdAt: row.created_at,
-        firstResponseAt: row.first_response_at,
-        resolvedAt: row.resolved_at,
-        pendingPeriods: (pauses.get(row.ticket_id) ?? []).map((pause) => ({
+        firstResponseAt: by(row.first_response_at),
+        resolvedAt: by(row.resolved_at),
+        pendingPeriods: (pauses.get(row.ticket_id) ?? []).filter((pause) => !pastWindow || pause.started_at <= asOf).map((pause) => ({
           startedAt: pause.started_at,
-          endedAt: pause.ended_at,
+          endedAt: by(pause.ended_at),
         })),
       }, asOf);
     } catch {
@@ -404,7 +430,7 @@ export async function report(ctx: Context) {
     },
     generated_at: now.toISOString(),
   };
-  return json(response);
+  return response;
 }
 
 export async function auditLog(ctx: Context) {

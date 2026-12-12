@@ -13,6 +13,18 @@ import { header } from '../views/common.js';
 
 let uiPromise;
 let optionsPromise;
+let monthlyPromise;
+
+/** The monthly report view (src/surveys.ts), loaded only for #reports?view=monthly. */
+function monthlyUi() {
+  monthlyPromise ??= import('../views/monthly-report.js');
+  return monthlyPromise;
+}
+
+function tabs(view) {
+  const tab = (name, href, label) => `<a href="${href}"${view === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
+  return `<nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${tab('monthly', '#reports?view=monthly', '月次レポート')}</nav>`;
+}
 
 function reportUi() {
   uiPromise ??= import('../governance-ui.js');
@@ -145,6 +157,12 @@ function filterForm(params, options) {
 
 export async function render() {
   const { params, signal } = state;
+  if (params.get('view') === 'monthly') {
+    closeDetail(false);
+    const monthly = await monthlyUi();
+    if (signal.aborted) return null;
+    return monthly.render(tabs('monthly'));
+  }
   let options;
   try {
     options = await loadOptions(signal);
@@ -189,12 +207,17 @@ export async function render() {
     closeDetail(false);
   }
   return header('運用・レポート', 'SLA達成率、母数、平均解決時間を期間・担当グループ・担当者別に確認します。') +
+    tabs('sla') +
     filterForm(params, options) +
     ui.renderOperationsReport(report) +
     sliceList(report);
 }
 
 export function submitForm(form, values) {
+  if (form.id.startsWith('monthly-')) {
+    void monthlyUi().then((monthly) => monthly.submitForm(form, values));
+    return true;
+  }
   if (form.id !== 'report-filters') return false;
   const search = new URLSearchParams();
   const from = iso(values.from);
@@ -208,6 +231,11 @@ export function submitForm(form, values) {
   return true;
 }
 
+export async function action(name, button) {
+  if (!name.startsWith('monthly-')) return false;
+  return (await monthlyUi()).action(name, button);
+}
+
 export function dispose() {
   optionsPromise = null;
 }
@@ -218,5 +246,5 @@ export function mount() {
 }
 
 export const reportsRoute = Object.freeze({
-  hashes: ['#reports', '#reports?from=', '#reports?groupId='],
+  hashes: ['#reports', '#reports?from=', '#reports?groupId=', '#reports?view=monthly'],
 });

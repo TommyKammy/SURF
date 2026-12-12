@@ -125,4 +125,6 @@ export default {
   '候補を更新しました。': 'Candidates updated.',
   '対象資産を選択してください。': 'Choose a target asset.',
   '同じ資産同士は関連付けできません。': 'An asset cannot be related to itself.',
+  '期間の集計': 'By period',
+  '月次レポート': 'Monthly report',
 };

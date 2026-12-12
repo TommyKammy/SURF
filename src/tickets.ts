@@ -10,6 +10,7 @@ import { businessHorizons, readTicketSlaBatch, slaDueBasis, storeSlaDue, type Ti
 import { ticketOutageDetail } from './outages.js';
 import { ticketScheduleColumns } from './schedules.js';
 import { absentUntilColumn, ticketAbsenceColumn } from './absences.js';
+import { ticketSurveyColumns } from './surveys.js';
 
 const kinds = ['incident', 'request'] as const;
 const queues = ['all', 'mine', 'group', 'unassigned'] as const;
@@ -1042,7 +1043,7 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
     t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
     t.parent_ticket_id, EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id) AS has_tasks,
     (SELECT ot.outage_id FROM outage_tickets ot JOIN outages linked ON linked.id = ot.outage_id
-      WHERE ot.ticket_id = t.id AND (linked.published = 1 OR ${staffTicket})) AS outage_id,${ticketScheduleColumns(staffTicket)}${ticketAbsenceColumn(staffTicket)}
+      WHERE ot.ticket_id = t.id AND (linked.published = 1 OR ${staffTicket})) AS outage_id,${ticketScheduleColumns(staffTicket)}${ticketAbsenceColumn(staffTicket)}${ticketSurveyColumns(staffTicket)}
     CASE WHEN t.merged_into_id IS NOT NULL OR EXISTS (
       SELECT 1 FROM ticket_merges history
       JOIN tickets merged_source ON merged_source.id = history.source_ticket_id
@@ -1064,6 +1065,8 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
   ticketRecord.can_manage = Boolean(ticketRecord.can_manage);
   ticketRecord.has_merge_history = Boolean(ticketRecord.has_merge_history);
   if (typeof ticketRecord.assignee_absence === 'string') ticketRecord.assignee_absence = JSON.parse(ticketRecord.assignee_absence);
+  if (typeof ticketRecord.survey === 'string') ticketRecord.survey = JSON.parse(ticketRecord.survey);
+  ticketRecord.can_answer_survey = Boolean(ticketRecord.can_answer_survey);
   const visible = notes.results as ReplyRow[];
   return {
     ticket: ticketRecord,

@@ -1707,6 +1707,12 @@ export function submitForm(form, values, formData) {
     });
     return true;
   }
+  if (form.id === 'ticket-survey') {
+    submit(form, 'tickets/' + state.current.id + '/survey', 'POST', {
+      rating: Number(values.rating), comment: String(values.comment ?? '').trim(),
+    }, () => update(t('ご回答ありがとうございました。')));
+    return true;
+  }
   if (form.id === 'ticket-labels') {
     const labelIds = formData.getAll('labelIds').map(String);
     const newLabels = values.labelName
