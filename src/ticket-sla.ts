@@ -103,6 +103,7 @@ interface TicketSlaRow {
   escalation_after_minutes: number;
   escalation_group_id: string | null;
   first_response_at: string | null;
+  first_response_waived: number;
   resolved_at: string | null;
   created_at: string;
   ticket_updated_at: string;
@@ -179,7 +180,7 @@ const ticketSlaFrom = `FROM ticket_sla s JOIN tickets t ON t.id = s.ticket_id
   JOIN users u ON ${activeActor}`;
 const ticketSlaColumns = `s.ticket_id,t.number,t.status,s.priority,t.group_id,t.assignee_id,t.requester_id,
   s.policy_revision,s.first_response_minutes,s.resolution_minutes,s.calendar_revision,
-  s.alert_lead_minutes,s.escalation_after_minutes,s.escalation_group_id,s.first_response_at,s.resolved_at,
+  s.alert_lead_minutes,s.escalation_after_minutes,s.escalation_group_id,s.first_response_at,s.first_response_waived,s.resolved_at,
   t.created_at,t.updated_at AS ticket_updated_at,${staffTicket} AS can_manage`;
 
 function parseCalendar(row: CalendarRow): CalendarConfig {
@@ -267,7 +268,10 @@ function viewFrom(
     escalationGroupId: row.escalation_group_id,
     paused: evaluation.paused,
     evaluatedAt: evaluation.evaluatedAt,
-    firstResponse: evaluation.firstResponse,
+    firstResponse: row.first_response_waived && row.resolved_at
+      ? { ...evaluation.firstResponse, status:'not_applicable', completedAt:null,
+        usedMinutes:evaluation.resolution.usedMinutes, remainingMinutes:0, overdueMinutes:0 }
+      : evaluation.firstResponse,
     resolution: evaluation.resolution,
     pendingPeriods: pauses.map((pause) => ({ startedAt: pause.started_at, endedAt: pause.ended_at })),
   };
@@ -418,7 +422,7 @@ function candidatesFor(view: TicketSlaView): SlaAlertCandidate[] {
     ['resolution', view.resolution],
   ];
   for (const [target, value] of targets) {
-    if (value.completedAt !== null) continue;
+    if (value.completedAt !== null || value.status === 'not_applicable') continue;
     const dueMs = Date.parse(value.dueAt);
     const common = {
       ticketId: view.ticketId,

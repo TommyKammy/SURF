@@ -127,4 +127,10 @@ export default {
   '同じ資産同士は関連付けできません。': 'An asset cannot be related to itself.',
   '期間の集計': 'By period',
   '月次レポート': 'Monthly report',
+  'ナレッジ改善': 'Knowledge gaps',
+  'AI 運用品質': 'AI monitoring',
+  '判断差と限定運用': 'Review & rollout',
+  'シャドーモード': 'Shadow mode',
+  'AI 品質評価': 'AI evaluation',
+  'AI 一次対応': 'AI first line',
 };

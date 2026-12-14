@@ -242,6 +242,20 @@ async function inspectAttachments(db, r2, tables) {
   }
 
   const approved = rows.filter((row) => row.status === 'approved');
+  // Policy originals share R2 but are not ticket attachments. Include the
+  // actual bytes in restore verification without exporting titles or text.
+  if ('policy_versions' in tables) {
+    const policies = await allRows(db, 'SELECT id,object_key,byte_size,sha256 FROM policy_versions ORDER BY id');
+    for (const { id, object_key:key, byte_size, sha256 } of policies) {
+      referenced.add(key);
+      const object = objectMap.get(key);
+      if (!object || object.missing) missing.push({id,status:'policy',key});
+      else if (key !== 'policies/'+id || object.size !== byte_size || object.sha256 !== sha256) {
+        mismatched.push({id,status:'policy',key,expected_size:byte_size,actual_size:object.size,
+          expected_sha256:sha256,actual_sha256:object.sha256});
+      }
+    }
+  }
   const extraObjects = objects.filter((object) => !referenced.has(object.key));
   const counts = {
     total: rows.length,

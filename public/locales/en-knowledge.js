@@ -1,6 +1,18 @@
 // English labels for knowledge list, article and draft screens. Loaded on
 // demand by ui.js only for an English session.
 export default {
+  '根拠条文':'Policy clauses','根拠の再確認が必要です。':'Recheck this source.','紐付けを解除':'Unlink',
+  '全社公開・社内限りでAI参照を許可した現行規程から8条まで。根拠は担当者だけに表示されます。':'Link up to eight clauses from current company-wide internal policies approved for AI retrieval. Only staff see these references.',
+  '規程番号・規程名・本文':'Policy code, title or text','条文を検索':'Find clauses','紐付ける':'Link clause',
+  '該当する条文はありません。':'No matching clauses.','段落':'Paragraph',
+  '根拠を変更しました。先に下書きを保存してください。':'Save the updated sources before requesting review.',
+  '規程改訂による見直し':'Policy change review',
+  '規程が変更されたため公開できません。見直し候補を再確認してください。':'A policy changed. Check the impact list before publishing.',
+  '公開記事と異なる本文を保存してからレビューを依頼してください。':'Save a change to the published text before requesting review.',
+  '社内規程': 'Internal policies',
+  '元の記事が変更されたため、この案は公開できません。': 'The source article has changed. This draft cannot be published.',
+  '最新の公開版から下書きを作成': 'Start from the latest published version',
+  '公開前に、手順の正しさ、個人情報の有無、公開範囲を確認してください。': 'Before publishing, verify the steps, remove personal information and check who can read the article.',
   // Stage 2/3 normal screens
   '返信に引用': 'Quote in reply',
   'レビューを依頼しました。': 'Review requested.',

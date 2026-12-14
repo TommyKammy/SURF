@@ -15,6 +15,7 @@
  * excluded from the projection, which is what removes it from "my work".
  */
 import { choice, field, HttpError, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
+import { reviewInbox } from './policy-reviews.js';
 import { catalogEffectiveApproverSql } from './catalog-approver.js';
 import {
   createBusinessCalendar,
@@ -27,7 +28,7 @@ import {
   activeActor, rows, staffTicket, statement, visibleTicket, type Context, type Value,
 } from './store.js';
 
-export const inboxTargetTypes = ['catalog_request', 'ticket', 'change'] as const;
+export const inboxTargetTypes = ['catalog_request', 'ticket', 'change', 'policy'] as const;
 export type InboxTargetType = typeof inboxTargetTypes[number];
 export const inboxFilters = ['all', 'unread', 'action', 'due'] as const;
 type InboxFilter = typeof inboxFilters[number];
@@ -640,7 +641,7 @@ async function collect(ctx: Context, now: string) {
   const tables = await tableNames(ctx, [
     'ticket_sla', 'sla_calendar_revisions', 'ticket_sla_pauses',
     'changes', 'change_approvals', 'change_decisions', 'change_reviews',
-    'change_assets', 'assets',
+    'change_assets', 'assets', 'policy_review_reads',
     'catalog_approval_delegations', 'catalog_approver_handovers',
   ]);
   const slaTables = tables.has('ticket_sla') && tables.has('sla_calendar_revisions')
@@ -650,17 +651,19 @@ async function collect(ctx: Context, now: string) {
   const changeTables = tables.has('changes') && tables.has('change_approvals')
     && tables.has('change_decisions') && tables.has('change_reviews')
     && tables.has('change_assets') && tables.has('assets');
-  const [readRows, groups, catalog, runtimeCatalog, tickets, changes] = await Promise.all([
+  const reviews=tables.has('policy_review_reads') && ctx.actor.role!=='requester';
+  const [readRows, groups, catalog, runtimeCatalog, tickets, changes, policies] = await Promise.all([
     rows<ReadRow>(statement(ctx, `SELECT target_type,target_id,target_version,event_key
-      FROM inbox_reads WHERE user_id = ?`, ctx.actor.id)),
+      FROM inbox_reads WHERE user_id = ?1 ${reviews?"UNION ALL SELECT 'policy',version_id,seq,event_key FROM policy_review_reads WHERE user_id=?1":''}`, ctx.actor.id)),
     viewerGroups(ctx),
     catalogItems(ctx, new Map()),
     runtimeCatalogTables ? runtimeCatalogItems(ctx, new Map()) : Promise.resolve([] as InboxItem[]),
     ticketItems(ctx, new Map(), slaTables, now),
     changeTables ? changeItems(ctx, new Map()) : Promise.resolve([] as InboxItem[]),
+    reviews ? reviewInbox(ctx) : [],
   ]);
   const reads = readState(readRows);
-  const items = [...catalog, ...runtimeCatalog, ...tickets, ...changes].map((item) => ({
+  const items = [...catalog, ...runtimeCatalog, ...tickets, ...changes, ...policies].map((item) => ({
     ...item,
     unread: !isRead(reads, item),
   }));
@@ -756,7 +759,10 @@ export async function inboxRead(ctx: Context) {
   }
   const eventKey = requestedEventKey || item.eventKey;
   const readAt = new Date().toISOString();
-  await statement(ctx, `INSERT INTO inbox_reads
+  if(targetType==='policy') {
+    await statement(ctx, `INSERT INTO policy_review_reads(user_id,version_id,seq,event_key,read_at)
+      VALUES (?,?,?,?,?) ON CONFLICT DO NOTHING`,ctx.actor.id,targetId,item.version,eventKey,readAt).run();
+  } else await statement(ctx, `INSERT INTO inbox_reads
     (user_id,target_type,target_id,target_version,event_key,read_at)
     VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
   ctx.actor.id, targetType, targetId, item.version, eventKey, readAt).run();

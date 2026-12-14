@@ -66,7 +66,7 @@ export interface SlaState {
   readonly pendingPeriods?: readonly PendingPeriod[];
 }
 
-export type SlaTargetStatus = 'running' | 'paused' | 'overdue' | 'met' | 'missed';
+export type SlaTargetStatus = 'running' | 'paused' | 'overdue' | 'met' | 'missed' | 'not_applicable';
 
 export interface SlaTargetResult {
   readonly targetMinutes: number;

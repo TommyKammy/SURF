@@ -96,6 +96,7 @@ const copy = {
     paused: '一時停止中',
     running: '対応中',
     completed: '完了',
+    firstWaived: '依頼者が自己解決（対象外）',
     notResponded: '未応答',
     notResolved: '未解決',
     businessDaysValue: '営業日',
@@ -195,6 +196,7 @@ const copy = {
     paused: 'Paused',
     running: 'Running',
     completed: 'Completed',
+    firstWaived: 'Not applicable (self-resolved)',
     notResponded: 'No response yet',
     notResolved: 'Not resolved',
     businessDaysValue: 'Business days',
@@ -275,20 +277,20 @@ function overallStatus(sla) {
   if (sla.paused) return 'paused';
   if (sla.firstResponse.status === 'overdue' || sla.resolution.status === 'overdue'
     || sla.firstResponse.status === 'missed' || sla.resolution.status === 'missed') return 'overdue';
-  if (sla.firstResponse.status === 'met' && sla.resolution.status === 'met') return 'met';
+  if (['met','not_applicable'].includes(sla.firstResponse.status) && sla.resolution.status === 'met') return 'met';
   return 'running';
 }
 
 function alertRows(alerts) {
   if (!alerts.length) return empty(l('noAlertHistory'));
-  return `<div class="ticket-table"><table>
+  return `<div class="ticket-table"><table class="stack-table">
     <thead><tr><th scope="col">${e(l('kind'))}</th><th scope="col">${e(l('target'))}</th><th scope="col">${e(l('due'))}</th><th scope="col">${e(l('remaining'))} / ${e(l('overdueMinutes'))}</th><th scope="col">${e(l('createdAt'))}</th></tr></thead>
     <tbody>${alerts.map((alert) => `<tr>
-      <td><span class="badge ${e(alertTone[alert.kind] ?? '')}"><i></i>${e(l(alertKind[alert.kind] ?? alert.kind))}</span></td>
-      <td>${e(l(targetLabel[alert.target] ?? alert.target))}</td>
-      <td>${time(alert.due_at)}</td>
-      <td>${alert.kind === 'due_soon' ? e(minutes(alert.remaining_minutes)) : e(minutes(alert.overdue_minutes))}</td>
-      <td>${time(alert.created_at)}${alert.acknowledged_at ? ` · <span class="muted">${e(l('acknowledged'))}</span>` : ''}</td>
+      <td data-label="${e(l('kind'))}"><span class="badge ${e(alertTone[alert.kind] ?? '')}"><i></i>${e(l(alertKind[alert.kind] ?? alert.kind))}</span></td>
+      <td data-label="${e(l('target'))}">${e(l(targetLabel[alert.target] ?? alert.target))}</td>
+      <td data-label="${e(l('due'))}">${time(alert.due_at)}</td>
+      <td data-label="${e(l('remaining'))} / ${e(l('overdueMinutes'))}">${alert.kind === 'due_soon' ? e(minutes(alert.remaining_minutes)) : e(minutes(alert.overdue_minutes))}</td>
+      <td data-label="${e(l('createdAt'))}">${time(alert.created_at)}${alert.acknowledged_at ? ` · <span class="muted">${e(l('acknowledged'))}</span>` : ''}</td>
     </tr>`).join('')}</tbody></table></div>`;
 }
 
@@ -299,6 +301,7 @@ export function slaPanel(sla, alerts = [], user = {}) {
       <button class="button secondary" type="button" data-action="sla-scan-ticket" data-id="${e(sla.ticketId)}">${e(l('scanTicket'))}</button>
       ${sla.canManage ? `<button class="button secondary" type="button" data-action="sla-route-ticket" data-id="${e(sla.ticketId)}">${e(l('routeTicket'))}</button>` : ''}
     </div>` : '';
+  const waived = sla.firstResponse.status === 'not_applicable';
   const pauses = sla.pendingPeriods ?? [];
   const pauseBody = pauses.length
     ? `<ol class="approval-history">${pauses.map((pause) => `<li><strong>${time(pause.startedAt)}</strong>
@@ -308,11 +311,11 @@ export function slaPanel(sla, alerts = [], user = {}) {
     <h2>SLA</h2>
     <div class="detail-meta">${statusBadge(overallStatus(sla))}
       <span>P${e(sla.priority)}</span>
-      <span>${e(l('firstResponse'))}: ${sla.firstResponse.completedAt ? time(sla.firstResponse.completedAt) : e(l('notResponded'))}</span>
+      <span>${e(l('firstResponse'))}: ${waived ? e(l('firstWaived')) : sla.firstResponse.completedAt ? time(sla.firstResponse.completedAt) : e(l('notResponded'))}</span>
       <span>${e(l('resolution'))}: ${sla.resolution.completedAt ? time(sla.resolution.completedAt) : e(l('notResolved'))}</span>
     </div>
     <dl class="props">
-      <dt>${e(l('targetFirst'))}</dt><dd>${time(sla.firstResponse.dueAt)} ${targetState(sla.firstResponse)}</dd>
+      ${waived ? '' : `<dt>${e(l('targetFirst'))}</dt><dd>${time(sla.firstResponse.dueAt)} ${targetState(sla.firstResponse)}</dd>`}
       <dt>${e(l('targetResolution'))}</dt><dd>${time(sla.resolution.dueAt)} ${targetState(sla.resolution)}</dd>
       <dt>${e(l('paused'))}</dt><dd>${sla.paused ? e(l('pauseNow')) : e(l('none'))}</dd>
       <dt>${e(l('alertLead'))}</dt><dd>${e(minutes(sla.alertLeadMinutes))}</dd>
@@ -406,7 +409,6 @@ export function calendarForm(settings = {}, groups = []) {
   const groupMap = Object.fromEntries(groups.map((group) => [group.id, group.name]));
   const holidays = (settings.holidays ?? []).join('\n');
   return `<form id="sla-calendar" class="form-stack" data-version="${e(settings.version ?? 1)}">
-    <h2>${e(l('calendar'))}</h2>
     <p class="muted">${e(l('calendarIntro'))}</p>
     <fieldset><legend>${e(l('businessDays'))}</legend>
       <div class="check-list">${[1,2,3,4,5,6,0].map((day) => `<label><input type="checkbox" name="businessDays" value="${day}"${days.has(day) ? ' checked' : ''}> ${e(weekday(day))}</label>`).join('')}</div>

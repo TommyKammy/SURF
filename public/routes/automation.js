@@ -6,9 +6,11 @@
  * read-only GET /automation/preview, and publishing turns the draft into the
  * next immutable revision. Loaded only for #automation.
  */
-import { api, notify, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, notify, sessionExpired, setHash, setNavigationGuard, showDetail, showDetailError, state, submit, update } from '../core.js';
 import { escape as e, getLanguage, number, time } from '../ui.js';
 import { errorSlot, empty } from '../views/common.js';
+import { approvedVersion, autoReplyPanel, autoReplyEditor, replyArticle, replyCopy, replyFrom, replyIssue, replyOptions } from '../views/auto-reply.js';
+import { escalationPanel, escalationCopy, escalationEditor, policyFrom, policyIssue, routeRow } from '../views/escalation.js';
 
 const copy = {
   ja: {
@@ -39,7 +41,7 @@ const copy = {
     newRule: '新しいルール', missing: 'このルールは下書きにありません。',
     adminOnly: '自動化ルールは管理者だけが設定できます。',
     revisions: '公開履歴', ruleCount: '{n} 件のルール',
-    limits: 'ルールは最大 {rules} 件、1回の操作で1件のチケットに適用するのは最大 {applied} 件です。依頼者への公開返信は処理にできません。',
+    limits: 'ルールは最大 {rules} 件、1回の操作で1件のチケットに適用するのは最大 {applied} 件です。依頼者への自動返信は「一次回答の自動返信」で設定します。',
   },
   en: {
     title: 'Automation rules',
@@ -69,7 +71,7 @@ const copy = {
     newRule: 'New rule', missing: 'This rule is not in the draft.',
     adminOnly: 'Only administrators can configure automation rules.',
     revisions: 'Published revisions', ruleCount: '{n} rules',
-    limits: 'Up to {rules} rules; at most {applied} rules apply to one ticket per operation. Public replies to requesters are not an action.',
+    limits: 'Create up to {rules} rules. At most {applied} rules apply to one ticket per operation. Configure replies to requesters separately under Automatic first reply.',
   },
 };
 
@@ -306,6 +308,9 @@ export async function render() {
       ${draft.rules.length ? draft.rules.map((rule, index) => ruleRow(rule, index, named, id)).join('') : empty(l('noRules'))}
     </section>
     ${trial ? trialCard(trial) : ''}
+    <p class="muted"><a href="#reports?view=shadow">${getLanguage()==='en' ? 'AI first response mode' : 'AI 一次対応のモード'}</a> <strong id="assist-mode"></strong></p>
+    ${escalationPanel()}
+    ${autoReplyPanel()}
     ${runsCard(data.runs ?? [], named)}
     ${revisions}`;
 }
@@ -350,6 +355,7 @@ async function currentDraft() {
 
 export function submitForm(form, values, formData) {
   if (form.id !== 'automation-rule') return false;
+  if (!canLeavePolicies()) return true;
   const rule = ruleFrom(form, values, formData);
   void (async () => {
     let draft;
@@ -385,6 +391,7 @@ async function saveRules(transform, message) {
 
 export async function action(name, button) {
   if (!name.startsWith('automation-')) return false;
+  if (!canLeavePolicies()) return true;
   button.disabled = true;
   try {
     if (name === 'automation-trial') {
@@ -420,4 +427,252 @@ export async function action(name, button) {
     if (button.isConnected) button.disabled = false;
   }
   return true;
+}
+
+// First-line policies take effect independently of draft publication. Each
+// policy can fail or reload without replacing the other editor or its input.
+function canLeavePolicies() {
+  const hosts = document.querySelectorAll('#escalation, #auto-reply');
+  const warnings = [];
+  for (const host of hosts) {
+    if (host.hasAttribute('aria-busy')) return false;
+    if (host.hasAttribute('data-dirty')) warnings.push(host.id === 'escalation' ? escalationCopy().discard : replyCopy().discard);
+  }
+  return !warnings.length || confirm(warnings.join('\n'));
+}
+
+export function mount() {
+  if (state.user.role !== 'admin') return;
+  const { signal } = state;
+  const unguard = setNavigationGuard(canLeavePolicies);
+  signal.addEventListener('abort', unguard, { once: true });
+  window.addEventListener('beforeunload', event => {
+    if (document.querySelector('#escalation[data-dirty], #auto-reply[data-dirty]')) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+  }, { signal });
+  void api('assist/mode',{signal}).then(({mode,needsApproval}) => {
+    if (signal.aborted) return;
+    const labels = getLanguage()==='en'
+      ? {limited:'Limited (approved scopes only)', shadow:'Shadow (decisions only)', paused:'Paused', normal:'Apply saved policies'}
+      : {limited:'限定運用（承認範囲のみ）', shadow:'シャドー（判定のみ）', paused:'一時停止中', normal:'通常（設定に従って実行）'};
+    const label=document.getElementById('assist-mode');
+    label.textContent = labels[mode];
+    if (needsApproval) label.insertAdjacentHTML('afterend',` <a href="#reports?view=monitor">${getLanguage()==='en'?'Review automatic stop':'自動停止を確認'}</a>`);
+  }).catch(() => {
+    if (!signal.aborted) document.getElementById('assist-mode').textContent = getLanguage()==='en' ? 'Unknown' : '取得できませんでした';
+  });
+  mountPolicy('escalation', escalationCopy(), escalationEditor, policyFrom, policyIssue, bindEscalation);
+  mountPolicy('auto-reply', replyCopy(), autoReplyEditor, replyFrom, replyIssue, bindAutoReply);
+}
+
+function bindEscalation({ form, data, c, changed }) {
+  const list = form.querySelector('[data-destinations]');
+  const add = form.querySelector('[data-add]');
+  form.addEventListener('click', event => {
+    const remove = event.target.closest('[data-remove]');
+    if (remove) {
+      remove.closest('[data-destination]').remove();
+      changed();
+      add.focus();
+    } else if (event.target === add) {
+      list.insertAdjacentHTML('beforeend', routeRow(data.groups));
+      changed();
+      list.lastElementChild.querySelector('select').focus();
+    }
+  });
+  return {
+    sync(draft) { add.disabled = draft.routes.length >= Math.min(8, data.groups.length); },
+    approve(draft) {
+      if (draft.provider === 'off') {
+        const enabling=(draft.followUp && !data.followUp) || (draft.policyFollowUp && !data.policyFollowUp);
+        return !enabling || confirm(`${c.followUpStored}\n\n${c.followUpConfirm}`);
+      }
+      const names = draft.routes.map(route => data.groups.find(g => g.id === route.groupId).name);
+      const followUp = draft.followUp || draft.policyFollowUp ? c.followUpConfirm + '\n\n' : '';
+      return confirm(`${followUp}${c.confirm}\n\n${c[draft.provider]} → ${names.join(' / ')}`);
+    },
+  };
+}
+
+function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, retry }) {
+  const list = form.querySelector('[data-articles]');
+  const search = form.querySelector('[data-search]');
+  const add = form.querySelector('[data-add]');
+  const { candidate, query } = form.elements;
+  let choices = data.candidates;
+  let searching = false;
+  function refreshChoices() {
+    candidate.innerHTML = replyOptions(choices, replyFrom(form).articles);
+    changed();
+  }
+  query.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      search.click();
+    }
+  });
+  search.addEventListener('click', async () => {
+    searching = true;
+    search.textContent = c.searching;
+    sync();
+    try {
+      const result = await api(path + '?q=' + encodeURIComponent(query.value.trim()), { signal });
+      if (!form.isConnected || signal.aborted) return;
+      // A search must not adopt a newer policy version under an existing draft.
+      if (result.version !== data.version) {
+        retry.hidden = false;
+        return problem(c.conflict);
+      }
+      choices = result.candidates;
+      refreshChoices();
+      candidate.focus();
+    } catch (error) {
+      if (!form.isConnected || signal.aborted) return;
+      if (error.status === 401) return sessionExpired();
+      problem(c.searchFailed);
+    } finally {
+      searching = false;
+      search.textContent = c.searchButton;
+      if (form.isConnected) sync();
+    }
+  });
+  form.addEventListener('click', event => {
+    const remove = event.target.closest('[data-remove]');
+    if (remove) {
+      remove.closest('[data-article]').remove();
+      refreshChoices();
+      candidate.focus();
+    } else if (event.target === add) {
+      const selected = choices.find(a => a.id === candidate.value);
+      if (!selected || selected.blocked) return;
+      // Keep a selected excerpt even when a later search omits it.
+      if (!approvedVersion(selected, data)) data.candidates.push(selected);
+      list.insertAdjacentHTML('beforeend', replyArticle(selected, selected));
+      refreshChoices();
+      list.lastElementChild.querySelector('input').focus();
+    }
+  });
+  return {
+    sync(draft) {
+      search.disabled = searching;
+      add.disabled = searching || !candidate.value || draft.articles.length >= 8;
+    },
+    approve(draft) {
+      const approved = draft.articles.filter(a => {
+        if (draft.provider !== 'off') return true;
+        return !data.articles.some(previous => previous.id === a.id && previous.version === a.version && previous.keyword === a.keyword);
+      });
+      if (!approved.length) return true;
+      const titles = approved.map(a => `${approvedVersion(a, data).title} · v${a.version} · ${a.keyword}`);
+      const question = draft.provider === 'off' ? c.approve : c.confirm;
+      return confirm(`${question}\n\n${c[draft.provider]}\n${titles.join('\n')}`);
+    },
+  };
+}
+
+function mountPolicy(id, c, editor, read, validate, bind) {
+  const host = document.getElementById(id);
+  if (!host) return;
+  const path = 'assist/' + id;
+  const { signal } = state;
+  const summary = host.querySelector('[data-current]');
+  const body = host.querySelector('[data-policy]');
+
+  function edit(data) {
+    body.innerHTML = editor(data);
+    const form = body.querySelector('form');
+    const save = form.querySelector('[type="submit"]');
+    const retry = form.querySelector('[data-reload]');
+    const error = form.querySelector('.form-error');
+    const initial = JSON.stringify(read(form));
+    const current = form.elements.provider.selectedOptions[0].textContent
+      + (data.suspended ? ' · ' + c.suspended + ' ' + data.suspended : '')
+      + (data.provider !== 'off' && data.followUp === true ? ' / ' + c.followUpStatus : '')
+      + (data.provider !== 'off' && data.policyFollowUp ? ' / ' + c.policyStatus : '');
+    let last;
+    const controls = bind({ form, data, c, sync, changed, path, signal, problem, retry });
+    function changed() {
+      // Keep conflict and uncertain-save notices until the user retries or
+      // reloads. Other validation messages refer to the previous inputs.
+      if (retry.hidden) error.hidden = true;
+      sync();
+    }
+    function sync() {
+      if (host.hasAttribute('aria-busy') && form.elements.provider.disabled) return;
+      const draft = read(form);
+      const dirty = JSON.stringify(draft) !== initial;
+      host.toggleAttribute('data-dirty', dirty);
+      summary.textContent = (retry.hidden ? current : c.check) + (dirty ? ' · ' + c.dirty : '');
+      save.disabled = !dirty;
+      controls.sync(draft);
+      form.querySelector('.escalation-mode p').textContent = draft.provider === 'off' ? c.offNote
+        : draft.provider === 'local' ? c.localNote : c.externalNote;
+    }
+    function problem(message) {
+      error.hidden = false;
+      error.textContent = message;
+      error.tabIndex = -1;
+      error.focus();
+    }
+    sync();
+    form.addEventListener('input', changed);
+    form.addEventListener('change', changed);
+    retry.addEventListener('click', () => {
+      if (!host.hasAttribute('data-dirty') || confirm(c.discard)) void load();
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (host.hasAttribute('aria-busy') || save.disabled) return;
+      const draft = read(form);
+      const issue = validate(draft, data);
+      if (issue) return problem(issue);
+      if (!controls.approve(draft)) return;
+      const payload = { version: data.version, ...draft };
+      const fingerprint = JSON.stringify(payload);
+      if (last?.fingerprint !== fingerprint) last = { fingerprint, operation: crypto.randomUUID() };
+      error.hidden = true;
+      host.setAttribute('aria-busy', 'true');
+      for (const control of form.elements) control.disabled = true;
+      try {
+        const result = await api(path, { method: 'PUT', payload, operation: last.operation, signal });
+        if (signal.aborted) return;
+        edit(result);
+        host.querySelector('summary').focus({ preventScroll: true });
+        notify(c.saved);
+      } catch (err) {
+        if (signal.aborted) return;
+        if (err.status === 401) return sessionExpired();
+        const unknown = !err.status || err.status >= 500;
+        retry.hidden = !unknown && err.status !== 409 && err.status !== 400;
+        problem(err.status === 409 ? c.conflict : unknown ? c.unknown
+          : err.status === 400 && lang() === 'ja' ? err.message : c.saveError);
+      } finally {
+        host.removeAttribute('aria-busy');
+        if (form.isConnected) {
+          for (const control of form.elements) control.disabled = false;
+          sync();
+        }
+      }
+    });
+  }
+
+  async function load() {
+    summary.textContent = c.loading;
+    host.removeAttribute('data-dirty');
+    body.replaceChildren();
+    try {
+      const data = await api(path, { signal });
+      if (!signal.aborted) edit(data);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.status === 401) return sessionExpired();
+      summary.textContent = c.failed;
+      body.innerHTML = `<div class="padded"><button type="button" class="button secondary">${c.retry}</button></div>`;
+      body.querySelector('button').addEventListener('click', load, { once: true });
+    }
+  }
+  void load();
 }

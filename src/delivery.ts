@@ -467,7 +467,7 @@ async function eventCopy(db: Db, event: EventRow) {
       const ticket = await ticketContext(db, event.aggregate_id);
       if (!ticket) break;
       return {
-        subject: `公開返信: ${ticketLabel(ticket)} ${ticket.title}`,
+        subject: `${payload.authorId === 'surf-assist' ? 'SURF Assist 自動返信' : '公開返信'}: ${ticketLabel(ticket)} ${ticket.title}`,
         body: `${ticketLabel(ticket)}に公開返信がありました。\n${String(payload.body ?? '')}\n${targetLink('ticket', ticket.id)}`,
         target_type: 'ticket' as const, target_id: ticket.id,
         target_label: `${ticketLabel(ticket)} ${ticket.title}`,

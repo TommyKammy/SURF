@@ -20,13 +20,12 @@ export function conflict(): never {
   throw new HttpError(409, 'CONFLICT', '内容が更新されたか、操作が競合しました。最新の状態を確認してください。');
 }
 
-export async function jsonInput(request: Request, keys: string[]) {
+export async function jsonInput(request: Request, keys: string[], limit = 48 * 1024) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new HttpError(415, 'UNSUPPORTED_FORMAT', 'JSON 形式で送信してください。');
   }
   const reader = request.body?.getReader();
   if (!reader) return invalid('入力がありません。');
-  const limit = 48 * 1024;
   const bytes = new Uint8Array(limit);
   let length = 0;
   try {

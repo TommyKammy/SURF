@@ -32,6 +32,7 @@ function watchRichDialog(dialog, form) {
 export function openArticleDialog(article = {}) {
   releaseRichDraft();
   openDialog(t('記事を作成'), view.articleEditor(article, { rich: true }));
+  mount();
 }
 
 function isAbort(error) {
@@ -271,6 +272,7 @@ export async function action(name, button) {
   }
   if (name === 'new-draft') {
     openDialog(t('下書きを作成'), view.newDraftForm());
+    mount();
     return true;
   }
   if (name === 'rich-draft') {
@@ -360,6 +362,7 @@ export function submitForm(form, values, formData) {
   }
   if (form.id === 'draft-create') {
     submit(form, 'desk/article-drafts', 'POST', {
+      ...selectedClauses(form),
       title: values.title,
       category: values.category,
       body: values.body,
@@ -375,6 +378,7 @@ export function submitForm(form, values, formData) {
   if (form.id === 'draft-save') {
     submit(form, 'desk/article-drafts/' + state.current.id, 'PATCH', {
       ...values,
+      ...selectedClauses(form),
       body: draftBody(values.body),
       version: state.current.version,
       department: values.visibility === 'department' ? values.department : '',
@@ -422,7 +426,7 @@ export function submitForm(form, values, formData) {
   }
   if (form.id === 'save-article') {
     const editing = !document.querySelector('#dialog')?.contains(form);
-    const data = { ...values, publication: values.publication ?? 'draft' };
+    const data = { ...values,...selectedClauses(form), publication: values.publication ?? 'draft' };
     if (editing) {
       data.version = state.current.current_version;
       data.body = draftBody(values.body);
@@ -466,4 +470,76 @@ export function dispose() {
   if (richDialog) richDialog.removeEventListener('close', richClose);
   richDialog = null;
   richClose = null;
+}
+
+// Editors can be opened over a different route. Bind only within their panel.
+export function mount() {
+  for(const panel of document.querySelectorAll('.knowledge-links:not([data-bound])')) {
+    panel.dataset.bound='1';
+    panel.addEventListener('click',event=>{
+      const button=event.target.closest('[data-action^="clause-"]');
+      if(!button) return;
+      event.stopPropagation();
+      void clauseAction(button.dataset.action,button);
+    });
+    panel.querySelector('[data-clause-query]').addEventListener('keydown',event=>{
+      if(event.key!=='Enter' || event.isComposing) return;
+      event.preventDefault();
+      panel.querySelector('[data-action="clause-search"]').click();
+    });
+  }
+}
+
+function selectedClauses(form) {
+  const panel=form.querySelector('.knowledge-links');
+  const historic=form.id==='save-article' && !form.closest('dialog') && state.current?.version!==state.current?.current_version;
+  if(!panel || (!historic && !panel.hasAttribute('data-modified'))) return {};
+  return {policyLinks:Array.from(panel.querySelectorAll('[data-linked-clause]'),({dataset:d})=>({
+    id:d.current||d.id,ordinal:Number(d.position||d.ordinal),
+  }))};
+}
+
+async function clauseAction(name,button) {
+  const panel=button.closest('.knowledge-links');
+  if(!panel) return;
+  const list=panel.querySelector('[data-selected-clauses]');
+  const results=panel.querySelector('[data-clause-results]');
+  const query=panel.querySelector('[data-clause-query]');
+  const refresh=()=>{
+    const refs=Array.from(list.children,row=>row.dataset);
+    panel.querySelector('[data-link-count]').textContent=refs.length;
+    for(const add of results.querySelectorAll('[data-ref]')) {
+      const r=JSON.parse(add.dataset.ref);
+      add.disabled=refs.length>=8 || refs.some(d=>d.current===r.id && Number(d.position)===r.ordinal);
+    }
+  };
+  if(name==='clause-search') {
+    const page=Number(button.dataset.page||1);
+    if(page===1) panel.dataset.query=query.value.trim();
+    const request=crypto.randomUUID();
+    results.dataset.request=request;
+    results.textContent='…';
+    try {
+      const data=await api('policies/links?'+new URLSearchParams({q:panel.dataset.query,page}),{signal:state.signal});
+      if(!panel.isConnected || results.dataset.request!==request) return;
+      results.innerHTML=view.clauseResults(data.items,page,data.more);
+      refresh();
+    } catch(error) {
+      if(panel.isConnected && results.dataset.request===request) results.textContent=error.message;
+    }
+    return;
+  }
+  if(name==='clause-add') {
+    const r=JSON.parse(button.dataset.ref);
+    list.insertAdjacentHTML('beforeend',view.linkedClause({...r,current:r},true));
+  } else if(name==='clause-remove') {
+    button.closest('[data-linked-clause]').remove();
+  } else return;
+  panel.dataset.modified='1';
+  refresh();
+  const other=panel.closest('.draft-panel')?.querySelector('#draft-submit');
+  if(other) {
+    other.querySelector('button').disabled=true;
+    other.querySelector('h3').textContent=t('根拠を変更しました。先に下書きを保存してください。');
+  }
 }

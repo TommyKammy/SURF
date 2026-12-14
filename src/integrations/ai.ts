@@ -1,56 +1,11 @@
-import { HttpError, field, invalid, json, jsonInput } from '../http.js';
-import { activeActor, commit, committed, statement, visibleArticle, type Context } from '../store.js';
+import { rankedArticles } from '../assist-search.js';
+import { HttpError, field, json, jsonInput } from '../http.js';
+import { activeActor, commit, committed, statement, type Context } from '../store.js';
 import { localContract } from './contracts.js';
 import { booleanInput, digest, nowIso, type Db } from './shared.js';
 
-interface ArticleRow {
-  id: string;
-  version: number;
-  title: string;
-  body: string;
-  visibility: string;
-  department: string | null;
-}
-
-function termsFor(query: string) {
-  const cleaned = query.replace(/[。、,.!?！？「」『』()（）\[\]]/g, ' ').trim();
-  const words = cleaned.split(/\s+/).filter((word) => word.length > 0);
-  const terms = [...new Set([query, ...words])]
-    .map((term) => term.trim())
-    .filter((term) => term.length >= 2)
-    .slice(0, 10);
-  if (terms.length === 0) invalid('検索語を2文字以上で入力してください。');
-  return terms;
-}
-
-/**
- * Retrieval is scoped by the same SQL predicates the existing article viewer
- * uses (visibleArticle), and only joins the published version. Post-filtering
- * is intentionally not used: unauthorized rows never leave D1.
- */
 export async function retrieveAuthorizedArticles(db: Db, userId: string, query: string) {
-  const terms = termsFor(query);
-  const filters = terms.map(() => `(instr(lower(v.title),lower(?)) > 0 OR instr(lower(v.body),lower(?)) > 0)`);
-  const args: string[] = [];
-  for (const term of terms) args.push(term, term);
-  return db.prepare(`SELECT a.id,v.version,v.title,v.body,v.visibility,v.department
-    FROM articles a
-    JOIN article_versions v ON v.article_id = a.id AND v.version = a.published_version
-    JOIN users u ON u.id = ? AND u.active = 1
-    WHERE ${visibleArticle} AND (${filters.join(' OR ')})
-    ORDER BY a.id LIMIT 30`).bind(userId, ...args).all<ArticleRow>();
-}
-
-function score(article: ArticleRow, terms: string[]) {
-  const title = article.title.toLowerCase();
-  const body = article.body.toLowerCase();
-  let value = 0;
-  for (const term of terms) {
-    const needle = term.toLowerCase();
-    if (title.includes(needle)) value += 4;
-    if (body.includes(needle)) value += 1;
-  }
-  return value;
+  return { results: await rankedArticles(db, userId, query, 'manual') };
 }
 
 function excerpt(body: string) {
@@ -112,14 +67,8 @@ export async function aiSearch(ctx: Context) {
   }
   const body = await jsonInput(ctx.request, ['query']);
   const query = field(body.query, '検索語', 200, 2);
-  const terms = termsFor(query);
   const found = await retrieveAuthorizedArticles(ctx.db, ctx.actor.id, query);
-  const ranked = found.results
-    .map((article) => ({ article, score: score(article, terms) }))
-    .filter((entry) => entry.score > 0)
-    .sort((left, right) => right.score - left.score || left.article.id.localeCompare(right.article.id))
-    .slice(0, 5);
-  const citations = ranked.map(({ article }) => ({
+  const citations = found.results.map((article) => ({
     articleId: article.id,
     version: article.version,
     title: article.title,

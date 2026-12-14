@@ -2,6 +2,13 @@ import { HttpError } from './http.js';
 
 export interface Env {
   DB: D1Database;
+  POLICY_EMBEDDINGS?: Fetcher;
+  POLICY_OCR_ASSETS?: Fetcher;
+  SURF_QUALITY_REPORT?: string;
+  SURF_MONITOR_DEMO?: string;
+  SURF_DIALOG_COMPARISON?: string;
+  OPENAI_API_KEY?: string;
+  OPENCODE_GO_API_KEY?: string;
   ASSETS: Fetcher;
   ATTACHMENTS: R2Bucket;
   ATTACHMENT_SIGNING_KEY: string;

@@ -1,7 +1,26 @@
 // English vocabulary shared by several business screens. Loaded by ui.js only
 // after an English session leaves the home screen.
 export default {
+  '記事案の作成依頼': 'Article draft requested',
+  '自動返信で解決せず、担当者に依頼': 'Requester asked for help after the automatic reply',
+  '再オープン後に担当者が解決': 'Resolved by support after reopening',
+  '担当グループに自動引き継ぎ': 'Automatically routed to a support team',
+  '担当者による解決': 'Resolved by support',
+  '引用記事の改訂案': 'Revision of cited article',
+  '新規記事案': 'New article draft',
+  'ローカル抽出': 'Local extraction',
   // Stage 5/6 operations screens
+  'AI 誤転送の確認':'AI misroute confirmed','AI 自動停止の原因確認':'AI automatic stop reviewed',
+  'AI 限定運用の承認・撤回':'Limited AI scope approved or revoked',
+  'AI 一次対応のモード変更':'AI first response mode changed',
+  '規程の自動返信':'Automatic policy reply','条文の自動返信設定':'Clause reply settings',
+  '規程の確認質問への回答': 'Response to policy clarification',
+  '自動返信後の解決確認': 'Requester response to automatic reply',
+  '自動一次返信': 'Automatic first reply',
+  '自動返信の設定変更': 'Automatic reply settings changed',
+  '担当グループの自動引き継ぎ': 'Automatic team handoff',
+  '引き継ぎの受領': 'Handoff acknowledged',
+  '自動引き継ぎの設定変更': 'Automatic handoff settings changed',
   '監査イベント': 'Audit event',
 
   // Admin directory

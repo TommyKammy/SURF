@@ -1,0 +1,199 @@
+import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
+import { metered } from './assist-usage.js';
+import { inScope, dialogueScope, caution, keptOutcome, keyFor, keywordIn, models, unattended, withinBudget, type Db, type Provider, type Ticket } from './assist-common.js';
+import { efforts, providerAdvice } from './assist-provider.js';
+import { approvedText, restrictedText } from './assist-reply-policy.js';
+import { searchTerms, type AssistArticle } from './assist-search.js';
+import { activeActor, staffTicket, statement, type Context } from './store.js';
+import type { Env } from './identity.js';
+
+type AutomaticTicket = Ticket & { run:string; dialogue:number; providerInput?:{title:string;description:string}; shadow:number; reply_provider:Provider|null; approvals:string|null };
+type Selection = { id:string; version:number; keyword:string };
+
+// Require two independent title terms, including the administrator's keyword.
+// Neither a substring nor an error code for a different procedure suffices.
+function strongMatch(ticket: Ticket, approvals: Selection[], article: AssistArticle) {
+  const title = ticket.title.normalize('NFKC').toLowerCase();
+  const text = title + '\n' + ticket.description.normalize('NFKC').toLowerCase();
+  const matches = approvals.filter(item => keywordIn(text, item.keyword));
+  if (matches.length !== 1) return false;
+  const { id, version, keyword } = matches[0];
+  if (id !== article.id || version !== article.version || !keywordIn(title, keyword)) return false;
+  const headline = article.title.normalize('NFKC').toLowerCase();
+  const terms = searchTerms(headline, false);
+  const codes = terms.filter(term => /[a-z]/.test(term) && /\d/.test(term));
+  if (codes.some(code => !keywordIn(title, code))) return false;
+  if (codes.length && (text.match(/\b[a-z]{1,12}[-_]?\d{3,}\b/g) ?? []).some(code => !codes.includes(code))) return false;
+  return terms.some(term => !keyword.toLowerCase().includes(term) && !term.includes(keyword.toLowerCase())
+    && !/^\d+$/.test(term) && keywordIn(title, term));
+}
+
+export function restrictedReply(ticket:Ticket) {
+  const text = ticket.title + '\n' + ticket.description;
+  // Objections, corrected descriptions and requests to stop do not
+  // authorize a new automatic answer, even with a literal code match.
+  const objection = /では(?:ない|なく|ありません)|じゃ(?:ない|なく)|と(?:は)?異な|別の(?:問題|エラー)|解決済|返信(?:は)?(?:不要|しない)|自動返信.{0,10}(?:希望しな|不要)|\b(?:not|instead of|do not reply|already resolved|no reply|wrong error)\b/i;
+  // A whole-document procedure may change data outside the requested
+  // selection. Let a person check the scope before suggesting changes.
+  const limitedScope = /選択(?:範囲|部分|した.{1,10})(?:のみ|だけ)|変更せず|\b(?:only (?:the )?selected|without (?:changing|modifying|affecting))\b/i;
+  const normalized = text.normalize('NFKC');
+  return restrictedText(text) || objection.test(normalized) || limitedScope.test(normalized) || ticket.description.length > 1600;
+}
+
+export function supported(ticket:Ticket, approvals:string, local:{decision:string;articles:AssistArticle[]}) {
+  if (local.decision !== 'answer' || caution(ticket)) return null;
+  const text = ticket.title + '\n' + ticket.description;
+  const [article] = local.articles;
+  const excerpt = article && approvedText(article);
+  // The ranked search is substring-based. "paper" may match PaperDesk,
+  // but only a complete term in a second result makes it competing evidence.
+  const terms = searchTerms(text, false);
+  const competing = local.articles.slice(1).some(other => {
+    const content = (other.title + '\n' + other.body).normalize('NFKC').toLowerCase();
+    return terms.some(term => keywordIn(content, term));
+  });
+  if (!excerpt || competing || !strongMatch(ticket, JSON.parse(approvals), article)) return null;
+  return { article, excerpt };
+}
+
+async function ask(db:Db, ticket:AutomaticTicket, approvals:string) {
+  const text = (ticket.title + '\n' + ticket.description).normalize('NFKC').toLowerCase();
+  const known = (JSON.parse(approvals) as Selection[]).some(item => keywordIn(text,item.keyword));
+  const result = await db.prepare(`INSERT INTO assist_dialogs(ticket_id,run_id,question,started_at)
+    SELECT t.id,s.id,?,? FROM assist_reply_jobs j JOIN tickets t ON t.id=j.ticket_id
+    JOIN ticket_assist_runs s ON s.id=j.run_id AND s.ticket_id=t.id
+    JOIN assist_modes m ON m.version=s.mode_version
+    WHERE j.run_id=? AND j.dialogue=1 AND j.state='pending' AND m.mode='normal' AND ${dialogueScope}
+      AND j.policy_version=(SELECT max(version) FROM assist_reply_policies) AND (` + unattended + ')')
+    .bind(known ? 'symptom' : 'service',new Date().toISOString(),ticket.run).run();
+  return result.meta.changes > 0;
+}
+
+const jobs = ` FROM assist_reply_jobs j JOIN tickets t ON t.id=j.ticket_id
+  JOIN ticket_assist_runs s ON s.id=j.run_id AND s.ticket_id=t.id
+  JOIN assist_reply_policies p ON p.version=j.policy_version
+  JOIN articles a ON a.id=s.article_id AND a.published_version=s.article_version
+  JOIN article_versions v ON v.article_id=a.id AND v.version=s.article_version`;
+
+// This predicate is evaluated before sending to a provider and again in
+// the transaction that posts. No client or model supplies the reply text.
+const allowed = `SELECT 1` + jobs + `
+  WHERE j.run_id=? AND j.state=? AND p.provider=j.provider
+    AND p.version=(SELECT max(version) FROM assist_reply_policies)
+    AND ${inScope('answer',true)} AND t.priority=4 AND t.category<>'account' AND s.decision='answer'
+    AND s.article_id=? AND s.article_version=? AND v.visibility='company'
+    AND v.title=? AND v.body=? AND s.draft=? AND ${sameSnapshot} AND ${notStopped}
+    AND EXISTS (SELECT 1 FROM json_each(p.articles) item
+      WHERE json_extract(item.value,'$.id')=a.id AND json_extract(item.value,'$.version')=v.version)
+    AND NOT EXISTS (SELECT 1 FROM assist_routing_jobs h WHERE h.ticket_id=t.id AND h.state<>'pending')
+    AND (` + unattended + ')';
+
+async function finish(db: Db, run: string, outcome: string, failed = false) {
+  await db.prepare(`UPDATE assist_reply_jobs AS job SET state=?,outcome=${keptOutcome},finished_at=?
+    WHERE run_id=? AND state IN ('pending','running')`)
+    .bind(failed ? 'failed' : 'kept', outcome, new Date().toISOString(), run).run();
+}
+
+// A ticket with no applicable answer may still follow its separately
+// authorized escalation policy. A committed attempt consumes the automatic
+// decision for this ticket, even on timeout, refusal, or changed context.
+export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env,
+  local?: {decision:string; articles:AssistArticle[]; policyBound?:boolean; sourceConflict?:boolean}): Promise<'route'|'stop'|'ask'> {
+  const provider = ticket.reply_provider;
+  if (!provider || !ticket.approvals) return 'route';
+  const run = ticket.run;
+  try {
+    if (local?.sourceConflict) {
+      await finish(db,run,'policy_impact');
+      return 'stop';
+    }
+    if (local?.policyBound) {
+      await finish(db,run,'insufficient_evidence');
+      return 'stop';
+    }
+    if (restrictedReply(ticket) || (provider !== 'local' && ticket.providerInput && ticket.providerInput.description.length>1600)) {
+      await finish(db, run, 'restricted');
+      return 'stop';
+    }
+    const match = local && supported(ticket,ticket.approvals,local);
+    if (!match) {
+      if (ticket.dialogue && local && !caution(ticket) && await ask(db,ticket,ticket.approvals)) return 'ask';
+      await finish(db, run, !local || local.decision !== 'answer' || caution(ticket) ? 'no_answer' : 'insufficient_evidence');
+      return 'route';
+    }
+    const { article, excerpt } = match;
+    const check=await checkReplies(db,[article.id],true);
+    if(check.blocked.has(article.id) || check.articles[0]?.version!==article.version) {
+      await finish(db,run,'policy_impact');
+      return 'stop';
+    }
+    const expected = (state:string) => [run,state,article.id,article.version,article.title,article.body,excerpt,check.stamp];
+    const model = models[provider];
+    if (provider !== 'local') {
+      const key = keyFor(env, provider);
+      if (!key) {
+        await finish(db, run, 'unavailable', true);
+        return 'stop';
+      }
+      const claim = await db.prepare(`UPDATE assist_reply_jobs SET state='running',started_at=?,model=?,effort=?
+        WHERE run_id=? AND state='pending' AND EXISTS (` + allowed + ') AND ' + withinBudget)
+        .bind(new Date().toISOString(), model, efforts[provider], run, ...expected('pending')).run();
+      if (!claim.meta.changes || !await db.prepare(allowed).bind(...expected('running')).first()) {
+        await finish(db, run, 'changed_or_limit');
+        return 'stop';
+      }
+      const advice = await metered(db,run,'reply',provider,model,usage=>providerAdvice(provider, key, model, {
+        title:ticket.providerInput?.title ?? ticket.title, description:ticket.providerInput?.description ?? ticket.description, kind:ticket.kind, category:ticket.category,
+        articles:[article], groups:[],
+      },fetch,usage));
+      if (advice.action !== 'answer' || advice.articleId !== article.id) {
+        await finish(db, run, 'not_confirmed');
+        return 'stop';
+      }
+    }
+
+    if (ticket.shadow) {
+      const result = await db.prepare(`UPDATE assist_reply_jobs SET state='kept',outcome='shadow_answer',
+        article_id=?,article_version=?,model=?,finished_at=?
+        WHERE run_id=? AND EXISTS (` + allowed + ')')
+        .bind(article.id,article.version,model,new Date().toISOString(),run,
+          ...expected(provider==='local' ? 'pending' : 'running')).run();
+      if (!result.meta.changes) await finish(db, run, 'changed');
+      return 'stop';
+    }
+    const reply = crypto.randomUUID();
+    const at = new Date().toISOString();
+    const state = provider === 'local' ? 'pending' : 'running';
+    // The deferred FK makes it impossible to commit the authorization without
+    // its reply. Only the winner of this exact, single-use ID can post.
+    const [result] = await db.batch([
+      db.prepare(`UPDATE assist_reply_jobs SET state='answered',outcome='approved',reply_id=?,
+        article_id=?,article_version=?,model=?,started_at=coalesce(started_at,?),finished_at=?
+        WHERE run_id=? AND state=? AND EXISTS (` + allowed + ')')
+        .bind(reply, article.id, article.version, model, at, at, run, state, ...expected(state)),
+      db.prepare(`INSERT INTO users(id,issuer,subject,name,role,active,email)
+        SELECT 'surf-assist','urn:surf:system','surf-assist','SURF Assist','requester',0,?
+        WHERE EXISTS(SELECT 1 FROM assist_reply_jobs WHERE reply_id=?)
+        ON CONFLICT(id) DO NOTHING`).bind(reply + '@system.invalid', reply),
+      db.prepare(`INSERT INTO replies(id,ticket_id,author_id,visibility,body,created_at,article_id,article_version)
+        SELECT j.reply_id,j.ticket_id,'surf-assist','public',s.draft,j.finished_at,j.article_id,j.article_version
+        FROM assist_reply_jobs j JOIN ticket_assist_runs s ON s.id=j.run_id WHERE j.reply_id=?`).bind(reply),
+      db.prepare(`UPDATE tickets SET updated_at=?,version=version+1
+        WHERE id=? AND EXISTS (SELECT 1 FROM replies WHERE id=? AND ticket_id=tickets.id)`).bind(at,ticket.id,reply),
+    ]);
+    if (!result.meta.changes) await finish(db, run, 'changed');
+  } catch {
+    await finish(db, run, 'unavailable', true);
+  }
+  return 'stop';
+}
+
+export async function answered(ctx: Context, id: string) {
+  const job = await statement(ctx, `SELECT j.provider,j.model,j.effort,j.finished_at AS answeredAt,j.reply_id AS replyId
+    FROM assist_reply_jobs j JOIN tickets t ON t.id=j.ticket_id JOIN users u ON ` + activeActor + `
+    WHERE t.id=? AND j.state='answered' AND ` + staffTicket + `
+    UNION ALL SELECT 'local',s.model,NULL,j.finished_at,j.reply_id FROM policy_auto_jobs j
+    JOIN ticket_assist_runs s ON s.id=j.run_id JOIN tickets t ON t.id=j.ticket_id JOIN users u ON ` + activeActor + `
+    WHERE t.id=? AND j.state='answered' AND ` + staffTicket, ctx.actor.id,id,ctx.actor.id,id).first();
+  return job ? { ...job, status:'answered', suggestion:null, availableProviders:[] } : null;
+}

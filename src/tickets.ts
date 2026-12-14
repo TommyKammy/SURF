@@ -1,10 +1,21 @@
+import { replyStatements } from './ticket-reply-write.js';
+import { followupColumn } from './assist-followup.js';
+import { hasPolicyGrant, policyReplyIntake } from './policy-auto-reply.js';
+import { eligible as policyEligible } from './policy-access.js';
+import { policyQuestionColumn } from './assist-policy-question.js';
+import { dialogueColumn } from './assist-dialog.js';
+import { replyIntake } from './assist-reply-policy.js';
+import { routingIntake } from './assist-policy.js';
+import { providers } from './assist-common.js';
+import { permitted, policySend } from './assist-regulations.js';
+import { assistAfterCreate, assistApproval, assistIntake, reviewStatement } from './assist.js';
 import { automationFor, automationStatements } from './automation.js';
 import { taskResolutionBlock, taskResolutionGate, ticketTaskDetail } from './fulfillment.js';
 import { templateReadable, templateUseStatement } from './reply-templates.js';
 import { categories, previousStatuses, statuses } from './domain.js';
 import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
-import { activeActor, commit, committed, rows, staffTicket, statement, visibleArticle, visibleTicket, visibleTicketAs, type Context, type Value } from './store.js';
+import { activeActor, commit, committed, replayed, rows, staffTicket, statement, visibleArticle, visibleTicket, visibleTicketAs, type Context, type Value } from './store.js';
 import type { SlaTargetResult } from './sla-calendar.js';
 import { businessHorizons, readTicketSlaBatch, slaDueBasis, storeSlaDue, type TicketSlaView } from './ticket-sla.js';
 import { ticketOutageDetail } from './outages.js';
@@ -252,7 +263,7 @@ function pickDue(view: TicketSlaView, target: DueTarget): DuePick {
   const first: DuePick = { target: 'first_response', value: view.firstResponse };
   const resolution: DuePick = { target: 'resolution', value: view.resolution };
   if (target === 'first_response') return first;
-  if (target === 'resolution') return resolution;
+  if (target === 'resolution' || first.value.status === 'not_applicable') return resolution;
   const open = [first, resolution].filter((entry) => entry.value.completedAt === null);
   const candidates = open.length ? open : [first, resolution];
   return candidates.reduce((best, entry) => entry.value.dueAt < best.value.dueAt ? entry : best);
@@ -261,6 +272,7 @@ function pickDue(view: TicketSlaView, target: DueTarget): DuePick {
 function dueMatches(view: TicketSlaView, pick: DuePick, states: readonly DueState[],
   within: number | null) {
   const value = pick.value;
+  if (value.status === 'not_applicable') return false;
   if (states.length > 0) {
     const matched = states.some((state) => {
       switch (state) {
@@ -379,7 +391,7 @@ const isoAt = (column: string) => `strftime('%Y-%m-%dT%H:%M:%fZ', ${column})`;
 const dueJoin = `LEFT JOIN ticket_sla_due d ON d.ticket_id = s.ticket_id AND d.basis = ${slaDueBasis}`;
 const boundColumns = `d.ticket_id IS NOT NULL AS stored, s.calendar_revision,
   d.first_response_due_at AS fr_due, d.resolution_due_at AS res_due,
-  s.first_response_at IS NULL AS fr_open, s.resolved_at IS NULL AS res_open,
+  (s.first_response_at IS NULL AND s.first_response_waived=0) AS fr_open, s.resolved_at IS NULL AS res_open,
   (SELECT ${isoAt('q.started_at')} FROM ticket_sla_pauses q WHERE q.ticket_id = s.ticket_id AND q.ended_at IS NULL)
     AS pause_start,
   (d.ticket_id IS NOT NULL AND ${isoAt('t.created_at')} <= ? AND NOT EXISTS (SELECT 1 FROM ticket_sla_pauses q
@@ -478,14 +490,15 @@ function completionClause(target: DueTarget, states: readonly DueState[], within
     states.every((state) => dueCompletedStates.has(state));
   if (!allOpen && !allCompleted) return null;
   if (target === 'first_response') {
-    return allOpen ? 's.first_response_at IS NULL' : 's.first_response_at IS NOT NULL';
+    return allOpen ? '(s.first_response_at IS NULL AND s.first_response_waived=0)'
+      : '(s.first_response_at IS NOT NULL AND s.first_response_waived=0)';
   }
   if (target === 'resolution') {
     return allOpen ? 's.resolved_at IS NULL' : 's.resolved_at IS NOT NULL';
   }
   return allOpen
-    ? '(s.first_response_at IS NULL OR s.resolved_at IS NULL)'
-    : '(s.first_response_at IS NOT NULL AND s.resolved_at IS NOT NULL)';
+    ? '((s.first_response_at IS NULL AND s.first_response_waived=0) OR s.resolved_at IS NULL)'
+    : '((s.first_response_at IS NOT NULL OR s.first_response_waived=1) AND s.resolved_at IS NOT NULL)';
 }
 
 async function dueTicketList(ctx: Context, options: {
@@ -575,6 +588,16 @@ interface ReplyCursor {
 }
 
 const replyColumns = `r.id, r.body, r.visibility, r.created_at, author.name AS author,
+    (r.author_id='surf-assist') AS automated,
+    CASE WHEN r.author_id='surf-assist' AND r.article_id IS NULL THEN (
+      SELECT CASE WHEN (${permitted}) AND ${policyEligible('u')} AND c.body_sha256=g.sha AND v.body_sha256=g.sha
+        THEN json_object('id',v.id,'ordinal',g.ordinal) ELSE '{}' END
+      FROM policy_auto_jobs j JOIN policy_reply_grants g ON g.seq=j.grant_seq
+      JOIN policy_versions v ON v.id=g.version_id JOIN policy_decisions d ON d.version_id=v.id
+      LEFT JOIN policy_withdrawals w ON w.code=v.code
+      LEFT JOIN policy_clauses c ON c.version_id=v.id AND c.ordinal=g.ordinal
+      WHERE j.reply_id=r.id AND j.ticket_id=t.id
+    ) END AS policy_source,
     r.article_id AS citation_article_id, r.article_version AS citation_version,
     av.title AS citation_title, av.visibility AS citation_visibility,
     CASE WHEN r.article_id IS NULL THEN 0
@@ -617,9 +640,11 @@ interface ReplyRow extends Record<string, unknown> {
 
 function replyView(reply: ReplyRow) {
   const { citation_article_id, citation_version, citation_title, citation_visibility,
-    citation_visible, ...rest } = reply;
+    citation_visible, automated, policy_source, ...rest } = reply;
   return {
     ...rest,
+    ...(automated ? { auto_reply:true } : {}),
+    ...(typeof policy_source==='string' ? {policySource:JSON.parse(policy_source)} : {}),
     citation: citation_article_id
       ? {
           articleId: citation_article_id,
@@ -1049,6 +1074,14 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
       JOIN tickets merged_source ON merged_source.id = history.source_ticket_id
       WHERE history.target_ticket_id = t.id AND ${visibleTicketAs('merged_source')}
     ) THEN 1 ELSE 0 END AS has_merge_history,
+    (EXISTS(SELECT 1 FROM policy_auto_jobs pj WHERE pj.ticket_id=t.id AND pj.state='pending'
+      AND t.created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds')) OR
+    EXISTS(SELECT 1 FROM assist_reply_jobs aj WHERE aj.ticket_id=t.id
+      AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases sh WHERE sh.ticket_id=t.id) AND aj.state IN ('pending','running')
+      AND NOT EXISTS (SELECT 1 FROM assist_dialogs d WHERE d.ticket_id=t.id)
+      AND t.created_at>strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))) AS auto_reply_pending,
+    ${followupColumn}, ${dialogueColumn}, ${policyQuestionColumn},
+    EXISTS(SELECT 1 FROM assist_escalations ae WHERE ae.ticket_id=t.id) AS has_handoff,
     ${staffTicket} AS can_manage,
     CASE WHEN t.assignee_id IS NULL AND t.status IN ('open','pending')
       AND t.merged_into_id IS NULL AND ${staffTicket} THEN 1 ELSE 0 END AS can_accept
@@ -1063,6 +1096,23 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
   if (!record.results[0]) return missing();
   const ticketRecord = decorated(record.results[0]);
   ticketRecord.can_manage = Boolean(ticketRecord.can_manage);
+  if (ticketRecord.auto_reply_pending) ticketRecord.auto_reply_pending = true;
+  else delete ticketRecord.auto_reply_pending;
+  if (typeof ticketRecord.policy_question === 'string') ticketRecord.policy_question = JSON.parse(ticketRecord.policy_question);
+  else delete ticketRecord.policy_question;
+  if (typeof ticketRecord.assist_dialog === 'string') ticketRecord.assist_dialog = JSON.parse(ticketRecord.assist_dialog);
+  else delete ticketRecord.assist_dialog;
+  if (typeof ticketRecord.assist_followup === 'string') {
+    const followup = JSON.parse(ticketRecord.assist_followup);
+    if(followup.policy) {
+      followup.policy=true;
+      followup.canResolve=Boolean(followup.canResolve);
+      followup.reopened=Boolean(followup.reopened);
+    }
+    ticketRecord.assist_followup = { ...followup, canRespond:Boolean(followup.canRespond) };
+  } else delete ticketRecord.assist_followup;
+  if (ticketRecord.can_manage) ticketRecord.has_handoff = Boolean(ticketRecord.has_handoff);
+  else delete ticketRecord.has_handoff;
   ticketRecord.has_merge_history = Boolean(ticketRecord.has_merge_history);
   if (typeof ticketRecord.assignee_absence === 'string') ticketRecord.assignee_absence = JSON.parse(ticketRecord.assignee_absence);
   if (typeof ticketRecord.survey === 'string') ticketRecord.survey = JSON.parse(ticketRecord.survey);
@@ -1182,12 +1232,36 @@ export function insertTicket(ctx: Context, event: string, now: string, ticket: {
   ticket.urgency, ticket.group, ticket.routingSource ?? 'request', now, now, ticket.kind, event);
 }
 
-export async function ticketCreate(ctx: Context) {
+export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: (task: () => Promise<void>) => void; providers: string[] }) {
   // The published rules are read while the body is parsed; a refused body
   // leaves the read unobserved, so its failure is not an unhandled rejection.
   const rules = automationFor(ctx.db, 'ticket.created');
   rules.catch(() => undefined);
-  const body = await jsonInput(ctx.request, ['title','description','category','impact','urgency','kind']);
+  const body = await jsonInput(ctx.request, ['title','description','category','impact','urgency','kind','externalAssist','policyAssist','policyQuestion','policyAutoReply','autoEscalation','autoReply','dialogue','knowledgeAssist','shadowVersion','limitedVersion']);
+  const limited = body.limitedVersion === undefined ? null : integer(body.limitedVersion,1,2147483647);
+  const shadow = body.shadowVersion === undefined ? null : integer(body.shadowVersion,1,2147483647);
+  if (shadow && limited) return invalid('モードを確認してください。');
+  const reply = body.autoReply === undefined ? null : choice(body.autoReply, ['local', ...providers] as const);
+  if (reply && (!web || (reply !== 'local' && !web.providers.includes(reply)))) return invalid('自動返信の設定を確認してください。');
+  const dialogue = body.dialogue === true;
+  if (body.dialogue !== undefined && (!dialogue || !reply || shadow || ctx.actor.role !== 'requester'))
+    return invalid('自動返信の設定を確認してください。');
+  const auto = body.autoEscalation === undefined ? null : choice(body.autoEscalation, providers);
+  if (auto && !web?.providers.includes(auto)) return invalid('自動転送のプロバイダーを確認してください。');
+  const clarify=body.policyQuestion===true;
+  if(body.policyQuestion!==undefined && (!clarify || !web || ctx.actor.role!=='requester' || reply || auto || limited || shadow))
+    return invalid('規程の確認質問の設定を確認してください。');
+  const direct=body.policyAutoReply===true;
+  if(body.policyAutoReply!==undefined && (!direct || !web || ctx.actor.role!=='requester' || clarify || reply || auto || limited || shadow))
+    return invalid('規程の自動返信の設定を確認してください。');
+  const consent = body.externalAssist === undefined ? [] : body.externalAssist;
+  const policyConsent = body.policyAssist===true;
+  const knowledgeConsent = body.knowledgeAssist === undefined ? [] : body.knowledgeAssist;
+  if (!Array.isArray(consent) || (body.policyAssist!==undefined && (!policyConsent || !consent.length || shadow)) || consent.length > 2 || consent.some(name => !web?.providers.includes(name))
+    || !Array.isArray(knowledgeConsent) || knowledgeConsent.length > 2
+    || knowledgeConsent.some(name => !web?.providers.includes(name)) || new Set(knowledgeConsent).size !== knowledgeConsent.length) {
+    return invalid('外部AIの利用設定を確認してください。');
+  }
   const title = field(body.title, '件名', 140);
   const description = field(body.description, '詳細', 8000);
   const kind = body.kind === undefined ? 'incident' : choice(body.kind, kinds);
@@ -1197,9 +1271,15 @@ export async function ticketCreate(ctx: Context) {
   const id = crypto.randomUUID();
   const automation = await rules;
   const result = await commit(ctx, {
-    action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind],
+    action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind, ...(consent.length ? [consent] : []), ...(policyConsent ? [{policyConsent}] : []), ...(auto ? [{ auto }] : []), ...(reply ? [{ autoReply:reply }] : []),
+      ...(direct ? [{policyAutoReply:true}] : []), ...(clarify ? [{clarify}] : []), ...(dialogue ? [{dialogue}] : []), ...(knowledgeConsent.length ? [{ knowledgeConsent }] : []), ...(shadow ? [{shadow}] : []), ...(limited ? [{limited}] : [])],
     gate: `SELECT 1 FROM users u WHERE ${activeActor}
-      AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = 'helpdesk' AND g.active = 1)`, gateArgs: [ctx.actor.id],
+      AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = 'helpdesk' AND g.active = 1)
+      AND EXISTS (SELECT 1 FROM assist_modes m WHERE m.version=(SELECT max(version) FROM assist_modes)
+        AND ((m.mode='shadow' AND m.version=?) OR (m.scopes IS NOT NULL AND m.version=?)
+          OR (? IS NULL AND ((m.mode='normal' AND m.scopes IS NULL) OR ?=0))) AND (?=0 OR (m.mode='normal' AND m.scopes IS NULL)))
+      ${direct ? `AND u.role='requester' AND ${policyEligible('u')} AND ${hasPolicyGrant}` : ''}`,
+    gateArgs: [ctx.actor.id,shadow,limited,shadow ?? limited,Number(!!(auto || reply)),Number(clarify || direct)],
     detail: `(SELECT json_object('status','open','group',COALESCE(r.group_id,'helpdesk'),
       'routingSource',CASE WHEN r.group_id IS NULL THEN 'request' ELSE 'category' END,'kind',?)
       FROM (SELECT 1) AS seed
@@ -1212,8 +1292,13 @@ export async function ticketCreate(ctx: Context) {
     }), ...automationStatements(ctx.db, automation, {
       event, now, ticketId: id, trigger: 'ticket.created',
       facts: { category, kind, text: `${title}\n${description}`, department: ctx.actor.department },
-    })],
+    }), ...(web ? [assistIntake(ctx, event, id, now, consent, knowledgeConsent, policyConsent, clarify), routingIntake(ctx, event, auto, limited),
+      ...(direct ? [policyReplyIntake(ctx,event)] : []),
+      ...(reply ? [replyIntake(ctx, event, reply, dialogue)] : [])] : [])],
   });
+  if (web && !result.replay) {
+    web.afterCreate(() => assistAfterCreate(ctx.db, result.targetId, web.env));
+  }
   return json({ ...result, ...await viewTicket(ctx, result.targetId) }, result.replay ? 200 : 201);
 }
 
@@ -1273,7 +1358,7 @@ export async function ticketUpdate(ctx: Context, id: string) {
 
 export async function replyCreate(ctx: Context, id: string) {
   const current = await viewTicket(ctx, id);
-  const body = await jsonInput(ctx.request, ['body','visibility','articleId','articleVersion','templateId']);
+  const body = await jsonInput(ctx.request, ['body','visibility','articleId','articleVersion','templateId','assistId']);
   const message = field(body.body, '返信', 8000);
   const visibility = choice(body.visibility, ['public','private'] as const);
   if (visibility === 'private' && !current.ticket.can_manage) return forbidden();
@@ -1308,23 +1393,31 @@ export async function replyCreate(ctx: Context, id: string) {
       if (!requesterCanRead) return invalid('依頼者が閲覧できない記事版は公開返信に引用できません。');
     }
   }
+  const assistId = body.assistId === undefined ? null : field(body.assistId, '提案', 80);
+  const input = [id, message, visibility, citationId, citationVersion, ...(templateId ? [templateId] : []),
+    ...(assistId ? [{ assistId }] : [])];
+  const approval = assistApproval + ' AND s.article_id IS ? AND s.article_version IS ?' + policySend;
+  const approvalArgs = [ctx.actor.id, id, assistId, citationId, citationVersion, message.replace(/\r\n?/g,'\n')];
+  if (assistId) {
+    if (!current.ticket.can_manage || visibility !== 'public') return forbidden();
+    const previous = await replayed(ctx, 'ticket.reply', input);
+    if (previous) return json({ ...previous, ...await viewTicket(ctx, id) });
+    if (!await statement(ctx, approval, ...approvalArgs).first()) {
+      throw new HttpError(409, 'ASSIST_STALE', '提案または引用が最新ではありません。返信欄を空にし、最新のチケットを確認してください。');
+    }
+  }
   const result = await commit(ctx, {
-    action: 'ticket.reply', target: id,
-    input: templateId ? [id, message, visibility, citationId, citationVersion, templateId]
-      : [id, message, visibility, citationId, citationVersion],
-    gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
+    action: 'ticket.reply', target: id, input,
+    gate: assistId ? approval : `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
       WHERE t.id = ? AND t.status != 'closed' AND t.merged_into_id IS NULL AND ${visibleTicket}
       AND (? = 'public' OR ${staffTicket})`,
-    gateArgs: [ctx.actor.id, id, visibility],
-    detail: "json_object('visibility',?,'articleId',?,'articleVersion',?)",
-    detailArgs: [visibility, citationId, citationVersion],
+    gateArgs: assistId ? approvalArgs : [ctx.actor.id, id, visibility],
+    detail: assistId ? "json_object('visibility',?,'articleId',?,'articleVersion',?,'assistId',?)"
+      : "json_object('visibility',?,'articleId',?,'articleVersion',?)",
+    detailArgs: [visibility, citationId, citationVersion, ...(assistId ? [assistId] : [])],
     write: (event, now) => [
-      statement(ctx, `INSERT INTO replies
-        (id,ticket_id,author_id,visibility,body,created_at,article_id,article_version)
-        SELECT ?,?,?,?,?,?,?,? WHERE ${committed}`,
-      event, id, ctx.actor.id, visibility, message, now, citationId, citationVersion, event),
-      statement(ctx, `UPDATE tickets SET updated_at = ?, version = version + 1
-        WHERE id = ? AND ${committed} AND ? = 'public'`, now, id, event, visibility),
+      ...replyStatements(ctx,event,now,id,message,visibility,citationId,citationVersion),
+      ...(assistId ? [reviewStatement(ctx, event, assistId, 'used', message)] : []),
       ...(templateId ? [templateUseStatement(ctx, { event, now, templateId, ticketId: id })] : []),
     ],
   });

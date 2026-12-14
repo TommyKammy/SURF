@@ -1,7 +1,9 @@
+import { linkInput,saveLinks,saveLinkGate,showLinks,draftLinkGate } from './article-policy-links.js';
+import { draftImpact, impactGate } from './policy-impact.js';
 import { categories } from './domain.js';
 import { choice, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
 import { decodePageCursor, encodePageCursor } from './page-cursor.js';
-import { activeActor, commit, committed, staffTicket, statement, visibleArticle, visibleTicket, type Context, type Value } from './store.js';
+import { activeActor, commit, committed, replayed, staffTicket, statement, visibleArticle, visibleTicket, type Context, type Value } from './store.js';
 
 const statuses = ['draft','in_review','changes_requested','approved'] as const;
 const visible = ['company','department','staff'] as const;
@@ -413,8 +415,14 @@ export async function draftRead(ctx: Context, id: string) {
   const draft = await loadDraft(ctx, id);
   if (!draft) return missing();
   if (draft.author_id !== ctx.actor.id && draft.reviewer_id !== ctx.actor.id) return missing();
+  const impact=await draftImpact(ctx,id);
+  const assist = await statement(ctx, `SELECT k.provider,k.model,k.mode,k.reason,
+      CASE WHEN ${staffTicket} THEN t.id END AS ticketId
+    FROM assist_knowledge_runs k JOIN tickets t ON t.id=k.ticket_id
+    JOIN users u ON ${activeActor} WHERE k.draft_id=? AND k.state='ready'`, ctx.actor.id, id).first();
   return json({
-    draft: { ...draftView(draft), can_review: draft.reviewer_id === ctx.actor.id && draft.status === 'in_review' },
+    draft: { ...draftView(draft), ...await showLinks(ctx,{draft:id}), ...(impact ? {impact} : {}), ...(assist ? { assist } : {}),
+      can_review: draft.reviewer_id === ctx.actor.id && draft.status === 'in_review' },
     article: draft.article_id ? {
       id: draft.article_id,
       current_version: draft.current_version,
@@ -454,6 +462,7 @@ interface ArticleBase {
 }
 
 interface NewDraftInput {
+  policyLinks?: unknown;
   articleId?: unknown;
   sourceTicketId?: unknown;
   title?: unknown;
@@ -478,7 +487,7 @@ async function createDraft(ctx: Context, body: NewDraftInput, forcedTicket?: str
 
   if (articleId !== null) {
     const existing = await statement(ctx, `SELECT ${draftColumns} ${draftFrom}
-      WHERE d.article_id = ? AND d.author_id = u.id AND d.status != 'approved'
+      WHERE d.article_id = ? AND d.author_id = u.id AND d.status != 'approved' AND d.base_version=a.published_version
       ORDER BY d.updated_at DESC LIMIT 1`, ctx.actor.id, articleId).first<DraftRow>();
     if (existing) return json({ draft: draftView(existing), reused: true });
   }
@@ -494,7 +503,7 @@ async function createDraft(ctx: Context, body: NewDraftInput, forcedTicket?: str
   if (articleId !== null) {
     article = await statement(ctx, `SELECT a.id,a.current_version,a.published_version,v.title,v.category,v.body,
       v.visibility,v.department FROM articles a JOIN article_versions v
-      ON v.version = a.published_version JOIN users u ON ${activeActor}
+      ON v.article_id = a.id AND v.version = a.published_version JOIN users u ON ${activeActor}
       WHERE a.id = ? AND ${visibleArticle}`, ctx.actor.id, articleId)
       .first<ArticleBase>();
     if (!article) return missing();
@@ -511,60 +520,73 @@ async function createDraft(ctx: Context, body: NewDraftInput, forcedTicket?: str
   const content = field(body.body ?? ticket?.body ?? article?.body, '本文', 10000);
   const scope = audience(body.visibility, body.department, article ?? undefined);
   const baseVersion = article?.published_version ?? 0;
+  const choices=linkInput(body.policyLinks);
+  const input=[articleId,sourceTicketId,title,category,content,scope.visibility,scope.department,baseVersion,...choices?[choices]:[]];
+  const prior=await replayed(ctx,'article.draft.create',input,target=>[target,...input]);
+  if(prior) {
+    const draft=await loadDraft(ctx,prior.targetId);
+    return json({...prior,draft:draft?.author_id===ctx.actor.id?draftView(draft):null});
+  }
+  const links=choices?await saveLinks(ctx,choices):null;
   const id = crypto.randomUUID();
   const result = await commit(ctx, {
     action: 'article.draft.create',
-    target: id,
-    input: [id, articleId, sourceTicketId, title, category, content, scope.visibility, scope.department, baseVersion],
+    target: id,input,
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role IN ('agent','admin')
-      AND (? IS NULL OR EXISTS (SELECT 1 FROM articles a WHERE a.id = ? AND a.published_version IS NOT NULL))
-      AND (? IS NULL OR NOT EXISTS (SELECT 1 FROM article_drafts d WHERE d.article_id = ?
-        AND d.author_id = u.id AND d.status != 'approved'))`,
-    gateArgs: [ctx.actor.id, articleId, articleId, articleId, articleId],
+      AND (? IS NULL OR EXISTS (SELECT 1 FROM articles a JOIN article_versions v
+        ON v.article_id=a.id AND v.version=a.published_version
+        WHERE a.id=? AND a.published_version=? AND ${visibleArticle}
+        AND NOT EXISTS (SELECT 1 FROM article_drafts d WHERE d.article_id=a.id
+          AND d.base_version=a.published_version AND d.author_id=u.id AND d.status != 'approved')))${saveLinkGate}`,
+    gateArgs: [ctx.actor.id, articleId, articleId, baseVersion,links??'[]',links??'[]'],
     detail: `json_object('articleId',?,'sourceTicketId',?,'baseVersion',?,'visibility',?)`,
     detailArgs: [articleId, sourceTicketId, baseVersion, scope.visibility],
     write: (event, now) => [statement(ctx, `INSERT INTO article_drafts
       (id,article_id,author_id,source_ticket_id,base_version,version,status,title,category,body,
-       visibility,department,created_at,updated_at)
-      SELECT ?,?,?,?,?,1,'draft',?,?,?,?,?,?,? WHERE ${committed}`,
+       visibility,department,created_at,updated_at,policy_links)
+      SELECT ?,?,?,?,?,1,'draft',?,?,?,?,?,?,?,? WHERE ${committed}`,
     id, articleId, ctx.actor.id, sourceTicketId, baseVersion, title, category, content,
-    scope.visibility, scope.department, now, now, event)],
+    scope.visibility, scope.department, now, now, links,event)],
   });
-  const draft = await loadDraft(ctx, id);
-  return json({ ...result, draft: draft ? draftView(draft) : null }, 201);
+  const draft = await loadDraft(ctx, result.targetId);
+  return json({ ...result, draft: draft ? draftView(draft) : null }, result.replay?200:201);
 }
 
 export async function draftSave(ctx: Context, id?: string) {
   staff(ctx);
   if (!id) {
     const body = await jsonInput(ctx.request, [
-      'articleId','sourceTicketId','title','category','body','visibility','department',
+      'articleId','sourceTicketId','title','category','body','visibility','department','policyLinks',
     ]);
     return createDraft(ctx, body);
   }
   const draft = await loadDraft(ctx, id);
   if (!draft) return missing();
   if (draft.author_id !== ctx.actor.id) return missing();
-  const body = await jsonInput(ctx.request, ['version','title','category','body','visibility','department']);
+  const body = await jsonInput(ctx.request, ['version','title','category','body','visibility','department','policyLinks']);
   const version = integer(body.version, 1, 2_147_483_647);
   const title = field(body.title ?? draft.title, 'タイトル', 140);
   const category = categoryValue(body.category, draft.category);
   const content = field(body.body ?? draft.body, '本文', 10000);
   const scope = audience(body.visibility, body.department, draft);
+  const choices=linkInput(body.policyLinks);
+  const input=[id,version,title,category,content,scope.visibility,scope.department,...choices?[choices]:[]];
+  const prior=choices?await replayed(ctx,'article.draft.update',input):null;
+  if(prior) return json({...prior,draft:draftView(draft)});
+  const links=choices?await saveLinks(ctx,choices):null;
   const result = await commit(ctx, {
     action: 'article.draft.update',
-    target: id,
-    input: [id, version, title, category, content, scope.visibility, scope.department],
+    target: id,input,
     gate: `SELECT 1 FROM article_drafts d JOIN users u ON ${activeActor}
       WHERE d.id = ? AND d.author_id = u.id AND d.version = ?
-      AND d.status IN ('draft','changes_requested')`,
-    gateArgs: [ctx.actor.id, id, version],
+      AND d.status IN ('draft','changes_requested')${saveLinkGate}`,
+    gateArgs: [ctx.actor.id, id, version,links??'[]',links??'[]'],
     detail: "json_object('status','draft','visibility',?)",
     detailArgs: [scope.visibility],
     write: (event, now) => [statement(ctx, `UPDATE article_drafts SET status = 'draft',title = ?,
-      category = ?,body = ?,visibility = ?,department = ?,version = version + 1,updated_at = ?
+      category = ?,body = ?,visibility = ?,department = ?,policy_links=coalesce(?,policy_links),version = version + 1,updated_at = ?
       WHERE id = ? AND ${committed}`,
-    title, category, content, scope.visibility, scope.department, now, id, event)],
+    title, category, content, scope.visibility, scope.department, links,now, id, event)],
   });
   const updated = await loadDraft(ctx, id);
   return json({ ...result, draft: updated ? draftView(updated) : null });
@@ -590,7 +612,9 @@ export async function draftSubmit(ctx: Context, id: string) {
     input: [id, version, reviewerId, note],
     gate: `SELECT 1 FROM article_drafts d JOIN users u ON ${activeActor}
       WHERE d.id = ? AND d.author_id = u.id AND d.version = ?
-      AND d.status IN ('draft','changes_requested')`,
+      AND d.status IN ('draft','changes_requested')
+      AND (d.article_id IS NULL OR EXISTS (SELECT 1 FROM articles a WHERE a.id=d.article_id
+        AND a.current_version=d.base_version AND a.published_version=d.base_version))${impactGate}${draftLinkGate}`,
     gateArgs: [ctx.actor.id, id, version],
     detail: "json_object('status','in_review','reviewerId',?)",
     detailArgs: [reviewerId],
@@ -650,7 +674,8 @@ export async function draftReview(ctx: Context, id: string) {
   const gate = existingArticle
     ? `SELECT 1 FROM article_drafts d JOIN users u ON ${activeActor}
         JOIN articles a ON a.id = ? AND a.current_version = ?
-        WHERE d.id = ? AND d.reviewer_id = u.id AND d.version = ? AND d.status = 'in_review'`
+          AND a.published_version=d.base_version
+        WHERE d.id = ? AND d.reviewer_id = u.id AND d.version = ? AND d.status = 'in_review'${impactGate}`
     : `SELECT 1 FROM article_drafts d JOIN users u ON ${activeActor}
         WHERE d.id = ? AND d.reviewer_id = u.id AND d.version = ? AND d.status = 'in_review'
         AND d.article_id IS NULL`;
@@ -661,7 +686,7 @@ export async function draftReview(ctx: Context, id: string) {
     action: 'article.publish',
     target: targetArticleId,
     input: [id, version, targetArticleId, nextVersion, decision, note, scope.visibility, scope.department],
-    gate,
+    gate:gate+draftLinkGate,
     gateArgs,
     detail: `json_object('draftId',?,'decision',?,'version',?,'visibility',?,'department',?)`,
     detailArgs: [id, decision, nextVersion, scope.visibility, scope.department],
@@ -672,9 +697,9 @@ export async function draftReview(ctx: Context, id: string) {
           SELECT ?,?,? WHERE ${committed}`, targetArticleId, nextVersion, nextVersion, event));
       }
       writes.push(statement(ctx, `INSERT INTO article_versions
-        (article_id,version,title,category,body,visibility,department,author_id,created_at)
-        SELECT ?,?,?,?,?,?,?,?,? WHERE ${committed}`, targetArticleId, nextVersion, draft.title,
-      draft.category, draft.body, scope.visibility, scope.department, draft.author_id, now, event));
+        (article_id,version,title,category,body,visibility,department,author_id,created_at,policy_links)
+        SELECT ?,?,?,?,?,?,?,?,?,policy_links FROM article_drafts WHERE id=? AND ${committed}`, targetArticleId, nextVersion, draft.title,
+      draft.category, draft.body, scope.visibility, scope.department, draft.author_id, now,id,event));
       if (existingArticle) {
         writes.push(statement(ctx, `UPDATE articles SET current_version = ?,published_version = ?
           WHERE id = ? AND current_version = ? AND ${committed}`,
@@ -736,5 +761,5 @@ export async function articleVersionRead(ctx: Context, id: string, versionValue:
       )
     )`, version, ctx.actor.id, id).first<Record<string, unknown>>();
   if (!article) return missing();
-  return json({ article });
+  return json({ article:{...article,...await showLinks(ctx,{article:id,version})} });
 }

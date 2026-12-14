@@ -1,5 +1,6 @@
 import { badge, categories, escape as e, icon, kinds, levels, locale, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
+import { dialogueConsent, dialoguePanel, policyQuestionConsent, policyQuestionPanel } from './assist-dialog.js';
 import { dueLabel } from './due.js';
 import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
 
@@ -212,7 +213,72 @@ export function newTicketForm() {
   </form>`;
 }
 
+export function externalAssistConsent(providers = [], autoProvider = null, autoReplyProvider = null, shadow = null, limitedVersion = null, dialogue = false, policyQuestion = false, policyAutoReply = false) {
+  const names = { openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
+  const ids = Object.keys(names).filter(id => providers.includes(id));
+  const consent = (name, value, label, note) => `<div class="assist-consent">
+    <label class="check"><input type="checkbox" name="${name}" value="${e(value)}" autocomplete="off" aria-describedby="${name}-note">
+      ${e(label)}</label><p class="muted" id="${name}-note">${e(note)}</p></div>`;
+  // Consent applies to one operation on this submission. The draft stores
+  // none of these fields, and each checkbox starts unchecked.
+  let html = '';
+  if (limitedVersion) html = `<input type="hidden" name="limitedVersion" value="${e(limitedVersion)}">
+    <p class="muted">${e(t('AI の自動返信・転送は管理者が承認した範囲に限ります。'))}</p>`;
+  if (shadow) {
+    html = `<input type="hidden" name="shadowVersion" value="${e(shadow.version)}">
+      <p class="muted">${e(t('AI の判断と担当者の対応を比較します。AI は返信も転送もしません。'))}</p>`;
+    const disclosure = t('判定用にマスク処理した件名・詳細、カテゴリ、受付種別、公開記事の情報（抜粋・タイトル・ID・版）を送信します。転送判定には候補グループ名・ID も含みます。両方選んでも送信は1回までです。テストデータのみ入力してください。');
+    if (shadow.reply === 'local') html += consent('autoReply', 'local', t('社内ルールで返信の可否を判定する（任意）'), t('外部AIに送信しません。'));
+    if (ids.includes(shadow.reply)) html += consent('autoReply', shadow.reply,
+      t('{provider} で返信の可否を判定する（任意）').replace('{provider}', names[shadow.reply]), disclosure);
+    if (ids.includes(shadow.routing)) html += consent('autoEscalation', shadow.routing,
+      t('{provider} で転送先を判定する（任意）').replace('{provider}', names[shadow.routing]), disclosure);
+  } else if (autoProvider === 'local') {
+    html += `<p class="muted">${e(t('受付後、社内のルールで担当グループが自動で変わることがあります。'))}</p>`;
+  } else if (ids.includes(autoProvider)) {
+    html += consent('autoEscalation', autoProvider,
+      t('受付時の自動振り分けに {provider} を使う（任意）').replace('{provider}', names[autoProvider]),
+      t('このチケットの件名・詳細・カテゴリ・受付種別、公開記事の抜粋、担当候補のグループ名とIDを1回送信し、担当グループを変更する場合があります。振り分けだけでは自動返信しません。個人情報や機密情報は入力しないでください。'));
+  }
+  if (!shadow && (autoReplyProvider === 'local' || ids.includes(autoReplyProvider))) {
+    const local = autoReplyProvider === 'local';
+    const label = local ? t('社内ルールによる自動返信を受け取る（任意）')
+      : t('{provider} の判定で自動返信を受け取る（任意）').replace('{provider}', names[autoReplyProvider]);
+    const notes = [t('P4 で条件に合う場合のみ、管理者が承認した全社公開記事の抜粋を引用元付きでそのまま1回だけ公開返信します。チケットは閉じず、担当者の初回応答（SLA）にも含めません。')];
+    if (!local) {
+      notes.push(t('判定のため、マスク処理した件名・詳細、カテゴリ、受付種別、記事の抜粋・タイトル・ID・版を外部AIに送信します。テストデータのみ入力してください。'));
+      if (ids.includes(autoProvider)) notes.push(t('自動振り分けと両方を選んでも、外部AIへの自動送信は合計1回までです。'));
+    }
+    html += consent('autoReply', autoReplyProvider, label, notes.join(' '));
+    if (!limitedVersion || dialogue) html += dialogueConsent(autoReplyProvider);
+  }
+  if (policyAutoReply) html += consent('policyAutoReply','yes',t('規程の原文による自動返信を受け取る（任意）'),
+    t('「その他」P4 の場所・期間の質問に、管理者が許可した条文と出典を1回だけ公開返信します。外部AIには送信せず、チケットは開いたままです。'));
+  if (policyQuestion) html += policyQuestionConsent();
+  if (ids.length) {
+    const providerNames = ids.map(id => names[id]).join(' / ');
+    if (!shadow) html += consent('externalAssist', ids.join(','),
+      t('担当者の回答案に外部AIを使う（任意）'),
+      t('担当者が回答案を作る際、件名・詳細・カテゴリ・受付種別・関連記事の抜粋・担当グループ名を {providers} に送信できます。個人情報や機密情報は入力しないでください。')
+        .replace('{providers}', providerNames));
+    if (!shadow) html += `<div data-policy-consent hidden>${consent('policyAssist','1',
+      t('規程の条文も外部AIで確認する（任意）'),
+      t('担当者が確認したときだけ、外部送信を許可された全社公開の規程から1条を {providers} に送信できます。')
+        .replace('{providers}',providerNames))}</div>`;
+    html += consent('knowledgeAssist', ids.join(','),
+      t('解決後の記事案に外部AIを使う（任意）'),
+      t('担当者が確認した場合に限り、解決手順を伝えた公開返信と、改訂時は引用した全社公開記事を {providers} に送信できます。自動送信はしません。')
+        .replace('{providers}', providerNames));
+  }
+  return html;
+}
+
 function citationLink(reply) {
+  if (reply.policySource) {
+    const {id,ordinal}=reply.policySource;
+    return id ? `<p><a class="ticket-label" data-policy-link href="#policies/${encodeURIComponent(id)}?clause=${e(ordinal)}">${icon('book')} ${e(t('引用した条文を開く'))}</a></p>`
+      : `<p class="muted">${e(t('返信時の条文です。現在の規程は担当者にご確認ください。'))}</p>`;
+  }
   if (!reply.citation) return '';
   if (!reply.citation.visible) return `<p class="muted">${e(t('引用された記事版は現在の権限では閲覧できません。'))}</p>`;
   return `<p><a class="ticket-label" href="#knowledge?id=${e(reply.citation.articleId)}&version=${e(reply.citation.version)}">
@@ -251,13 +317,14 @@ function replyForm(ticket, context) {
   const memo = staff && draft.visibility === 'private';
   const canMove = staff && ticket.can_manage && !['resolved', 'closed'].includes(ticket.status);
   const requester = ticket.requester ? `${t('依頼者')}（${ticket.requester}）` : t('依頼者');
-  return `<form id="reply" class="form-stack reply-form">
+  return `<form id="reply" class="form-stack reply-form"${staff && draft.assistId ? ` data-assist-id="${e(draft.assistId)}"` : ''}>
       ${staff ? `<fieldset class="reply-mode" aria-label="${e(t('投稿の種類'))}">
         <label><input type="radio" name="visibility" value="public" ${memo ? '' : 'checked'}>${e(t('公開返信'))}</label>
         <label><input type="radio" name="visibility" value="private" ${memo ? 'checked' : ''}>${icon('lock')}${e(t('内部メモ'))}</label>
       </fieldset>` : ''}
       <label>${e(t('返信内容'))}
         <textarea name="body" required maxlength="8000" rows="4" data-submit-shortcut>${e(draft.body ?? '')}</textarea></label>
+      ${staff ? `<small class="muted assist-hint">${e(t('回答案と引用の組み合わせを保持しています。選び直すには返信欄を空にしてください。'))}</small>` : ''}
       ${staff ? `<div class="reply-tools"><button type="button" class="button secondary" data-action="reply-template-open">${icon('reply')} ${e(t('定型返信'))}</button>
         <small class="muted">${e(t('本文の行頭で「/」を入力しても検索できます'))}</small>
         <input type="hidden" name="templateId" value="${e(draft.templateId ?? '')}"></div>` : ''}
@@ -265,7 +332,7 @@ function replyForm(ticket, context) {
       <p class="reply-audience" data-audience="private">${icon('lock')}${e(t('担当者と管理者だけに表示'))}</p>` : ''}
       ${errorSlot}
       <div class="reply-actions">
-        ${staff ? `<label>${e(t('記事版を引用'))}<select name="citation" data-ticket-citation>${citationOptions(context.articles, context.citation)}</select></label>` : ''}
+        ${staff ? `<label>${e(t('記事版を引用'))}<select name="citation" data-ticket-citation${draft.assistId ? ' disabled' : ''}>${citationOptions(context.articles, draft.assistArticle ?? context.citation)}</select></label>` : ''}
         ${canMove ? `<label>${e(t('送信後の状態'))}${select('nextStatus', nextStatusOptions(ticket), draft.nextStatus ?? '')}</label>` : ''}
         <span class="reply-send"><small class="muted">${e(t('⌘/Ctrl + Enter で送信'))}</small><button class="button primary">${e(t('送信'))}</button></span>
       </div>
@@ -297,27 +364,94 @@ export function replyTemplateResults(templates) {
     </button>`).join('');
 }
 
+function assistFollowup(ticket, user) {
+  const follow = ticket.assist_followup;
+  const owner = user?.role === 'requester' && user.id === ticket.requester_id;
+  const staff = ['agent', 'admin'].includes(user?.role) && ticket.can_manage;
+  if (!follow || (!owner && !staff)) return '';
+  if (follow.outcome) {
+    const label = follow.outcome === 'resolved' ? (follow.policy && follow.reopened ? '解決申告後に再オープン' : '自動返信で解決')
+      : follow.handling === 'transferred' ? '未解決・担当グループに引き継ぎ済み'
+        : '未解決・ヘルプデスクで受付済み';
+    return `<div class="assist-row" data-assist-response>
+      <span class="muted">${e(t('依頼者の回答'))}</span>
+      <strong>${e(t(label))}</strong>
+      <small class="muted">${time(follow.respondedAt)}</small>
+    </div>`;
+  }
+  if (!owner || follow.canRespond !== true || !follow.replyId || isMerged(ticket) || ['resolved', 'closed'].includes(ticket.status)) return '';
+  const stale=follow.policy && !follow.canResolve;
+  return `<div class="assist-followup" data-assist-followup="${e(follow.replyId)}">
+    <div data-assist-question>
+      <div class="assist-row">
+        <h3 id="assist-question">${e(t(stale?'この条文の自動返信は停止しています。担当者にご相談ください。':follow.policy?'規程の案内で解決しましたか？':'自動返信で解決しましたか？'))}</h3>
+        <div class="assist-row" role="group" aria-labelledby="assist-question">
+          ${stale?'':`<button type="button" class="button secondary" data-action="assist-outcome" data-outcome="resolved">
+            ${icon('check')} ${e(t('解決した'))}</button>`}
+          <button type="button" class="button secondary" data-action="assist-outcome" data-outcome="unresolved">
+            ${icon('user')} ${e(t('担当者に依頼'))}</button>
+        </div>
+      </div>
+      <p class="muted">${e(t('詳しい状況は下の返信欄から担当者に伝えられます。通常の返信はこの質問への回答にはなりません。'))}</p>
+    </div>
+    <div data-assist-confirm hidden></div>
+  </div>`;
+}
+
+export function assistConfirmation(outcome) {
+  const resolved = outcome === 'resolved';
+  return `<h3 tabindex="-1">${e(t(resolved ? 'チケットを解決済みにしますか？' : '担当者に対応を依頼しますか？'))}</h3>
+    ${resolved ? `<p>${e(t('自動返信で解決したことを記録します。チケットはクローズせず、再開できます。'))}</p>` :
+      `<p>${e(t('次の文をあなたの名前で公開返信します。チケットは開いたまま、必要に応じて担当グループに引き継ぎます。'))}</p>
+       <p class="assist-preview" data-assist-public-text>${e(t('解決しなかったため、担当者の対応を希望します。'))}</p>`}
+    <p class="muted">${e(t('入力中の返信は下書きのまま残ります。外部AIへの送信はありません。'))}</p>
+    ${errorSlot}
+    <div class="assist-row">
+      <button type="button" class="button secondary" data-action="assist-outcome-cancel">${e(t('キャンセル'))}</button>
+      <button type="button" class="button primary" data-action="assist-outcome-submit">
+        ${e(t(resolved ? '解決済みにする' : '公開返信して依頼する'))}</button>
+    </div>`;
+}
+
+// Updating just the history keeps the live composer, selection and draft intact.
+export function conversationHistory(ticket, replies, truncated, user) {
+  const requester = user?.role === 'requester';
+  const pending = requester && ticket.auto_reply_pending;
+  const followup = assistFollowup(ticket, user);
+  const invite = !followup && requester && replies[0]?.auto_reply && ticket.status !== 'closed' && !isMerged(ticket);
+  return `${dialoguePanel(ticket,user)}${policyQuestionPanel(ticket,user)}<div data-ticket-conversation-list>
+      ${replies.length ? `<ol class="conversation">${[...replies].reverse().map((reply) => `<li class="${reply.visibility === 'private' ? 'note' : ''}">
+        <div${reply.auto_reply ? ' class="assist-row"' : ''}><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('内部メモ'))}</span>` : ''}
+          ${reply.auto_reply ? `<span class="ticket-label" data-auto-reply>${e(t('自動返信'))}</span>` : ''}
+          <span class="muted">${time(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
+      </li>`).join('')}</ol>` : pending ? `<p class="muted" role="status">${e(t('自動返信の対象か確認しています。'))}</p>` : ticket.assist_dialog || ticket.policy_question ? '' : empty(t('返信はまだありません。'))}
+      ${truncated ? `<p class="muted">${e(t('最新の100件の会話を表示しています。'))}</p>` : ''}
+    </div>
+    <div data-ticket-conversation-timeline hidden></div>
+    ${followup}
+    ${invite ? `<p class="muted">${e(t('解決しない場合は、下の返信欄から担当者にご相談ください。以降は自動返信を行いません。'))}</p>` : ''}`;
+}
+
 function ticketConversation(ticket, replies, truncated, context = {}) {
   const merged = isMerged(ticket);
+  const staff = ['agent', 'admin'].includes(context.user?.role) && ticket.can_manage;
+  const handoff = staff && ticket.has_handoff;
+  const assist = staff && !ticket.assist_dialog && !handoff && !merged && !replies.length && ticket.status === 'open' && !ticket.parent_ticket_id &&
+    !ticket.has_tasks && !ticket.schedule_id && !ticket.outage_id;
   return `<section class="card padded" data-ticket-conversation>
     <div class="conversation-heading"><h2>${e(t('会話'))}</h2>
       <button type="button" class="button secondary" data-action="ticket-timeline-toggle" aria-pressed="false">${e(t('タイムライン表示'))}</button>
     </div>
-    <div data-ticket-conversation-list>
-      ${replies.length ? `<ol class="conversation">${[...replies].reverse().map((reply) => `<li class="${reply.visibility === 'private' ? 'note' : ''}">
-        <div><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('内部メモ'))}</span>` : ''}
-          <span class="muted">${time(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
-      </li>`).join('')}</ol>` : empty(t('返信はまだありません。'))}
-      ${truncated ? `<p class="muted">${e(t('最新の100件の会話を表示しています。'))}</p>` : ''}
-    </div>
-    <div data-ticket-conversation-timeline hidden></div>
+    ${handoff ? '<section class="ticket-assist" data-ticket-handoff hidden aria-live="polite"></section>' : ''}
+    <div data-conversation-history>${conversationHistory(ticket, replies, truncated, context.user)}</div>
+    ${assist ? '<section class="ticket-assist" data-ticket-assist hidden aria-live="polite"></section>' : ''}
     ${ticket.status === 'closed' || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : replyForm(ticket, context)}
   </section>`;
 }
 
 // One deadline in the action row, in the same words as the list column.
 function deadlineItem(label, target, sla) {
-  if (!target?.dueAt) return '';
+  if (!target?.dueAt || target.status === 'not_applicable') return '';
   const soon = !target.completedAt && !sla.paused && target.status === 'running' &&
     Number(target.remainingMinutes) <= Number(sla.alertLeadMinutes);
   const { state, text } = dueLabel({ ...target, paused: sla.paused, soon });
@@ -336,6 +470,8 @@ function actionBar(ticket, user) {
   const merged = isMerged(ticket);
   const staff = user?.role !== 'requester';
   const mine = ticket.requester_id === user?.id;
+  const selfResolved = ticket.assist_followup?.outcome === 'resolved' &&
+    ticket.assist_followup.respondedAt === ticket.resolved_at;
   const terminal = ['resolved', 'closed'].includes(ticket.status);
   const assignee = ticket.assignee
     ? `<span class="actionbar-assignee">${icon('user')}${e(ticket.assignee)}</span>`
@@ -344,7 +480,7 @@ function actionBar(ticket, user) {
     ticket.can_accept && !merged ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : '',
     ticket.can_manage && !merged && !terminal ? `<button class="button secondary" type="button" data-action="resolve-ticket">${e(t('解決にする'))}</button>` : '',
     staff && ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="manage-ticket">${e(t('編集'))}</button>` : '',
-    mine && ticket.status === 'resolved' && !merged ? `<button class="button primary" type="button" data-action="confirm-ticket">${e(t('解決を確認'))}</button>` : '',
+    mine && ticket.status === 'resolved' && !merged ? `<button class="button primary" type="button" data-action="confirm-ticket">${e(t(selfResolved ? 'クローズする' : '解決を確認'))}</button>` : '',
     mine && terminal && !merged ? `<button class="button secondary" type="button" data-action="reopen-ticket">${e(t('再開する'))}</button>` : '',
   ].join('');
   return `<div class="ticket-actionbar">
@@ -354,10 +490,11 @@ function actionBar(ticket, user) {
   </div>`;
 }
 
-function tools(ticket) {
+function tools(ticket, staff) {
   const merged = isMerged(ticket);
   const terminal = ['resolved', 'closed'].includes(ticket.status);
   const items = [
+    staff && ticket.can_manage && !merged && terminal ? '<button class="button secondary" type="button" data-knowledge-assist hidden></button>' : '',
     ticket.can_manage && !merged && terminal ? `<button class="button secondary" type="button" data-action="article-draft-ticket">${e(t('記事の下書きを作成'))}</button>` : '',
     ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="merge-ticket">${e(t('重複を統合'))}</button>` : '',
   ].join('');
@@ -376,7 +513,7 @@ function ticketInformation(ticket, user) {
       ${staff ? outageRow(ticket, merged) : ''}
       ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}
       ${staff && ticket.survey ? `<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>` : ''}</dl>
-    ${tools(ticket)}
+    ${tools(ticket, staff)}
   </aside>`;
 }
 

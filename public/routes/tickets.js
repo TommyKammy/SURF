@@ -53,6 +53,7 @@ let viewCountQuery = null;
 // detail pane, so the composer is rebuilt from here rather than lost. It lives
 // only in this tab's memory.
 const replyDrafts = new Map();
+const replyDraftKey = (id) => JSON.stringify([authorizationKey(state.user), id]);
 let lastSla = null;
 let conversationData = null;
 let conversationTimeline = null;
@@ -279,13 +280,14 @@ function withTasks(detail) {
 
 function detailBody(ticket, replies, truncated, user, params, conversationPage) {
   rememberConversation(ticket, replies, conversationPage, user);
-  return view.ticketPanel(ticket, replies, truncated, user, { articles: [], citation: null, draft: replyDrafts.get(ticket.id) })
+  return view.ticketPanel(ticket, replies, truncated, user, { articles: [], citation: null, draft: replyDrafts.get(replyDraftKey(ticket.id)) })
     + extrasPlaceholder();
 }
 
 function applyCitationContext(root, context, loadState) {
   const select = root?.querySelector('[data-ticket-citation]');
   if (!select || !context) return false;
+  if (select.form?.dataset.assistId) return true; // do not replace the draft's pinned citation
   const previous = select.value;
   const requested = context.citation?.articleId && context.citation?.version
     ? `${context.citation.articleId}:${context.citation.version}`
@@ -310,7 +312,7 @@ function bindCitationContext(root, params, signal, isCurrent) {
   if (!select || select.dataset.citationBound) return;
   select.dataset.citationBound = '1';
   const loadState = {
-    explicit: Boolean(params.get('cite')),
+    explicit: Boolean(params.get('cite')) && !select.form?.dataset.assistId,
     loaded: false,
     pending: null,
     touched: false,
@@ -374,6 +376,76 @@ function removeListItem(id) {
   row?.remove();
 }
 
+function assignmentChanged(ticketId, accessLost) {
+  // Assignment may have changed while this pane was polling. Re-read
+  // the authenticated ticket/list before showing any old controls.
+  cache.invalidateLists();
+  if (accessLost) {
+    replyDrafts.delete(replyDraftKey(ticketId));
+    cancelDetail();
+    state.current = null;
+    const params = new URLSearchParams(state.page === 'tickets' ? state.params : '');
+    params.delete('id');
+    params.delete('cite');
+    params.delete('new');
+    history.replaceState(null, '', '#tickets' + (params.size ? '?' + params : ''));
+  }
+  void update(t(accessLost ? 'チケットの閲覧権限が変わりました。' : '担当グループが変更されました。'));
+}
+
+function refreshAutoReply(root, ticket, signal, isCurrent) {
+  const history = root.querySelector('[data-conversation-history]');
+  const assist = root.querySelector('[data-ticket-assist]');
+  const active = () => !signal.aborted && isCurrent() && history?.isConnected && state.current?.id === ticket.id;
+  const delays = [1000, 2000, 4000, 8000, 12000, 15000, 20000];
+  let timer;
+  const schedule = () => {
+    if (delays.length) timer = setTimeout(read, delays.shift());
+    else {
+      const status = root.querySelector('[data-ticket-conversation] [role="status"]');
+      if (status) status.textContent = t('返信を確認するには、チケットを開き直してください。');
+    }
+  };
+  async function read() {
+    if (!active()) return;
+    try {
+      const data = await api('tickets/' + encodeURIComponent(ticket.id), { signal });
+      if (!active() || !adoptViewer(data.viewer)) return;
+      if (ticket.can_manage && !data.ticket.can_manage) return assignmentChanged(ticket.id, true);
+      if ((data.ticket.auto_reply_pending || data.ticket.policy_question?.state==='pending') && !data.replies.length) return schedule();
+      // A posted automatic reply increments the ticket version once. Do not
+      // silently accept other concurrent edits into existing action controls.
+      if (data.replies[0]?.auto_reply && data.ticket.version === ticket.version + 1) {
+        ticket.version = data.ticket.version;
+        ticket.updated_at = data.ticket.updated_at;
+      }
+      ticket.auto_reply_pending = false;
+      ticket.assist_dialog = data.ticket.assist_dialog;
+      ticket.policy_question = data.ticket.policy_question;
+      ticket.assist_followup = data.ticket.assist_followup;
+      cache.invalidateLists();
+      rememberConversation(data.ticket, data.replies, data.conversationPage, state.user);
+      // Leave the form in place, including any draft, selected citation or
+      // text the user is still composing with an input method.
+      const toggle = root.querySelector('[data-action="ticket-timeline-toggle"]');
+      const timeline = conversationTimeline || toggle?.disabled;
+      if (timeline) destroyConversationTimeline();
+      history.innerHTML = view.conversationHistory(data.ticket, data.replies, data.truncated, state.user);
+      assist?.remove();
+      if (timeline) void toggleConversationTimeline(toggle);
+      if (data.replies.some(reply => reply.auto_reply)) notify(t('自動返信が届きました。'));
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) return sessionExpired();
+      if ([403, 404].includes(error.status)) return assignmentChanged(ticket.id, true);
+      schedule();
+    }
+  }
+  signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+  if (assist) void read();
+  else schedule();
+}
+
 async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   let extras = '';
   try {
@@ -394,6 +466,17 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   const deadlines = root.querySelector('[data-ticket-deadlines]');
   if (deadlines && lastSla?.ticketId === ticket.id) deadlines.innerHTML = view.ticketDeadlines(lastSla.sla);
   bindCitationContext(root, params, signal, isCurrent);
+  const assist = root.querySelector('[data-ticket-assist], [data-ticket-handoff]');
+  if (assist) void import('../ticket-assist.js').then(({ mountAssist }) => {
+    if (signal.aborted || !isCurrent() || !assist.isConnected) return;
+    mountAssist(assist, ticket.id, signal, isCurrent, change => {
+      if (change === 'answered') return refreshAutoReply(root, ticket, signal, isCurrent);
+      assignmentChanged(ticket.id, change === 'lost');
+    });
+  }).catch((error) => { if (!signal.aborted) console.error(error); });
+  // Requesters cannot access staff assistance. Poll the ordinary ticket
+  // detail only while intake is checking a reply or an opted-in question.
+  if (!staff() && (ticket.auto_reply_pending || ticket.policy_question?.state==='pending')) refreshAutoReply(root, ticket, signal, isCurrent);
   if (signal.aborted || !isCurrent()) return;
   await mountTicketIntegration(ticket, selector, signal, isCurrent);
 }
@@ -831,6 +914,16 @@ async function mountTicketIntegration(ticket, selector, signal, isCurrent = () =
   if (signal.aborted || !isCurrent()) return;
   const root = document.querySelector(selector);
   if (!root) return;
+  const knowledge = root.querySelector('[data-knowledge-assist]');
+  if (knowledge) mountWhenVisible(knowledge.parentElement, signal, isCurrent, async () => {
+    try {
+      const { mountKnowledgeAssist } = await import('../assist-knowledge.js');
+      if (signal.aborted || !isCurrent() || !knowledge.isConnected) return;
+      mountKnowledgeAssist(knowledge, ticket, signal, isCurrent, () => assignmentChanged(ticket.id, true));
+    } catch (error) {
+      if (!isAbort(error)) console.error(error);
+    }
+  });
   const attachmentHost = root.querySelector('[data-ticket-attachments]');
   if (attachmentHost) {
     // Attachments sit below the core conversation. Load them when the panel
@@ -929,8 +1022,24 @@ function saveReplyDraft(form) {
     form.elements.templateId.value = '';
     draft.templateId = '';
   }
-  if (!draft.body && draft.visibility === 'public' && !draft.nextStatus) replyDrafts.delete(id);
-  else replyDrafts.set(id, draft);
+  if (form.dataset.assistId) {
+    const select = form.elements.citation;
+    if (draft.body) {
+      draft.assistId = form.dataset.assistId;
+      if (select.value) {
+        const [articleId, version] = select.value.split(':');
+        draft.assistArticle = { articleId, version: Number(version), title: select.selectedOptions[0].text.replace(/ v\d+$/, '') };
+      }
+    } else {
+      delete form.dataset.assistId;
+      select.disabled = false;
+      select.value = '';
+      const load = citationLoads.get(select);
+      if (load) load.loaded = false;
+    }
+  }
+  if (!draft.body && draft.visibility === 'public' && !draft.nextStatus) replyDrafts.delete(replyDraftKey(id));
+  else replyDrafts.set(replyDraftKey(id), draft);
 }
 
 function clearSuggestions() {
@@ -984,6 +1093,40 @@ export async function openTicketDialog({ title = '' } = {}) {
   openDialog(t('新規チケット'), view.newTicketForm());
   const form = dom.dialog.querySelector('#create-ticket');
   if (!form) return;
+  // Consent is per submission. Do not cache it in the ticket draft or
+  // delay intake when provider availability cannot be read.
+  void api('assist/providers').then(({ providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply }) => {
+    if (form.isConnected && dom.dialog.open && !form.hasAttribute('aria-busy')) {
+      form.querySelector('.form-error')?.insertAdjacentHTML('beforebegin', view.externalAssistConsent(providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply));
+      const policy = form.querySelector('[data-policy-consent]');
+      if (policy) form.elements.externalAssist.addEventListener('change', () => {
+        policy.hidden = !form.elements.externalAssist.checked;
+        if (policy.hidden) form.elements.policyAssist.checked = false;
+      });
+      const question=form.querySelector('[data-policy-question-consent]');
+      if(question) {
+        const actions=[form.elements.autoReply,form.elements.autoEscalation].filter(Boolean);
+        const direct=form.elements.policyAutoReply;
+        const toggle=()=>{
+          const automatic=actions.some(input=>input.checked);
+          if(direct) {
+            direct.closest('.assist-consent').hidden=direct.disabled=automatic;
+            if(automatic) direct.checked=false;
+          }
+          question.hidden=form.elements.policyQuestion.disabled=automatic || !!direct?.checked;
+          if(question.hidden) form.elements.policyQuestion.checked=false;
+        };
+        for(const input of actions) input.addEventListener('change',toggle);
+        direct?.addEventListener('change',toggle);
+        toggle();
+      }
+      const option = form.querySelector('[data-dialogue-consent]');
+      if (option && !staff()) form.elements.autoReply.addEventListener('change', () => {
+        option.hidden = form.elements.dialogue.disabled = !form.elements.autoReply.checked;
+        if (option.hidden) form.elements.dialogue.checked = false;
+      });
+    }
+  }).catch((error) => { if (error.status === 401 && form.isConnected) sessionExpired(); });
   bindSuggestions(form);
   const field = form.elements.namedItem('title');
   if (title.trim() && field) {
@@ -1027,7 +1170,7 @@ async function renderTicketPage(params, pathId, signal, user) {
   const active = () => !signal.aborted && state.page === 'ticket' && state.pathId === pathId;
   scheduleExtras(data.ticket, params, '#main', signal, active);
   return view.ticketView(data.ticket, data.replies, data.truncated, current, {
-    articles: [], citation: null, draft: replyDrafts.get(data.ticket.id),
+    articles: [], citation: null, draft: replyDrafts.get(replyDraftKey(data.ticket.id)),
   })
     + extrasPlaceholder();
 }
@@ -1335,7 +1478,76 @@ async function toggleConversationTimeline(button) {
   return true;
 }
 
+// Only the confirmation step posts an outcome. Keep the exact request on
+// the current panel so a lost response can be retried without a second post.
+const outcomeAttempts = new WeakMap();
+
+async function respondToAssist(action, button) {
+  const panel = button.closest('[data-assist-followup]');
+  const { current: ticket, user, signal } = state;
+  const follow = ticket?.assist_followup;
+  if (!panel?.isConnected || panel.hasAttribute('aria-busy') || signal.aborted
+    || user?.role !== 'requester' || ticket?.requester_id !== user.id
+    || follow?.canRespond !== true || follow.outcome || follow.replyId !== panel.dataset.assistFollowup) return true;
+  const form = panel.closest('[data-ticket-conversation]')?.querySelector('#reply');
+  if (!form || form.hasAttribute('aria-busy')) return true;
+  const question = panel.querySelector('[data-assist-question]');
+  const review = panel.querySelector('[data-assist-confirm]');
+  const previous = outcomeAttempts.get(panel);
+  if (action === 'assist-outcome') {
+    const { outcome } = button.dataset;
+    if (question.hidden || !['resolved', 'unresolved'].includes(outcome)) return true;
+    const payload = { version: ticket.version, replyId: follow.replyId, outcome };
+    if (outcome === 'unresolved') payload.language = getLanguage();
+    if (previous?.payload.outcome !== outcome) outcomeAttempts.set(panel, { payload, operation: crypto.randomUUID() });
+    question.hidden = true;
+    review.innerHTML = view.assistConfirmation(outcome);
+    review.hidden = false;
+    review.querySelector('h3').focus();
+    return true;
+  }
+  if (review.hidden || !previous) return true;
+  if (action === 'assist-outcome-cancel') {
+    review.hidden = true;
+    review.replaceChildren();
+    question.hidden = false;
+    question.querySelector(`[data-outcome="${previous.payload.outcome}"]`).focus();
+    return true;
+  }
+  const current = () => !signal.aborted && state.current === ticket && panel.isConnected;
+  const refresh = message => {
+    saveReplyDraft(form);
+    cache.invalidateLists();
+    return update(t(message));
+  };
+  const errorSlot = review.querySelector('.form-error');
+  const controls = [...review.querySelectorAll('button'), form.querySelector('.reply-send button')];
+  errorSlot.hidden = true;
+  controls.forEach(control => { control.disabled = true; });
+  panel.setAttribute('aria-busy', 'true');
+  try {
+    await api(`tickets/${encodeURIComponent(ticket.id)}/assist/outcome`, { ...previous, method: 'POST', signal });
+    if (current()) await refresh('自動返信への回答を記録しました。');
+  } catch (error) {
+    if (!current()) return true;
+    if (error.status === 401) return sessionExpired();
+    if ([403, 404, 409].includes(error.status)) {
+      await refresh('チケットが更新されました。最新の内容をご確認ください。');
+    } else {
+      errorSlot.textContent = t('回答を記録できたか確認できませんでした。もう一度お試しください。');
+      errorSlot.hidden = false;
+    }
+  } finally {
+    panel.removeAttribute('aria-busy');
+    controls.forEach(control => { control.disabled = false; });
+  }
+  return true;
+}
+
 export async function action(name, button) {
+  if (['assist-outcome', 'assist-outcome-cancel', 'assist-outcome-submit'].includes(name)) {
+    return respondToAssist(name, button);
+  }
   if (name === 'outage-link-open' || name === 'outage-link-confirm') return (await import('../outage-link.js')).action(name, button);
   if (name === 'reply-template-open') {
     const textarea = document.querySelector('#reply textarea[name="body"]');
@@ -1403,7 +1615,7 @@ export async function action(name, button) {
       method: 'POST',
       payload: { action: resolution, version: ticket.version },
       operation: crypto.randomUUID(),
-    }), t(resolution === 'confirm' ? '解決を確認しました。' : 'チケットを再開しました。'));
+    }), t(resolution === 'confirm' ? 'チケットをクローズしました。' : 'チケットを再開しました。'));
   }
   if (name === 'article-draft-ticket') {
     const ticket = state.current;
@@ -1622,7 +1834,7 @@ async function pickTemplate(id) {
   }
   const messages = [];
   const select = form.querySelector('[data-ticket-citation]');
-  if (data.citation && select) {
+  if (data.citation && select && !form.dataset.assistId) {
     const value = `${data.citation.articleId}:${data.citation.version}`;
     if (![...select.options].some((entry) => entry.value === value)) {
       select.add(new Option(`${data.citation.title ?? ''} v${data.citation.version}`, value));
@@ -1641,12 +1853,39 @@ async function pickTemplate(id) {
 }
 
 export function submitForm(form, values, formData) {
+  if (form.id === 'policy-question') {
+    const composer=document.getElementById('reply');
+    if(composer) saveReplyDraft(composer);
+    submit(form,'tickets/'+state.current.id+'/assist/policy-question','POST',{
+      token:form.dataset.token,answer:values.answer,
+    },()=>{ cache.invalidateLists(); return update(t('チケットを更新しました。')); });
+    return true;
+  }
+  if (form.id === 'assist-dialog') {
+    const composer = document.getElementById('reply');
+    if (composer) saveReplyDraft(composer);
+    submit(form,'tickets/' + state.current.id + '/assist/dialog','POST',{
+      ...values, action:values.action || 'answer', version:state.current.version, step:Number(form.dataset.step),
+    }, () => {
+      cache.invalidateLists();
+      return update(t('チケットを更新しました。'));
+    });
+    return true;
+  }
   if (form.id === 'reply-template-search') {
     const first = document.querySelector('[data-template-results] [data-action="reply-template-pick"]');
     if (first) first.click();
     return true;
   }
   if (form.id === 'create-ticket') {
+    if (values.policyAutoReply) values.policyAutoReply=true;
+    if (values.policyQuestion) values.policyQuestion=true;
+    if (values.dialogue) values.dialogue = true;
+    if (values.limitedVersion) values.limitedVersion = Number(values.limitedVersion);
+    if (values.shadowVersion) values.shadowVersion = Number(values.shadowVersion);
+    if (values.externalAssist) values.externalAssist = values.externalAssist.split(',');
+    if (values.policyAssist) values.policyAssist = true;
+    if (values.knowledgeAssist) values.knowledgeAssist = values.knowledgeAssist.split(',');
     submit(form,'tickets','POST',{ ...values, impact:Number(values.impact), urgency:Number(values.urgency) }, (result) => {
       view.clearTicketDraft();
       cache.invalidateLists();
@@ -1666,12 +1905,16 @@ export function submitForm(form, values, formData) {
   if (form.id === 'reply') {
     void (async () => {
       const citation = await replyCitation(form);
-      if (!citation) return;
+      if (!citation || !form.isConnected || form.closest('[data-ticket-conversation]')?.querySelector('[data-assist-followup][aria-busy]')) return;
       if (citation.failed) {
         notify(t('引用する記事版を読み込めませんでした。'));
         return;
       }
       let payload = { body:values.body, visibility:values.visibility ?? 'public' };
+      if (staff() && form.dataset.assistId) {
+        if (payload.visibility!=='public') return notify(t('公開返信を選択してから挿入してください。'));
+        payload.assistId = form.dataset.assistId;
+      }
       if (staff() && values.templateId) payload = { ...payload, templateId: values.templateId };
       if (staff() && citation.value) {
         const [articleId, versionValue] = String(citation.value).split(':');
@@ -1679,10 +1922,11 @@ export function submitForm(form, values, formData) {
         if (articleId && Number.isInteger(articleVersion)) payload = { ...payload, articleId, articleVersion };
       }
       const ticketId = state.current.id;
+      const draftKey = replyDraftKey(ticketId);
       const nextStatus = staff() ? String(values.nextStatus ?? '') : '';
       await submit(form,'tickets/' + ticketId + '/replies','POST',payload,
         async (data) => {
-          replyDrafts.delete(ticketId);
+          replyDrafts.delete(draftKey);
           cache.invalidateLists();
           if (!nextStatus || !data?.ticket) return update(t('投稿しました。'));
           // The reply is already saved; the status change uses the version the

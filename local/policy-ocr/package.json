@@ -1,0 +1,12 @@
+{
+  "name": "surf-policy-ocr-lab",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@fontsource/noto-sans-jp": "5.3.2",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/jpn": "1.0.0",
+    "pdfjs-dist": "6.5.438",
+    "tesseract.js": "7.0.0"
+  }
+}

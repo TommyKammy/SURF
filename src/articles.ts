@@ -1,6 +1,8 @@
+import { linkInput, saveLinks, saveLinkGate, showLinks } from './article-policy-links.js';
+import { rankedArticles } from './assist-search.js';
 import { choice, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
 import { decodePageCursor, encodePageCursor } from './page-cursor.js';
-import { activeActor, commit, committed, rows, statement, visibleArticle, type Context, type Value } from './store.js';
+import { activeActor, commit, committed, replayed, rows, statement, visibleArticle, type Context, type Value } from './store.js';
 
 const articlePageSize = 60;
 const suggestionPageSize = 3;
@@ -97,42 +99,11 @@ async function selectArticles(
     ORDER BY v.created_at DESC, a.id LIMIT ?`, ...args));
 }
 
-/**
- * Search terms in a free chat sentence. Japanese has no spaces, so besides
- * words split by spaces and punctuation it keeps runs of Latin letters and
- * digits, katakana and kanji: 「VPNに接続できません」 gives VPN and 接続.
- */
-export function chatSearchTerms(text: string) {
-  const terms = new Set<string>();
-  const pattern = /[A-Za-z0-9][A-Za-z0-9.+#_-]*|[ァ-ヶー]{2,}|[一-龯々]{2,}/g;
-  for (const match of text.normalize('NFKC').matchAll(pattern)) {
-    const term = match[0].replace(/[.+#_-]+$/, '');
-    if (term.length >= 2 && term.length <= 40) terms.add(term);
-    if (terms.size >= 6) break;
-  }
-  return [...terms];
-}
+export { searchTerms as chatSearchTerms } from './assist-search.js';
 
-/**
- * Up to three published articles the person can read, for a chat message.
- * It uses the same query as the portal's "related knowledge" suggestions and
- * orders the matches by how many of the terms they contain, title first.
- */
 export async function chatArticleSuggestions(ctx: Context, text: string, limit = 3) {
-  const terms = chatSearchTerms(text);
-  if (!terms.length) return [];
-  const found = await selectArticles(ctx, { terms, category: '', admin: false, suggest: true, limit: 20 });
-  const score = (row: ArticleListRow) => terms.reduce((total, term) => {
-    const needle = term.toLowerCase();
-    return total + (String(row.title).toLowerCase().includes(needle) ? 2 : 0)
-      + (String(row.snippet ?? '').toLowerCase().includes(needle) ? 1 : 0);
-  }, 0);
-  return found.map((row) => ({ row, score: score(row) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map(({ row }) => ({
-      id: row.id, title: String(row.title), category: String(row.category), version: Number(row.version),
-    }));
+  const found = await rankedArticles(ctx.db, ctx.actor.id, text, 'chat');
+  return found.slice(0, limit).map(({ id, title, category, version }) => ({ id, title, category, version }));
 }
 
 export async function recentArticles(ctx: Context, limit: number) {
@@ -198,7 +169,7 @@ export async function articleRead(ctx: Context, id: string, url: URL) {
   if (url.searchParams.get('mode') !== 'edit') {
     const article = await published(ctx, id);
     if (!article) return missing();
-    return json({ article });
+    return json({ article:{...article,...await showLinks(ctx,{article:id,version:article.version})} });
   }
   if (ctx.actor.role !== 'admin') return forbidden();
   const value = url.searchParams.get('version');
@@ -213,14 +184,15 @@ export async function articleRead(ctx: Context, id: string, url: URL) {
       WHERE v.article_id = ? AND u.role = 'admin' ORDER BY v.version DESC LIMIT 100`, ctx.actor.id, id),
   ]);
   if (!record.results[0]) return missing();
-  return json({ article: record.results[0], revisions: history.results });
+  const article=record.results[0] as {version:number};
+  return json({ article:{...article,...await showLinks(ctx,{article:id,version:article.version})}, revisions: history.results });
 }
 
 export async function articleSave(ctx: Context, id?: string) {
   if (ctx.actor.role !== 'admin') return forbidden();
   const body = await jsonInput(ctx.request, id
-    ? ['version','title','category','body','visibility','department','publication']
-    : ['title','category','body','visibility','department','publication']);
+    ? ['version','title','category','body','visibility','department','publication','policyLinks']
+    : ['title','category','body','visibility','department','publication','policyLinks']);
   const title = field(body.title, 'タイトル', 140);
   const category = field(body.category, 'カテゴリ', 80);
   if (category.split('/').some((part) => !part || part !== part.trim())) {
@@ -233,12 +205,18 @@ export async function articleSave(ctx: Context, id?: string) {
   const version = id ? integer(body.version, 1, 2_147_483_647) : 0;
   const target = id ?? crypto.randomUUID();
   const next = version + 1;
+  const choices=linkInput(body.policyLinks);
+  const action=id ? 'article.update' : 'article.create';
+  const input=[id ?? null, version, title, category, content, visibility, department, publication,...choices?[choices]:[]];
+  const previous=await replayed(ctx,action,input);
+  if(previous) return json(previous);
+  const links=await saveLinks(ctx,choices,id?{id,version}:undefined);
+  const check=publication==='publish'||choices ? links : '[]';
   const result = await commit(ctx, {
-    action: id ? 'article.update' : 'article.create',
-    target, input: [id ?? null, version, title, category, content, visibility, department, publication],
+    action, target, input,
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'
-      AND (? = 0 OR EXISTS (SELECT 1 FROM articles WHERE id = ? AND current_version = ?))`,
-    gateArgs: [ctx.actor.id, version, target, version],
+      AND (? = 0 OR EXISTS (SELECT 1 FROM articles WHERE id = ? AND current_version = ?))${saveLinkGate}`,
+    gateArgs: [ctx.actor.id, version, target, version,check,check],
     detail: "json_object('version',?,'publication',?,'visibility',?)",
     detailArgs: [next, publication, visibility],
     write: (event, now) => [
@@ -249,9 +227,9 @@ export async function articleSave(ctx: Context, id?: string) {
         : statement(ctx, `INSERT INTO articles (id,current_version,published_version)
           SELECT ?,1,? WHERE ${committed}`, target, publication === 'publish' ? 1 : null, event),
       statement(ctx, `INSERT INTO article_versions
-        (article_id,version,title,category,body,visibility,department,author_id,created_at)
-        SELECT ?,?,?,?,?,?,?,?,? WHERE ${committed}`, target, next, title, category, content,
-      visibility, department, ctx.actor.id, now, event),
+        (article_id,version,title,category,body,visibility,department,author_id,created_at,policy_links)
+        SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${committed}`, target, next, title, category, content,
+      visibility, department, ctx.actor.id, now, links,event),
     ],
   });
   return json(result, id || result.replay ? 200 : 201);

@@ -30,6 +30,7 @@ interface ReportTicketRow {
   first_response_minutes: number;
   resolution_minutes: number;
   first_response_at: string | null;
+  first_response_waived: number;
   resolved_at: string | null;
   created_at: string;
 }
@@ -137,7 +138,7 @@ function addMetrics(
   metrics.target_count += 1;
   if (['resolved', 'closed'].includes(row.status)) metrics.resolved_count += 1;
   if (['open', 'pending'].includes(row.status)) metrics.unresolved_count += 1;
-  addTarget(metrics.first_response, firstStatus);
+  if (firstStatus !== 'not_applicable') addTarget(metrics.first_response, firstStatus);
   addTarget(metrics.resolution, resolutionStatus);
   if (resolutionUsedMinutes !== null) {
     metrics.mttr_sample += 1;
@@ -271,7 +272,7 @@ export async function buildReport(ctx: Context, options: {
   const [ticketResult, pauseResult, calendarResult] = await Promise.all([
     statement(ctx, `SELECT s.ticket_id,t.number,t.status,t.category,t.group_id,g.name AS group_name,
       t.assignee_id,assignee.name AS assignee_name,t.requester_id,s.priority,s.calendar_revision,
-      s.first_response_minutes,s.resolution_minutes,s.first_response_at,s.resolved_at,
+      s.first_response_minutes,s.resolution_minutes,s.first_response_at,s.first_response_waived,s.resolved_at,
       s.created_at
       FROM ticket_sla s JOIN tickets t ON t.id = s.ticket_id
       JOIN support_groups g ON g.id = t.group_id
@@ -349,7 +350,8 @@ export async function buildReport(ctx: Context, options: {
     }
     const resolutionUsed = evaluation.resolution.completedAt !== null
       ? evaluation.resolution.usedMinutes : null;
-    const firstStatus = evaluation.firstResponse.status;
+    const firstStatus = row.first_response_waived && evaluation.resolution.completedAt
+      ? 'not_applicable' : evaluation.firstResponse.status;
     const resolutionStatus = evaluation.resolution.status;
     addMetrics(total, row, firstStatus, resolutionStatus, resolutionUsed);
     const categoryBucket = byCategory.get(row.category) ?? newMetrics();
@@ -458,9 +460,34 @@ export async function auditLog(ctx: Context) {
     FROM automation_runs r JOIN operations o ON o.event_id = r.event_id
     LEFT JOIN automation_run_results res ON res.run_id = r.id
     WHERE r.created_at >= ? AND r.created_at <= ?
+    UNION ALL
+    SELECT e.id,e.created_at,'ticket.escalation.transfer',e.ticket_id,
+      json_object('fromGroup',e.from_group_id,'group',e.to_group_id,'policyVersion',p.version,
+        'provider',CASE WHEN e.followup_event IS NULL THEN p.provider ELSE 'local' END,
+        'model',CASE WHEN e.followup_event IS NULL THEN j.model ELSE 'requester-followup-v1' END,
+        'effort',CASE WHEN e.followup_event IS NULL THEN j.effort END,
+        'sourceEvent',o.event_id,'decision',CASE WHEN e.followup_event IS NULL THEN j.decision ELSE 'unresolved' END),
+      o.correlation_id,'SURF Assist',o.policy_revision
+    FROM assist_escalations e JOIN assist_routing_jobs j ON j.ticket_id=e.ticket_id
+    JOIN assist_routing_policies p ON p.version=j.policy_version
+    JOIN operations o ON o.event_id=coalesce(e.followup_event,j.run_id)
+    WHERE e.created_at >= ? AND e.created_at <= ?
+    UNION ALL
+    SELECT j.reply_id,j.finished_at,'ticket.assist.reply',j.ticket_id,
+      json_object('provider',j.provider,'model',j.model,'effort',j.effort,'policyVersion',j.policy_version,
+        'articleId',j.article_id,'articleVersion',j.article_version,'sourceEvent',j.run_id),
+      o.correlation_id,'SURF Assist',o.policy_revision
+    FROM assist_reply_jobs j JOIN operations o ON o.event_id=j.run_id
+    WHERE j.state='answered' AND j.finished_at>=? AND j.finished_at<=?
+    UNION ALL
+    SELECT j.reply_id,j.finished_at,'ticket.assist.policy-reply',j.ticket_id,
+      json_object('provider','local','sourceEvent',j.run_id,'grant',g.event_id,'versionId',g.version_id,
+        'ordinal',g.ordinal,'sha',g.sha),o.correlation_id,'SURF Assist',o.policy_revision
+    FROM policy_auto_jobs j JOIN policy_reply_grants g ON g.seq=j.grant_seq JOIN operations o ON o.event_id=j.run_id
+    WHERE j.state='answered' AND j.finished_at>=? AND j.finished_at<=?
   ) WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1)
   ORDER BY occurred_at DESC,event_id DESC LIMIT 100`,
-  window.from, window.to, window.from, window.to, ctx.actor.id));
+  window.from, window.to, window.from, window.to, window.from, window.to, window.from, window.to, window.from, window.to, ctx.actor.id));
   return json({
     events: events.map((event) => ({
       ...event,

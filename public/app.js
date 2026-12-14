@@ -30,6 +30,7 @@ const routeModules = {
   changes: () => import('./routes/changes.js'),
   requests: () => import('./routes/requests.js'),
   request: () => import('./routes/requests.js'),
+  policies: () => import('./routes/policies.js'),
   knowledge: () => import('./routes/knowledge.js'),
   article: () => import('./routes/knowledge.js'),
   edit: () => import('./routes/knowledge.js'),
@@ -55,7 +56,7 @@ const adminPages = new Set(['workflows', 'fulfillment', 'users', 'groups', 'depa
 const routeDictionaries = {
   inbox: ['tickets'], tickets: ['tickets'], ticket: ['tickets'],
   requests: ['tickets'], request: ['tickets'],
-  knowledge: ['knowledge'], article: ['knowledge'], edit: ['knowledge'],
+  policies: ['policies'], knowledge: ['knowledge'], article: ['knowledge'], edit: ['knowledge'],
   users: ['directory'], groups: ['directory'], departments: ['directory'],
   workflows: ['workflows'],
   assets: ['operations'], asset: ['operations'], sla: ['operations'], changes: ['operations'],
@@ -135,8 +136,8 @@ function ensureAccounts(signal = state.signal) {
 }
 
 function loginHtml() {
-  return `<section class="hero login-hero"><div class="hero-content"><div class="hero-tag"><i></i> ${e(t('ローカルデモ'))}</div>
-    <h1>${e(t('IT サポートへようこそ'))}</h1><p>${e(t('チケット受付とナレッジを、ひとつのワークスペースで。'))}</p></div><div class="hero-art" aria-hidden="true"></div></section>
+  return `<section class="login-hero"><div class="hero-tag">${e(t('ローカルデモ'))}</div>
+    <h1>${e(t('IT サポートへようこそ'))}</h1><p>${e(t('チケット受付とナレッジを、ひとつのワークスペースで。'))}</p></section>
     <section class="card padded login-card"><h2>${e(t('アカウントを選択'))}</h2><p class="muted">${e(t('役割ごとのアクセス範囲を確認できます。'))}</p>${accountChoices()}</section>`;
 }
 

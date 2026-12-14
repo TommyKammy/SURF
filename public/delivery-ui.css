@@ -1,15 +1,19 @@
-.surf-delivery { display: grid; gap: 12px; color: var(--ui-text, #172033); }
+.surf-delivery { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--panel-gap, 16px); color: var(--ui-text, #172033); }
 .surf-delivery .delivery-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.surf-delivery .delivery-card { border: 1px solid var(--ui-line, #d8deea); border-radius: 10px; padding: 12px; background: var(--ui-canvas, #fff); }
+.surf-delivery .delivery-card { border: 1px solid var(--ui-line, #d8deea); border-radius: var(--radius, 12px); padding: var(--row-inset, 16px); background: var(--ui-canvas, #fff); }
+.surf-delivery.card > .delivery-card { padding: 0; border: 0; }
+.surf-delivery.card > .delivery-card + .delivery-card { padding-top: var(--panel-gap); border-top: 1px solid var(--ui-line); border-radius: 0; }
+.surf-delivery .delivery-card :is(form, .delivery-card) { margin-top: var(--field-gap, 12px); }
 .surf-delivery h3, .surf-delivery h4 { margin: 0 0 8px; }
 .surf-delivery p { margin: 4px 0; }
 .surf-delivery table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .surf-delivery th, .surf-delivery td { text-align: left; padding: 6px; border-bottom: 1px solid var(--ui-line, #e3e7ef); vertical-align: top; }
-.surf-delivery .delivery-check { display: flex; gap: 14px; flex-wrap: wrap; }
+.surf-delivery .delivery-check { display: flex; gap: var(--field-gap, 12px); flex-wrap: wrap; }
 .surf-delivery label { display: inline-flex; gap: 6px; align-items: center; }
-.surf-delivery input[type=text], .surf-delivery select, .surf-delivery textarea { min-height: 34px; padding: 5px 8px; border: 1px solid var(--ui-edge, #cbd3e1); border-radius: 7px; background: var(--ui-canvas, #fff); color: inherit; }
+.surf-delivery label:has(select, textarea, input[type=text]) { display: grid; flex: 1 1 200px; }
+.surf-delivery input[type=text], .surf-delivery select, .surf-delivery textarea { min-height: 36px; padding: 5px 8px; border: 1px solid var(--ui-edge, #cbd3e1); border-radius: var(--control-radius, 10px); background: var(--ui-canvas, #fff); color: inherit; }
 .surf-delivery textarea { width: 100%; min-height: 64px; }
-.surf-delivery button { min-height: 34px; padding: 5px 11px; border: 1px solid var(--ui-edge, #cbd3e1); border-radius: 7px; background: var(--ui-neutral, #f4f6fa); color: inherit; cursor: pointer; }
+.surf-delivery button { min-height: 36px; padding: 5px 11px; border: 1px solid var(--ui-edge, #cbd3e1); border-radius: var(--control-radius, 10px); background: var(--ui-neutral, #f4f6fa); color: inherit; cursor: pointer; }
 .surf-delivery button.primary { background: var(--ui-primary, #1f5fbf); border-color: var(--ui-primary, #1f5fbf); color: var(--ui-on-primary, #fff); }
 .surf-delivery button:focus-visible, .surf-delivery a:focus-visible, .surf-delivery input:focus-visible { outline: 2px solid var(--ui-accent, #1f5fbf); outline-offset: 2px; }
 .surf-delivery .delivery-badge { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 12px; background: var(--ui-neutral, #eef2f8); }
@@ -17,7 +21,7 @@
 .surf-delivery .delivery-badge.ok { background: #dff4e6; color: #185c32; }
 .surf-delivery .delivery-badge.bad { background: #fde2e2; color: #842029; }
 .surf-delivery .delivery-muted { color: var(--ui-muted, #667085); font-size: 12px; }
-.surf-delivery .delivery-error { color: #842029; background: #fde2e2; border-radius: 7px; padding: 7px 9px; }
+.surf-delivery .delivery-error { color: #842029; background: #fde2e2; border-radius: var(--control-radius, 10px); padding: 7px 9px; }
 :root[data-theme="dark"] .surf-delivery .delivery-badge.ok { background: #203e30; color: #9fe2bb; }
 :root[data-theme="dark"] .surf-delivery .delivery-badge.bad { background: #42241e; color: #ffb3a3; }
 @media (max-width: 640px) {
@@ -27,4 +31,4 @@
   .surf-delivery td { border: 0; padding: 3px 4px; }
   .surf-delivery td::before { content: attr(data-label) ": "; color: var(--ui-muted, #667085); font-size: 12px; }
 }
-.surf-delivery .delivery-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.surf-delivery .delivery-actions { display: flex; flex-wrap: wrap; gap: var(--action-gap, 8px); margin-top: var(--field-gap, 12px); }

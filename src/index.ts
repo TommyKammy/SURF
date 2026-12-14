@@ -1,3 +1,17 @@
+import { monitorReport, reviewStop, wrongRoute } from './assist-monitor.js';
+import { editScope, improvementReport } from './assist-scope.js';
+import { assistMode, shadowReport } from './assist-shadow.js';
+import { policies } from './policies.js';
+import { knowledgeGaps } from './assist-gaps.js';
+import { knowledgeAssist } from './assist-knowledge.js';
+import { assistReport } from './assist-report.js';
+import { recordPolicyAnswer } from './assist-policy-question.js';
+import { recordDialogue } from './assist-dialog.js';
+import { recordOutcome } from './assist-followup.js';
+import { autoReplySettings } from './assist-reply-policy.js';
+import { assistProviders } from './assist-common.js';
+import { escalationSettings, providerSettings } from './assist-policy.js';
+import { assistRoute } from './assist.js';
 import { attachmentRoute } from './attachments.js';
 import { workflows } from './workflow-admin.js';
 import { catalogList, catalogRead, requestAction, requestCreate, requestList, requestRead } from './catalog.js';
@@ -6,8 +20,8 @@ import { changesRoute } from './changes.js';
 import { departmentCreate, departmentList, departmentRead, departmentUpdate, directoryId,
   groupCreate, groupImpact, groupList, groupRead, groupUpdate, localAccounts, meLanguage, meProfile,
   meRead, meUpdate, userCreate, userImpact, userList, userRead, userUpdate } from './directory.js';
-import { auditorReadOnlyGate, governanceRoute } from './governance.js';
-import { choice, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
+import { auditorGrantFor, auditorReadOnlyGate, governanceRoute } from './governance.js';
+import { choice, forbidden, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
 import { chatEventRoute } from './integrations/chat.js';
 import { integrationAnonymousRoute, integrationRoute } from './integrations/router.js';
@@ -17,12 +31,12 @@ import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
 import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
-import { replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate } from './tickets.js';
+import { replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 
 const staticFile = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|css|svg|png|ico|webmanifest|json|woff2?)$/;
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
-async function route(ctx: Context, url: URL, env: Env) {
+async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () => Promise<void>) => void) {
   // The auditor gate sits before every business router, including the
   // attachment and module mounts. Sign-in and sign-out are handled outside
   // route(), so those stay available to an auditor.
@@ -34,6 +48,43 @@ async function route(ctx: Context, url: URL, env: Env) {
   const { method } = ctx.request;
   const path = url.pathname.slice('/api/v1/'.length).split('/');
   const [collection, id, action] = path;
+  if (collection === 'policies') return policies(ctx, env.ATTACHMENTS, path, url,env.POLICY_EMBEDDINGS);
+  if (path.length===2 && collection==='reports' && id==='gaps' && method==='GET') return knowledgeGaps(ctx);
+  if (path.length===2 && collection==='reports' && id==='monitor' && method==='GET') return monitorReport(ctx,url,env.SURF_MONITOR_DEMO==='1',env.SURF_DIALOG_COMPARISON);
+  if (path.length===2 && collection==='assist' && id==='review-stop' && method==='PUT') return reviewStop(ctx);
+  if (path.length===2 && collection==='assist' && id==='wrong-route' && method==='PUT') return wrongRoute(ctx);
+  if (path.length===2 && collection==='assist' && id==='scope' && method==='PUT') return editScope(ctx);
+  if (path.length===2 && collection==='reports' && id==='improvement' && method==='GET') return improvementReport(ctx);
+  if (path.length===2 && collection==='assist' && id==='mode') return assistMode(ctx);
+  if (path.length===2 && collection==='reports' && id==='shadow' && method==='GET') return shadowReport(ctx,url);
+  if (path.length === 2 && collection === 'reports' && id === 'assist-quality' && method === 'GET') {
+    if (ctx.actor.role !== 'admin' || await auditorGrantFor(ctx.db, ctx.actor.id)) return forbidden();
+    return json({ report: env.SURF_QUALITY_REPORT ? JSON.parse(env.SURF_QUALITY_REPORT) : null });
+  }
+  if (path.length === 2 && collection === 'reports' && id === 'assist' && method === 'GET') {
+    return assistReport(ctx, url);
+  }
+  if (path.length === 2 && collection === 'assist' && id === 'providers' && method === 'GET') {
+    return providerSettings(ctx, env);
+  }
+  if (path.length === 2 && collection === 'assist' && id === 'auto-reply') {
+    return autoReplySettings(ctx, env, url);
+  }
+  if (path.length === 2 && collection === 'assist' && id === 'escalation') {
+    return escalationSettings(ctx, env);
+  }
+  if (collection === 'tickets' && id && uuid.test(id) && action === 'assist') {
+    if (path.length === 4 && path[3] === 'policy-question' && method === 'POST') {
+      const result=await recordPolicyAnswer(ctx,id);
+      return json({ ...result, ...await viewTicket(ctx,id,env) });
+    }
+    if (path.length === 4 && path[3] === 'knowledge') return knowledgeAssist(ctx, id, env);
+    if (path.length === 4 && (path[3] === 'outcome' || path[3] === 'dialog') && method === 'POST') {
+      const result = path[3] === 'dialog' ? await recordDialogue(ctx,id,env) : await recordOutcome(ctx, id);
+      return json({ ...result, ...await viewTicket(ctx, id, env) });
+    }
+    return assistRoute(ctx, id, env, path);
+  }
   if (path.length === 1) {
     if (collection === 'me' && method === 'GET') return meRead(ctx);
     if (collection === 'me' && method === 'PATCH') return meUpdate(ctx);
@@ -46,7 +97,7 @@ async function route(ctx: Context, url: URL, env: Env) {
     if (collection === 'workflows' && ['GET','POST'].includes(method)) return workflows(ctx);
     if (collection === 'audit' && method === 'GET') return auditLog(ctx);
     if (collection === 'tickets' && method === 'GET') return ticketList(ctx, url);
-    if (collection === 'tickets' && method === 'POST') return ticketCreate(ctx);
+    if (collection === 'tickets' && method === 'POST') return ticketCreate(ctx, { env, afterCreate, providers: assistProviders(env) });
     if (collection === 'articles' && method === 'GET') return articleList(ctx, url);
     if (collection === 'articles' && method === 'POST') return articleSave(ctx);
     if (collection === 'users' && method === 'GET') return userList(ctx, url);
@@ -168,11 +219,16 @@ function harden(response: Response) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, execution: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const host = request.headers.get('host');
     if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(url.host) ||
       (host !== null && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host))) return new Response(null, { status: 421 });
+    if (url.pathname.startsWith('/policy-ocr/')) {
+      if (!env.POLICY_OCR_ASSETS || !['GET','HEAD'].includes(request.method)) return harden(new Response(null, {status:404}));
+      // Never forward cookies, request bodies or query strings to the local file service.
+      return harden(await env.POLICY_OCR_ASSETS.fetch(url.origin + url.pathname, { method:request.method }));
+    }
     if ((url.pathname === '/' || staticFile.test(url.pathname)) && ['GET','HEAD'].includes(request.method)) {
       return harden(await env.ASSETS.fetch(request));
     }
@@ -204,9 +260,16 @@ export default {
         response.headers.set('set-cookie', 'surf_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
         return harden(response);
       }
-      const response = await route({ db, actor, request, correlation, session }, url, env);
+      let postIntake: (() => Promise<void>) | undefined;
+      const response = await route({ db, actor, request, correlation, session }, url, env, task => { postIntake = task; });
       const current = await actorFor(db, session);
       if (!current || current.authz_version !== actor.authz_version) throw unauthenticated();
+      // Let the receipt, detail and final auth check finish before any KB
+      // scan competes with them on the same D1 session.
+      if (postIntake) {
+        if (execution) execution.waitUntil(postIntake());
+        else await postIntake();
+      }
       return harden(response);
     } catch (err) {
       const error = err instanceof HttpError ? err : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');

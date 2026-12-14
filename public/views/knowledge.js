@@ -80,7 +80,7 @@ export function knowledge(params, articles, admin, edit, truncated, selectedId =
   const list = listItems(mode, items, context.selectedDraftId || selectedId, context);
   return `${header('ナレッジベース', 'IT に関する手順やよくある質問を検索できます。', create)}
     <nav class="tabs" aria-label="${e(t('ナレッジ'))}">${tabs.map(([value, label]) =>
-      `<a href="${e(modeHref(value, params))}" ${mode === value ? 'aria-current="page"' : ''}>${e(t(label))}</a>`).join('')}</nav>
+      `<a href="${e(modeHref(value, params))}" ${mode === value ? 'aria-current="page"' : ''}>${e(t(label))}</a>`).join('')}<a href="#policies">${e(t('社内規程'))}</a></nav>
     <section class="card">
       <form id="kb-filters" class="filters"><input type="hidden" name="mode" value="${e(mode)}">
       <label>${e(t('検索'))}<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="120" value="${e(params.get('q'))}" placeholder="${e(t('記事を検索'))}" aria-label="${e(t('記事を検索'))}"></span></label>
@@ -103,7 +103,7 @@ export function articleView(article, admin, context = {}) {
   return `<a class="back" href="#knowledge">‹ ${e(t('ナレッジ一覧'))}</a>
   ${header(e(article.title), `${e(article.category)} · ${e(t(visibility[article.visibility]))} · v${e(article.version)}${context.fixed ? ' · ' + e(t('固定版')) : ''}`,
     admin && !context.fixed ? `<a class="button secondary" href="#edit/${e(article.id)}">${e(t('記事を編集'))}</a>` : '')}
-  <section class="card padded article">${articleTools(article, context)}<div class="markdown">${markdown(article.body)}</div>
+  <section class="card padded article">${articleTools(article, context)}${policyLinks(article.policyLinks)}<div class="markdown">${markdown(article.body)}</div>
     ${context.fixed ? '' : feedbackForm(article)}</section>`;
 }
 
@@ -111,7 +111,7 @@ export function articlePanel(article, admin, context = {}) {
   return `<div class="article-panel">
     <p class="detail-meta">${e(article.category)} · ${e(t(visibility[article.visibility]))} · v${e(article.version)}${context.fixed ? ' · ' + e(t('固定版')) : ''}</p>
     ${admin && !context.fixed ? `<p><a class="button secondary" href="#edit/${e(article.id)}">${e(t('記事を編集'))}</a></p>` : ''}
-    ${articleTools(article, context)}
+    ${articleTools(article, context)}${policyLinks(article.policyLinks)}
     <div class="markdown">${markdown(article.body)}</div>
     ${context.fixed ? '' : feedbackForm(article)}
   </div>`;
@@ -128,6 +128,29 @@ function reviewerOptions(reviewers, selected) {
     `<option value="${e(reviewer.id)}" ${reviewer.id === selected ? 'selected' : ''}>${e(reviewer.name)}（${e(reviewer.role === 'admin' ? t('管理者') : t('担当者'))}）</option>`).join('')}`;
 }
 
+export function knowledgeReason(reason) {
+  return t({
+    unresolved: '自動返信で解決せず、担当者に依頼',
+    reopened: '再オープン後に担当者が解決',
+    escalated: '担当グループに自動引き継ぎ',
+    assisted: '担当者による解決',
+  }[reason]);
+}
+
+function assistSource({ assist, base_version, status }) {
+  if (!assist) return '';
+  const label = assist.mode === 'improve' ? t('引用記事の改訂案') + ' (v' + base_version + ')' : t('新規記事案');
+  const provider = { local: t('ローカル抽出'), openai: 'OpenAI', 'opencode-go': 'OpenCode Go' }[assist.provider];
+  return `<section class="assist-preview knowledge-source" data-draft-assist>
+    <div class="assist-row"><strong>SURF Assist / ${e(label)}</strong>
+      ${assist.ticketId ? `<a href="#ticket/${e(encodeURIComponent(assist.ticketId))}">${e(t('起点チケット'))}</a>` : ''}
+    </div>
+    <span>${e(knowledgeReason(assist.reason))}</span>
+    <small class="muted">${e(provider)} (${e(assist.model)})</small>
+    ${status === 'approved' ? '' : `<p>${e(t('公開前に、手順の正しさ、個人情報の有無、公開範囲を確認してください。'))}</p>`}
+  </section>`;
+}
+
 export function draftPanel(draft, context = {}) {
   const user = context.user;
   const editable = draft.author_id === user?.id && ['draft', 'changes_requested'].includes(draft.status);
@@ -135,7 +158,21 @@ export function draftPanel(draft, context = {}) {
   const source = draft.source_ticket_id
     ? `<p>${e(t('起点チケット'))}: <a href="#ticket/${e(draft.source_ticket_id)}">#${e(draft.source_number ?? '')} ${e(draft.source_title ?? '')}</a></p>`
     : '';
-  const stale = draft.stale ? `<div class="impact-box">${e(t('公開版が更新されています。保存時に内容を確認してください。'))}</div>` : '';
+  const impact = draft.impact;
+  const staleLinks=draft.policyLinks?.some(ref=>!ref.current);
+  const reference = impact ? `<section class="assist-preview knowledge-source" data-policy-impact>
+    <a href="#policies?view=impact">${e(t('規程改訂による見直し'))}</a>
+    ${impact.stale ? e(t('規程が変更されたため公開できません。見直し候補を再確認してください。')) :
+      impact.sources.map(s=>`<a href="#policies/${e(s.id)}?view=impact${s.ordinal?'&amp;clause='+s.ordinal:''}" target="_blank" rel="noopener noreferrer">${e(s.code)} · #${e(s.revision)} · ${e(s.article)} ↗</a>`).join('')}
+    ${editable && !impact.stale ? `<small>${e(t('公開記事と異なる本文を保存してからレビューを依頼してください。'))}</small>` : ''}
+  </section>` : '';
+  const restart = draft.stale && draft.status !== 'approved';
+  const current = draft.published_version && draft.published_version === draft.current_version;
+  const stale = restart ? `<div class="impact-box">
+    <p>${e(t('元の記事が変更されたため、この案は公開できません。'))}</p>
+    ${current && draft.author_id === user?.id ? `<button type="button" class="button secondary"
+      data-action="draft-from-article" data-article="${e(draft.article_id)}">${e(t('最新の公開版から下書きを作成'))}</button>` : ''}
+  </div>` : '';
   const metadata = `<p class="detail-meta">${draftBadge(draft.status)}<span>${e(draft.category)}</span><span>${e(t('版'))} ${e(draft.version)}</span>${draft.reviewer ? `<span>${e(t('レビュー担当'))}: ${e(draft.reviewer)}</span>` : ''}</p>`;
   const content = editable
     ? `<form id="draft-save" class="form-stack">
@@ -145,13 +182,14 @@ export function draftPanel(draft, context = {}) {
           ${field('公開範囲', select('visibility', visibility, draft.visibility))}
         </div>
         <label id="department-row" ${draft.visibility !== 'department' ? 'hidden' : ''}>${e(t('対象部署'))}<input name="department" maxlength="80" value="${e(draft.department ?? '')}" placeholder="${e(t('例：総務'))}"></label>
+        ${policyLinks(draft.policyLinks,true)}
         ${richEntry()}
         ${field('本文（Markdown）', `<textarea name="body" maxlength="10000" rows="12" required>${e(draft.body)}</textarea>`)}
         <details><summary>${e(t('プレビュー'))}</summary><div id="markdown-preview" class="markdown">${markdown(draft.body)}</div></details>
         ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('下書きを保存'))}</button></div>
       </form>`
     : `<section class="card padded"><h3>${e(draft.title)}</h3><div class="markdown">${markdown(draft.body)}</div></section>`;
-  const submit = editable ? `<form id="draft-submit" class="form-stack">
+  const submit = editable && !restart && !impact?.stale && !staleLinks ? `<form id="draft-submit" class="form-stack">
       <h3>${e(t('レビューを依頼'))}</h3>
       <label>${e(t('レビュー担当'))}<select name="reviewerId" required>${reviewerOptions(context.reviewers ?? [], draft.reviewer_id)}</select></label>
       ${field('依頼メモ', `<textarea name="note" rows="3" maxlength="2000">${e(draft.review_note ?? '')}</textarea>`)}
@@ -160,7 +198,7 @@ export function draftPanel(draft, context = {}) {
   const review = draft.can_review ? `<form id="draft-review" class="form-stack">
       <h3>${e(t('レビュー'))}</h3>
       <label>${e(t('判断'))}<select name="decision" required><option value="">${e(t('選択してください'))}</option>
-        <option value="approve">${e(t('承認して公開'))}</option><option value="return">${e(t('差し戻し'))}</option></select></label>
+        ${restart || impact?.stale || staleLinks ? '' : `<option value="approve">${e(t('承認して公開'))}</option>`}<option value="return">${e(t('差し戻し'))}</option></select></label>
       ${field('レビューコメント', `<textarea name="note" rows="3" maxlength="2000">${e(draft.review_note ?? '')}</textarea>`)}
       <div class="form-grid">
         ${field('公開範囲', select('visibility', visibility, draft.visibility))}
@@ -171,7 +209,7 @@ export function draftPanel(draft, context = {}) {
   const published = draft.status === 'approved' && article
     ? `<p><a class="button secondary" href="#knowledge?id=${e(article.id)}">${e(t('公開版を開く'))}</a></p>`
     : '';
-  return `<div class="draft-panel">${metadata}${stale}${source}${content}${submit}${review}${published}</div>`;
+  return `<div class="draft-panel">${metadata}${stale}${reference}${source}${assistSource(draft)}${editable?'':policyLinks(draft.policyLinks)}${content}${submit}${review}${published}</div>`;
 }
 
 export function newDraftForm() {
@@ -182,6 +220,7 @@ export function newDraftForm() {
       ${field('公開範囲', select('visibility', visibility, 'company'))}
     </div>
     <label id="department-row" hidden>${e(t('対象部署'))}<input name="department" maxlength="80" placeholder="${e(t('例：総務'))}"></label>
+    ${policyLinks([],true)}
     ${field('本文（Markdown）', '<textarea name="body" maxlength="10000" rows="10" required></textarea>')}
     ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
       <button class="button primary">${e(t('下書きを作成'))}</button></div>
@@ -208,6 +247,7 @@ export function articleEditor(article = {}, { rich = true } = {}) {
       ${field('公開範囲', select('visibility', visibility, article.visibility ?? 'company'))}
     </div>
     <label id="department-row" ${article.visibility !== 'department' ? 'hidden' : ''}>${e(t('対象部署'))}<input name="department" maxlength="80" value="${e(article.department)}" placeholder="${e(t('例：総務'))}"></label>
+    ${policyLinks(article.policyLinks,true)}
     ${rich ? richEntry() : ''}
     ${field('本文（Markdown）', `<textarea name="body" maxlength="10000" rows="12" required>${e(article.body)}</textarea>`)}
     <details><summary>${e(t('プレビュー'))}</summary><div id="markdown-preview" class="markdown">${markdown(article.body ?? '')}</div></details>
@@ -217,4 +257,41 @@ export function articleEditor(article = {}, { rich = true } = {}) {
       <button name="publication" value="publish" class="button primary">${e(t('公開する'))}</button>
     </div>
   </form>`;
+}
+
+function clauseAnchor(ref) {
+  const source=ref.current;
+  const tag=e(ref.code)+' · #'+e(ref.revision)+' · '+(ref.article?e(ref.article):e(t('段落'))+' '+e(ref.ordinal));
+  if(!source) return `<span class="reply-stale">${tag} · ${e(t('根拠の再確認が必要です。'))}</span>`;
+  const url='#policies/'+encodeURIComponent(source.id)+'?clause='+source.ordinal;
+  return `<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${tag}${ref.id===source.id?'':' → #'+e(source.revision)} · ${e(source.title)} ↗</a>`;
+}
+
+export function linkedClause(ref,editable) {
+  return `<div class="assist-row" data-linked-clause data-id="${e(ref.id)}" data-ordinal="${e(ref.ordinal)}"
+    data-current="${e(ref.current?.id)}" data-position="${e(ref.current?.ordinal)}">
+    ${clauseAnchor(ref)}
+    ${editable?`<button type="button" class="button secondary" data-action="clause-remove">${e(t('紐付けを解除'))}</button>`:''}</div>`;
+}
+
+function policyLinks(refs=[],editable=false) {
+  if(!editable && !refs.length) return '';
+  const title=e(t('根拠条文'))+' · <span data-link-count>'+refs.length+'</span>';
+  const list=`<div data-selected-clauses>${refs.map(r=>linkedClause(r,editable)).join('')}</div>`;
+  if(!editable) return `<section class="assist-preview knowledge-source"><strong>${title}</strong>${list}</section>`;
+  return `<details class="knowledge-links" ${refs.length?'open':''}><summary>${title}</summary>
+    ${list}
+    <small class="muted">${e(t('全社公開・社内限りでAI参照を許可した現行規程から8条まで。根拠は担当者だけに表示されます。'))}</small>
+    <div class="assist-row"><label>${e(t('規程番号・規程名・本文'))}<input type="search" maxlength="100" data-clause-query></label>
+      <button type="button" class="button secondary" data-action="clause-search">${e(t('条文を検索'))}</button></div>
+    <div data-clause-results aria-live="polite"></div></details>`;
+}
+
+export function clauseResults(items,page,more) {
+  const nav=(p,key)=>`<button class="button secondary" type="button" data-action="clause-search" data-page="${p}">${e(t(key))}</button>`;
+  return items.length?items.map(r=>`<div class="impact-finding">
+      <div class="assist-row">${clauseAnchor({...r,current:r})}<button type="button" class="button secondary" data-action="clause-add"
+        data-ref="${e(JSON.stringify(r))}">${e(t('紐付ける'))}</button></div>
+      <p>${e(r.excerpt)}</p></div>`).join('')+`<div class="assist-row">${page>1?nav(page-1,'前へ'):''}${more?nav(page+1,'次へ'):''}</div>`
+    :e(t('該当する条文はありません。'));
 }

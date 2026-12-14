@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { loadQualityReport } from './assist-quality-report.mjs';
+import { assistConfig } from './assist-config.mjs';
 import { start } from './runtime.mjs';
 
 const port = Number(process.env.SURF_PORT ?? 8794);
@@ -20,7 +22,9 @@ const runnerEnabled = !['0', 'false', 'off', 'no'].includes(
 const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL('../.local/data', import.meta.url));
 const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
 
-const { mf, url } = await start({ port, persist });
+// The coding subscription is reserved for the isolated development trial.
+const { enabled, openai } = assistConfig();
+const { mf, url } = await start({ port, persist, embeddings:process.env.SURF_POLICY_EMBEDDINGS!=='0', qualityReport: await loadQualityReport(), assist: { enabled, openai } });
 let child = null;
 let restartTimer = null;
 let stopping = false;

@@ -206,7 +206,7 @@ const userSelect = `SELECT u.id,u.name,u.email,u.department,u.job_title,u.role,u
   FROM users u LEFT JOIN users m ON m.id = u.manager_id`;
 
 async function userRecord(ctx: Context, id: string) {
-  return statement(ctx, `${userSelect} WHERE u.id = ?`, id).first<Row>();
+  return statement(ctx, `${userSelect} WHERE u.id = ? AND u.id<>'surf-assist'`, id).first<Row>();
 }
 
 async function userGroups(ctx: Context, id: string) {
@@ -387,7 +387,7 @@ export async function userList(ctx: Context, url: URL) {
   const selectedDepartment = department === null || department === '' ? null : field(department, '部署', 80);
   const result = await rows<Row>(statement(ctx, `${userSelect}
     JOIN users viewer ON viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
-    WHERE (? IS NULL OR u.active = ?) AND (? IS NULL OR u.role = ?)
+    WHERE u.id<>'surf-assist' AND (? IS NULL OR u.active = ?) AND (? IS NULL OR u.role = ?)
     AND (? IS NULL OR u.department = ?)
     AND (instr(lower(u.name),lower(?)) > 0 OR instr(lower(COALESCE(u.email,'')),lower(?)) > 0 OR ? = '')
     ORDER BY u.active DESC,u.name LIMIT 101`,

@@ -23,7 +23,13 @@ function monthlyUi() {
 
 function tabs(view) {
   const tab = (name, href, label) => `<a href="${href}"${view === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
-  return `<nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${tab('monthly', '#reports?view=monthly', '月次レポート')}</nav>`;
+  const assist = ['admin','agent'].includes(state.user?.role) ? tab('assist', '#reports?view=assist', 'AI 一次対応') : '';
+  const gaps = assist ? tab('gaps','#reports?view=gaps','ナレッジ改善') : '';
+  const shadow = state.user?.role === 'admin' ? tab('shadow','#reports?view=shadow','シャドーモード') : '';
+  const monitor = state.user?.role === 'admin' ? tab('monitor','#reports?view=monitor','AI 運用品質') : '';
+  const improvement = state.user?.role === 'admin' ? tab('improvement','#reports?view=improvement','判断差と限定運用') : '';
+  const quality = state.user?.role === 'admin' ? tab('quality','#reports?view=quality','AI 品質評価') : '';
+  return `<nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${tab('monthly', '#reports?view=monthly', '月次レポート')}${assist}${gaps}${quality}${shadow}${improvement}${monitor}</nav>`;
 }
 
 function reportUi() {
@@ -157,6 +163,42 @@ function filterForm(params, options) {
 
 export async function render() {
   const { params, signal } = state;
+  if (params.get('view') === 'gaps' && ['admin','agent'].includes(state.user?.role)) {
+    closeDetail(false);
+    const view = await import('../views/assist-gaps.js');
+    if (signal.aborted) return null;
+    return view.render(tabs('gaps'));
+  }
+  if (params.get('view') === 'monitor' && state.user?.role === 'admin') {
+    closeDetail(false);
+    const view = await import('../views/assist-monitor.js');
+    if (signal.aborted) return null;
+    return view.render(tabs('monitor'));
+  }
+  if (params.get('view') === 'improvement' && state.user?.role === 'admin') {
+    closeDetail(false);
+    const view = await import('../views/assist-improvement.js');
+    if (signal.aborted) return null;
+    return view.render(tabs('improvement'));
+  }
+  if (params.get('view') === 'shadow' && state.user?.role === 'admin') {
+    closeDetail(false);
+    const shadow = await import('../views/assist-shadow.js');
+    if (signal.aborted) return null;
+    return shadow.render(tabs('shadow'));
+  }
+  if (params.get('view') === 'quality' && state.user?.role === 'admin') {
+    closeDetail(false);
+    const quality = await import('../views/assist-quality.js');
+    if (signal.aborted) return null;
+    return quality.render(tabs('quality'));
+  }
+  if (params.get('view') === 'assist' && ['admin','agent'].includes(state.user?.role)) {
+    closeDetail(false);
+    const assist = await import('../views/assist-report.js');
+    if (signal.aborted) return null;
+    return assist.render(tabs('assist'));
+  }
   if (params.get('view') === 'monthly') {
     closeDetail(false);
     const monthly = await monthlyUi();
@@ -214,6 +256,28 @@ export async function render() {
 }
 
 export function submitForm(form, values) {
+  if (form.classList.contains('assist-monitor')) {
+    void import('../views/assist-monitor.js').then(view => view.review(form, values));
+    return true;
+  }
+  if (form.classList.contains('assist-scope')) {
+    void import('../views/assist-improvement.js').then(view => view.changeScope(form, values));
+    return true;
+  }
+  if (form.id === 'shadow-mode') {
+    void import('../views/assist-shadow.js').then(view => view.changeMode(form, values));
+    return true;
+  }
+  if (form.id === 'assist-report-filters') {
+    if (values.last30) {
+      setHash('#reports?view=assist'+(values.source==='policy'?'&source=policy':''));
+      return true;
+    }
+    const search = new URLSearchParams({ view:'assist' });
+    for (const key of ['from','to','kind','provider','source']) if (values[key]) search.set(key, values[key]);
+    setHash('#reports?' + search);
+    return true;
+  }
   if (form.id.startsWith('monthly-')) {
     void monthlyUi().then((monthly) => monthly.submitForm(form, values));
     return true;
@@ -232,6 +296,15 @@ export function submitForm(form, values) {
 }
 
 export async function action(name, button) {
+  if (name === 'gap-preview') {
+    const view = await import('../views/assist-gaps.js');
+    await view.previewGap(button);
+    return true;
+  }
+  if (name === 'shadow-refresh') {
+    setHash(location.hash);
+    return true;
+  }
   if (!name.startsWith('monthly-')) return false;
   return (await monthlyUi()).action(name, button);
 }
@@ -246,5 +319,5 @@ export function mount() {
 }
 
 export const reportsRoute = Object.freeze({
-  hashes: ['#reports', '#reports?from=', '#reports?groupId=', '#reports?view=monthly'],
+  hashes: ['#reports', '#reports?from=', '#reports?groupId=', '#reports?view=monthly', '#reports?view=assist', '#reports?view=gaps', '#reports?view=quality', '#reports?view=shadow', '#reports?view=improvement', '#reports?view=monitor'],
 });

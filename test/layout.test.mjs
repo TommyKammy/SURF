@@ -85,6 +85,25 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
         const over = await evaluate(`({ page: document.documentElement.scrollWidth - innerWidth,
           main: document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth })`);
         assert.ok(over.page <= 0 && over.main <= 1, `${label} ${hash} scrolls sideways: ${JSON.stringify(over)}`);
+        // Check actual distances so stacked margins, touching panels and
+        // clipped rows cannot pass just because the page itself fits.
+        const issues = await evaluate(`(() => {
+          const errors = [];
+          const gap = innerWidth <= 760 ? 12 : 16;
+          for (const parent of document.querySelectorAll('#main, #workflow-designer-mount, #main .page-block')) {
+            const children = [...parent.children].filter(el => el.getBoundingClientRect().height);
+            for (let i = 1; i < children.length; i++) {
+              const current = children[i], previous = children[i - 1];
+              const distance = current.getBoundingClientRect().top - previous.getBoundingClientRect().bottom;
+              if (Math.abs(distance - gap) > 1) errors.push([previous.className, current.className, distance]);
+            }
+          }
+          for (const row of document.querySelectorAll('#main .operation-info, #main .ticket-views')) {
+            if (row.scrollWidth > row.clientWidth + 1 || row.clientHeight < 20) errors.push(row.className);
+          }
+          return errors;
+        })()`);
+        assert.deepEqual(issues, [], `${label} ${hash} section spacing or clipped content: ${JSON.stringify(issues)}`);
       }
       return pages;
     }

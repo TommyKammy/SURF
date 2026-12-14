@@ -88,8 +88,10 @@ export function entryFromReply(reply, scope, language) {
     eventType: reply.citation ? CITED_EVENT : 'comment.created',
     recordedAt: reply.created_at,
     audience: internal ? 'internal' : 'participants',
-    actor: { kind: 'user', label: String(reply.author ?? '') || '—' },
-    summary: internal ? t('非公開メモ') : reply.citation ? t('引用付きの返信') : t('返信'),
+    actor: reply.auto_reply
+      ? { kind: 'service', label: `${reply.author} · ${t('自動返信')}` }
+      : { kind: 'user', label: String(reply.author ?? '') || '—' },
+    summary: internal ? t('非公開メモ') : reply.auto_reply ? t('自動返信') : reply.citation ? t('引用付きの返信') : t('返信'),
     source: { name: 'surf' },
     contentState: 'visible',
     content: {

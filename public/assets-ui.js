@@ -659,13 +659,13 @@ function renewalRow(row, today) {
   const expiresOn = contractValue(row, 'expiresOn', 'expires_on');
   return `<tr data-renewal-id="${e(contractId)}" data-contract-id="${e(contractId)}"
     data-asset-id="${e(assetId)}" data-contract-kind="${e(kind)}">
-    <td class="date">${expiryMarkup(expiresOn, today)}</td>
-    <td><a href="#assets?id=${e(encodeURIComponent(assetId))}" data-open="${e(assetId)}"
+    <td class="date" data-label="${e(l('renewalExpiry'))}">${expiryMarkup(expiresOn, today)}</td>
+    <td data-label="${e(l('renewalAsset'))}"><a href="#assets?id=${e(encodeURIComponent(assetId))}" data-open="${e(assetId)}"
       title="${e(l('renewalOpenAsset'))}"><strong>${e(assetName)}</strong></a>
       <small class="renewal-asset-meta"><span class="mono">${e(assetTag)}</span>${groupName ? ` · ${e(groupName)}` : ''}</small></td>
-    <td><span class="contract-kind" data-kind="${e(kind)}">${e(contractKindLabel(kind))}</span></td>
-    <td>${e(name)}</td>
-    <td>${e(contact || '—')}</td>
+    <td data-label="${e(l('contractKind'))}"><span class="contract-kind" data-kind="${e(kind)}">${e(contractKindLabel(kind))}</span></td>
+    <td data-label="${e(l('renewalContract'))}">${e(name)}</td>
+    <td data-label="${e(l('renewalContact'))}">${e(contact || '—')}</td>
   </tr>`;
 }
 
@@ -705,13 +705,13 @@ export function renewalsPage(params, data = {}, user = {}) {
   let body = '';
   if (error) {
     const message = denied ? l('renewalDenied') : `${l('renewalError')} ${error.message ?? ''}`.trim();
-    body = `<div class="card padded" data-renewal-error data-status="${e(error.status ?? '')}">
+    body = `<div class="padded renewal-message" data-renewal-error data-status="${e(error.status ?? '')}">
       <p class="form-error" role="alert">${e(message)}</p>
       ${denied ? '' : `<button class="button secondary" type="button"
         data-action="asset-renewals-retry">${e(l('contractsRetry'))}</button>`}
     </div>`;
   } else if (rows.length) {
-    body = `<div class="ticket-table"><table>
+    body = `<div class="ticket-table"><table class="stack-table">
       <thead><tr><th scope="col">${e(l('renewalExpiry'))}</th><th scope="col">${e(l('renewalAsset'))}</th>
         <th scope="col">${e(l('contractKind'))}</th><th scope="col">${e(l('renewalContract'))}</th>
         <th scope="col">${e(l('renewalContact'))}</th></tr></thead>
@@ -727,11 +727,11 @@ export function renewalsPage(params, data = {}, user = {}) {
         data-offset="${e(nextOffset)}"${truncated && nextOffset <= renewalMaxOffset ? '' : ' disabled aria-disabled="true"'}>${e(l('renewalNext'))}</button>
     </nav>`;
   } else if (offset > 0) {
-    body = `<div class="card padded"><p class="muted">${e(l('renewalEmpty'))}</p>
+    body = `<div class="padded renewal-message"><p class="muted">${e(l('renewalEmpty'))}</p>
       <div class="form-actions"><button class="button secondary" type="button"
         data-action="asset-renewals-prev" data-offset="${e(prevOffset)}">${e(l('renewalPrev'))}</button></div></div>`;
   } else {
-    body = `<div class="card padded"><p class="muted">${e(l('renewalEmpty'))}</p></div>`;
+    body = `<div class="padded renewal-message"><p class="muted">${e(l('renewalEmpty'))}</p></div>`;
   }
   return `<div class="page-heading"><div><h1>${e(l('renewalTitle'))}</h1><p>${e(l('renewalIntro'))}</p></div></div>
     ${assetViewTabs(params, data, user)}
@@ -1211,11 +1211,11 @@ function previewRow(row, context) {
     : '';
   const changes = row.changes?.length ? historyChangeList(row.changes, context) : '';
   return `<tr class="${row.action === 'invalid' ? 'invalid-row' : ''}">
-    <td>${e(row.line)}</td>
-    <td class="mono">${e(row.asset_tag ?? row.assetTag ?? '')}</td>
-    <td>${e(row.name ?? '')}</td>
-    <td>${actionBadge(row.action)}</td>
-    <td>${errors}${changes}</td>
+    <td data-label="${e(l('rows'))}">${e(row.line)}</td>
+    <td class="mono" data-label="${e(l('assetTag'))}">${e(row.asset_tag ?? row.assetTag ?? '')}</td>
+    <td data-label="${e(l('name'))}">${e(row.name ?? '')}</td>
+    <td data-label="${e(l('action'))}">${actionBadge(row.action)}</td>
+    <td data-label="${e(l('changes'))} / ${e(l('errors'))}">${errors}${changes}</td>
   </tr>`;
 }
 
@@ -1230,7 +1230,7 @@ export function importPreview(preview, context = {}) {
       ${metric(l('update'), summary.update, 'clock', 'amber')}
       ${metric(l('invalid'), summary.invalid, 'shield', 'violet')}
     </div>
-    <div class="ticket-table"><table>
+    <div class="ticket-table"><table class="stack-table">
       <thead><tr><th scope="col">${e(l('rows'))}</th><th scope="col">${e(l('assetTag'))}</th><th scope="col">${e(l('name'))}</th><th scope="col">${e(l('action'))}</th><th scope="col">${e(l('changes'))} / ${e(l('errors'))}</th></tr></thead>
       <tbody>${rows.map((row) => previewRow(row, context)).join('')}</tbody>
     </table></div>

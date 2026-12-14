@@ -11,6 +11,7 @@ import { escape as e, icon, t, time } from '../ui.js';
 import { empty, header } from '../views/common.js';
 
 const workLabel = {
+  policy_review:'規程の見直し', policy_deadline:'規程の期限管理',
   own_request: '自分の申請',
   approval: '指名承認',
   assigned_work: '担当作業',
@@ -24,6 +25,8 @@ const workLabel = {
 };
 
 const stateLabel = {
+  policy_expired:'規程の期限切れ', policy_requested:'見直し依頼', policy_due:'見直し時期',
+  policy_revise:'改訂提案', policy_retire:'廃止提案',
   manager: '上長承認待ち',
   owner: '責任者承認待ち',
   returned: '差し戻し',

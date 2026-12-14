@@ -4,6 +4,16 @@ import { localizeOperations } from '../operations-labels.js';
 import { empty, header } from '../views/common.js';
 
 const actions = {
+  'article.draft.assist':'記事案の作成依頼',
+  'automation.assist.wrong':'AI 誤転送の確認','automation.assist.review':'AI 自動停止の原因確認',
+  'automation.assist.scope':'AI 限定運用の承認・撤回',
+  'automation.assist.mode':'AI 一次対応のモード変更',
+  'ticket.assist.policy-reply':'規程の自動返信','policy.reply.grant':'条文の自動返信設定',
+  'ticket.assist.policy-question':'規程の確認質問への回答',
+  'ticket.assist.outcome':'自動返信後の解決確認',
+  'ticket.assist.reply':'自動一次返信','automation.reply.configure':'自動返信の設定変更',
+  'ticket.escalation.transfer':'担当グループの自動引き継ぎ','ticket.escalation.accept':'引き継ぎの受領',
+  'automation.escalation.configure':'自動引き継ぎの設定変更',
   'ticket.create':'起票','ticket.update':'チケット変更','ticket.reply':'返信','article.create':'記事作成','article.update':'記事変更','article.feedback':'記事評価',
   'catalog.submit':'サービス申請の提出','catalog.decision':'承認判断','catalog.resubmit':'再申請','catalog.cancel':'申請取り消し',
   'user.update':'ユーザー変更','user.create':'ユーザー登録','group.update':'グループ変更','group.create':'グループ登録',
