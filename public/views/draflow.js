@@ -28,10 +28,11 @@ function layout({catalog,list,draft,published,restoredFrom,enabled,jobs}) {
         ${enabled ? '<button type="button" class="button secondary" id="df-pause">公開を停止</button>' : ''}
       </div>
       <p class="muted">試行にはサンプルのみを使います。待機は365日以内で、照合にはチケットIDを指定してください。状態を離れると、その回の処理は終了します。</p>
+      <p class="muted">同じチケットが同じ状態に入ったときの処理は、期限が早い順に1回の実行で1件ずつ進みます。期限が同じ場合は公開案内を状態変更より先に処理し、同じ種類なら開始時の版を公開した順に処理します。</p>
       <p id="df-message" role="status"></p><div id="df-editor"></div>
     </section>
     <section class="card padded"><h2>実行履歴（直近30件）</h2>
-      <p>公開案内は公開者名でチケットに記録します。再公開後も、待機中の処理には開始時の版を使います。</p>
+      <p>公開案内には公開者名と「自動案内」を表示します。有人の初回応答には数えず、未返信のリマインドは継続します。再公開後も、待機中の処理には開始時の版を使います。</p>
       <button class="button secondary" type="button" id="df-scan">全ルールの期限到来分を実行</button>
       ${jobs.length ? `<ul class="article-links">${jobs.map(job=>`<li>#${job.number} · v${job.revision} · ${time(job.occurred)} ·
         ${e(status[job.status] ?? job.status)} ${e(reasons[job.reason] ?? job.reason ?? '')}

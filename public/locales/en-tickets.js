@@ -1,6 +1,7 @@
 // English labels for ticket lists, ticket detail, inbox and request screens.
 // Loaded on demand by ui.js only for an English session.
 export default {
+  '該当件数': 'Matching items',
   '委託者ID作業（模擬）':'Contractor identity (simulation)',
   '発行・グループ付与':'Provision and add to group',
   '照合済み':'Verified', '既に反映済み':'Already applied', '手動対応を照合済み':'Manual change verified',
@@ -282,6 +283,7 @@ export default {
   '表示先': 'Visible to',
   '担当者と管理者だけに表示': 'Visible to agents and admins only',
   '送信後の状態': 'Status after sending',
+  '定型返信の「{status}」はこのチケットに適用できません。送信後の状態は「状態を変えない」です。': 'The template setting “{status}” is unavailable for this ticket. The status will stay unchanged.',
   '状態を変えない': 'Keep status',
   '未対応に戻す': 'Back to open',
   '保留にする': 'Set to pending',
@@ -330,6 +332,7 @@ export default {
   '{provider} で返信の可否を判定する（任意）': 'Evaluate a possible reply with {provider} (optional)',
   '{provider} で転送先を判定する（任意）': 'Evaluate a possible transfer with {provider} (optional)',
   'AI の自動返信・転送は管理者が承認した範囲に限ります。': 'AI replies and transfers are limited to the scopes approved by an administrator.',
+  '自動案内': 'Automated notice',
   '自動返信': 'Automatic reply',
   '自動返信の対象か確認しています。': 'Checking eligibility for an automatic reply…',
   '解決しない場合は、下の返信欄から担当者にご相談ください。以降は自動返信を行いません。': 'Still need help? Reply below to reach a person. No further replies are automated.',

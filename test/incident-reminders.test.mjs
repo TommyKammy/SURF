@@ -189,3 +189,21 @@ test('a newer reply after local midnight delays the reminder and disabled intake
   await off.tick(nine(due,2));
   assert.equal((await off.notices()).length,1);
 });
+
+test('Draflow receipts keep the requester reply pending until a person responds',async t=>{
+  const s=await fixture(t);
+  const root='automation/draflow';
+  const {draft}=await ok(await s.call(root+'?id=new',s.admin));
+  await ok(await s.call(root+'/publish',s.admin,{id:draft.id,version:0,definition:{
+    ...draft,event:'replied',wait:undefined,arguments:{body:{value:'Received'}}}}));
+  const {ticket}=await s.reply();
+  await ok(await s.call(root+'/scan',s.admin,{}));
+  const {replies}=await ok(await s.call(s.path,s.owner));
+  assert.ok(replies.some(r=>r.body==='Received' && r.auto_reply_source==='draflow'));
+  await s.drain();
+  await s.tick(nine(ticket.state_since));
+  assert.deepEqual((await s.notices()).map(m=>m.status),['delivered']);
+  await s.reply(s.agent);
+  await s.tick(nine(ticket.state_since,2));
+  assert.equal((await s.notices()).length,1);
+});

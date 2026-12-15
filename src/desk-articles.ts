@@ -441,11 +441,14 @@ async function ticketDefaults(ctx: Context, id: string) {
   if (!['resolved','closed'].includes(ticket.status)) {
     return invalid('解決済みまたはクローズ済みのチケットから記事の下書きを作成できます。');
   }
-  const replies = await statement(ctx, `SELECT body,author.name AS author FROM replies r
+  const replies = await statement(ctx, `SELECT r.body,author.name AS author,
+      EXISTS (SELECT 1 FROM draflow_notice_replies n WHERE n.reply_id=r.id) AS notice
+    FROM replies r
     JOIN users author ON author.id = r.author_id
     WHERE r.ticket_id = ? AND r.visibility = 'public' ORDER BY r.created_at,r.id LIMIT 20`, id)
-    .all<{ body: string; author: string }>();
-  const history = replies.results.map((reply) => `- ${reply.author}: ${reply.body}`).join('\n');
+    .all<{ body: string; author: string; notice: number }>();
+  const history = replies.results.map((reply) =>
+    `- ${reply.author}${reply.notice ? '（自動案内・Draflow）' : ''}: ${reply.body}`).join('\n');
   const body = `${ticket.description}${history ? `\n\n## 対応履歴\n${history}` : ''}`.slice(0, 10000);
   return { ticket, body };
 }

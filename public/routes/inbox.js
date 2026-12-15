@@ -8,7 +8,7 @@
  * core.js is imported lazily so the module can be inspected without a DOM.
  */
 import { escape as e, icon, t, time } from '../ui.js';
-import { empty, header } from '../views/common.js';
+import { empty, header, pager } from '../views/common.js';
 
 const workLabel = {
   policy_review:'規程の見直し', policy_deadline:'規程の期限管理',
@@ -51,10 +51,11 @@ async function core() {
   return import('../core.js');
 }
 
-function queryFor(filter, q) {
+function queryFor(filter, q, page) {
   const params = new URLSearchParams();
   if (filter && filter !== 'all') params.set('filter', filter);
   if (q) params.set('q', q);
+  if (page) params.set('page', page);
   return params.size ? '?' + params : '';
 }
 
@@ -97,10 +98,11 @@ export function inboxPage(data, filter, q, selectedId = '') {
       <input type="hidden" name="filter" value="${e(filter)}">
       <button class="button secondary" type="submit">${e(t('絞り込む'))}</button>
     </form>
+    <p class="muted">${e(t('該当件数'))} ${e(data.matched ?? items.length)}</p>
     <section class="card padded list approval-list">
       ${items.length ? items.map((item) => row(item, item.id === selectedId)).join('') : empty(t('現在の受信箱に該当する業務はありません。'))}
     </section>
-    ${data.truncated ? `<p class="muted limit">${e(t('先頭の100件を表示しています。'))}</p>` : ''}`;
+    ${pager(data, n => '#inbox'+queryFor(filter,q,n))}`;
 }
 
 function section(title, body) {
@@ -144,12 +146,9 @@ export async function render() {
   const { params, signal } = state;
   const filter = params.get('filter') ?? 'all';
   const q = params.get('q') ?? '';
-  const search = new URLSearchParams();
-  if (filter && filter !== 'all') search.set('filter', filter);
-  if (q) search.set('q', q);
   let data;
   try {
-    data = await api('inbox' + (search.size ? '?' + search : ''), { signal });
+    data = await api('inbox' + queryFor(filter, q, params.get('page')), { signal });
   } catch (error) {
     if (signal.aborted) return null;
     if (error.status === 401) throw error;
@@ -173,13 +172,17 @@ export async function action(name, button) {
   if (name !== 'inbox-read') return false;
   const item = currentItems.find((entry) => entry.id === button.dataset.id);
   if (!item) return true;
-  const { api, notify, update } = await core();
+  const { api, closeDetail, notify, state, update } = await core();
+  const { signal } = state;
   button.disabled = true;
   try {
     await api('inbox/read', {
       method: 'POST',
       payload: { targetType: item.type, targetId: item.targetId, targetVersion: item.version },
     });
+    if (signal.aborted) return;
+    // Reading removes a row from the unread filter and may move it off this page.
+    if (state.params.get('filter') === 'unread' || document.querySelector('#main .ticket-pagination')) closeDetail(false);
     await update(t('既読にしました。'));
   } catch (error) {
     button.disabled = false;

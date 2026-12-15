@@ -51,7 +51,7 @@ function usage() {
   --persona   ローカル管理者 ID (既定 admin)
   --interval  連続実行の間隔ミリ秒 (既定 60000)
   --limit     1回に配送する上限 (既定 50)
-  --once      1回だけ実行して終了
+  --once      1回だけ実行して終了（処理失敗時は終了コード1）
   --no-sla    期限スキャン、自動化の時間経過評価、定期起票、不在の振り替え、月次レポートの確定をせず配送と承認済み作業だけを処理`);
 }
 
@@ -67,6 +67,10 @@ async function login() {
   cookie = response.headers.get('set-cookie')?.split(';')[0] ?? '';
   if (!cookie) throw new Error('ローカルセッション Cookie を取得できませんでした。');
 }
+
+// Only a processing failure can be isolated. Login, company verification
+// (including COMPANY_NOT_READY / 503) and transport failures abort the cycle.
+class ProcessingError extends Error {}
 
 async function post(path, payload) {
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -87,7 +91,9 @@ async function post(path, payload) {
       continue;
     }
     if (!response.ok) {
-      throw new Error(`${path}: ${response.status} ${body.code ?? ''} ${body.message ?? ''}`.trim());
+      const message = `${path}: ${response.status} ${body.code ?? ''} ${body.message ?? ''}`.trim();
+      if (response.status === 500) throw new ProcessingError(message, { cause: body.correlationId });
+      throw new Error(message);
     }
     return body;
   }
@@ -95,58 +101,55 @@ async function post(path, payload) {
 }
 
 async function cycle() {
+  let failed = false;
+  async function run(path, summarize, payload = { automatic: true }) {
+    try {
+      const result = await post('/api/v1/' + path, payload);
+      const summary = summarize(result);
+      if (summary) console.log(JSON.stringify({ at: new Date().toISOString(), ...summary }));
+    } catch (error) {
+      if (!(error instanceof ProcessingError)) throw error;
+      failed = true;
+      console.error(JSON.stringify({ at: new Date().toISOString(), error: error.message, correlationId: error.cause }));
+    }
+  }
+
   if (slaEnabled) {
-    const result = await post('/api/v1/sla/alerts/scan', { automatic: true });
-    console.log(JSON.stringify({
-      at: new Date().toISOString(),
+    await run('sla/alerts/scan', result => ({
       sla: {
         evaluatedAt: result.evaluatedAt ?? null,
         alerts: Array.isArray(result.alerts) ? result.alerts.length : 0,
         skipped: Array.isArray(result.skipped) ? result.skipped.length : 0,
       },
     }));
-  }
-  if (slaEnabled) {
-    const result = await post('/api/v1/automation/scan', { automatic: true });
+    await run('automation/scan', result => result.operationId && ({
+      automation: { candidates: result.candidates ?? 0, applied: result.applied ?? 0 },
+    }));
     if (process.env.SURF_COMPANY_ID) {
-      const scan = await post('/api/v1/automation/draflow/scan', {});
-      if (scan.processed) console.log(JSON.stringify({ at:new Date().toISOString(), draflow:scan }));
+      await run('automation/draflow/scan', scan => scan.processed && { draflow: scan }, {});
     }
-    if (result.operationId) {
-      console.log(JSON.stringify({
-        at: new Date().toISOString(),
-        automation: { candidates: result.candidates ?? 0, applied: result.applied ?? 0 },
-      }));
-    }
-  }
-  if (slaEnabled) {
-    const result = await post('/api/v1/schedules/scan', { automatic: true });
-    if (result.operationId) {
+    await run('schedules/scan', result => {
+      if (!result.operationId) return;
       const runs = Array.isArray(result.runs) ? result.runs : [];
-      console.log(JSON.stringify({
-        at: new Date().toISOString(),
-        schedules: { created: runs.filter((run) => run.outcome === 'created').length, skipped: runs.filter((run) => run.outcome !== 'created').length },
-      }));
-    }
-    const absences = await post('/api/v1/absences/scan', { automatic: true });
-    if (absences.operationId) {
-      const items = Array.isArray(absences.absences) ? absences.absences : [];
-      console.log(JSON.stringify({
-        at: new Date().toISOString(),
-        absences: { moved: items.reduce((sum, item) => sum + (item.started ? item.moved : 0), 0),
-          returned: items.reduce((sum, item) => sum + (item.ended ? item.returned : 0), 0) },
-      }));
-    }
-    const monthly = await post('/api/v1/reports/monthly/scan', { automatic: true });
-    if (monthly.operationId && monthly.fixed) {
-      console.log(JSON.stringify({
-        at: new Date().toISOString(),
-        monthlyReport: { month: monthly.month, mailed: monthly.mailed, skipped: monthly.skipped },
-      }));
-    }
+      return { schedules: {
+        created: runs.filter(run => run.outcome === 'created').length,
+        skipped: runs.filter(run => run.outcome !== 'created').length,
+      } };
+    });
+    await run('absences/scan', result => {
+      if (!result.operationId) return;
+      const items = Array.isArray(result.absences) ? result.absences : [];
+      return { absences: {
+        moved: items.reduce((sum, item) => sum + (item.started ? item.moved : 0), 0),
+        returned: items.reduce((sum, item) => sum + (item.ended ? item.returned : 0), 0),
+      } };
+    });
+    await run('reports/monthly/scan', monthly => monthly.operationId && monthly.fixed && ({
+      monthlyReport: { month: monthly.month, mailed: monthly.mailed, skipped: monthly.skipped },
+    }));
   }
-  const body = await post('/api/v1/deliveries/process', { limit, automatic: true });
-  console.log(JSON.stringify({ at: new Date().toISOString(), ...body }));
+  await run('deliveries/process', body => body, { limit, automatic: true });
+  if (failed && options.once) process.exitCode = 1;
 }
 
 function wait(ms) {

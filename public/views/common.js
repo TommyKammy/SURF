@@ -8,17 +8,11 @@ export const serviceGlyph = id => ({
 export const newTicket = () => `<button class="button primary" data-action="new-ticket">${icon('plus')} ${e(t('新規チケット'))}</button>`;
 export const errorSlot = '<p class="form-error" role="alert" hidden></p>';
 
-function metric(label, value, glyph, tone) {
-  return `<div class="metric card"><div class="metric-icon ${tone}">${icon(glyph)}</div><div><span>${e(t(label))}</span><strong>${e(value)}</strong></div></div>`;
-}
-
-export function metrics(counts) {
-  return `<div class="metrics">
-    ${metric('未対応', counts.open, 'inbox', 'blue')}
-    ${metric('保留', counts.pending, 'clock', 'amber')}
-    ${metric('解決済み', counts.resolved, 'check', 'mint')}
-    ${metric('平均解決時間', counts.mttr_hours === null ? '—' : counts.mttr_hours + ' ' + t('時間'), 'chart', 'violet')}
-  </div>`;
+export function pager({page, pages}, href) {
+  if (!(pages > 1)) return '';
+  const link = (n, label) => n < 1 || n > pages ? '' :
+    `<a class="button secondary" href="${e(href(n))}">${e(t(label))}</a>`;
+  return `<nav class="ticket-pagination form-actions">${link(page-1,'前へ')}<span>${page} / ${pages}</span>${link(page+1,'次へ')}</nav>`;
 }
 
 export function header(title, description, action = '') {

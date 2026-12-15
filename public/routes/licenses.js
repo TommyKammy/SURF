@@ -7,7 +7,7 @@
  * members of the license's group can change it, other agents read it.
  * Loaded only for #licenses.
  */
-import { api, notify, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, notify, sessionExpired, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
 import { escape as e, getLanguage, icon, time } from '../ui.js';
 import { empty } from '../views/common.js';
 
@@ -27,6 +27,8 @@ const copy = {
     save: '保存', create: '追加', edit: 'ライセンスを編集', costFact: '1席あたりの費用', saved: 'ライセンスを保存しました。', created: 'ライセンスを追加しました。',
     newLicense: '新しいライセンス', missing: 'このライセンスは表示できません。', readOnly: '担当グループの所属者と管理者だけが変更できます。',
     assign: '席を割り当てる', email: '利用者のメールアドレス', assignButton: '割り当て', assigned: '席を割り当てました。',
+    searchLabel: '利用者名・メールアドレス', search: '検索', clear: '条件を解除', noMatch: '該当する席はありません。',
+    matches: '該当 {n} 席', previous: '前へ', next: '次へ', changed: '台帳が更新されたため、最新の内容を表示しました。',
     holders: '割り当て中の席', noHolders: '割り当てている席はありません。', release: '解除', released: '席を解除しました。',
     releaseConfirm: '{name}さんの席を解除しますか？', history: '解除した席の履歴', noHistory: '解除した席はありません。',
     reasons: { returned: '返却', offboarding: '退職', reassigned: '付け替え', other: 'その他' },
@@ -48,6 +50,8 @@ const copy = {
     save: 'Save', create: 'Add', edit: 'Edit license', costFact: 'Cost per seat', saved: 'License saved.', created: 'License added.',
     newLicense: 'New license', missing: 'This license cannot be shown.', readOnly: 'Only members of the support group and administrators can change it.',
     assign: 'Assign a seat', email: 'User e-mail', assignButton: 'Assign', assigned: 'Seat assigned.',
+    searchLabel: 'Name or e-mail', search: 'Search', clear: 'Clear search', noMatch: 'No matching seats.',
+    matches: 'Matching seats: {n}', previous: 'Previous', next: 'Next', changed: 'The license changed. The latest details are shown.',
     holders: 'Assigned seats', noHolders: 'No seats assigned.', release: 'Release', released: 'Seat released.',
     releaseConfirm: 'Release the seat held by {name}?', history: 'Released seats', noHistory: 'No seats released yet.',
     reasons: { returned: 'Returned', offboarding: 'Left the company', reassigned: 'Reassigned', other: 'Other' },
@@ -144,9 +148,63 @@ function licenseFacts(license) {
   </dl>`;
 }
 
+const seatLimit = 100;
+function seatPath(id, term = '', cursor = '') {
+  const params = new URLSearchParams({ limit: seatLimit });
+  if (term) params.set('q', term);
+  if (cursor) params.set('cursor', cursor);
+  return 'licenses/' + encodeURIComponent(id) + '?' + params;
+}
+
+function seatResults(data, term, page) {
+  const button = (action, label) => `<button type="button" class="button secondary" data-action="license-${action}">${e(l(label))}</button>`;
+  return `<div class="form-actions">
+    ${term ? button('clear', 'clear') : ''}
+    ${page > 1 ? button('previous', 'previous') : ''}
+    ${data.nextCursor ? button('next', 'next') : ''}
+  </div>
+  <p class="muted" role="status" tabindex="-1">${e(l('matches', { n: data.matched }))}${data.matched > seatLimit ? ` · ${page} / ${Math.ceil(data.matched / seatLimit)}` : ''}</p>
+  ${data.seats.length ? seatList(data) : empty(l(term ? 'noMatch' : 'noHolders'))}`;
+}
+
+// Keep the query and the cursor stack local to this open detail. Updating
+// the results alone preserves unsaved edits and the assignment form.
+async function browseSeats(term, cursors) {
+  const panel = document.querySelector('#license-seats');
+  const current = state.current;
+  if (!panel || panel.inert || !current) return;
+  const { license } = current;
+  const { signal } = state;
+  panel.inert = true;
+  panel.setAttribute('aria-busy', 'true');
+  try {
+    const data = await api(seatPath(license.id, term, cursors.at(-1)), { signal });
+    if (signal.aborted || !panel.isConnected || current !== state.current) return;
+    if (data.license.version !== license.version || data.license.canManage !== license.canManage ||
+        data.license.used !== license.used || data.license.reclaim !== license.reclaim ||
+        (term === current.term && data.pageRevision !== current.pageRevision) ||
+        (cursors.length && !data.seats.length)) {
+      return update(l('changed'));
+    }
+    state.current = { license, term, cursors, next: data.nextCursor, pageRevision: data.pageRevision };
+    panel.querySelector('input').value = term;
+    panel.querySelector('[data-seat-results]').innerHTML = seatResults(data, term, cursors.length + 1);
+    panel.inert = false;
+    panel.querySelector('[role=status]').focus({ preventScroll: true });
+    panel.scrollIntoView({ block: 'start' });
+  } catch (error) {
+    if (signal.aborted || !panel.isConnected) return;
+    if (error.status === 401) return sessionExpired();
+    if (error.status === 403 || error.status === 404) return update(l('missing'));
+    notify(error.message);
+  } finally {
+    panel.inert = false;
+    panel.removeAttribute('aria-busy');
+  }
+}
+
 function seatList(data) {
   const { license, seats } = data;
-  if (!seats.length) return empty(l('noHolders'));
   return `<ul class="plain-list seat-list">${seats.map((seat) => `<li class="seat-row">
     <span><span class="seat-who"><strong>${e(seat.userName)}</strong>${seat.userActive ? '' : ` <span class="badge open"><i></i>${e(l('inactive'))}</span>`}</span>
       <small class="muted">${e(seat.email)}${seat.department ? ` · ${e(seat.department)}` : ''} · ${e(l('assignedAt'))} ${time(seat.assignedAt)}</small></span>
@@ -167,7 +225,13 @@ function licenseDetail(data) {
     ${licenseFacts(license)}
     <h3>${e(l('holders'))}</h3>
     ${assign}
-    ${seatList(data)}
+    <section id="license-seats">
+      <form id="license-seat-search" class="filters">
+        <label>${e(l('searchLabel'))}<input type="search" name="q" maxlength="254" autocomplete="off"></label>
+        <button class="button secondary" type="submit">${e(l('search'))}</button>
+      </form>
+      <div data-seat-results>${seatResults(data, '', 1)}</div>
+    </section>
     <details><summary>${e(l('history'))}</summary>${history.length ? `<ul class="plain-list">${history.map((entry) =>
       `<li>${e(entry.userName)} · ${time(entry.assignedAt)} – ${time(entry.releasedAt)} · ${e(l('reasons')[entry.reason] ?? entry.reason)}${entry.releasedBy ? ` · ${e(entry.releasedBy)}` : ''}${entry.note ? ` · ${e(entry.note)}` : ''}</li>`).join('')}</ul>` : `<p class="muted">${e(l('noHistory'))}</p>`}</details>
     ${license.canManage ? `<details><summary>${e(l('edit'))}</summary>${licenseForm(license, data.groups)}</details>` : `<p class="muted">${e(l('readOnly'))}</p>`}`;
@@ -187,8 +251,9 @@ export async function render() {
       body: data.canCreate ? licenseForm({ billing: 'monthly', seats: 1, costPerSeat: 0 }, data.groups) : `<p class="muted">${e(l('readOnly'))}</p>` });
   } else if (id) {
     try {
-      const detail = await api('licenses/' + encodeURIComponent(id), { signal });
+      const detail = await api(seatPath(id), { signal });
       if (signal.aborted) return null;
+      state.current = { license: detail.license, term: '', cursors: [], next: detail.nextCursor, pageRevision: detail.pageRevision };
       showDetail({ label: l('title'), id, ref: '', title: detail.license.name, body: licenseDetail(detail) });
     } catch (error) {
       if (error.status === 401) throw error;
@@ -224,6 +289,10 @@ function licensePayload(values, form) {
 }
 
 export function submitForm(form, values) {
+  if (form.id === 'license-seat-search') {
+    void browseSeats(String(values.q ?? '').trim(), []);
+    return true;
+  }
   if (form.id === 'license-form') {
     const id = form.dataset.id;
     if (!id) {
@@ -245,6 +314,11 @@ export function submitForm(form, values) {
 }
 
 export async function action(name, button) {
+  if (name === 'license-clear') return browseSeats('', []);
+  if (name === 'license-next' || name === 'license-previous') {
+    const { term, cursors, next } = state.current;
+    return browseSeats(term, name === 'license-next' ? [...cursors, next] : cursors.slice(0, -1));
+  }
   if (name !== 'license-release') return false;
   if (!confirm(l('releaseConfirm', { name: button.dataset.name }))) return true;
   button.disabled = true;

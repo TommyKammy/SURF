@@ -1,4 +1,4 @@
-import { forbidden, invalid, json } from './http.js';
+import { forbidden, invalid, json, pageNumber, pageWindow } from './http.js';
 import { inboxSnapshot } from './inbox.js';
 import { auditorGrantFor, auditorLogWindow } from './governance.js';
 import { parseCalendar } from './reports.js';
@@ -277,6 +277,10 @@ const PORTAL_SERVICE_LIMIT = 3;
 const PORTAL_RESOLVED_DAYS = 7;
 
 interface PortalTicketRow extends Record<string, unknown> {
+  total: number;
+  waiting_count: number;
+  incident_state: string | null;
+  waiting: number;
   id: string;
   number: number;
   kind: string;
@@ -293,21 +297,34 @@ interface PortalTicketRow extends Record<string, unknown> {
 // question quoted is the latest public reply from the support side; private
 // memos are never read and no support group is named. Catalog requests
 // come from the inbox snapshot, so their approval stage follows the same rule.
-export async function homePortal(ctx: Context) {
+export async function homePortal(ctx: Context, url: URL) {
+  const requested = pageNumber(url);
   const now = new Date();
   const since = new Date(now.getTime() - PORTAL_RESOLVED_DAYS * 86_400_000).toISOString();
+  // Count the entire visible set. Only the first page * size tickets in
+  // this same order can enter the requested page after merging requests.
+  const prefix = Math.min(Number.MAX_SAFE_INTEGER, requested * PORTAL_REQUEST_LIMIT);
   const [tickets, inbox, articles, services, outages, topics] = await Promise.all([
-    rows<PortalTicketRow>(statement(ctx, `SELECT t.id,t.number,t.kind,t.title,t.status,t.updated_at,
-        ${ctx.company ? '(SELECT state FROM surf_incidents WHERE ticket_id=t.id) AS incident_state,' : ''}
-        assigned.name AS assignee,author.name AS reply_author,substr(r.body,1,160) AS reply_body
-      FROM tickets t JOIN users u ON ${activeActor}
-      LEFT JOIN users assigned ON assigned.id = t.assignee_id
-      LEFT JOIN replies r ON r.id = (SELECT last.id FROM replies last WHERE last.ticket_id = t.id
-        AND last.visibility = 'public' AND last.author_id != t.requester_id ORDER BY last.created_at DESC, last.rowid DESC LIMIT 1)
+    rows<PortalTicketRow>(statement(ctx, `WITH candidates AS (
+        SELECT t.id,t.number,t.kind,t.title,t.status,t.updated_at,t.assignee_id,t.requester_id,
+          ${ctx.company ? 'i.state' : 'NULL'} AS incident_state,
+          ${ctx.company ? "coalesce(i.state='waiting_user',t.status='pending')" : "t.status='pending'"} AS waiting
+        FROM tickets t JOIN users u ON ${activeActor}
+        ${ctx.company ? 'LEFT JOIN surf_incidents i ON i.ticket_id=t.id' : ''}
+        WHERE t.requester_id = u.id AND t.merged_into_id IS NULL AND ${visibleTicket}
+          AND (t.status IN ('open','pending') OR (t.status = 'resolved' AND t.updated_at >= ?))
+      ), ranked AS (
+        SELECT *,count(*) OVER () AS total,sum(waiting) OVER () AS waiting_count FROM candidates
+        ORDER BY waiting DESC,(status='resolved'),updated_at DESC,number DESC LIMIT ?
+      )
+      SELECT t.*,assigned.name AS assignee,author.name AS reply_author,substr(r.body,1,160) AS reply_body
+      FROM ranked t LEFT JOIN users assigned ON assigned.id = t.assignee_id
+      LEFT JOIN replies r ON r.id = CASE WHEN t.waiting THEN (SELECT last.id FROM replies last WHERE last.ticket_id = t.id
+        AND last.visibility = 'public' AND last.author_id != t.requester_id
+        AND NOT EXISTS (SELECT 1 FROM draflow_notice_replies n WHERE n.reply_id=last.id)
+        ORDER BY last.created_at DESC, last.rowid DESC LIMIT 1) END
       LEFT JOIN users author ON author.id = r.author_id
-      WHERE t.requester_id = u.id AND t.merged_into_id IS NULL AND ${visibleTicket}
-      AND (t.status IN ('open','pending') OR (t.status = 'resolved' AND t.updated_at >= ?))
-      ORDER BY t.updated_at DESC, t.number DESC LIMIT ?`, ctx.actor.id, since, PORTAL_REQUEST_LIMIT * 3)),
+      ORDER BY t.waiting DESC,(t.status='resolved'),t.updated_at DESC,t.number DESC`, ctx.actor.id, since, prefix)),
     inboxSnapshot(ctx, now.toISOString()),
     recentArticles(ctx, HOME_ARTICLE_LIMIT),
     rows<Record<string, unknown>>(statement(ctx, `SELECT v.item_id,v.title,v.summary
@@ -318,9 +335,8 @@ export async function homePortal(ctx: Context) {
     portalTopics(ctx),
   ]);
   const ticketItems = tickets.map((row) => {
-    // A requester's public reply reopens a pending ticket (and resumes its
-    // SLA), so pending always means the support side is waiting on them.
-    const waiting = row.incident_state ? row.incident_state === 'waiting_user' : row.status === 'pending';
+    // Only legacy tickets use pending alone. Vendor waits never require a reply.
+    const waiting = Boolean(row.waiting);
     const next = row.status === 'resolved' ? { step: 'resolved' }
       : waiting ? { step: 'answer', from: row.reply_author ?? row.assignee, question: row.reply_body }
         : (row.incident_state ? row.incident_state !== 'open' : row.assignee)
@@ -334,7 +350,7 @@ export async function homePortal(ctx: Context) {
   const requestItems = inbox.items.filter((item) => item.work === 'own_request').map((item) => {
     const waiting = item.state === 'returned';
     const runtime = item.stepTitle !== undefined;
-    const step = waiting ? 'returned' : runtime ? 'approval' : item.state === 'owner' ? 'owner' : 'manager';
+    const step = item.state === 'routing' ? 'routing' : waiting ? 'returned' : runtime ? 'approval' : item.state === 'owner' ? 'owner' : 'manager';
     const approver = item.state === 'owner' && !runtime ? item.owner : item.approver;
     return {
       type: 'request', id: item.targetId, number: item.number, kind: 'catalog', title: item.title,
@@ -346,10 +362,12 @@ export async function homePortal(ctx: Context) {
     left.waiting !== right.waiting ? (left.waiting ? -1 : 1)
       : (left.next.step === 'resolved') !== (right.next.step === 'resolved') ? (left.next.step === 'resolved' ? 1 : -1)
         : right.updatedAt.localeCompare(left.updatedAt));
+  const total = (tickets[0]?.total ?? 0) + requestItems.length;
+  const { page, pages, offset } = pageWindow(total, PORTAL_REQUEST_LIMIT, requested);
   return json({
-    waiting: items.filter((item) => item.waiting).length,
-    total: items.length,
-    items: items.slice(0, PORTAL_REQUEST_LIMIT),
+    waiting: (tickets[0]?.waiting_count ?? 0) + requestItems.filter(item => item.waiting).length,
+    total, page, pages,
+    items: items.slice(offset, offset + PORTAL_REQUEST_LIMIT),
     articles,
     services,
     topics,

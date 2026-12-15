@@ -140,7 +140,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     if (id === 'metrics') return homeMetrics(ctx);
     if (id === 'recent') return homeRecent(ctx);
     if (id === 'today') return homeToday(ctx, url);
-    if (id === 'portal') return homePortal(ctx);
+    if (id === 'portal') return homePortal(ctx, url);
   }
   if (collection === 'catalog' && id && /^[a-z][a-z-]{1,39}$/.test(id) && path.length === 2 && method === 'GET') {
     return catalogRead(ctx, id);

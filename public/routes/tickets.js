@@ -64,6 +64,7 @@ const citationLoads = new WeakMap();
 // Where a picked reply template goes in the reply box: the ticket and the
 // text range it replaces (the "/" that opened the picker, or the selection).
 let templateInsertion = null;
+let templatePickSeq = 0;
 let templateSearchTimer = 0;
 let templateSearchSeq = 0;
 let detailListPosition = null;
@@ -1023,6 +1024,14 @@ function requestPayload() {
   return statusPayload(state.current, 'resolved');
 }
 
+function showTemplateStatus(form, unavailableStatus = '') {
+  const notice = form.querySelector('[data-template-status]');
+  if (!notice) return;
+  notice.dataset.templateStatus = unavailableStatus;
+  notice.textContent = view.templateStatusNotice(unavailableStatus);
+  notice.hidden = !unavailableStatus;
+}
+
 function saveReplyDraft(form) {
   const id = state.current?.id;
   if (!id) return;
@@ -1032,12 +1041,15 @@ function saveReplyDraft(form) {
     visibility: String(data.get('visibility') ?? 'public'),
     nextStatus: String(data.get('nextStatus') ?? ''),
     templateId: String(data.get('templateId') ?? ''),
+    unavailableStatus: form.querySelector('[data-template-status]')?.dataset.templateStatus ?? '',
   };
   // Emptying the box drops the template, so the use is not counted for a
   // reply written from scratch.
   if (!draft.body && draft.templateId && form.elements.templateId) {
     form.elements.templateId.value = '';
     draft.templateId = '';
+    draft.unavailableStatus = '';
+    showTemplateStatus(form);
   }
   if (form.dataset.assistId) {
     const select = form.elements.citation;
@@ -1604,10 +1616,12 @@ export async function action(name, button) {
     return true;
   }
   if (name === 'reply-template-pick') {
+    const selection = ++templatePickSeq;
     button.disabled = true;
     try {
-      await pickTemplate(button.dataset.id);
+      await pickTemplate(button.dataset.id, selection);
     } catch (error) {
+      if (selection !== templatePickSeq) return true;
       if (error.status === 401) return sessionExpired();
       notify(error.message);
     } finally {
@@ -1863,7 +1877,7 @@ const citationProblems = {
 
 // Insert a template: expand its variables with this ticket's values and put
 // the text in the reply box for the agent to edit. Nothing is sent here.
-async function pickTemplate(id) {
+async function pickTemplate(id, selection) {
   const form = document.querySelector('#reply');
   const insertion = templateInsertion;
   const ticketId = state.current?.id;
@@ -1874,7 +1888,11 @@ async function pickTemplate(id) {
   const visibility = String(new FormData(form).get('visibility') ?? 'public');
   const data = await api(`reply-templates/${encodeURIComponent(id)}/insert?` +
     new URLSearchParams({ ticketId, visibility }), { signal: state.signal });
-  if (!form.isConnected || state.current?.id !== ticketId) return;
+  // Several choices can be in flight in the same picker. Only the
+  // latest click may edit the draft, set the status or close the dialog.
+  if (selection !== templatePickSeq || !form.isConnected ||
+      state.current?.id !== ticketId || templateInsertion !== insertion ||
+      !document.querySelector('#dialog[open] #reply-template-search')) return;
   const { text, unknown } = expandTemplate(data.template.body, data.values, {
     number, time: plainTime, unassigned: t('未割当'), noDue: t('期限なし'),
   });
@@ -1886,9 +1904,12 @@ async function pickTemplate(id) {
   textarea.setRangeText(text, start, end, 'end');
   form.elements.templateId.value = data.template.id;
   const next = form.elements.nextStatus;
-  if (next && data.template.nextStatus && [...next.options].some((entry) => entry.value === data.template.nextStatus)) {
-    next.value = data.template.nextStatus;
-  }
+  // A template replaces the previous selection. Legacy pending cannot tell
+  // a requester wait from a vendor wait, which have different SLA clocks.
+  const requested = data.template.nextStatus ?? '';
+  const applicable = next && [...next.options].some(option => option.value === requested && !option.disabled);
+  if (next) next.value = applicable ? requested : '';
+  showTemplateStatus(form, applicable ? '' : requested);
   const messages = [];
   const select = form.querySelector('[data-ticket-citation]');
   if (data.citation && select && !form.dataset.assistId) {
@@ -2091,6 +2112,7 @@ export function input(event) {
   const form = event.target.form;
   if (form?.id === 'reply') {
     const target = event.target;
+    if (target.name === 'nextStatus') showTemplateStatus(form);
     // "/" typed at the start of a line opens the reply template picker.
     if (staff() && target.name === 'body' && event.inputType === 'insertText' && event.data === '/') {
       const caret = target.selectionStart ?? target.value.length;

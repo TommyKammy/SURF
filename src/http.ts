@@ -77,6 +77,16 @@ export function integer(value: unknown, min: number, max: number): number {
   return value;
 }
 
+export function pageNumber(url: URL) {
+  return integer(Number(url.searchParams.get('page') ?? 1), 1, Number.MAX_SAFE_INTEGER);
+}
+
+export function pageWindow(total: number, size: number, requested: number) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  const page = Math.min(requested, pages);
+  return { page, pages, offset: (page - 1) * size };
+}
+
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 
 export function json(value: unknown, status = 200) {

@@ -1,6 +1,6 @@
-import { api, notify, openDialog, sessionExpired, update } from '../core.js';
+import { api, openDialog, submit, update } from '../core.js';
 import { createArticleSuggestionController } from '../article-suggestions.js';
-import { escape as e, icon, t } from '../ui.js';
+import { escape as e, icon, loadTranslations, t } from '../ui.js';
 
 // Loaded on the first keystroke or action on the requester home, so the
 // home's first paint carries none of it.
@@ -57,19 +57,29 @@ export function answer(button) {
       <button class="button primary">${e(t('送信'))}</button></div></form>`);
 }
 
-export async function send(form, values) {
-  const button = form.querySelector('button.primary');
-  button.disabled = true;
-  try {
-    await api('tickets/' + encodeURIComponent(form.dataset.id) + '/replies', {
-      method: 'POST', payload: { body: values.body, visibility: 'public' }, operation: crypto.randomUUID(),
+export function send(form, values) {
+  // As on ticket detail, an unchanged retry must reuse the original operation.
+  return submit(form, 'tickets/' + encodeURIComponent(form.dataset.id) + '/replies', 'POST',
+    { body: values.body, visibility: 'public' }, () => {
+      form.closest('dialog')?.close();
+      return update(t('回答を送信しました。'));
     });
-    form.closest('dialog')?.close();
-    return update(t('回答を送信しました。'));
-  } catch (error) {
-    if (error.status === 401) return sessionExpired();
-    button.disabled = false;
-    const slot = form.querySelector('.form-error');
-    if (slot) { slot.hidden = false; slot.textContent = error.message; } else notify(error.message);
+}
+
+export async function action(name, button) {
+  if (!button.isConnected) return;
+  if (name === 'topic-search') {
+    const input = document.querySelector('#portal-search input');
+    input.value = button.value;
+    input.focus();
+    input.dispatchEvent(new Event('input',{ bubbles: true }));
+    return;
   }
+  if (name === 'portal-answer') return answer(button);
+  if (name === 'outage-report') return report(button);
+  if (name !== 'portal-ask') return false;
+  await loadTranslations(['tickets']);
+  if (!button.isConnected) return;
+  const { openTicketDialog } = await import('../routes/tickets.js');
+  return openTicketDialog({ title: button.dataset.term });
 }

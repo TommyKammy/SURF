@@ -1,5 +1,5 @@
 import { escape as e, icon, number, t } from '../ui.js';
-import { newTicket, serviceGlyph } from './common.js';
+import { newTicket, pager, serviceGlyph } from './common.js';
 
 // Requester home: search first, then the viewer's requests as next steps.
 export const say = (key, name) => e(t(key).replace('{name}', () => name || t('担当者')));
@@ -9,12 +9,14 @@ const plan = {
   received: [ticketSteps, 0], working: [ticketSteps, 1], resolved: [ticketSteps, 2],
   answer: [['受付', 'あなたの回答', '解決'], 1],
   manager: [['申請', '上長承認', '責任者承認', '手配'], 1], owner: [['申請', '上長承認', '責任者承認', '手配'], 2],
+  routing: [['申請', '窓口対応中', '承認', '手配'], 1],
   returned: [['差し戻し', '承認', '手配'], 0],
 };
 const words = {
   received: '受け付けました。担当者の割り当てを待っています。', working: '{name}が対応しています。',
   resolved: '解決しました。問題が続く場合は詳細から再開できます。',
   manager: '上長 {name}の承認を待っています。', owner: 'システム責任者 {name}の承認を待っています。',
+  routing: '承認者を確認しています。今は操作不要です。',
   approval: '{name}の判断を待っています。', returned: '差し戻されました。内容を直して再申請してください。',
 };
 
@@ -40,7 +42,7 @@ function request(item) {
     ? `<button type="button" class="button primary" data-action="portal-answer" data-id="${e(item.id)}">${e(t('回答する'))}</button>`
     : item.waiting ? `<a class="button primary" href="${e(item.link)}">${e(t('再申請する'))}</a>` : '';
   return `<li class="portal-request${item.waiting ? ' is-waiting' : ''}"><div>
-      <a href="${e(item.link)}"><strong>${e(item.title)}</strong></a> <small>${id}</small>
+      <a href="${e(item.link)}"><strong>${e(item.title)}</strong></a> <small>${item.next.step === 'routing' ? e(t('受付番号')) + ' ' : ''}${id}</small>
       <p>${next(item)}</p>${steps(item)}</div>${act}</li>`;
 }
 
@@ -78,7 +80,8 @@ export async function portal(data, name) {
     <div class="portal-grid"><section class="card"><div class="card-heading"><div><h2 tabindex="-1">${e(t('あなたの依頼'))}</h2>
         <p class="muted">${data.waiting ? say('{name} 件があなたの回答を待っています', String(data.waiting)) : e(t('回答が必要な依頼はありません'))}</p></div>
         <a href="#tickets">${e(t('チケット一覧'))} ${icon('arrow')}</a></div>
-      ${items.length ? `<ol class="portal-requests">${items.map(request).join('')}</ol>` : `<p class="muted padded-note">${e(t('進行中の依頼はありません。'))}</p>`}</section>
+      ${items.length ? `<ol class="portal-requests">${items.map(request).join('')}</ol>` : `<p class="muted padded-note">${e(t('進行中の依頼はありません。'))}</p>`}
+      ${pager(data, n => '#home?page='+n)}</section>
       <div class="portal-aside">
         ${articles.length?`<section class="card padded portal-links"><h2>${e(t('新しい記事'))} <a href="#knowledge">${e(t('すべて見る'))}</a></h2>
           <ul>${articles.map(a=>`<li><a href="#knowledge?id=${e(a.id)}">${icon('file')}<span><strong>${e(a.title)}</strong><small>${e(a.category)}</small></span></a></li>`).join('')}</ul></section>`:''}

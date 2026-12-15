@@ -79,6 +79,7 @@ export function replyPagePath(ticketId, cursor) {
 export function entryFromReply(reply, scope, language) {
   const internal = reply.visibility === 'private';
   const body = replyBody(reply);
+  const autoLabel = t(reply.auto_reply_source === 'draflow' ? '自動案内' : '自動返信');
   return {
     schemaVersion: 1,
     id: reply.id,
@@ -89,9 +90,9 @@ export function entryFromReply(reply, scope, language) {
     recordedAt: reply.created_at,
     audience: internal ? 'internal' : 'participants',
     actor: reply.auto_reply
-      ? { kind: 'service', label: `${reply.author} · ${t('自動返信')}` }
+      ? { kind: 'service', label: `${reply.author} · ${autoLabel}` }
       : { kind: 'user', label: String(reply.author ?? '') || '—' },
-    summary: internal ? t('非公開メモ') : reply.auto_reply ? t('自動返信') : reply.citation ? t('引用付きの返信') : t('返信'),
+    summary: internal ? t('非公開メモ') : reply.auto_reply ? autoLabel : reply.citation ? t('引用付きの返信') : t('返信'),
     source: { name: 'surf' },
     contentState: 'visible',
     content: {

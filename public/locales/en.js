@@ -3,6 +3,7 @@
 // are imported on demand by ui.js, so an English cold home does not download
 // the whole glossary. Japanese sessions never load any English dictionary.
 export default {
+  '前へ': 'Previous', '次へ': 'Next',
   // Navigation and shell
   '自分の資産': 'My assets',
   'サイドバーの開閉': 'Toggle sidebar',

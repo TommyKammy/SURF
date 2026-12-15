@@ -75,6 +75,8 @@ async function execute(ctx:Context,organization:string,job:Job,now:number) {
       // The state-entry trigger inherits only this transaction's applying job.
       writes.push(statement(ctx,`UPDATE tickets SET version=version+1,updated_at=? WHERE id=? AND ${committed}`,at,record,event));
       if (apply.operation==='notice') {
+        // draflow_notice_replies links this public reply to the immutable
+        // audit event by ID, independently of the publisher's display name.
         writes.push(statement(ctx,`INSERT INTO replies(id,ticket_id,author_id,visibility,body,created_at)
           SELECT ?,?,?,'public',?,? WHERE ${committed}`,event,record,job.publisher,String(apply.input.body),at,event));
       } else if (apply.operation==='transition') {
@@ -90,17 +92,47 @@ async function execute(ctx:Context,organization:string,job:Job,now:number) {
 
 export async function scanDraflow(ctx:Context,organization:string) {
   const now = Date.now();
+  // Take only the first pending operation for each live entry, before LIMIT.
+  // Concurrent scans then compete for the same job. A conflict or a failed
+  // notice cannot let a transition overtake it. Publications are append-only.
   const jobs = await rows<Job>(statement(ctx,`SELECT j.*,p.definition,p.publisher,parent.trace AS parent_trace,
     i.cycle AS current_cycle,i.state,t.version,t.category AS current_category,t.priority AS current_priority,
     (${eligible}) AS eligible ${tables} LEFT JOIN surf_df_jobs parent ON parent.id=j.parent
-    WHERE j.status='pending' AND j.due<=? ORDER BY j.due,j.id LIMIT 50`,now));
+    WHERE j.status='pending' AND j.due<=?
+      AND (j.exit_signal IS NOT NULL OR j.id=(
+        SELECT next.id FROM surf_df_jobs next
+        JOIN surf_df_publications pub ON pub.id=next.automation AND pub.revision=next.revision
+        WHERE next.ticket_id=j.ticket_id AND next.cycle=j.cycle AND next.status='pending'
+        ORDER BY next.due, CASE json_extract(pub.definition,'$.operation') WHEN 'notice' THEN 0 ELSE 1 END,
+          pub.rowid LIMIT 1
+      ))
+    ORDER BY coalesce(j.last_failure_ms,j.due),j.id LIMIT 50`,now));
+  const failed: string[] = [];
   let processed = 0;
+  let failure: Error | undefined;
   for (const job of jobs) {
     try {
       if (await execute(ctx,organization,job,now)) processed++;
     } catch (error) {
-      if (!(error instanceof HttpError && error.status===409)) throw error;
+      if (error instanceof HttpError && error.status===409) continue;
+      if (error instanceof HttpError || !(error instanceof Error)) throw error;
+      // Each job commits independently. Finish the other tickets but surface
+      // the failure to the runner and leave the failed batch pending for retry.
+      failed.push(job.id);
+      failure ??= error;
     }
+  }
+  if (failure) {
+    // Rotate only the failed heads across tickets. The inner query still
+    // enforces the original order within each entry, even after a restart.
+    // An overlapping scan may already have completed or cancelled a job.
+    await statement(ctx,`UPDATE surf_df_jobs SET last_failure_ms=max(coalesce(last_failure_ms,0),?)
+      WHERE status='pending' AND id IN (SELECT value FROM json_each(?))
+        AND EXISTS (SELECT 1 FROM local_sessions s JOIN users u ON u.id=s.user_id
+          WHERE s.token=? AND s.expires_at>unixepoch() AND ${activeActor}
+            AND u.authz_version=? AND u.role='admin' AND ${contractAuditorClear})`,
+      Math.max(now+1,Date.now()),JSON.stringify(failed),ctx.session,ctx.actor.id,ctx.actor.authz_version).run();
+    throw failure;
   }
   return {processed,candidates:jobs.length};
 }

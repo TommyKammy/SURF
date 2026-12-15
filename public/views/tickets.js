@@ -316,6 +316,12 @@ function nextStatusOptions(ticket) {
   return entries;
 }
 
+export function templateStatusNotice(status) {
+  const label = { open: '未対応に戻す', pending: '保留にする', resolved: '解決にする' }[status];
+  return label ? t('定型返信の「{status}」はこのチケットに適用できません。送信後の状態は「状態を変えない」です。')
+    .replace('{status}', t(label)) : '';
+}
+
 function replyForm(ticket, context) {
   const staff = context.user?.role !== 'requester';
   const draft = context.draft ?? {};
@@ -339,6 +345,7 @@ function replyForm(ticket, context) {
       ${staff ? `<p class="reply-audience" data-audience="public">${e(t('表示先'))}: ${e(requester)}</p>
       <p class="reply-audience" data-audience="private">${icon('lock')}${e(t('担当者と管理者だけに表示'))}</p>` : ''}
       ${errorSlot}
+      ${staff ? `<p class="muted" role="status" data-template-status="${e(draft.unavailableStatus ?? '')}"${draft.unavailableStatus ? '' : ' hidden'}>${e(templateStatusNotice(draft.unavailableStatus))}</p>` : ''}
       <div class="reply-actions">
         ${staff ? `<label>${e(t('記事版を引用'))}<select name="citation" data-ticket-citation${draft.assistId ? ' disabled' : ''}>${citationOptions(context.articles, draft.assistArticle ?? context.citation)}</select></label>` : ''}
         ${canMove ? `<label>${e(t('送信後の状態'))}${select('nextStatus', nextStatusOptions(ticket), draft.nextStatus ?? '')}</label>` : ''}
@@ -426,11 +433,11 @@ export function conversationHistory(ticket, replies, truncated, user) {
   const requester = user?.role === 'requester';
   const pending = requester && ticket.auto_reply_pending;
   const followup = assistFollowup(ticket, user);
-  const invite = !followup && requester && replies[0]?.auto_reply && ticket.status !== 'closed' && !isMerged(ticket);
+  const invite = !followup && requester && replies[0]?.auto_reply && replies[0].auto_reply_source !== 'draflow' && ticket.status !== 'closed' && !isMerged(ticket);
   return `${dialoguePanel(ticket,user)}${policyQuestionPanel(ticket,user)}<div data-ticket-conversation-list>
       ${replies.length ? `<ol class="conversation">${[...replies].reverse().map((reply) => `<li class="${reply.visibility === 'private' ? 'note' : ''}">
         <div${reply.auto_reply ? ' class="assist-row"' : ''}><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('内部メモ'))}</span>` : ''}
-          ${reply.auto_reply ? `<span class="ticket-label" data-auto-reply>${e(t('自動返信'))}</span>` : ''}
+          ${reply.auto_reply ? `<span class="ticket-label" data-auto-reply>${e(t(reply.auto_reply_source === 'draflow' ? '自動案内' : '自動返信'))}</span>` : ''}
           <span class="muted">${time(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
       </li>`).join('')}</ol>` : pending ? `<p class="muted" role="status">${e(t('自動返信の対象か確認しています。'))}</p>` : ticket.assist_dialog || ticket.policy_question ? '' : empty(t('返信はまだありません。'))}
       ${truncated ? `<p class="muted">${e(t('最新の100件の会話を表示しています。'))}</p>` : ''}

@@ -155,6 +155,17 @@ test('Chrome separates requester, routing desk and assigned approver views',{ski
       return;
     }
     await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket]')");
+    if(persona==='requester'){
+      await cdp.send('Emulation.setDeviceMetricsOverride',{width:375,height:812,deviceScaleFactor:1,mobile:true});
+      const receipt='.portal-request a[href="#request/'+id+'"]';
+      const row=`document.querySelector('${receipt}').closest('li')`;
+      const text=await evaluate(row+'.innerText');
+      for(const label of ['受付番号',id,'窓口対応中','操作不要']) assert.ok(text.includes(label),text);
+      assert.ok(!text.includes('再申請する'));
+      assert.ok(await evaluate(row+'.scrollWidth <= '+row+'.clientWidth'));
+      await click(receipt);
+      await until("document.body.innerText.includes('まだ承認されていません')");
+    }
     await evaluate("location.hash='#requests'");
     if(persona==='agent'){
       await until(`!!document.querySelector('[href="#requests?mode=routing"]')`);
@@ -197,4 +208,48 @@ test('a returned request requires fresh approvals and a restored directory overr
   await ok(await decide(s,path,s.boss,6));
   await ok(await decide(s,path,s.platform,7));
   assert.equal((await read(s,path)).state,'approved');
+});
+
+test('portal shows only the requester’s receipt until assignment or cancellation',async t=>{
+  const s=await setup(t);
+  const portal=async (user=s.owner)=>ok(await s.call('home/portal',user));
+  const before=await portal();
+  const {targetId:id}=await s.send();
+  const path='requests/'+id;
+  const home=await portal();
+  assert.equal(home.waiting,before.waiting);
+  assert.equal(home.total,before.total+1);
+  const own=home.items.filter(row=>row.id===id);
+  assert.equal(own.length,1);
+  assert.deepEqual(own[0].next,{step:'routing',from:null,stage:null});
+  assert.equal(own[0].number,id);
+  assert.equal(own[0].link,'#request/'+id);
+  assert.equal(own[0].waiting,false);
+  assert.doesNotMatch(JSON.stringify(own),/Private contractor|supervisor|reason/);
+  assert.ok(!(await portal(s.desk)).items.some(row=>row.id===id));
+  await ok(await s.call(path+'/cancel',s.owner,{version:1}));
+  assert.equal((await portal()).total,before.total);
+});
+
+test('portal replaces a returned task with a single routing receipt on resubmission, then shows approval',async t=>{
+  const s=await setup(t);
+  await s.manager('manager');
+  const {targetId:id}=await s.send();
+  const path='requests/'+id;
+  const portal=async()=>ok(await s.call('home/portal',s.owner));
+  const initial=await portal();
+  const check=async (step,waiting)=>{
+    const home=await portal();
+    assert.equal(home.total,initial.total);
+    assert.equal(home.waiting,initial.waiting+Number(waiting));
+    assert.deepEqual(home.items.filter(x=>x.id===id).map(x=>[x.next.step,x.waiting]),[[step,waiting]]);
+  };
+  await ok(await decide(s,path,s.boss,1,'return'));
+  await check('returned',true);
+  await s.manager(null);
+  await ok(await s.call(path+'/resubmit',s.owner,{version:2,answers:{...start.answers,dept:'Updated'}}));
+  await check('routing',false);
+  assert.ok(!(await ok(await s.call('inbox',s.owner))).items.some(x=>x.targetId===id && x.actionRequired));
+  await ok(await choose(s,path,{...assignment,version:3}));
+  await check('approval',false);
 });

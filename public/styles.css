@@ -1270,7 +1270,7 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .seat-row > span { display: grid; gap: 2px; min-width: 0; }
 .seat-row:last-child { border-bottom: 0; }
 .detail-body .seat-row { padding-inline: 0; }
-.detail-body #license-assign { padding-inline: 0; }
+.detail-body :is(#license-assign, #license-seat-search) { padding-inline: 0; }
 @container (max-width: 440px) {
   .license-list .operation-row { grid-template-columns: minmax(0, 1fr); }
   .license-list .seat-meter { display: none; }

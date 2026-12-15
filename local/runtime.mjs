@@ -107,6 +107,7 @@ export async function start({
       await apply(db, new URL('./incident-workflow.sql', import.meta.url), 'local-incident-workflow-v1');
       await apply(db, new URL('./incident-transfer.sql', import.meta.url), 'local-incident-transfer-v1');
       await apply(db, new URL('./incident-notices.sql', import.meta.url), 'local-incident-notices-v1');
+      await apply(db, new URL('./incident-notices-v2.sql', import.meta.url), 'local-incident-notices-v2');
       await apply(db, new URL('./incident-closure.sql', import.meta.url), 'local-incident-closure-v1');
       await apply(db, new URL('./incident-guidance.sql', import.meta.url), 'local-incident-guidance-v1');
       await apply(db, new URL('./incident-review.sql', import.meta.url), 'local-incident-review-v1');
@@ -124,6 +125,7 @@ export async function start({
       await apply(db, new URL('./asset-review-recheck.sql', import.meta.url), 'local-asset-review-recheck-v1');
       await apply(db, new URL('./report-recovery.sql', import.meta.url), 'local-report-recovery-v1');
       await apply(db, new URL('./draflow.sql', import.meta.url), 'local-draflow-v1');
+      await apply(db, new URL('./draflow-retries.sql', import.meta.url), 'local-draflow-retries-v1');
       if (company.contractorDemo && company.mode==='demo' && company.managerAlternates.includes('alternate-manager')) {
         await applyMigration(db,'local-alternate-manager-v1',`
           INSERT INTO users(id,issuer,subject,name,role,department)

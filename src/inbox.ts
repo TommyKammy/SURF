@@ -14,7 +14,7 @@
  * creates a new receipt key and therefore a new unread item. Terminal work is
  * excluded from the projection, which is what removes it from "my work".
  */
-import { choice, field, HttpError, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
+import { choice, field, HttpError, integer, invalid, json, jsonInput, missing, pageNumber, pageWindow, uuid } from './http.js';
 import { reviewInbox } from './policy-reviews.js';
 import { catalogEffectiveApproverSql } from './catalog-approver.js';
 import {
@@ -25,7 +25,7 @@ import {
   type SlaTargetResult,
 } from './sla-calendar.js';
 import {
-  activeActor, rows, staffTicket, statement, visibleTicket, type Context, type Value,
+  activeActor, rows, staffTicket, statement, visibleTicket, type Context,
 } from './store.js';
 
 export const inboxTargetTypes = ['catalog_request', 'ticket', 'change', 'policy'] as const;
@@ -337,38 +337,33 @@ function dueForTicket(row: TicketSlaRow, pauses: readonly PauseRow[], now: strin
   }
 }
 
-// D1 binds at most 100 values per statement, so the IDs are read in batches.
-const dueBatch = 90;
+// Pass IDs in one JSON parameter to stay within D1's bind limit. Evaluate
+// each batch before fetching the next, including pauses on older tickets.
+const dueBatch = 500;
 
 async function ticketDue(ctx: Context, ids: string[], now: string) {
   const result = new Map<string, DueValue>();
-  if (!ids.length) return result;
-  const slas: TicketSlaRow[] = [];
-  const pauses: PauseRow[] = [];
   for (let offset = 0; offset < ids.length; offset += dueBatch) {
-    const batch = ids.slice(offset, offset + dueBatch);
-    const placeholders = batch.map(() => '?').join(',');
-    const [slaRows, pauseRows] = await Promise.all([
+    const batch = JSON.stringify(ids.slice(offset, offset + dueBatch));
+    const [slas, pauses] = await Promise.all([
       rows<TicketSlaRow>(statement(ctx, `SELECT s.ticket_id,s.priority,s.first_response_minutes,
         s.resolution_minutes,s.calendar_revision,s.first_response_at,s.resolved_at,s.created_at,
         c.business_days,c.start_time,c.end_time,c.holidays,c.year_end_closure
         FROM ticket_sla s JOIN sla_calendar_revisions c ON c.revision = s.calendar_revision
-        WHERE s.ticket_id IN (${placeholders})`, ...batch as Value[])),
+        WHERE s.ticket_id IN (SELECT value FROM json_each(?))`, batch)),
       rows<PauseRow>(statement(ctx, `SELECT ticket_id,started_at,ended_at FROM ticket_sla_pauses
-        WHERE ticket_id IN (${placeholders}) ORDER BY ticket_id,started_at,id`, ...batch as Value[])),
+        WHERE ticket_id IN (SELECT value FROM json_each(?)) ORDER BY ticket_id,started_at,id`, batch)),
     ]);
-    slas.push(...slaRows);
-    pauses.push(...pauseRows);
-  }
-  const grouped = new Map<string, PauseRow[]>();
-  for (const pause of pauses) {
-    const list = grouped.get(pause.ticket_id) ?? [];
-    list.push(pause);
-    grouped.set(pause.ticket_id, list);
-  }
-  for (const sla of slas) {
-    const due = dueForTicket(sla, grouped.get(sla.ticket_id) ?? [], now);
-    if (due) result.set(sla.ticket_id, due);
+    const grouped = new Map<string, PauseRow[]>();
+    for (const pause of pauses) {
+      const list = grouped.get(pause.ticket_id) ?? [];
+      list.push(pause);
+      grouped.set(pause.ticket_id, list);
+    }
+    for (const sla of slas) {
+      const due = dueForTicket(sla, grouped.get(sla.ticket_id) ?? [], now);
+      if (due) result.set(sla.ticket_id, due);
+    }
   }
   return result;
 }
@@ -386,7 +381,7 @@ async function catalogItems(ctx: Context, reads: ReadMap) {
     LEFT JOIN users owner ON owner.id = r.owner_id
     JOIN users u ON ${activeActor}
     WHERE r.route_json IS NULL AND r.state IN ('manager','owner','returned') AND ${catalogVisible}
-    ORDER BY r.updated_at DESC,r.id LIMIT 201`, ctx.actor.id));
+    ORDER BY r.updated_at DESC,r.id`, ctx.actor.id));
   return result.map((row): InboxItem => {
     const work = row.work === 'own_request' ? 'own_request' : 'approval';
     const eventKey = `${row.state}:${row.content_version}`;
@@ -422,12 +417,21 @@ async function catalogItems(ctx: Context, reads: ReadMap) {
   });
 }
 
-async function runtimeCatalogItems(ctx: Context, reads: ReadMap) {
+async function runtimeCatalogItems(ctx: Context, reads: ReadMap, home: boolean) {
+  // The desk queue owns a receipt until nomination. A resubmission can
+  // retain a 'returned' catalog row while its workflow is back in routing.
+  // Read both sources in the same statement so a handoff cannot duplicate
+  // or hide a request. Never include form answers or routing reasons.
+  const routing = home && ctx.company ? `UNION ALL
+      SELECT q.id,q.item_id,q.catalog_revision,q.requester_id,q.state,q.state,
+        NULL,q.version,q.content_version,q.updated_at,NULL,NULL
+      FROM surf_manager_queue q WHERE q.state='routing' AND q.requester_id=?` : '';
   const result = await rows<RuntimeCatalogRow>(statement(ctx, `WITH current_request AS (
       SELECT r.id,r.item_id,r.catalog_revision,r.requester_id,r.state,r.workflow_state,
         r.step_index,r.version,r.content_version,r.updated_at,r.route_json,
         ${runtimeApproverSql('r')} AS approver_id
-      FROM catalog_requests r WHERE r.route_json IS NOT NULL
+      FROM catalog_requests r WHERE r.route_json IS NOT NULL AND r.workflow_state IS NOT 'routing'
+      ${routing}
     )
     SELECT c.id,c.state,c.workflow_state,c.version,c.content_version,c.updated_at,
       c.requester_id,requester.name AS requester_name,c.approver_id,
@@ -442,11 +446,11 @@ async function runtimeCatalogItems(ctx: Context, reads: ReadMap) {
     JOIN catalog_revisions v ON v.item_id = c.item_id AND v.revision = c.catalog_revision
     JOIN users requester ON requester.id = c.requester_id
     LEFT JOIN users approver ON approver.id = c.approver_id
-    WHERE (c.workflow_state LIKE 'step-%' OR (c.requester_id = u.id AND c.state = 'returned'))
+    WHERE (c.workflow_state LIKE 'step-%' OR (c.requester_id = u.id AND c.state IN ('returned','routing')))
       AND (c.requester_id = u.id OR (u.role IN ('agent','admin')
         AND c.requester_id != u.id AND c.workflow_state LIKE 'step-%'
         AND (c.approver_id = u.id OR ${runtimeDelegationSql('c.approver_id', 'u')})))
-    ORDER BY c.updated_at DESC,c.id LIMIT 201`, ctx.actor.id));
+    ORDER BY c.updated_at DESC,c.id`, ...(routing ? [ctx.actor.id] : []), ctx.actor.id));
   return result.map((row): InboxItem => {
     const work = row.work === 'own_request' ? 'own_request' : 'approval';
     const eventKey = `${row.state}:${row.content_version}:${row.step_title ?? ''}`;
@@ -504,7 +508,7 @@ async function ticketItems(
     AND ${visibleTicket}
     AND u.role IN ('agent','admin')
     AND (t.assignee_id = u.id OR (t.assignee_id IS NULL AND u.role = 'agent' AND ${staffTicket}))
-    ORDER BY t.updated_at DESC,t.number DESC LIMIT 201`, ctx.actor.id));
+    ORDER BY t.updated_at DESC,t.number DESC`, ctx.actor.id));
   const due = slaTables ? await ticketDue(ctx, result.map((row) => row.id), now) : new Map<string, DueValue>();
   return result.map((row): InboxItem => {
     const value = due.get(row.id) ?? null;
@@ -583,7 +587,7 @@ async function changeItems(ctx: Context, reads: ReadMap) {
         AND (c.owner_id = u.id OR c.approver_id = u.id OR c.reviewer_id = u.id OR c.created_by = u.id))
       OR (c.state IN ('completed','failed','rolled_back') AND c.reviewer_id = u.id)
     )
-    ORDER BY c.planned_start,c.updated_at DESC,c.number DESC LIMIT 201`, ctx.actor.id));
+    ORDER BY c.planned_start,c.updated_at DESC,c.number DESC`, ctx.actor.id));
   return result.map((row): InboxItem => {
     const approvalPending = row.state === 'review' && row.approver_id === ctx.actor.id
       && row.current_approval_id !== null && row.approval_decided_at === null;
@@ -631,13 +635,13 @@ async function changeItems(ctx: Context, reads: ReadMap) {
   });
 }
 
-// The same authorized snapshot the inbox lists, for the staff home's
-// approvals and change schedule.
+// Home uses only requests, approvals and changes. Avoid evaluating the
+// entire ticket SLA queue and loading read receipts on either home screen.
 export function inboxSnapshot(ctx: Context, now: string) {
-  return collect(ctx, now);
+  return collect(ctx, now, true);
 }
 
-async function collect(ctx: Context, now: string) {
+async function collect(ctx: Context, now: string, home = false) {
   const tables = await tableNames(ctx, [
     'ticket_sla', 'sla_calendar_revisions', 'ticket_sla_pauses',
     'changes', 'change_approvals', 'change_decisions', 'change_reviews',
@@ -653,14 +657,14 @@ async function collect(ctx: Context, now: string) {
     && tables.has('change_assets') && tables.has('assets');
   const reviews=tables.has('policy_review_reads') && ctx.actor.role!=='requester';
   const [readRows, groups, catalog, runtimeCatalog, tickets, changes, policies] = await Promise.all([
-    rows<ReadRow>(statement(ctx, `SELECT target_type,target_id,target_version,event_key
+    home ? [] : rows<ReadRow>(statement(ctx, `SELECT target_type,target_id,target_version,event_key
       FROM inbox_reads WHERE user_id = ?1 ${reviews?"UNION ALL SELECT 'policy',version_id,seq,event_key FROM policy_review_reads WHERE user_id=?1":''}`, ctx.actor.id)),
-    viewerGroups(ctx),
+    home ? [] : viewerGroups(ctx),
     catalogItems(ctx, new Map()),
-    runtimeCatalogTables ? runtimeCatalogItems(ctx, new Map()) : Promise.resolve([] as InboxItem[]),
-    ticketItems(ctx, new Map(), slaTables, now),
+    runtimeCatalogTables ? runtimeCatalogItems(ctx, new Map(), home) : Promise.resolve([] as InboxItem[]),
+    home ? [] : ticketItems(ctx, new Map(), slaTables, now),
     changeTables ? changeItems(ctx, new Map()) : Promise.resolve([] as InboxItem[]),
-    reviews ? reviewInbox(ctx) : [],
+    !home && reviews ? reviewInbox(ctx) : [],
   ]);
   const reads = readState(readRows);
   const items = [...catalog, ...runtimeCatalog, ...tickets, ...changes, ...policies].map((item) => ({
@@ -693,7 +697,7 @@ function sortItems(items: InboxItem[]) {
     const leftDue = left.dueAt === null ? Number.POSITIVE_INFINITY : Date.parse(left.dueAt);
     const rightDue = right.dueAt === null ? Number.POSITIVE_INFINITY : Date.parse(right.dueAt);
     if (leftDue !== rightDue) return leftDue - rightDue;
-    return right.updatedAt.localeCompare(left.updatedAt);
+    return right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id);
   });
 }
 
@@ -704,6 +708,7 @@ function queryChoice<T extends string>(url: URL, key: string, values: readonly T
 }
 
 export async function inboxList(ctx: Context, url: URL) {
+  const requested = pageNumber(url);
   const filter = queryChoice(url, 'filter', inboxFilters) ?? 'all';
   const type = queryChoice(url, 'type', inboxTargetTypes);
   const term = field(url.searchParams.get('q') ?? '', '検索語', 80, 0).toLowerCase();
@@ -724,14 +729,14 @@ export async function inboxList(ctx: Context, url: URL) {
   if (filter === 'action') items = items.filter((item) => item.actionRequired);
   if (filter === 'due') items = items.filter((item) => item.dueAt !== null);
   const matched = items.length;
-  const page = sortItems(items).slice(0, limit);
+  const { page, pages, offset } = pageWindow(matched, limit, requested);
   return json({
     ...snapshot,
     filter,
     type,
-    matched,
-    truncated: matched > page.length,
-    items: page,
+    matched, page, pages,
+    truncated: page < pages,
+    items: sortItems(items).slice(offset, offset + limit),
   });
 }
 

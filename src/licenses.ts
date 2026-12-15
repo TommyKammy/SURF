@@ -178,30 +178,56 @@ async function licenseRow(ctx: Context, id: string) {
     .first<LicenseRow>();
 }
 
-export async function licenseRead(ctx: Context, id: string) {
+export async function licenseRead(ctx: Context, id: string, url: URL) {
   requireStaff(ctx);
-  const row = await licenseRow(ctx, id);
-  if (!row) return missing();
-  const [seats, history, groups] = await Promise.all([
-    rows<Record<string, unknown>>(statement(ctx, `SELECT s.id,holder.id AS user_id,holder.name AS user_name,
+  const cursor = url.searchParams.get('cursor');
+  if (cursor !== null && !uuidPart.test(cursor)) return invalid('割り当ての続き位置を確認してください。');
+  const limit = integer(Number(url.searchParams.get('limit') ?? 1000), 1, 1000);
+  const term = field(url.searchParams.get('q') ?? '', '利用者の検索語', 254, 0);
+  const holders = `FROM saas_license_assignments s JOIN users holder ON holder.id = s.user_id`;
+  const filter = `s.released_at IS NULL` + (term
+    ? ` AND (instr(lower(holder.name),lower(?)) > 0 OR instr(lower(holder.email),lower(?)) > 0)` : '');
+  const terms = term ? [term, term] : [];
+  // Within each activity group use the immutable assignment ID. Renaming
+  // the anchor or any other holder must not move a seat across a page.
+  // Released assignments remain valid anchors for existing API clients.
+  const after = cursor ? `AND (holder.active,s.id) > (
+      SELECT h.active,a.id FROM saas_license_assignments a JOIN users h ON h.id = a.user_id
+      WHERE a.license_id = ? AND a.id = ?)` : '';
+  const [licenses, page, history] = await ctx.db.batch<Record<string, unknown>>([
+    statement(ctx, `SELECT ${licenseColumns},
+        ${term ? 'l.seat_revision + l.search_revision' : 'l.seat_revision'} AS page_revision,
+        ${term ? `(SELECT count(*) ${holders} WHERE s.license_id = l.id AND ${filter})` : 'NULL'} AS matched,
+        ${cursor ? 'EXISTS (SELECT 1 FROM saas_license_assignments a WHERE a.license_id = l.id AND a.id = ?)' : '1'} AS valid_cursor
+      ${licenseFrom} WHERE l.id = ? AND ${staff}`, ...terms, ...(cursor ? [cursor] : []), ctx.actor.id, id),
+    statement(ctx, `SELECT s.id,holder.id AS user_id,holder.name AS user_name,
         holder.email,holder.department,holder.active AS user_active,s.assigned_at,assigner.name AS assigned_by
-      FROM saas_license_assignments s JOIN users holder ON holder.id = s.user_id
-      LEFT JOIN users assigner ON assigner.id = s.assigned_by
-      WHERE s.license_id = ? AND s.released_at IS NULL ORDER BY holder.active, holder.name, s.id LIMIT 1000`, id)),
-    rows<Record<string, unknown>>(statement(ctx, `SELECT s.id,holder.name AS user_name,s.assigned_at,s.released_at,
+      ${holders} LEFT JOIN users assigner ON assigner.id = s.assigned_by
+      JOIN users u ON ${activeActor}
+      WHERE ${staff} AND s.license_id = ? AND ${filter} ${after}
+      ORDER BY holder.active,s.id LIMIT ?`, ctx.actor.id, id, ...terms, ...(cursor ? [id, cursor] : []), limit + 1),
+    statement(ctx, `SELECT s.id,holder.name AS user_name,s.assigned_at,s.released_at,
         releaser.name AS released_by,s.release_reason,s.release_note
-      FROM saas_license_assignments s JOIN users holder ON holder.id = s.user_id
-      LEFT JOIN users releaser ON releaser.id = s.released_by
-      WHERE s.license_id = ? AND s.released_at IS NOT NULL ORDER BY s.released_at DESC, s.id LIMIT 50`, id)),
-    row.can_manage ? groupsFor(ctx) : Promise.resolve([]),
+      ${holders} LEFT JOIN users releaser ON releaser.id = s.released_by
+      JOIN users u ON ${activeActor}
+      WHERE ${staff} AND s.license_id = ? AND s.released_at IS NOT NULL
+      ORDER BY s.released_at DESC,s.id LIMIT 50`, ctx.actor.id, id),
   ]);
+  const row = licenses.results[0];
+  if (!row) return missing();
+  if (!row.valid_cursor) return invalid('割り当ての続き位置を確認してください。');
+  const groups = row.can_manage ? await groupsFor(ctx) : [];
+  const seats = page.results.slice(0, limit);
   return json({
-    license: licenseView(row),
+    license: licenseView(row as unknown as LicenseRow),
+    pageRevision: row.page_revision,
+    matched: row.matched ?? row.used,
+    nextCursor: page.results.length > limit ? seats[limit - 1].id : null,
     seats: seats.map((seat) => ({
       id: seat.id, userId: seat.user_id, userName: seat.user_name, email: seat.email, department: seat.department,
       userActive: Number(seat.user_active) === 1, assignedAt: seat.assigned_at, assignedBy: seat.assigned_by,
     })),
-    history: history.map((entry) => ({
+    history: history.results.map((entry) => ({
       id: entry.id, userName: entry.user_name, assignedAt: entry.assigned_at, releasedAt: entry.released_at,
       releasedBy: entry.released_by, reason: entry.release_reason, note: entry.release_note,
     })),
@@ -419,7 +445,7 @@ export function licenseRoute(ctx: Context, url: URL, path: string[]): Promise<Re
   if (path.length === 1 && method === 'GET') return licenseList(ctx, url);
   if (path.length === 1 && method === 'POST') return licenseCreate(ctx);
   if (!id || !uuidPart.test(id)) return undefined;
-  if (path.length === 2 && method === 'GET') return licenseRead(ctx, id);
+  if (path.length === 2 && method === 'GET') return licenseRead(ctx, id, url);
   if (path.length === 2 && method === 'PATCH') return licenseUpdate(ctx, id);
   if (path.length === 3 && part === 'seats' && method === 'POST') return licenseAssign(ctx, id);
   if (path.length === 5 && part === 'seats' && seat && uuidPart.test(seat) && action === 'release' && method === 'POST') {

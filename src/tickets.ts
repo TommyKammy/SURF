@@ -601,6 +601,7 @@ interface ReplyCursor {
 
 const replyColumns = `r.id, r.body, r.visibility, r.created_at, author.name AS author,
     (r.author_id='surf-assist') AS automated,
+    EXISTS (SELECT 1 FROM draflow_notice_replies n WHERE n.reply_id=r.id) AS draflow_notice,
     CASE WHEN r.author_id='surf-assist' AND r.article_id IS NULL THEN (
       SELECT CASE WHEN (${permitted}) AND ${policyEligible('u')} AND c.body_sha256=g.sha AND v.body_sha256=g.sha
         THEN json_object('id',v.id,'ordinal',g.ordinal) ELSE '{}' END
@@ -652,10 +653,11 @@ interface ReplyRow extends Record<string, unknown> {
 
 function replyView(reply: ReplyRow) {
   const { citation_article_id, citation_version, citation_title, citation_visibility,
-    citation_visible, automated, policy_source, ...rest } = reply;
+    citation_visible, automated, draflow_notice, policy_source, ...rest } = reply;
   return {
     ...rest,
-    ...(automated ? { auto_reply:true } : {}),
+    ...(automated || draflow_notice ? { auto_reply:true } : {}),
+    ...(draflow_notice ? { auto_reply_source:'draflow' } : {}),
     ...(typeof policy_source==='string' ? {policySource:JSON.parse(policy_source)} : {}),
     citation: citation_article_id
       ? {
