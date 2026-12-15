@@ -236,7 +236,9 @@ function harden(response: Response, shell = false) {
   const hardened = new Response(response.body, response);
   // Only the app document needs to load the bundled Geist font.
   if (!hardened.headers.has('content-security-policy')) {
-    hardened.headers.set('content-security-policy', shell ? policy + "; font-src 'self'" : policy);
+    hardened.headers.set('content-security-policy', shell ? policy.replace("style-src 'self'",
+      // Static shadow styles of the pinned Draflow editor, trial and history.
+      "style-src 'self' 'sha256-Zq5xgSvlFXN6UjiNOtZ4Ze3PZyrDrBb9mdL8gDAXDq4=' 'sha256-RngBbylgl1KnweQj80P/InU/1bNSKvMqLvyANabywEA=' 'sha256-acVLVtzCwIJE7av7xkU/Y2TF+8gyDa/hI9ufwCXxU8M='") + "; font-src 'self'" : policy);
   }
   hardened.headers.set('x-content-type-options', 'nosniff');
   hardened.headers.set('referrer-policy', 'no-referrer');

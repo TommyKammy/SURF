@@ -123,6 +123,7 @@ export async function start({
       await apply(db, new URL('./asset-review.sql', import.meta.url), 'local-asset-review-v1');
       await apply(db, new URL('./asset-review-recheck.sql', import.meta.url), 'local-asset-review-recheck-v1');
       await apply(db, new URL('./report-recovery.sql', import.meta.url), 'local-report-recovery-v1');
+      await apply(db, new URL('./draflow.sql', import.meta.url), 'local-draflow-v1');
       if (company.contractorDemo && company.mode==='demo' && company.managerAlternates.includes('alternate-manager')) {
         await applyMigration(db,'local-alternate-manager-v1',`
           INSERT INTO users(id,issuer,subject,name,role,department)

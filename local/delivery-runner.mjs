@@ -108,6 +108,10 @@ async function cycle() {
   }
   if (slaEnabled) {
     const result = await post('/api/v1/automation/scan', { automatic: true });
+    if (process.env.SURF_COMPANY_ID) {
+      const scan = await post('/api/v1/automation/draflow/scan', {});
+      if (scan.processed) console.log(JSON.stringify({ at:new Date().toISOString(), draflow:scan }));
+    }
     if (result.operationId) {
       console.log(JSON.stringify({
         at: new Date().toISOString(),

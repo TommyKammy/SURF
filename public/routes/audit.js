@@ -24,6 +24,8 @@ const actions = {
   'governance.auditor.grant':'監査権限の付与','governance.auditor.revoke':'監査権限の取消','governance.review.create':'権限棚卸しの作成',
   'governance.review.snapshot':'棚卸し対象のスナップショット','governance.review.decision':'棚卸しの判断','governance.review.complete':'棚卸しの完了','governance.review.cancel':'棚卸しの取消','governance.restore.verify':'復元照合の記録',
   'integration.connection.update':'ローカル連携の有効化・無効化','integration.test.run':'ローカル契約試験',
+  'draflow.save':'ノーコード自動化の保存','draflow.publish':'ノーコード自動化の公開',
+  'draflow.restore':'ノーコード自動化の復元','draflow.pause':'ノーコード自動化の停止','draflow.run':'ノーコード自動化の実行判定',
   'automation.apply':'自動化ルールの適用','automation.draft.update':'自動化ルールの下書き保存','automation.publish':'自動化ルールの公開','automation.scan':'自動化の時間経過評価',
   'reply_template.create':'定型返信の作成','reply_template.update':'定型返信の更新','reply_template.archive':'定型返信のアーカイブ',
 };

@@ -266,6 +266,9 @@ export async function render() {
   if (user.role !== 'admin') {
     return `<div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('adminOnly'))}</p></div></div>`;
   }
+  if (user.incident_intake && params.get('view') === 'draflow') {
+    return '<div id="draflow" aria-live="polite">自動化を読み込んでいます…</div>';
+  }
   const data = await api('automation', { signal });
   if (signal.aborted) return null;
   const { draft, published, options } = data;
@@ -294,6 +297,7 @@ export async function render() {
       <dt>${e(l('draft'))}</dt><dd>${e(l('ruleCount', { n: draft.rules.length }))} · <strong>${e(draft.changed ? l('changed') : published ? l('same') : l('none'))}</strong></dd>
     </dl><p class="muted">${e(l('limits', { rules: data.limits.rules, applied: data.limits.appliedPerTicket }))}</p></section>`;
   const actions = `<div class="form-actions">
+    ${user.incident_intake ? '<a class="button secondary" href="#automation?view=draflow">ノーコード自動化</a>' : ''}
     <a class="button secondary" href="#automation?id=new" data-open="new">${e(l('add'))}</a>
     <button class="button secondary" type="button" data-action="automation-trial"${draft.rules.length ? '' : ' disabled'}>${e(l('trial'))}</button>
     <button class="button primary" type="button" data-action="automation-publish" data-version="${e(draft.version)}"${draft.changed ? '' : ' disabled'}>${e(l('publish'))}</button>
@@ -432,6 +436,9 @@ export async function action(name, button) {
 // First-line policies take effect independently of draft publication. Each
 // policy can fail or reload without replacing the other editor or its input.
 function canLeavePolicies() {
+  const designer = document.querySelector('#draflow');
+  if (designer) return !designer.hasAttribute('aria-busy') &&
+    (!designer.hasAttribute('data-dirty') || confirm('自動化の未保存の変更を破棄しますか？'));
   const hosts = document.querySelectorAll('#escalation, #auto-reply');
   const warnings = [];
   for (const host of hosts) {
@@ -447,11 +454,13 @@ export function mount() {
   const unguard = setNavigationGuard(canLeavePolicies);
   signal.addEventListener('abort', unguard, { once: true });
   window.addEventListener('beforeunload', event => {
-    if (document.querySelector('#escalation[data-dirty], #auto-reply[data-dirty]')) {
+    if (document.querySelector('#escalation[data-dirty], #auto-reply[data-dirty], #draflow[data-dirty], #draflow[aria-busy]')) {
       event.preventDefault();
       event.returnValue = true;
     }
   }, { signal });
+  const designer = document.getElementById('draflow');
+  if (designer) return import('../views/draflow.js').then(m => m.mountDesigner(designer,signal));
   void api('assist/mode',{signal}).then(({mode,needsApproval}) => {
     if (signal.aborted) return;
     const labels = getLanguage()==='en'

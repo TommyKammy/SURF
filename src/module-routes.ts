@@ -8,6 +8,7 @@ import {
 import {
   assetRelationCreate, assetRelationUnlink, assetRelations, changeImpacts,
 } from './cmdb.js';
+import { draflowRoute } from './draflow.js';
 import { automationRoute, ticketAutomationRuns } from './automation.js';
 import { catalogDesignerRoute } from './catalog-publication.js';
 import { categories } from './domain.js';
@@ -59,6 +60,7 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
 
   // Ticket automation rules: GET /automation, PUT /automation/draft,
   // GET /automation/preview, POST /automation/publish and /automation/scan.
+  if (collection === 'automation' && id === 'draflow') return draflowRoute(ctx, path);
   if (collection === 'automation') return automationRoute(ctx, url, path);
 
   // Reply templates: GET/POST /reply-templates, GET /reply-templates/stale,
