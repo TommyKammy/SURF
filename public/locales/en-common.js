@@ -1,6 +1,9 @@
 // English vocabulary shared by several business screens. Loaded by ui.js only
 // after an English session leaves the home screen.
 export default {
+  '移管・引継ぎ':'Transfer or handover',
+  'チケットの関連付け':'Ticket linked',
+  'チケットの関連解除':'Ticket unlinked',
   '記事案の作成依頼': 'Article draft requested',
   '自動返信で解決せず、担当者に依頼': 'Requester asked for help after the automatic reply',
   '再オープン後に担当者が解決': 'Resolved by support after reopening',

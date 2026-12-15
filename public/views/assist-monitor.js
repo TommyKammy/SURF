@@ -4,6 +4,8 @@ import { empty, errorSlot, header } from './common.js';
 import { table } from './assist-report.js';
 
 const ja={
+  normalReplies:'通常運用の自動返信',inspect:'返信を確認する',
+  workload:n=>`注意が必要な根拠 ${n.alerts}件　未確認 ${n.pending}件　改善中 ${n.active}件`,
   conversations:'追加質問の実績',subset:'対話後のみ',sessions:'対話開始',average:'平均質問数',waiting:'確認中',desk:'自動案内終了',
   self:'自己解決率',responded:'申告者の解決率',comparison:'合成事例の比較',method:'判定方法',matched:'正解と一致',reported:'解決申告',
   errors:'誤答 / 誤転送',extra:'余分 / 不足',callsHead:'API 回数',direct:'社内ルール・質問なし',local:'社内ルール・質問あり',
@@ -29,6 +31,8 @@ const ja={
   none:'限定運用の実行記録はありません。',noUsage:'外部 API の呼び出し記録はありません。',noCases:'確認対象はありません。',
 };
 const en={
+  normalReplies:'Normal-mode replies',inspect:'Review replies',
+  workload:n=>`Sources to check ${n.alerts} / To review ${n.pending} / In progress ${n.active}`,
   conversations:'Follow-up questions',subset:'After questions only',sessions:'Started',average:'Avg. questions',waiting:'In progress',desk:'Ended without action',
   self:'Self-resolution',responded:'Resolved among respondents',comparison:'Synthetic comparison',method:'Method',matched:'Matched',reported:'Reported resolved',
   errors:'Wrong reply / route',extra:'Extra / missing',callsHead:'API calls',direct:'Local (direct only)',local:'Local (with questions)',
@@ -146,5 +150,8 @@ export async function render(tabs) {
   const c=copy();
   return header(c.title,c.intro,`<button class="button secondary" data-action="shadow-refresh">${c.refresh}</button>`)+tabs+
     `<p class="improvement-note">${c.mode}　<a href="#reports?view=shadow">${c[d.mode]}</a>　${d.demo?c.demo:''}</p>`+
-    stops(c,d)+dialogue(c,d.dialogue)+quality(c,d)+comparison(c,d.comparison)+usage(c,d)+cases(c,d);
+    stops(c,d)+`<section class="card padded assist-row normal-review">
+      <div><h2>${c.normalReplies}</h2><p class="muted">${c.workload(d.normal)}</p></div>
+      <a class="button secondary" href="#reports?view=monitor&scope=normal">${c.inspect}</a></section>`+
+    dialogue(c,d.dialogue)+quality(c,d)+comparison(c,d.comparison)+usage(c,d)+cases(c,d);
 }

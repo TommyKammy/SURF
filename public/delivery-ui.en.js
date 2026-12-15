@@ -23,6 +23,9 @@ export default {
   '模擬宛先': 'Mock destinations',
 
   // Delivery history.
+  '担当部門のご案内': 'Department contact',
+  '満足度の低評価通知': 'Low satisfaction alerts',
+  '1〜2点の回答を直近10件まで表示します。コメントはチケットで確認できます。': 'Up to 10 recent ratings of 1 or 2. Open a ticket to read the comment.',
   '配送履歴を読み込んでいます…': 'Loading delivery history…',
   '通知・作業キュー': 'Notifications & work queue',
   '状態': 'Status',

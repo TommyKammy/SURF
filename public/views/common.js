@@ -1,6 +1,10 @@
 import { escape as e, icon, t } from '../ui.js';
 
 export const empty = (label) => `<div class="empty">${icon('inbox')}<p>${e(label)}</p></div>`;
+export const serviceGlyph = id => ({
+  'pc-loan':'tickets','saas-account':'user','access-grant':'key',offboarding:'users',onboarding:'rocket',
+})[id] ?? 'grid';
+
 export const newTicket = () => `<button class="button primary" data-action="new-ticket">${icon('plus')} ${e(t('新規チケット'))}</button>`;
 export const errorSlot = '<p class="form-error" role="alert" hidden></p>';
 

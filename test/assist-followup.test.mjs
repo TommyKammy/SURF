@@ -214,6 +214,10 @@ test('resolved enables the normal survey and waives human first response only un
   assert.notEqual(await firstResponse(), 'not_applicable');
   assert.equal(await listed('first_response'), true);
   assert.equal((await report()).sla.first_response.eligible, 1);
+  const past = await ok('admin', 'reports?from=' + ticket.created_at + '&to=' + ticket.resolved_at);
+  assert.equal(past.sla.first_response.eligible, 0);
+  assert.equal(past.summary.resolved_count, 1);
+  assert.equal(past.mttr.sample, 1);
   assert.ok(!(await ok('requester', item.path)).ticket.assist_followup?.canRespond);
   await ok('agent', item.path + '/replies', { body: '状況を確認します。', visibility: 'public' });
   assert.ok((await state(item.id)).first_response_at);

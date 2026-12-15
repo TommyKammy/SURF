@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { client } from '../local/assist-shadow-fixture.mjs';
+import { open } from '../local/policy-auto-fixture.mjs';
 import { seed } from '../local/policy-followup-fixture.mjs';
 import { start } from '../local/runtime.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
@@ -92,6 +93,26 @@ test('policy decisions, independent routing permission and revision report work 
     await read("document.querySelector('#escalation-policy').requestSubmit()");
     await wait("fetch('/api/v1/assist/escalation').then(r=>r.json()).then(data=>data.policyFollowUp===false)");
     assert.equal((await api('admin','assist/escalation')).followUp,false);
+
+    // The requester may already have the confirmation open when a source changes.
+    const stale=await open(api);
+    await login('requester','#ticket/'+stale.id,3);
+    await wait("!!document.querySelector('[data-outcome=resolved]')");
+    await click('[data-outcome=resolved]');
+    await api('admin','articles',{title:'ビデオカメラの返納場所',body:'総務課にご相談ください。',
+      publication:'publish',visibility:'company',category:'IT/機材'});
+    await click('[data-action=assist-outcome-submit]');
+    await wait("document.querySelector('#assist-question')?.innerText.includes('再確認')");
+    assert.equal(await read("!!document.querySelector('[data-outcome=resolved]')"),false);
+    await layout('.assist-followup,.assist-followup button');
+    await read("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
+    await read("location.hash='#tickets?id="+stale.id+"'");
+    await wait("document.querySelector('#assist-question')?.innerText.includes('needs review')");
+    await layout('.assist-followup,.assist-followup button');
+    await click('[data-outcome=unresolved]');
+    await click('[data-action=assist-outcome-submit]');
+    await wait("!!document.querySelector('[data-assist-response]')");
+    assert.equal((await api('requester',stale.path)).ticket.assist_followup.handling,'helpdesk');
   } finally {
     await cdp?.close();
     await stopChrome(chrome);

@@ -117,7 +117,7 @@ function attachmentRow(attachment, data, user) {
   const labels = [];
   labels.push(`<span class="badge ${attachment.visibility === 'private' ? 'closed' : 'open'}">${e(t(attachment.visibility === 'private' ? '非公開' : '公開'))}</span>`);
   labels.push(statusBadge(attachment));
-  const canRetry = attachment.status === 'pending' &&
+  const canRetry = !user?.approval_only && attachment.status === 'pending' &&
     (data.can_manage || attachment.uploader_id === user?.id);
   const note = attachment.status === 'rejected'
     ? (rejectionLabels[attachment.rejection_reason] ?? attachment.rejection_reason ?? '')
@@ -144,7 +144,7 @@ export function attachmentPanelHtml(data, user) {
   return `<section class="section attachment-section" data-attachment-panel>
     <h3>${e(t('添付ファイル'))} <span class="muted">${e(usage.count ?? 0)} / ${e(policy.max_per_target ?? 0)} · ${e(bytesLabel(usage.bytes ?? 0))}</span></h3>
     <p class="muted">${e(t('隔離領域で検査し、合格した同じバイト列だけを取得できます。ダウンロードリンクは短時間で失効します。'))}</p>
-    <form class="form-stack" data-attachment-upload>
+    ${user?.approval_only ? '<p class="form-error" role="alert" hidden></p>' : `<form class="form-stack" data-attachment-upload>
       <label>${e(t('ローカルファイルを追加'))}
         <input type="file" name="file" accept="${e(accept)}" required>
       </label>
@@ -157,7 +157,7 @@ export function attachmentPanelHtml(data, user) {
       <p class="form-error" role="alert" hidden></p>
       <p class="muted" data-attachment-progress aria-live="polite"></p>
       <div class="form-actions"><button class="button secondary" type="submit">${e(t('添付する'))}</button></div>
-    </form>
+    </form>`}
     ${(data.attachments ?? []).length
       ? `<ul class="request-list attachment-list">${data.attachments.map((attachment) => attachmentRow(attachment, data, user)).join('')}</ul>`
       : `<p class="empty">${e(t('添付ファイルはありません。'))}</p>`}

@@ -1,3 +1,4 @@
+import { ticketParticipant } from './company.js';
 import { catalogRevisionCarryStatement, prepareCatalogRevisionCarry } from './catalog-revision-carry.js';
 import { choice, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { commit, committed, replayed, rows, statement, type Context } from './store.js';
@@ -198,7 +199,8 @@ function mapDepartment(row: Row) {
   };
 }
 
-const userSelect = `SELECT u.id,u.name,u.email,u.department,u.job_title,u.role,u.active,
+const userSelect = (withAssets = false) => `SELECT u.id,u.name,u.email,u.department,u.job_title,u.role,u.active,
+  ${withAssets ? '(SELECT count(*) FROM assets a WHERE a.assigned_user_id = u.id) AS asset_count,' : ''}
   u.manager_id,u.language,u.version,u.updated_at,u.authz_version,m.name AS manager_name,
   (SELECT COALESCE(json_group_array(json_object('id',g.id,'name',g.name)),'[]')
     FROM memberships mb JOIN support_groups g ON g.id = mb.group_id
@@ -206,7 +208,7 @@ const userSelect = `SELECT u.id,u.name,u.email,u.department,u.job_title,u.role,u
   FROM users u LEFT JOIN users m ON m.id = u.manager_id`;
 
 async function userRecord(ctx: Context, id: string) {
-  return statement(ctx, `${userSelect} WHERE u.id = ? AND u.id<>'surf-assist'`, id).first<Row>();
+  return statement(ctx, `${userSelect()} WHERE u.id = ? AND u.id<>'surf-assist'`, id).first<Row>();
 }
 
 async function userGroups(ctx: Context, id: string) {
@@ -215,9 +217,13 @@ async function userGroups(ctx: Context, id: string) {
 }
 
 export async function meRead(ctx: Context) {
+  const { company } = ctx;
   const row = await userRecord(ctx, ctx.actor.id);
   if (!row) missing();
-  return json({ user: mapUser(row) });
+  return json({ user: { ...mapUser(row), ...(company ? {
+    company:company.id, approval_only:company.approvers.includes(ctx.actor.id),
+    ...(company.intake ? { incident_intake:true } : {}),
+  } : {}) } });
 }
 
 export async function meUpdate(ctx: Context) {
@@ -385,7 +391,7 @@ export async function userList(ctx: Context, url: URL) {
   const active = status === null || status === '' ? null : statusFilter(status);
   const selectedRole = role === null || role === '' ? null : choice(role, roles);
   const selectedDepartment = department === null || department === '' ? null : field(department, '部署', 80);
-  const result = await rows<Row>(statement(ctx, `${userSelect}
+  const result = await rows<Row>(statement(ctx, `${userSelect(true)}
     JOIN users viewer ON viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
     WHERE u.id<>'surf-assist' AND (? IS NULL OR u.active = ?) AND (? IS NULL OR u.role = ?)
     AND (? IS NULL OR u.department = ?)
@@ -393,8 +399,11 @@ export async function userList(ctx: Context, url: URL) {
     ORDER BY u.active DESC,u.name LIMIT 101`,
   ctx.actor.id, active, active, selectedRole, selectedRole,
   selectedDepartment, selectedDepartment, q, q, q));
-  const users = result.slice(0, 100).map(mapUser);
-  return json({ users, items: users, truncated: result.length > 100 });
+  const users = result.slice(0, 100).map(row => ({ ...mapUser(row), asset_count: row.asset_count }));
+  const sync=ctx.company?.entraLinks && Object.keys(ctx.company.entraLinks).length
+    ? await statement(ctx,'SELECT COALESCE(MAX(revision),0) AS revision FROM surf_entra_runs').first<{revision:number}>() : null;
+  return json({ users, items: users, truncated: result.length > 100,
+    ...(sync ? {entra:{company:ctx.company!.id,revision:sync.revision}} : {}) });
 }
 
 export async function userRead(ctx: Context, id: string) {
@@ -402,7 +411,7 @@ export async function userRead(ctx: Context, id: string) {
   id = targetId(id);
   const record = await userRecord(ctx, id);
   if (!record) missing();
-  const [groups, impact, history] = await Promise.all([
+  const [groups, impact, history, assets] = await Promise.all([
     userGroups(ctx, id),
     userImpactData(ctx, id),
     rows<Row>(statement(ctx, `SELECT a.request_id,v.title,a.step,a.decision,a.reason,a.content_version,
@@ -421,6 +430,12 @@ export async function userRead(ctx: Context, id: string) {
       JOIN users requester ON requester.id = r.requester_id
       WHERE s.actor_id = ? OR s.delegated_from = ?
       ORDER BY decided_at DESC LIMIT 100`, id, id, id)),
+    // Match the asset register's order. Only the administration view needs these fields.
+    rows<Row>(statement(ctx, `SELECT a.id,a.asset_tag,a.name,a.status,a.version,g.name AS group_name,
+        g.active AS group_active,count(*) OVER () AS total
+      FROM assets a JOIN support_groups g ON g.id = a.group_id
+      JOIN users viewer ON viewer.id = ? AND viewer.active = 1 AND viewer.role = 'admin'
+      WHERE a.assigned_user_id = ? ORDER BY a.updated_at DESC,a.asset_tag LIMIT 10`, ctx.actor.id, id)),
   ]);
   const user = mapUser(record);
   return json({
@@ -432,6 +447,8 @@ export async function userRead(ctx: Context, id: string) {
     impact,
     pending_approvals: impact.pending_approvals.items,
     approval_history: history,
+    asset_count: assets[0]?.total ?? 0,
+    assets: assets.map(({ total, ...asset }) => asset),
   });
 }
 
@@ -738,7 +755,9 @@ export async function userUpdate(ctx: Context, id: string) {
       department_heads: impact.department_heads.count } : null,
   };
   const successorClause = successorId
-    ? `AND EXISTS (SELECT 1 FROM users x WHERE x.id = ? AND x.active = 1 AND x.role IN ('agent','admin'))`
+    ? `AND EXISTS (SELECT 1 FROM users x WHERE x.id = ? AND x.active = 1 AND x.role IN ('agent','admin')
+        AND (${ticketParticipant(!!ctx.company,'x.id')} OR NOT EXISTS
+          (SELECT 1 FROM tickets t WHERE t.assignee_id=u.id AND t.status IN ('open','pending'))))`
     : '';
   const conflict = successorId ? handoverConflict(id, successorId) : null;
   const handoverClause = conflict ? `AND NOT EXISTS (${conflict.sql})` : '';

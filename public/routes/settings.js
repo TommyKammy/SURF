@@ -60,6 +60,8 @@ function notificationPanel() {
   return `<p class="muted">${e(t('公開返信・状態変更・承認依頼などの通知を、種類ごとにメール・Slack・Teamsのローカル模擬配送で受け取るか選択できます。'))}</p>
     <section class="settings-section" aria-labelledby="notification-settings-title">
       <h2 id="notification-settings-title">${e(t('通知設定'))}</h2>
+      ${state.user.role==='admin' && state.user.incident_intake ? `<p class="muted" data-survey-policy>${e(t('満足度が1〜2点の回答は下の配送履歴に表示されます。「状態変更・割当」のメールを有効にすると管理者宛ての模擬メールも届きます。'))}</p>` : ''}
+      ${staff() && state.user.incident_intake ? `<p class="muted" data-reply-reminders>${e(t('「公開返信」のメールを有効にすると、ユーザー返信ありの案件は最終返信の翌日から毎朝9時（日本時間）に再通知されます。担当者が公開返信するか、状態を変更すると停止します。'))}</p>` : ''}
       <div data-notification-preferences></div>
     </section>
     <section class="settings-section" aria-labelledby="delivery-history-title">

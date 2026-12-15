@@ -126,6 +126,31 @@ test('home intake saves one ticket in Japanese and English', {
     const jaBudget = await jsBudget('Japanese home');
     assert.equal(jaBudget.names.some((name) => name.endsWith('/routes/tickets.js')), false);
     assert.equal(jaBudget.names.some((name) => name.endsWith('/routes/knowledge.js')), false);
+    assert.equal(await evaluate("document.querySelectorAll('.help-topic').length"), 6);
+    await click('#rail');
+    await waitFor("document.querySelector('#rail').ariaExpanded === 'false' && document.querySelector('#sidebar').offsetWidth < 90", 'compact sidebar');
+    await click('#rail');
+    await waitFor("document.querySelector('#sidebar').offsetWidth > 180", 'expanded sidebar');
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: '/', code: 'Slash' });
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: '/', code: 'Slash' });
+    await waitFor("document.activeElement.matches('#portal-search input')", 'help shortcut');
+    await click('.help-terms button');
+    await waitFor(`document.querySelector('.portal-hits a[href^="#knowledge"]')`, 'guide suggestions');
+    await click('[data-action="my-requests"]');
+    await waitFor("document.activeElement.matches('.portal-grid h2')", 'jump to requests');
+
+    const guide = '.help-topic[href^="#knowledge?category="]';
+    const title = await evaluate(`document.querySelector('${guide} small').textContent`);
+    await click(guide);
+    await waitFor(`location.hash.startsWith('#knowledge?category=') &&
+      document.querySelector('#main').innerText.includes(${JSON.stringify(title)}) &&
+      !document.querySelector('.help-topics')`, 'filtered guide');
+    await click('#nav a[href="#home"]');
+    await waitFor("document.querySelector('.help-topics')", 'return to help center');
+    await click('.help-topic[href^="#catalog?id="]');
+    await waitFor("document.querySelector('#catalog-submit')", 'request form');
+    await click('#nav a[href="#home"]');
+    await waitFor("document.querySelector('.help-topics')", 'return to help center from catalog');
     const baseline = await countTickets();
 
     const jaTitle = 'VPN が自宅からつながらない（日本語ホーム）';
@@ -238,6 +263,14 @@ test('home intake saves one ticket in Japanese and English', {
     assert.equal(enBudget.names.some((name) => name.endsWith('/routes/tickets.js')), false);
     assert.equal(enBudget.names.some((name) => name.endsWith('/routes/knowledge.js')), false);
 
+    assert.equal(await evaluate("document.querySelector('.help-heading h1').textContent"), 'Help center');
+    for (const width of [320, 375, 768, 1280]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 850, deviceScaleFactor: 1, mobile: false });
+      await waitFor(`innerWidth === ${width}`, 'English help viewport ' + width);
+      assert.equal(await evaluate(`document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth`), 0, 'English help width ' + width);
+    }
+    // Click at the last tested size once Chrome has painted the resized viewport.
+    await evaluate('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))', true);
     const beforeEnglish = await countTickets();
     const enTitle = 'Home VPN disconnects (English intake)';
     await click('#main [data-action="new-ticket"]');

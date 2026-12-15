@@ -3,7 +3,7 @@ import { caution, dialogueWindow, dialogueScope, untouched } from './assist-comm
 import { routeIntake, type IntakeJob } from './assist-escalation.js';
 import { localAdvice } from './assist-local.js';
 import { restrictedText } from './assist-reply-policy.js';
-import { assistSearch } from './assist-search.js';
+import { draftEvidence } from './assist-search.js';
 import { choice, conflict, field, forbidden, integer, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
 import { activeActor, commit, committed, replayed, staffTicket, statement, type Context } from './store.js';
@@ -65,13 +65,14 @@ export async function recordDialogue(ctx:Context, id:string, env:Env) {
   const sensitive = restrictedText(answer+'\n'+tried) || restrictedReply(combined);
   const reason = sensitive ? 'restricted' : request==='human' ? 'requested' : tried ? 'tried'
     : caution(combined) ? 'uncertain' : null;
-  const articles = reason ? [] : await assistSearch(ctx.db,ticket.requester_id,combined.title+'\n'+ticket.description);
+  const {articles,sourceConflict,publication} = reason ? {articles:[],sourceConflict:false,publication:null}
+    : await draftEvidence(ctx.db,ticket.requester_id,combined.title+'\n'+ticket.description,true);
   const advice = localAdvice(combined,articles,null);
-  const local = {decision:advice.action,articles};
+  const local = {decision:advice.action,articles,publication,sourceConflict};
   const match = !reason && supported(combined,ticket.approvals,local);
   // Only ask for the symptom after the service. If intake already
   // identified the service, there is nothing new to ask after that.
-  const askAgain = !reason && !match && step===1 && ticket.question==='service';
+  const askAgain = !sourceConflict && !reason && !match && step===1 && ticket.question==='service';
   const result = await commit(ctx,{
     action,input,target:id,gate,gateArgs:[ctx.actor.id,id,version,step],
     detail:"json_object('step',?,'action',?,'withheld',?)",detailArgs:[step,request,Number(sensitive)],
@@ -94,7 +95,7 @@ export async function recordDialogue(ctx:Context, id:string, env:Env) {
   if (match) {
     await replyAfterCreate(ctx.db,{...combined,providerInput:{title:ticket.title,
       description:answers+'\n'+ticket.description}},env,local);
-  } else if (!sensitive && ticket.provider==='local') {
+  } else if (!sourceConflict && !sensitive && ticket.provider==='local') {
     // Never forward clarification text to a second provider.
     await routeIntake(ctx.db,combined,env,{decision:'escalate',articles:[]});
   }

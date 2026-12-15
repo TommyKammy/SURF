@@ -18,6 +18,11 @@ import {
   type ResolvedRouteStep,
 } from './catalog-publication.js';
 import { validateStateDefinition, type StateDefinition } from '@draflow/rules/state';
+import { loanLines } from './equipment-loans.js';
+import { contractInput } from './contractor-work.js';
+import { proxyTargets } from './incident-intake.js';
+import { notDecided, notSubmitter } from './request-access.js';
+import { deskOperator, holdRequest, holdReturned, submissionInput, noManager, queueEntry, routingChoices, type QueueEntry } from './manager-routing.js';
 import { catalogEffectiveApproverSql } from './catalog-approver.js';
 import {
   choice,
@@ -493,8 +498,37 @@ async function decisionActor(ctx: Context, row: RuntimeRequestRow, route: RouteS
 // Request creation
 // ---------------------------------------------------------------------------
 
+// Only server-side demo policy selects owners. Preserve the published workflow
+// and digest. Bind the resolved identity in the request's route snapshot.
+async function submissionWorkflow(ctx:Context,item:string,answers:Record<string,CatalogAnswer>,published:ApprovalWorkflow) {
+  const workflow=await workflowWithUserHandovers(ctx,published);
+  if (!ctx.company?.contractorDemo) return workflow;
+  if (item==='trial-exception' && String(answers.start)>String(answers.end)) invalid('解除期間を確認してください。');
+  contractInput(ctx,item,answers);
+  const shared=['trial-folder','trial-mailbox','trial-mailing-list'].includes(item);
+  const policies=ctx.company.catalogOwners;
+  const policy=policies && Object.hasOwn(policies,item) ? policies[item] : undefined;
+  if (!shared && !policy) return workflow;
+  const resource=shared ? String(answers.name) : '*';
+  const owner=policy ? (Object.hasOwn(policy,resource) ? policy[resource] : null) : 'service-owner';
+  const index=shared ? 0 : 1;
+  const step=workflow.steps[index];
+  if (!owner || (shared && answers.owner!==owner)) invalid('対象の名称と管理者IDを確認してください。');
+  if (step?.kind!=='fixed' || step.title!==(shared?'入力管理者':'オーナー')) conflict();
+  return {...workflow,steps:workflow.steps.map((s,i)=>i===index ? {...step,approver_id:owner} : s)};
+}
+
+export function bindsProxySubject(ctx:Context,item:string) {
+  return !!ctx.company?.contractorDemo && item.startsWith('trial-') && item!=='trial-starter';
+}
+
+async function submittedBy(ctx:Context,id:string) {
+  return statement(ctx,`SELECT o.actor_id,u.name FROM operations o JOIN users u ON u.id=o.actor_id
+    WHERE o.action='catalog.submit' AND o.target_id=?`,id).first<{actor_id:string;name:string}>();
+}
+
 export async function runtimeRequestCreate(ctx: Context, input?: Record<string, unknown>) {
-  input ??= await jsonInput(ctx.request, ['itemId', 'revision', 'answers']);
+  input ??= await jsonInput(ctx.request, ['itemId', 'revision', 'answers', 'onBehalfOf']);
   const item = field(input.itemId, '申請種別', 40);
   const revision = integer(input.revision, 1, 2_147_483_647);
   const row = await revisionRow(ctx, item, revision);
@@ -502,23 +536,92 @@ export async function runtimeRequestCreate(ctx: Context, input?: Record<string, 
   const definition = await parseDefinition(row);
   const normalized = normalizeCatalogSubmission(definition.fields, input.answers);
   if (!normalized.ok) invalid(issueText(normalized.issues));
-  const replay = await replayed(ctx, 'catalog.submit', [item, revision, normalized.answers]);
+  const requester='onBehalfOf' in input ? field(input.onBehalfOf,'代理申請の対象者',80) : ctx.actor.id;
+  if ('onBehalfOf' in input) {
+    const target=(await proxyTargets(ctx,'catalog')).find(p=>p.id===requester);
+    if (!target) forbidden();
+    if (bindsProxySubject(ctx,item)) {
+      normalized.answers.subject=target.name;
+    }
+  }
+  const replay = await replayed(ctx, 'catalog.submit', submissionInput(ctx,item,revision,normalized.answers,requester));
   if (replay) return json(replay);
   const directory = await loadDirectory(ctx);
-  const workflow = await workflowWithUserHandovers(ctx, definition.workflow);
-  const route = resolveWorkflowRoute(workflow, ctx.actor.id, directory);
+  const workflow = await submissionWorkflow(ctx,item,normalized.answers,definition.workflow);
+  const route = resolveWorkflowRoute(workflow, requester, directory);
   if (!route.ok) {
     if (workflow.steps.some((step) => step.kind === 'fixed' && step.approver_id === ctx.actor.id)) {
       throw new HttpError(409, 'SELF_APPROVAL', '申請者本人を承認者に指定できません。');
+    }
+    if (ctx.company && route.issues.length && route.issues.every(i =>
+        i.code === 'manager_missing' || i.code === 'manager_unavailable')) {
+      return holdRequest(ctx,item,revision,normalized.answers,requester);
     }
     throw new HttpError(409, 'ROUTE_UNAVAILABLE', issueText(route.issues));
   }
   if (route.steps.some((step) => step.approver_id === ctx.actor.id)) {
     throw new HttpError(409, 'SELF_APPROVAL', '申請者本人を承認者に指定できません。');
   }
-  const compatibility = compatibilityApprovers(route, ctx.actor.id, directory);
+  return startApproval(ctx,row,definition,workflow,directory,route,normalized.answers,undefined,requester);
+}
+
+async function heldWorkflow(ctx:Context, entry:QueueEntry) {
+  const row=await revisionRow(ctx,entry.item_id,entry.catalog_revision);
+  if (!row) return missing();
+  const definition=await parseDefinition(row);
+  if (!entry.can_route) return {row,definition,choices:[]};
+  const workflow=await submissionWorkflow(ctx,entry.item_id,routeAnswers(entry.answers_json),definition.workflow);
+  const submitter=await submittedBy(ctx,entry.id);
+  const directory=await loadDirectory(ctx);
+  return {row,definition,workflow,directory,choices:routingChoices(ctx,entry.requester_id,workflow,directory)
+    .filter(c=>!c.route.steps.some(step=>step.approver_id===submitter?.actor_id))};
+}
+
+export async function heldRequestRead(ctx:Context,id:string) {
+  const entry=await queueEntry(ctx,id);
+  if (!entry) return missing();
+  const {definition,choices}=await heldWorkflow(ctx,entry);
+  const own=entry.requester_id===ctx.actor.id;
+  // The desk needs routing metadata, not the form contents.
+  const answers=own ? routeAnswers(entry.answers_json) : {};
+  return json({request:{
+    id,title:entry.title,item_id:entry.item_id,revision:entry.catalog_revision,
+    state:entry.state,version:entry.version,content_version:entry.content_version,
+    requester_name:entry.requester_name,updated_at:entry.updated_at,own_request:own,
+    fields:own?definition.fields.filter(f=>fieldIsVisible(f,answers)):[],answers,
+    held:true,can_route:!!entry.can_route,alternates:choices.map(({id,name})=>({id,name})),
+    can_decide:false,can_cancel:own && entry.state==='routing',ticket:null,
+  },history:[]});
+}
+
+export async function assignManager(ctx:Context,id:string) {
+  if (!ctx.company) return missing();
+  const body=await jsonInput(ctx.request,['version','approverId','reason']);
+  const version=integer(body.version,1,2147483647);
+  const approver=field(body.approverId,'承認者',80);
+  const reason=field(body.reason,'依頼理由',600);
+  const input=[id,version,approver,reason];
+  const replay=await replayed(ctx,'catalog.route',input);
+  if (replay) return json(replay);
+  const entry=await queueEntry(ctx,id);
+  if (!entry) return missing();
+  if (!entry.can_route) forbidden();
+  if (version!==entry.version || entry.state!=='routing') conflict();
+  const {row,definition,workflow,directory,choices}=await heldWorkflow(ctx,entry);
+  const selected=choices.find(c=>c.id===approver);
+  if (!selected || !workflow || !directory) return conflict();
+  return startApproval(ctx,row,definition,workflow,directory,selected.route,routeAnswers(entry.answers_json),
+    {entry,approver,reason,input,restored:selected.restored});
+}
+
+async function startApproval(ctx:Context,row:RevisionRow,definition:ParsedDefinition,workflow:ApprovalWorkflow,
+  directory:Directory,route:ResolvedRoute,answers:Record<string,CatalogAnswer>,
+  manual?:{entry:QueueEntry;approver:string;reason:string;input:unknown;restored:boolean},
+  requester=manual?.entry.requester_id ?? ctx.actor.id) {
+  const item=row.item_id, revision=row.revision;
+  const compatibility = compatibilityApprovers(route, requester, directory);
   const now = new Date().toISOString();
-  const snapshot = routeForStorage(route, workflow, definition, ctx.actor.id, now);
+  const snapshot = routeForStorage(route, workflow, definition, requester, now);
   snapshot.workflow_digest = definition.workflowDigest;
   snapshot.content_digest = row.content_digest;
   const routeDigest = await digestJson(snapshot);
@@ -527,34 +630,59 @@ export async function runtimeRequestCreate(ctx: Context, input?: Record<string, 
   if (!/^step-\d+$/.test(initial)) {
     throw new HttpError(503, 'WORKFLOW_UNAVAILABLE', '承認経路の初期状態を利用できません。');
   }
-  const id = crypto.randomUUID();
+  const id = manual?.entry.id ?? crypto.randomUUID();
+  const resume=manual && manual.entry.version>1;
+  const contentVersion=resume ? manual.entry.content_version+1 : 1;
+  const manager=route.steps.find(s=>s.kind==='manager');
+  const checkManager=manual && !manual.restored ? noManager : 'p.manager_id=?';
   const result = await commit(ctx, {
-    action: 'catalog.submit', target: id,
-    input: [item, revision, normalized.answers],
-    gate: `SELECT 1 FROM catalog_revisions v JOIN users u ON ${'u.id = ? AND u.active = 1'}
+    action: manual?'catalog.route':'catalog.submit', target: id,
+    input: manual?.input ?? submissionInput(ctx,item,revision,answers,requester),
+    gate: `SELECT 1 FROM catalog_revisions v JOIN users u ON u.id=? AND u.active=1
+      JOIN users p ON p.id=? AND p.active=1
+        ${!manual && requester!==ctx.actor.id ? "AND p.role='requester'" : ''}
       WHERE v.item_id = ? AND v.revision = ? AND v.form_json IS NOT NULL
       AND (SELECT COUNT(*) FROM json_each(?, '$.steps')) > 0
       AND NOT EXISTS (SELECT 1 FROM json_each(?, '$.steps') j
-        WHERE json_extract(j.value, '$.approver_id') = u.id)`,
-    gateArgs: [ctx.actor.id, item, revision, routeJson, routeJson],
-    detail: `json_object('item',?,'catalogRevision',?,'contentVersion',1,
+        LEFT JOIN users a ON a.id=json_extract(j.value, '$.approver_id')
+        WHERE a.id IS NULL OR a.id=p.id OR a.active<>1 OR a.role NOT IN ('agent','admin'))
+      ${manager ? 'AND '+checkManager : ''}
+      ${manual ? `AND ${deskOperator} AND u.id<>p.id AND u.id<>?
+        AND EXISTS (SELECT 1 FROM surf_manager_queue q WHERE q.id=? AND q.version=? AND q.state='routing'
+          AND q.requester_id=p.id AND q.item_id=v.item_id AND q.catalog_revision=v.revision)` : ''}`,
+    gateArgs: [ctx.actor.id, requester, item, revision, routeJson, routeJson,
+      ...(manager && (!manual || manual.restored) ? [manager.approver_id] : []),
+      ...(manual ? [manual.approver,id,manual.entry.version] : [])],
+    detail: `json_object('item',?,'requesterId',?,'catalogRevision',?,'contentVersion',?,
       'workflowRevision',?,'workflowDigest',?,'contentDigest',?,'routeDigest',?,
-      'steps',?,'state',?,'compatibilityOwner',?)`,
-    detailArgs: [item, revision, definition.workflow.revision, definition.workflowDigest,
-      row.content_digest, routeDigest, snapshot.steps.length, initial, compatibility.owner],
+      'steps',?,'state',?,'compatibilityOwner',?${manual?",'from','routing','approverId',?,'reason',?":''})`,
+    detailArgs: [item, requester, revision, contentVersion, definition.workflow.revision, definition.workflowDigest,
+      row.content_digest, routeDigest, snapshot.steps.length, initial, compatibility.owner,
+      ...(manual ? [manual.approver,manual.reason] : [])],
     write: (event, at) => [
-      statement(ctx, `INSERT INTO catalog_requests
+      // No step is active while the compatibility IDs change, so the
+      // legacy handover triggers cannot manufacture a second assignment.
+      ...(resume ? [
+        statement(ctx,`UPDATE catalog_requests SET manager_id=?,owner_id=?
+          WHERE id=? AND workflow_state='routing' AND ${committed}`,compatibility.manager,compatibility.owner,id,event),
+        statement(ctx,`UPDATE catalog_requests SET state=?,workflow_state=?,route_json=?,route_digest=?,
+          step_index=0,version=version+1,content_version=?,updated_at=?
+          WHERE id=? AND workflow_state='routing' AND ${committed}`,
+          projectedState(initial,0,route.steps[0]?.kind),initial,routeJson,routeDigest,contentVersion,at,id,event),
+      ] : [statement(ctx, `INSERT INTO catalog_requests
         (id,item_id,catalog_revision,requester_id,manager_id,owner_id,state,workflow_state,
-         route_json,route_digest,step_index,created_at,updated_at)
-        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${committed}`,
-      id, item, revision, ctx.actor.id, compatibility.manager, compatibility.owner,
-      projectedState(initial, 0, route.steps[0]?.kind), initial, routeJson, routeDigest, 0, at, at, event),
+         route_json,route_digest,step_index,created_at,updated_at,version)
+        SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE ${committed}`,
+      id, item, revision, requester, compatibility.manager, compatibility.owner,
+      projectedState(initial, 0, route.steps[0]?.kind), initial, routeJson, routeDigest, 0, manual?.entry.created_at ?? at, at, manual?2:1, event)]),
       statement(ctx, `INSERT INTO catalog_submissions(request_id,content_version,answers_json,submitted_at)
         SELECT ?,?,?,? WHERE ${committed}`,
-      id, 1, JSON.stringify(normalized.answers), at, event),
+      id, contentVersion, JSON.stringify(answers), resume ? at : manual?.entry.created_at ?? at, event),
+      ...(manual ? [statement(ctx,`UPDATE surf_manager_queue SET state='routed',updated_at=?,finish_event=?,
+        approver_id=?,answers_json=NULL WHERE id=? AND ${committed}`,at,event,manual.approver,id,event)] : []),
     ],
   });
-  return json(result, result.replay ? 200 : 201);
+  return json(result, manual || result.replay ? 200 : 201);
 }
 
 // ---------------------------------------------------------------------------
@@ -564,6 +692,7 @@ export async function runtimeRequestCreate(ctx: Context, input?: Record<string, 
 export async function runtimeRequestListData(ctx: Context, url: URL) {
   const mode = choice(url.searchParams.get('mode') ?? 'mine', modeChoices);
   const delegated = delegationSql('c.approver_id', 'u');
+  const independent=`${notSubmitter('c.id','u.id')} AND ${notDecided('c','u.id')}`;
   const sql = `WITH candidate AS (
       SELECT r.id,r.item_id,r.requester_id,r.state,r.workflow_state,r.step_index,r.content_version,
         r.updated_at,${effectiveApproverSql('r')} AS approver_id,
@@ -573,12 +702,14 @@ export async function runtimeRequestListData(ctx: Context, url: URL) {
       FROM catalog_requests r
       JOIN catalog_revisions v ON v.item_id = r.item_id AND v.revision = r.catalog_revision
       JOIN users requester ON requester.id = r.requester_id
-      WHERE r.route_json IS NOT NULL
+      WHERE r.route_json IS NOT NULL AND r.workflow_state IS NOT 'routing'
     )
     SELECT c.id,c.title,c.state,c.workflow_state,c.step_index,c.content_version,c.updated_at,
       c.requester_name,c.step_title,c.step_kind,c.approver_id,
+      ${ctx.company && mode==='approval' ? `(SELECT m.id FROM surf_current_approval_mail m
+        WHERE m.target_id=c.id AND m.recipient_user_id=u.id) AS mail,` : ''}
       CASE WHEN c.workflow_state LIKE 'step-%' AND u.role IN ('agent','admin')
-        AND c.requester_id != u.id AND (c.approver_id = u.id OR ${delegated})
+        AND c.requester_id != u.id AND ${independent} AND (c.approver_id = u.id OR ${delegated})
         THEN 1 ELSE 0 END AS can_decide
     FROM candidate c JOIN users u ON u.id = ? AND u.active = 1
     WHERE (
@@ -592,7 +723,7 @@ export async function runtimeRequestListData(ctx: Context, url: URL) {
     )
     AND (
       (? = 'mine' AND c.requester_id = u.id)
-      OR (? = 'approval' AND c.workflow_state LIKE 'step-%' AND c.requester_id != u.id
+      OR (? = 'approval' AND ${independent} AND c.workflow_state LIKE 'step-%' AND c.requester_id != u.id
         AND u.role IN ('agent','admin') AND (c.approver_id = u.id OR ${delegated}))
       OR (? = 'all' AND u.role = 'admin')
     )
@@ -655,6 +786,14 @@ function historyItem(row: Awaited<ReturnType<typeof historyRows>>[number]) {
   };
 }
 
+async function checkMail(ctx:Context,id:string,mail:unknown) {
+  if (!ctx.company || typeof mail!=='string' || !uuid.test(mail) ||
+      !await statement(ctx,`SELECT 1 FROM surf_current_approval_mail
+        WHERE id=? AND target_id=? AND recipient_user_id=?`,mail,id,ctx.actor.id).first()) {
+    throw new HttpError(403,'MAIL_UNAVAILABLE','この承認メールは利用できません。承認待ち一覧を確認してください。');
+  }
+}
+
 export async function runtimeRequestRead(ctx: Context, id: string) {
   const row = await statement(ctx, `SELECT r.id,r.item_id,r.catalog_revision,r.requester_id,r.manager_id,r.owner_id,
       r.state,r.workflow_state,r.version,r.content_version,r.step_index,r.route_json,r.route_digest,
@@ -673,6 +812,7 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
     JOIN users u ON u.id = ? AND u.active = 1
     WHERE r.id = ? AND r.route_json IS NOT NULL`, ctx.actor.id, id).first<RuntimeRequestRow>();
   if (!row) return missing();
+  if (row.workflow_state==='routing') return missing();
   const route = await verifiedRoute(row);
   const definition = await parseDefinition(row);
   const history = await historyRows(ctx, id);
@@ -688,6 +828,9 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
     : null;
   const pastActor = history.some((entry) => entry.content_version === row.content_version &&
     (entry.actor_id === ctx.actor.id || entry.delegated_from === ctx.actor.id));
+  const submitted=await submittedBy(ctx,id);
+  const proxy=submitted && submitted.actor_id!==row.requester_id ? submitted : null;
+  if (proxy?.actor_id===ctx.actor.id && ctx.actor.role!=='admin') return missing();
   const visible = row.requester_id === ctx.actor.id || ctx.actor.role === 'admin' ||
     pastActor || Boolean(delegated) || effective?.approver_id === ctx.actor.id;
   if (!visible) return missing();
@@ -695,12 +838,24 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
   const visibleKeys = new Set(definition.fields.filter((entry) => fieldIsVisible(entry, answers))
     .map((entry) => entry.key));
   const visibleFields = definition.fields.filter((entry) => visibleKeys.has(entry.key));
-  const canDecide = ['agent', 'admin'].includes(ctx.actor.role) &&
+  const alreadyDecided = history.some(entry => entry.content_version === row.content_version &&
+    entry.actor_id === ctx.actor.id);
+  const canDecide = !alreadyDecided && proxy?.actor_id!==ctx.actor.id && row.requester_id !== ctx.actor.id && ['agent', 'admin'].includes(ctx.actor.role) &&
     (Boolean(delegated) || (effective?.approver_id === ctx.actor.id &&
-      row.workflow_state?.startsWith('step-') && row.requester_id !== ctx.actor.id));
+      row.workflow_state?.startsWith('step-')));
+  const mail=new URL(ctx.request.url).searchParams.get('mail');
+  if (mail!==null) {
+    if (!canDecide) forbidden();
+    await checkMail(ctx,id,mail);
+  }
   const canCancel = row.requester_id === ctx.actor.id &&
     ['manager', 'owner', 'returned'].includes(row.state);
   const canResubmit = row.requester_id === ctx.actor.id && row.state === 'returned';
+  const assignment=ctx.company ? await statement(ctx,`SELECT a.name AS approver,o.occurred_at AS at,
+      u.name AS operator,json_extract(o.detail,'$.reason') AS reason
+    FROM surf_manager_queue q JOIN operations o ON o.event_id=q.finish_event
+    JOIN users a ON a.id=q.approver_id JOIN users u ON u.id=o.actor_id
+    WHERE q.id=? AND q.state='routed'`,id).first<{approver:string;at:string;operator:string;reason:string}>() : null;
   return json({
     request: {
       id: row.id,
@@ -716,6 +871,8 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
       updated_at: row.updated_at,
       requester_id: row.requester_id,
       requester_name: row.requester_name,
+      ...(proxy ? {submitted_by:proxy.name,bind_subject:bindsProxySubject(ctx,row.item_id)} : {}),
+      ...(mail ? {mail} : {}),
       answers,
       fields: legacyFieldsProjection(visibleFields),
       form_fields: visibleFields,
@@ -734,6 +891,8 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
         effective_approver_id: effective?.approver_id ?? null,
         authority: effective?.authority ?? null,
       },
+      ...(assignment ? {manual_route:ctx.actor.role==='admin'?assignment:
+        {approver:assignment.approver,at:assignment.at}} : {}),
       can_decide: canDecide,
       can_cancel: canCancel,
       can_resubmit: canResubmit,
@@ -754,7 +913,7 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
 
 function actionBody(ctx: Context, action: 'decision' | 'resubmit' | 'cancel') {
   return jsonInput(ctx.request, action === 'decision'
-    ? ['version', 'decision', 'reason']
+    ? ['version', 'decision', 'reason', 'mail']
     : action === 'resubmit'
       ? ['version', 'answers']
       : ['version', 'reason']);
@@ -786,11 +945,16 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
       ? field(body.reason ?? '', '取消理由', 600, 0)
       : '';
   const answersInput = action === 'resubmit' ? body.answers : null;
-  const input = [id, version, decision, reason, answersInput];
+  const mail='mail' in body ? field(body.mail,'承認メール',36) : null;
+  if (mail) {
+    if (decision!=='approve' && decision!=='reject') invalid('メールからは承認または却下を選択してください。');
+    await checkMail(ctx,id,mail);
+  }
+  const input = [id, version, decision, reason, answersInput,...(mail ? [mail] : [])];
   const replay = await replayed(ctx, 'catalog.' + action, input);
   if (replay) return json(replay);
   const row = await runtimeRow(ctx, id);
-  if (!row) return missing();
+  if (!row || row.workflow_state==='routing') return missing();
   const route = await verifiedRoute(row);
   const definition = await parseDefinition(row);
   if (!await runtimeVisible(ctx, row, route)) return missing();
@@ -802,8 +966,12 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
   let nextRouteJson = row.route_json!;
   let nextRouteDigest = row.route_digest!;
   let actor: DecisionActor | null = null;
+  let resubmitManager: string | null | undefined;
 
   if (action === 'decision') {
+    if ((await submittedBy(ctx,id))?.actor_id===ctx.actor.id) forbidden();
+    if (await statement(ctx, `SELECT 1 FROM catalog_request_steps
+      WHERE request_id=? AND content_version=? AND actor_id=?`, id, row.content_version, ctx.actor.id).first()) forbidden();
     actor = await decisionActor(ctx, row, route);
     if (!actor) forbidden();
     if (row.step_index === null || row.step_index < 0 || row.step_index >= route.steps.length ||
@@ -820,12 +988,33 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
       const normalized = normalizeCatalogSubmission(definition.fields, answersInput);
       if (!normalized.ok) invalid(issueText(normalized.issues));
       answers = normalized.answers;
+      const submitted=await submittedBy(ctx,id);
+      if (bindsProxySubject(ctx,row.item_id) && submitted && submitted.actor_id!==row.requester_id)
+        answers.subject=row.requester_name;
       const directory = await loadDirectory(ctx);
       if (!['manager', 'owner', 'returned'].includes(row.state)) conflict();
-      const workflow = await workflowWithUserHandovers(ctx, definition.workflow);
-      const resolved = resolveWorkflowRoute(workflow, row.requester_id, directory);
+      const workflow = await submissionWorkflow(ctx,row.item_id,answers,definition.workflow);
+      let resolved = resolveWorkflowRoute(workflow, row.requester_id, directory);
+      if (ctx.company && !resolved.ok && resolved.issues.every(i =>
+          i.code==='manager_missing' || i.code==='manager_unavailable')) {
+        // A return is a new content version, never an approval. Only reuse
+        // the desk's explicit nomination if it is still eligible on this route.
+        const prior=await statement(ctx,`SELECT approver_id FROM surf_manager_queue
+          WHERE id=? AND state='routed' AND requester_id=?`,id,row.requester_id).first<{approver_id:string}>();
+        const choice=prior && routingChoices(ctx,row.requester_id,workflow,directory)
+          .find(c=>!c.restored && c.id===prior.approver_id);
+        if (choice) {
+          resolved=choice.route;
+          resubmitManager=null;
+        } else {
+          return holdReturned(ctx,id,version,answers,input);
+        }
+      }
+      if (ctx.company && resubmitManager===undefined) {
+        resubmitManager=resolved.steps.find(s=>s.kind==='manager')?.approver_id;
+      }
       if (!resolved.ok) throw new HttpError(409, 'ROUTE_UNAVAILABLE', issueText(resolved.issues));
-      if (resolved.steps.some((step) => step.approver_id === row.requester_id)) {
+      if (resolved.steps.some((step) => step.approver_id === row.requester_id || step.approver_id===submitted?.actor_id)) {
         throw new HttpError(409, 'SELF_APPROVAL', '申請者本人を承認者に指定できません。');
       }
       const now = new Date().toISOString();
@@ -853,10 +1042,21 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
   const ticketGroup = ticketId ? await activeFulfillmentGroup(ctx, row.fulfillment_group_id) : null;
   // An item with a fulfillment template gets its child tasks in this batch.
   const tasks = ticketId ? await fulfillmentPlan(ctx, {
-    itemId: row.item_id, requestTitle: row.title, fields: definition.fields,
+    requestId: id, itemId: row.item_id, requestTitle: row.title, fields: definition.fields,
     answers: routeAnswers(row.answers_json) as Record<string, unknown>, at: new Date().toISOString(),
   }) : null;
   const step = row.step_index === null ? null : route.steps[row.step_index] ?? null;
+  const loans=ticketId ? loanLines(ctx,row.item_id,ticketGroup,routeAnswers(row.answers_json).delivery,tasks) : [];
+  const contractor=ticketId && contractInput(ctx,row.item_id,routeAnswers(row.answers_json));
+  if (contractor && (ticketGroup!=='platform' || route.steps.length!==2 ||
+      route.steps[0].kind!=='manager' || route.steps[1].approver_id!=='platform-agent')) conflict();
+  const device=ticketId && ctx.company?.contractorDemo && row.item_id==='trial-custom-app'
+    ? routeAnswers(row.answers_json) : null;
+  const deployTask=tasks?.tasks.find(task=>task.key==='deploy' && task.groupId==='helpdesk');
+  const checkTask=tasks?.tasks.find(task=>task.key==='verify' && task.groupId==='helpdesk');
+  if (device && (!deployTask || !checkTask || ticketGroup!=='helpdesk' ||
+      route.steps.length!==3 || route.steps[0].kind!=='manager' || route.steps[2].approver_id!=='platform-agent' ||
+      typeof device.device!=='string' || typeof device.app!=='string')) conflict();
   const detailDecision = action === 'decision' ? decision : action;
   const gateBase = `SELECT 1 FROM catalog_requests r JOIN users viewer
     ON viewer.id = ? AND viewer.active = 1
@@ -865,11 +1065,17 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
   const gate = action === 'decision'
     ? `${gateBase}
       AND r.step_index = ? AND r.requester_id != viewer.id AND viewer.role IN ('agent','admin')
+      AND ${notSubmitter('r.id','viewer.id')} AND ${notDecided('r','viewer.id')}
+      ${mail ? `AND EXISTS (SELECT 1 FROM surf_current_approval_mail m
+        WHERE m.id=? AND m.target_id=r.id AND m.recipient_user_id=viewer.id)` : ''}
       AND (${effectiveApproverSql('r')} = viewer.id OR ${delegationSql(effectiveApproverSql('r'), 'viewer')})`
-    : `${gateBase} AND r.requester_id = viewer.id`;
+    : `${gateBase} AND r.requester_id = viewer.id${resubmitManager===undefined ? '' :
+      resubmitManager===null ? ` AND EXISTS (SELECT 1 FROM users p WHERE p.id=viewer.id AND ${noManager})`
+        : ' AND viewer.manager_id=?'}`;
   const gateArgs: Value[] = action === 'decision'
-    ? [ctx.actor.id, id, version, row.content_version, row.workflow_state, row.step_index]
-    : [ctx.actor.id, id, version, row.content_version, row.workflow_state];
+    ? [ctx.actor.id, id, version, row.content_version, row.workflow_state, row.step_index,...(mail ? [mail] : [])]
+    : [ctx.actor.id, id, version, row.content_version, row.workflow_state,
+      ...(resubmitManager ? [resubmitManager] : [])];
   const result = await commit(ctx, {
     action: 'catalog.' + action, target: id, input,
     gate, gateArgs,
@@ -884,6 +1090,8 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
       plan.evidence.transition ?? null, ticketId, fulfillmentDetail(tasks)],
     write: (event, at) => {
       const writes = [];
+      if (mail) writes.push(statement(ctx,`INSERT INTO surf_mail_decisions(message_id,event_id)
+        SELECT ?,? WHERE ${committed}`,mail,event,event));
       if (action === 'decision' && step && actor) {
         writes.push(statement(ctx, `INSERT INTO catalog_request_steps
           (request_id,content_version,step_index,step_key,step_title,step_kind,approver_id,
@@ -910,7 +1118,7 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
           urgency: 1,
           group: ticketGroup ?? row.fulfillment_group_id,
           kind: 'request',
-          routingSource: 'catalog',
+          routingSource: 'catalog', catalogItem:row.item_id,
         }));
         if (tasks) writes.push(...fulfillmentStatements(ctx, event, at, tasks, {
           ticketId, requestId: id, requesterId: row.requester_id, category: row.ticket_category,
@@ -921,6 +1129,15 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
         ticket_id = ?,updated_at = ? WHERE id = ? AND ${committed}`,
       nextState, plan.to, nextStepIndex, contentVersion, nextRouteJson, nextRouteDigest,
       ticketId ?? row.ticket_id, at, id, event));
+      if (ticketId) for (const loan of loans) writes.push(statement(ctx,`INSERT INTO surf_loans
+        (parent,request_id,kind,task,method,last_event,updated_at) SELECT ?,?,?,?,?,?,? WHERE ${committed}`,
+        ticketId,id,loan.kind,loan.task,loan.method,event,at,event));
+      if (device && ticketId && deployTask && checkTask) writes.push(statement(ctx,`INSERT INTO surf_device_jobs
+        (parent,request_id,deploy_task,check_task,asset_tag,app) SELECT ?,?,?,?,?,? WHERE ${committed}`,
+        ticketId,id,deployTask.id,checkTask.id,String(device.device),String(device.app),event));
+      if (contractor && ticketId) writes.push(statement(ctx,`INSERT INTO surf_contract_jobs
+        (ticket_id,request_id,external_id,kind,updated_at) SELECT ?,?,?,?,? WHERE ${committed}`,
+        ticketId,id,contractor.target,contractor.kind,at,event));
       return writes;
     },
   });

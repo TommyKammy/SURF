@@ -1,3 +1,4 @@
+import { reviewOverview } from './assist-reply-review.js';
 import { dialogueState } from './assist-dialog.js';
 import { quotaUsed } from './assist-common.js';
 import { assistAdmin, needsApproval } from './assist-shadow.js';
@@ -18,7 +19,7 @@ export async function monitorReport(ctx:Context,url:URL,demo:boolean,comparison?
   const query=(sql:string,...args:number[])=>statement(ctx,sql,ctx.actor.id,...args);
   const cases=`FROM assist_watch_recent_cases c JOIN tickets t ON t.id=c.ticket_id ${labels}
     WHERE ${admin} AND (c.outcome='unresolved' OR c.reopened IS NOT NULL OR c.action='transfer')`;
-  const [state,stats,stops,usage,entries,dialogue,byDialogue]=await ctx.db.batch<Record<string,unknown>>([
+  const [state,stats,stops,usage,entries,dialogue,byDialogue,normal]=await ctx.db.batch<Record<string,unknown>>([
     query(`SELECT m.version,${needsApproval} AS needsApproval,CASE WHEN m.scopes IS NULL THEN m.mode ELSE 'limited' END AS mode,
       p.minimum,p.percent,${quotaUsed} AS reserved FROM assist_modes m CROSS JOIN assist_watch_policy p
       WHERE m.version=${current} AND ${admin}`),
@@ -56,9 +57,10 @@ export async function monitorReport(ctx:Context,url:URL,demo:boolean,comparison?
       FROM conversations`),
     query(`SELECT c.*,coalesce(a.title,h.name) AS label,${active} AS active
       FROM assist_dialog_stats c ${labels} WHERE ${admin} ORDER BY active DESC,latest DESC,grant_key`),
+    query(reviewOverview),
   ]);
-  if (!state.results[0]) return missing();
-  return json({...state.results[0],demo,dialogue:dialogue.results[0],byDialogue:byDialogue.results,
+  if (!state.results[0] || !normal.results[0]) return missing();
+  return json({...state.results[0],normal:normal.results[0],demo,dialogue:dialogue.results[0],byDialogue:byDialogue.results,
     ...(demo && comparison ? {comparison:JSON.parse(comparison)}:{}),stats:stats.results,stops:stops.results,usage:usage.results,
     entries:entries.results.slice(0,limit),page:Number(page),more:entries.results.length>limit});
 }

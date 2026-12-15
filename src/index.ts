@@ -1,3 +1,5 @@
+import { evaluateReply, replyEffect } from './assist-reply-effect.js';
+import { replyQuality, reviewReply } from './assist-reply-review.js';
 import { monitorReport, reviewStop, wrongRoute } from './assist-monitor.js';
 import { editScope, improvementReport } from './assist-scope.js';
 import { assistMode, shadowReport } from './assist-shadow.js';
@@ -14,6 +16,13 @@ import { escalationSettings, providerSettings } from './assist-policy.js';
 import { assistRoute } from './assist.js';
 import { attachmentRoute } from './attachments.js';
 import { workflows } from './workflow-admin.js';
+import {assetReview} from './asset-review.js';
+import {moveDevice} from './asset-lifecycle.js';
+import { moveEquipment } from './equipment-loans.js';
+import { runDevice } from './device-work.js';
+import { runContract } from './contractor-work.js';
+import { entraSync } from './entra-sync.js';
+import { assignManager } from './workflow-runtime.js';
 import { catalogList, catalogRead, requestAction, requestCreate, requestList, requestRead } from './catalog.js';
 import { articleFeedback, articleList, articleRead, articleSave } from './articles.js';
 import { changesRoute } from './changes.js';
@@ -23,6 +32,8 @@ import { departmentCreate, departmentList, departmentRead, departmentUpdate, dir
 import { auditorGrantFor, auditorReadOnlyGate, governanceRoute } from './governance.js';
 import { choice, forbidden, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
+import { companyGate, externalSummary, restrictCompanyAccess, type Company } from './company.js';
+import { incidentOptions } from './incident-intake.js';
 import { chatEventRoute } from './integrations/chat.js';
 import { integrationAnonymousRoute, integrationRoute } from './integrations/router.js';
 import { home, homeMetrics, homePortal, homeRecent, homeToday } from './home.js';
@@ -31,7 +42,7 @@ import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
 import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
-import { replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
+import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 
 const staticFile = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|css|svg|png|ico|webmanifest|json|woff2?)$/;
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -48,8 +59,14 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   const { method } = ctx.request;
   const path = url.pathname.slice('/api/v1/'.length).split('/');
   const [collection, id, action] = path;
+  if(collection==='asset-review' && path.length<=2)return assetReview(ctx,url,id);
+  if (path.length===2 && collection==='directory-sync' && id==='entra' && method==='POST') return entraSync(ctx);
   if (collection === 'policies') return policies(ctx, env.ATTACHMENTS, path, url,env.POLICY_EMBEDDINGS);
   if (path.length===2 && collection==='reports' && id==='gaps' && method==='GET') return knowledgeGaps(ctx);
+  if (path.length===2 && collection==='reports' && id==='reply-effect' && method==='GET') return replyEffect(ctx,url);
+  if (path.length===2 && collection==='assist' && id==='reply-evaluation' && method==='PUT') return evaluateReply(ctx);
+  if (path.length===2 && collection==='reports' && id==='reply-quality' && method==='GET') return replyQuality(ctx,url);
+  if (path.length===2 && collection==='assist' && id==='reply-review' && method==='PUT') return reviewReply(ctx);
   if (path.length===2 && collection==='reports' && id==='monitor' && method==='GET') return monitorReport(ctx,url,env.SURF_MONITOR_DEMO==='1',env.SURF_DIALOG_COMPARISON);
   if (path.length===2 && collection==='assist' && id==='review-stop' && method==='PUT') return reviewStop(ctx);
   if (path.length===2 && collection==='assist' && id==='wrong-route' && method==='PUT') return wrongRoute(ctx);
@@ -87,6 +104,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   }
   if (path.length === 1) {
     if (collection === 'me' && method === 'GET') return meRead(ctx);
+    if (ctx.company?.intake && collection === 'incident-options' && method === 'GET') return incidentOptions(ctx);
     if (collection === 'me' && method === 'PATCH') return meUpdate(ctx);
     if (collection === 'assignment-options' && method === 'GET') return ticketOptions(ctx);
     if (collection === 'reports' && method === 'GET') return report(ctx);
@@ -97,6 +115,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     if (collection === 'workflows' && ['GET','POST'].includes(method)) return workflows(ctx);
     if (collection === 'audit' && method === 'GET') return auditLog(ctx);
     if (collection === 'tickets' && method === 'GET') return ticketList(ctx, url);
+    if (collection === 'channel-replies' && method === 'POST') return channelReply(ctx);
     if (collection === 'tickets' && method === 'POST') return ticketCreate(ctx, { env, afterCreate, providers: assistProviders(env) });
     if (collection === 'articles' && method === 'GET') return articleList(ctx, url);
     if (collection === 'articles' && method === 'POST') return articleSave(ctx);
@@ -150,6 +169,11 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     return ticketReplyPage(ctx, id, url, env);
   }
   if (id && uuid.test(id) && path.length === 3 && method === 'POST') {
+    if (collection === 'assets' && action === 'lifecycle') return moveDevice(ctx,id,env);
+    if (collection === 'tickets' && action === 'equipment') return moveEquipment(ctx,id);
+    if (collection === 'tickets' && action === 'device-work') return runDevice(ctx,id);
+    if (collection === 'tickets' && action === 'contract-work') return runContract(ctx,id);
+    if (collection === 'requests' && action === 'route') return assignManager(ctx,id);
     if (collection === 'requests' && (action === 'decision' || action === 'resubmit' || action === 'cancel')) {
       return requestAction(ctx, id, action);
     }
@@ -174,8 +198,10 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   return moduleRoute(ctx, url) ?? missing();
 }
 
-function cookie(request: Request) {
-  return /(?:^|;\s*)surf_session=([a-f\d.-]{73})(?:;|$)/.exec(request.headers.get('cookie') ?? '')?.[1] ?? '';
+function cookie(request: Request, name: string) {
+  const value = request.headers.get('cookie')?.split(';').map(part => part.trim())
+    .find(part => part.startsWith(name + '='))?.slice(name.length + 1);
+  return value && /^[a-f\d.-]{73}$/.test(value) ? value : '';
 }
 
 async function digest(token: string) {
@@ -189,12 +215,12 @@ function actorFor(db: D1DatabaseSession, session: string) {
     .bind(session).first<Actor>();
 }
 
-async function login(request: Request, db: D1DatabaseSession) {
+async function login(request: Request, db: D1DatabaseSession, name: string) {
   const body = await jsonInput(request, ['persona']);
   const id = field(body.persona, 'アカウント', 80);
   const token = crypto.randomUUID() + '.' + crypto.randomUUID();
   const hash = await digest(token);
-  const old = await digest(cookie(request));
+  const old = await digest(cookie(request, name));
   const result = await db.batch([
     db.prepare('DELETE FROM local_sessions WHERE expires_at <= unixepoch() OR token = ?').bind(old),
     db.prepare(`INSERT INTO local_sessions(token,user_id,expires_at)
@@ -202,16 +228,15 @@ async function login(request: Request, db: D1DatabaseSession) {
   ]);
   if (result[1].meta.changes !== 1) throw unauthenticated();
   const response = json({ ok: true });
-  response.headers.set('set-cookie', `surf_session=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`);
+  response.headers.set('set-cookie', `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`);
   return response;
 }
 
-function harden(response: Response) {
+function harden(response: Response, shell = false) {
   const hardened = new Response(response.body, response);
-  // Attachment downloads set a stricter sandbox policy; every other response
-  // keeps the shared worker policy.
+  // Only the app document needs to load the bundled Geist font.
   if (!hardened.headers.has('content-security-policy')) {
-    hardened.headers.set('content-security-policy', policy);
+    hardened.headers.set('content-security-policy', shell ? policy + "; font-src 'self'" : policy);
   }
   hardened.headers.set('x-content-type-options', 'nosniff');
   hardened.headers.set('referrer-policy', 'no-referrer');
@@ -230,13 +255,33 @@ export default {
       return harden(await env.POLICY_OCR_ASSETS.fetch(url.origin + url.pathname, { method:request.method }));
     }
     if ((url.pathname === '/' || staticFile.test(url.pathname)) && ['GET','HEAD'].includes(request.method)) {
-      return harden(await env.ASSETS.fetch(request));
+      return harden(await env.ASSETS.fetch(request), url.pathname === '/');
     }
-    if (!url.pathname.startsWith('/api/v1/')) return harden(json({ code: 'NOT_FOUND' }, 404));
+    const entry = request.method === 'GET' && url.pathname.startsWith('/company/');
+    if (!entry && !url.pathname.startsWith('/api/v1/')) return harden(json({ code: 'NOT_FOUND' }, 404));
     const db = env.DB.withSession('first-primary');
     const correlation = crypto.randomUUID();
     let actor: Actor | null = null;
     try {
+      const company: Company | undefined = env.SURF_COMPANY ? JSON.parse(env.SURF_COMPANY) : undefined;
+      if (company) await companyGate(db, company, url.pathname);
+      if (entry) {
+        if (!company || url.pathname !== '/company/' + company.id || url.search) missing();
+        return harden(new Response(null,{status:303,headers:{location:'/', 'cache-control':'no-store'}}));
+      }
+      const runner = request.headers.get('x-surf-runner-company');
+      if (runner !== null && runner !== (company?.id ?? '-')) {
+        throw new HttpError(403, 'RUNNER_COMPANY_MISMATCH', '自動処理の会社設定が一致しません。');
+      }
+      // The loopback listener can become reachable before launcher checks finish.
+      if (!company && env.SURF_UNSCOPED_PERSISTENCE &&
+          await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_company'").first()) {
+        return harden(json({code:'COMPANY_NOT_READY'},503));
+      }
+      if (url.pathname === '/api/v1/external/summary') {
+        return harden(await externalSummary(db, company, request, correlation));
+      }
+      const name = company ? 'surf_session_' + company.id : 'surf_session';
       // A signed Slack / Teams mock event carries no cookie and no Origin; its
       // signature is checked before anything else is read.
       const chat = await chatEventRoute(request, env, db, url, correlation);
@@ -244,24 +289,25 @@ export default {
       if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
         throw new HttpError(403, 'ORIGIN_DENIED', '同じオリジンから送信してください。');
       }
-      if (url.pathname === '/api/v1/local/login' && request.method === 'POST') return harden(await login(request, db));
+      if (url.pathname === '/api/v1/local/login' && request.method === 'POST') return harden(await login(request, db, name));
       if (url.pathname === '/api/v1/local/accounts' && request.method === 'GET') return harden(await localAccounts(db));
       // The IdP callback/session boundary never reads or creates a core
       // surf_session. Keeping it before actor resolution prevents an
       // integration token from becoming a business-API login.
       const integrationAnonymous = await integrationAnonymousRoute(request, db, url);
       if (integrationAnonymous !== undefined) return harden(integrationAnonymous);
-      const session = await digest(cookie(request));
+      const session = await digest(cookie(request, name));
       actor = await actorFor(db, session);
       if (!actor) throw unauthenticated();
       if (url.pathname === '/api/v1/local/logout' && request.method === 'POST') {
         await db.prepare('DELETE FROM local_sessions WHERE token = ?').bind(session).run();
         const response = json({ ok: true });
-        response.headers.set('set-cookie', 'surf_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
+        response.headers.set('set-cookie', name + '=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
         return harden(response);
       }
       let postIntake: (() => Promise<void>) | undefined;
-      const response = await route({ db, actor, request, correlation, session }, url, env, task => { postIntake = task; });
+      if (company) restrictCompanyAccess(company, actor, url, request.method);
+      const response = await route({ db, actor, request, correlation, session, company }, url, env, task => { postIntake = task; });
       const current = await actorFor(db, session);
       if (!current || current.authz_version !== actor.authz_version) throw unauthenticated();
       // Let the receipt, detail and final auth check finish before any KB
@@ -273,7 +319,7 @@ export default {
       return harden(response);
     } catch (err) {
       const error = err instanceof HttpError ? err : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
-      if ([401,403,404,409,500].includes(error.status)) {
+      if ([401,403,404,409,429,500].includes(error.status)) {
         const action = url.pathname.split('/')[3];
         try {
           await db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,reason_code,occurred_at)
@@ -283,7 +329,9 @@ export default {
         }
       }
       if (error.status === 500) console.error(JSON.stringify({ correlation, code: error.code, errorType: err instanceof Error ? err.name : 'Unknown' }));
-      return harden(json({ schemaVersion: 1, code: error.code, message: error.message, correlationId: correlation }, error.status));
+      const response = json({ schemaVersion: 1, code: error.code, message: error.message, correlationId: correlation }, error.status);
+      if (error.status === 429) response.headers.set('retry-after','60');
+      return harden(response);
     }
   },
 } satisfies ExportedHandler<Env>;

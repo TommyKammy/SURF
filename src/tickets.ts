@@ -1,5 +1,15 @@
+import { ticketParticipant } from './company.js';
 import { replyStatements } from './ticket-reply-write.js';
-import { followupColumn } from './assist-followup.js';
+import { relatedTickets, staffedTeam } from './ticket-transfer.js';
+import { inbound, channelThreads } from './channel-demo.js';
+import { loanDetail, loanGate } from './equipment-loans.js';
+import { deviceGate, deviceJob } from './device-work.js';
+import { contractJob } from './contractor-work.js';
+import { completionGate, completionInfo } from './incident-closure.js';
+import { queueGuidance } from './incident-guidance.js';
+import { classificationPath, intakeFields, readIntake } from './incident-intake.js';
+import { changeIncident, incidentLevels, incidentStates, incidentStatus, startIncident } from './incident-workflow.js';
+import { followupColumn, followupEvidence } from './assist-followup.js';
 import { hasPolicyGrant, policyReplyIntake } from './policy-auto-reply.js';
 import { eligible as policyEligible } from './policy-access.js';
 import { policyQuestionColumn } from './assist-policy-question.js';
@@ -10,7 +20,7 @@ import { providers } from './assist-common.js';
 import { permitted, policySend } from './assist-regulations.js';
 import { assistAfterCreate, assistApproval, assistIntake, reviewStatement } from './assist.js';
 import { automationFor, automationStatements } from './automation.js';
-import { taskResolutionBlock, taskResolutionGate, ticketTaskDetail } from './fulfillment.js';
+import { catalogAssignment, equipmentGate, taskResolutionBlock, taskResolutionGate, ticketTaskDetail } from './fulfillment.js';
 import { templateReadable, templateUseStatement } from './reply-templates.js';
 import { categories, previousStatuses, statuses } from './domain.js';
 import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
@@ -40,7 +50,9 @@ const summaryBatch = 90;
 // visible, and merged tells that viewer it was merged without naming the
 // destination.
 const mergedVisible = visibleTicketAs('merged');
-const summary = `t.id, t.number, t.kind, t.title, t.status, t.category, t.priority, t.updated_at,
+const summary = (ctx:Context) => `t.id, t.number, t.kind, t.title, t.status, t.category, t.priority, t.updated_at,
+  ${ctx.company ? '(SELECT state FROM surf_incidents WHERE ticket_id=t.id) AS incident_state,' : ''}
+  ${ctx.company && ctx.actor.role === 'requester' ? '1 AS requester_view,' : ''}
   g.name AS group_name, assigned.name AS assignee,
   CASE WHEN ${mergedVisible} THEN t.merged_into_id END AS merged_into_id,
   CASE WHEN ${mergedVisible} THEN merged.number END AS merged_into_number,
@@ -336,7 +348,7 @@ async function summariesByIds(ctx: Context, ids: readonly string[]) {
   for (let offset = 0; offset < ids.length; offset += summaryBatch) {
     const batch = ids.slice(offset, offset + summaryBatch);
     const marks = batch.map(() => '?').join(',');
-    const found = await rows<ListRow>(statement(ctx, `SELECT ${summary} ${ticketJoins}
+    const found = await rows<ListRow>(statement(ctx, `SELECT ${summary(ctx)} ${ticketJoins}
       WHERE t.id IN (${marks}) AND ${visibleTicket}`, ctx.actor.id, ...batch));
     for (const row of found) result.set(String(row.id), decorated(row));
   }
@@ -760,7 +772,7 @@ async function decodeReplyCursor(env: Env, ctx: Context, ticketId: string, value
 }
 
 export async function recentTickets(ctx: Context, limit: number) {
-  const result = await rows<ListRow>(statement(ctx, `SELECT ${summary} ${ticketJoins}
+  const result = await rows<ListRow>(statement(ctx, `SELECT ${summary(ctx)} ${ticketJoins}
     WHERE ${visibleTicket}
     ORDER BY t.updated_at DESC, t.number DESC LIMIT ?`, ctx.actor.id, limit));
   return result.map(decorated);
@@ -779,8 +791,15 @@ async function ticketListPayload(ctx: Context, url: URL) {
   const args: Value[] = [ctx.actor.id];
 
   if (statusValue !== null && statusValue !== '') {
-    where.push('t.status = ?');
-    args.push(choice(statusValue, statuses));
+    if (ctx.company && statusValue === 'processing') {
+      where.push("t.id IN (SELECT ticket_id FROM surf_incidents WHERE state IN ('working','waiting_vendor','replied'))");
+    } else if (ctx.company && !(statuses as readonly string[]).includes(statusValue)) {
+      where.push('t.id IN (SELECT ticket_id FROM surf_incidents WHERE state=?)');
+      args.push(choice(statusValue === 'received' ? 'open' : statusValue, incidentStates));
+    } else {
+      where.push('t.status = ?');
+      args.push(choice(statusValue, statuses));
+    }
   }
   if (category !== null && category !== '') {
     where.push('t.category = ?');
@@ -860,7 +879,7 @@ async function ticketListPayload(ctx: Context, url: URL) {
     queryArgs.push(cursor.at, cursor.at, cursor.number);
   }
   queryArgs.push(listPageSize + 1);
-  const result = await rows<ListRow>(statement(ctx, `SELECT ${summary} ${ticketJoins}
+  const result = await rows<ListRow>(statement(ctx, `SELECT ${summary(ctx)} ${ticketJoins}
     WHERE ${queryWhere.join(' AND ')}
     ORDER BY t.updated_at DESC, t.number DESC LIMIT ?`, ...queryArgs));
   const hasMore = result.length > listPageSize;
@@ -1064,7 +1083,12 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
   // A target only advertises history when at least one merged source is still
   // readable under the normal ticket rule. Otherwise the flag itself would
   // reveal that another group's source exists behind the target.
-  const ticket = statement(ctx, `SELECT ${summary}, t.description, t.impact, t.urgency, t.tags, t.group_id,
+  const ticket = statement(ctx, `SELECT ${summary(ctx)}, t.description, t.impact, t.urgency, t.tags, t.group_id,
+    ${ctx.company ? `(SELECT json_object('since',since,'matrix',json(matrix),'impact',impact,'urgency',urgency,
+        'classification',json(classification),'guided',guidance_message IS NOT NULL)
+      FROM surf_incidents WHERE ticket_id=t.id) AS workflow,` : ''}
+    ${ctx.company ? `(SELECT json_extract(o.detail,'$.intake') FROM operations o
+      WHERE o.target_id=t.id AND o.action='ticket.create' LIMIT 1) AS intake,` : ''}
     t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
     t.parent_ticket_id, EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id) AS has_tasks,
     (SELECT ot.outage_id FROM outage_tickets ot JOIN outages linked ON linked.id = ot.outage_id
@@ -1095,6 +1119,20 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
     snapshot ? [ticket, replies, snapshot] : [ticket, replies]);
   if (!record.results[0]) return missing();
   const ticketRecord = decorated(record.results[0]);
+  if (typeof ticketRecord.workflow === 'string') {
+    const workflow = JSON.parse(ticketRecord.workflow);
+    ticketRecord.state_since = workflow.since;
+    if (workflow.classification) ticketRecord.classification = workflow.classification;
+    if (workflow.guided) ticketRecord.guidance_delivered = true;
+    if (workflow.matrix) {
+      ticketRecord.priorities = workflow.matrix;
+      ticketRecord.impact = workflow.impact;
+      ticketRecord.urgency = workflow.urgency;
+    }
+  }
+  delete ticketRecord.workflow;
+  if (typeof ticketRecord.intake === 'string') ticketRecord.intake = JSON.parse(ticketRecord.intake);
+  else delete ticketRecord.intake;
   ticketRecord.can_manage = Boolean(ticketRecord.can_manage);
   if (ticketRecord.auto_reply_pending) ticketRecord.auto_reply_pending = true;
   else delete ticketRecord.auto_reply_pending;
@@ -1108,6 +1146,9 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
       followup.policy=true;
       followup.canResolve=Boolean(followup.canResolve);
       followup.reopened=Boolean(followup.reopened);
+    }
+    if (followup.canRespond && !await followupEvidence(ctx,id,followup.replyId,!!followup.policy)) {
+      followup.canResolve=false;
     }
     ticketRecord.assist_followup = { ...followup, canRespond:Boolean(followup.canRespond) };
   } else delete ticketRecord.assist_followup;
@@ -1159,10 +1200,26 @@ export async function ticketReplyPage(ctx: Context, id: string, url: URL, env: E
 
 export async function ticketDetail(ctx: Context, id: string, env?: Env) {
   const data = await viewTicket(ctx, id, env);
-  const [tasks, outage] = await Promise.all([
+  const [tasks, outage, related, completion] = await Promise.all([
     ticketTaskDetail(ctx, data.ticket as unknown as { id: string }),
     ticketOutageDetail(ctx, data.ticket as unknown as { id: string }),
+    ctx.company?.intake && data.ticket.can_manage && !data.ticket.merged ? relatedTickets(ctx,id) : undefined,
+    ctx.company?.intake && data.ticket.incident_state && data.ticket.can_manage && !data.ticket.merged
+      ? completionInfo(ctx,id) : undefined,
   ]);
+  if (completion) data.ticket.completion = completion;
+  if (data.ticket.incident_state && ctx.company?.channelDemo) {
+    data.ticket.channelThreads=await channelThreads(ctx,id);
+  }
+  if (ctx.company?.contractorDemo && data.ticket.kind==='request') {
+    data.ticket.equipment=await loanDetail(ctx,id);
+  }
+  if (ctx.company?.contractorDemo && data.ticket.can_manage) {
+    const [job,device]=await Promise.all([contractJob(ctx,id),deviceJob(ctx,id)]);
+    if (device) data.ticket.deviceJob=device;
+    if (job) data.ticket.contractJob={kind:job.kind,target:job.external_id,status:job.status,result:job.result,version:job.version};
+  }
+  if (related) data.ticket.related = related;
   // The detail request already resolved and revalidated the actor. Returning
   // that same actor lets the UI detect an authz_version change without a second
   // /me round trip; every read and write still authorizes independently.
@@ -1171,6 +1228,7 @@ export async function ticketDetail(ctx: Context, id: string, env?: Env) {
     ...tasks,
     ...outage,
     viewer: {
+      ...(ctx.company ? { company: ctx.company.id } : {}),
       id: ctx.actor.id,
       role: ctx.actor.role,
       name: ctx.actor.name,
@@ -1188,6 +1246,7 @@ export async function ticketOptions(ctx: Context) {
       ))) ORDER BY g.name`, ctx.actor.id),
     statement(ctx, `SELECT a.id, a.name, m.group_id, ${absentUntilColumn} FROM memberships m JOIN users a
       ON a.id = m.user_id AND a.active = 1 AND a.role IN ('agent','admin')
+        AND ${ticketParticipant(!!ctx.company,'a.id')}
       JOIN users u ON ${activeActor}
       WHERE u.role = 'admin' OR (u.role = 'agent' AND EXISTS (
         SELECT 1 FROM memberships own WHERE own.user_id = u.id AND own.group_id = m.group_id
@@ -1203,6 +1262,7 @@ export function insertTicket(ctx: Context, event: string, now: string, ticket: {
   impact: number; urgency: number; group: string; kind: typeof kinds[number];
   routingSource?: TicketRoutingSource;
   autoRoute?: boolean;
+  catalogItem?: string;
 }) {
   if (ticket.autoRoute) {
     // Normal web intake resolves the category route inside the same INSERT as
@@ -1224,12 +1284,13 @@ export function insertTicket(ctx: Context, event: string, now: string, ticket: {
     ticket.id, ticket.requester, ticket.title, ticket.description, ticket.category, ticket.impact,
     ticket.urgency, ticket.category, ticket.group, ticket.category, now, now, ticket.kind, event);
   }
+  const assignment=catalogAssignment(ctx,ticket.group,ticket.catalogItem);
   return statement(ctx, `INSERT INTO tickets
     (id, requester_id, title, description, category, impact, urgency, group_id, routing_source,
-     created_at, updated_at, kind)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE ${committed}`,
+     created_at, updated_at, kind, assignee_id)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${assignment.sql} WHERE ${committed}`,
   ticket.id, ticket.requester, ticket.title, ticket.description, ticket.category, ticket.impact,
-  ticket.urgency, ticket.group, ticket.routingSource ?? 'request', now, now, ticket.kind, event);
+  ticket.urgency, ticket.group, ticket.routingSource ?? 'request', now, now, ticket.kind, ...assignment.args, event);
 }
 
 export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: (task: () => Promise<void>) => void; providers: string[] }) {
@@ -1237,7 +1298,12 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
   // leaves the read unobserved, so its failure is not an unhandled rejection.
   const rules = automationFor(ctx.db, 'ticket.created');
   rules.catch(() => undefined);
-  const body = await jsonInput(ctx.request, ['title','description','category','impact','urgency','kind','externalAssist','policyAssist','policyQuestion','policyAutoReply','autoEscalation','autoReply','dialogue','knowledgeAssist','shadowVersion','limitedVersion']);
+  const configured = web && ctx.company?.intake;
+  const body = await jsonInput(ctx.request, ['title','description','impact','urgency','kind',
+    ...(configured ? intakeFields : ['category','externalAssist','policyAssist','policyQuestion','policyAutoReply','autoEscalation','autoReply','dialogue','knowledgeAssist','shadowVersion','limitedVersion'])]);
+  const intake = configured ? await readIntake(ctx,body) : null;
+  const target = intake?.target;
+  if (intake && target) await groupAllowed(ctx,intake.group);
   const limited = body.limitedVersion === undefined ? null : integer(body.limitedVersion,1,2147483647);
   const shadow = body.shadowVersion === undefined ? null : integer(body.shadowVersion,1,2147483647);
   if (shadow && limited) return invalid('モードを確認してください。');
@@ -1265,38 +1331,56 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
   const title = field(body.title, '件名', 140);
   const description = field(body.description, '詳細', 8000);
   const kind = body.kind === undefined ? 'incident' : choice(body.kind, kinds);
-  const category = choice(body.category, categories);
-  const impact = integer(body.impact, 1, 3);
-  const urgency = integer(body.urgency, 1, 3);
+  const category = intake?.category ?? choice(body.category, categories);
+  const matrix = intake ? ctx.company?.priorities : undefined;
+  const {impact,urgency,storedImpact,storedUrgency} = incidentLevels(body,matrix);
   const id = crypto.randomUUID();
-  const automation = await rules;
+  const published = await rules;
+  // Profile routing takes precedence over rules which would move the new
+  // ticket to a different team. Keep each rule's actions together.
+  const automation = intake && published ? { ...published, rules:published.rules.filter(rule =>
+    !rule.actions.groupId || rule.actions.groupId === intake.group) } : published;
   const result = await commit(ctx, {
-    action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind, ...(consent.length ? [consent] : []), ...(policyConsent ? [{policyConsent}] : []), ...(auto ? [{ auto }] : []), ...(reply ? [{ autoReply:reply }] : []),
+    inboundKey:intake?.event?.key,
+    action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind,
+      ...(intake ? [intake.snapshot, target?.id ?? null] : []),
+      ...(consent.length ? [consent] : []), ...(policyConsent ? [{policyConsent}] : []), ...(auto ? [{ auto }] : []), ...(reply ? [{ autoReply:reply }] : []),
       ...(direct ? [{policyAutoReply:true}] : []), ...(clarify ? [{clarify}] : []), ...(dialogue ? [{dialogue}] : []), ...(knowledgeConsent.length ? [{ knowledgeConsent }] : []), ...(shadow ? [{shadow}] : []), ...(limited ? [{limited}] : [])],
     gate: `SELECT 1 FROM users u WHERE ${activeActor}
-      AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = 'helpdesk' AND g.active = 1)
+      AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = ? AND g.active = 1
+        ${target ? `AND (u.role='admin' OR (u.role='agent' AND EXISTS
+          (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.group_id=g.id)))` : ''})
+      ${intake?.event?.gate ?? ''}
+      ${target ? `AND EXISTS (SELECT 1 FROM users req WHERE req.id=? AND req.active=1 AND req.role='requester'
+        AND req.department IS ?)` : ''}
       AND EXISTS (SELECT 1 FROM assist_modes m WHERE m.version=(SELECT max(version) FROM assist_modes)
         AND ((m.mode='shadow' AND m.version=?) OR (m.scopes IS NOT NULL AND m.version=?)
           OR (? IS NULL AND ((m.mode='normal' AND m.scopes IS NULL) OR ?=0))) AND (?=0 OR (m.mode='normal' AND m.scopes IS NULL)))
       ${direct ? `AND u.role='requester' AND ${policyEligible('u')} AND ${hasPolicyGrant}` : ''}`,
-    gateArgs: [ctx.actor.id,shadow,limited,shadow ?? limited,Number(!!(auto || reply)),Number(clarify || direct)],
-    detail: `(SELECT json_object('status','open','group',COALESCE(r.group_id,'helpdesk'),
+    gateArgs: [ctx.actor.id,intake?.group ?? 'helpdesk',...(intake?.event?.args ?? []),...(target ? [target.id,target.department] : []),
+      shadow,limited,shadow ?? limited,Number(!!(auto || reply)),Number(clarify || direct)],
+    detail: intake ? '?' : `(SELECT json_object('status','open','group',COALESCE(r.group_id,'helpdesk'),
       'routingSource',CASE WHEN r.group_id IS NULL THEN 'request' ELSE 'category' END,'kind',?)
       FROM (SELECT 1) AS seed
       LEFT JOIN sla_category_routes r ON r.category = ? AND r.active = 1
         AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = r.group_id AND g.active = 1))`,
-    detailArgs: [kind, category],
+    detailArgs: intake ? [JSON.stringify({status:'open',group:intake.group,routingSource:'category',kind,
+      intake:intake.snapshot, requesterId:target?.id ?? ctx.actor.id,
+      ...(matrix ? {impact,urgency,priorities:matrix,slaProfile:'incident-v1'} : {})})] : [kind, category],
     write: (event, now) => [insertTicket(ctx, event, now, {
-      id, requester: ctx.actor.id, title, description, category, impact, urgency, group: 'helpdesk', kind,
-      autoRoute: true,
-    }), ...automationStatements(ctx.db, automation, {
+      id, requester: target?.id ?? ctx.actor.id, title, description, category, impact:storedImpact, urgency:storedUrgency,
+      group: intake?.group ?? 'helpdesk', kind, autoRoute: !intake, routingSource:'category',
+    }), ...(intake?.event ? [intake.event.record(event,id)] : []), ...automationStatements(ctx, automation, {
       event, now, ticketId: id, trigger: 'ticket.created',
-      facts: { category, kind, text: `${title}\n${description}`, department: ctx.actor.department },
-    }), ...(web ? [assistIntake(ctx, event, id, now, consent, knowledgeConsent, policyConsent, clarify), routingIntake(ctx, event, auto, limited),
+      facts: { category, kind, text: `${title}\n${description}`, department: target ? target.department : ctx.actor.department },
+    }), ...(intake ? startIncident(ctx,event,id,now,impact,urgency) : []),
+    ...(intake?.contact && intake.snapshot.department
+      ? [queueGuidance(ctx,event,id,now,intake.snapshot.department)] : []),
+    ...(web && !intake ? [assistIntake(ctx, event, id, now, consent, knowledgeConsent, policyConsent, clarify), routingIntake(ctx, event, auto, limited),
       ...(direct ? [policyReplyIntake(ctx,event)] : []),
       ...(reply ? [replyIntake(ctx, event, reply, dialogue)] : [])] : [])],
   });
-  if (web && !result.replay) {
+  if (web && !intake && !result.replay) {
     web.afterCreate(() => assistAfterCreate(ctx.db, result.targetId, web.env));
   }
   return json({ ...result, ...await viewTicket(ctx, result.targetId) }, result.replay ? 200 : 201);
@@ -1308,14 +1392,32 @@ export async function ticketUpdate(ctx: Context, id: string) {
   const current = await viewTicket(ctx, id);
   if (!current.ticket.can_manage) return forbidden();
   if (current.ticket.merged) return conflict();
-  const body = await jsonInput(ctx.request, ['version','status','category','impact','urgency','groupId','assigneeId','tags']);
+  const canClassify = ctx.company?.intake && current.ticket.incident_state && current.ticket.intake;
+  const fields = ['intakeVersion','classification','subcategory','item'];
+  const body = await jsonInput(ctx.request, ['version','status','category','impact','urgency','groupId','assigneeId','tags',
+    ...(canClassify ? fields : [])]);
+  const classification = fields.some(key => Object.hasOwn(body,key))
+    ? {version:body.intakeVersion,path:classificationPath(ctx,body)} : null;
+  if (classification && !classification.path.length) invalid('分類を確認してください。');
+  const previous = (current.ticket.classification ?? current.ticket.intake) as {version:string;path:string[]};
   const version = integer(body.version, 1, 2_147_483_647);
-  const status = choice(body.status, statuses);
+  const requested = current.ticket.incident_state ? incidentStatus(body.status) : null;
   const category = choice(body.category, categories);
-  const impact = integer(body.impact, 1, 3);
-  const urgency = integer(body.urgency, 1, 3);
+  const {impact,urgency,storedImpact,storedUrgency} = incidentLevels(body,current.ticket.priorities as number[][] | undefined,current.ticket);
   const group = field(body.groupId, '担当グループ', 80);
-  const assignee = body.assigneeId === null ? null : field(body.assigneeId, '担当者', 80);
+  const requestedAssignee = body.assigneeId === null ? null : field(body.assigneeId, '担当者', 80);
+  // Keep the existing editor's group authorization. Moving an incident always
+  // starts a fresh acceptance, including for users who manage both teams.
+  const moving = requested && current.ticket.group_id !== group;
+  const assignee = moving ? null : requestedAssignee;
+  const incident = moving ? incidentStatus('open') :
+    requested?.state === 'open' && assignee && !current.ticket.assignee_id ? incidentStatus('working') : requested;
+  const status = incident?.status ?? choice(body.status, statuses);
+  const finishing = !!incident && (status==='resolved' || status==='closed');
+  if (finishing && !assignee) {
+    throw new HttpError(409,'ASSIGNEE_REQUIRED','完結・クローズには担当者を指定してください。');
+  }
+  if (assignee && ctx.company?.approvers.includes(assignee)) return forbidden();
   const tags = [...new Set(field(body.tags, 'タグ', 160, 0).split(',').map((tag) => tag.trim()).filter(Boolean))];
   if (tags.length > 10 || tags.some((tag) => tag.length > 24)) return invalid('タグは最大10件、1件24文字までです。');
   const from = previousStatuses(status);
@@ -1325,40 +1427,75 @@ export async function ticketUpdate(ctx: Context, id: string) {
     const block = await taskResolutionBlock(ctx, id);
     if (block) throw new HttpError(409, block.code, block.message);
   }
-  const automation = await rules;
+  const published = await rules;
+  // A rule must not undo the validated owner/group after a terminal
+  // transition. Skip the whole routing rule, as for an explicit move.
+  const automation = (moving || finishing) && published ? {...published,rules:published.rules.filter(rule =>
+    !rule.actions.groupId && rule.actions.assign==='none')} : published;
   const result = await commit(ctx, {
-    action: 'ticket.update', target: id, input: [id, version, status, category, impact, urgency, group, assignee, tags],
+    action: 'ticket.update', target: id, input: [id, version, requested?.state ?? status, category, impact, urgency, group, requestedAssignee, tags,
+      ...(classification ? [classification] : [])],
     gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
       WHERE t.id = ? AND t.version = ? AND t.merged_into_id IS NULL AND ${staffTicket}
       AND t.status IN (${from.map(() => '?').join(',')}) AND ${taskResolutionGate('t')}
+      ${finishing ? completionGate(ctx,'t','?') : status==='resolved'||status==='closed' ? equipmentGate(ctx,'t') : ''}
+      ${ctx.company && (status==='resolved'||status==='closed'||group!==current.ticket.group_id)
+        ? deviceGate('t') + loanGate('t') : ''}
+      ${ctx.company && group!==current.ticket.group_id ? 'AND NOT EXISTS (SELECT 1 FROM surf_loans l WHERE l.parent=t.id OR l.task=t.id)' : ''}
+      ${ctx.company && (status==='resolved'||status==='closed'||group!=='platform')
+        ? "AND NOT EXISTS (SELECT 1 FROM surf_contract_jobs j WHERE j.ticket_id=t.id AND j.status<>'verified')" : ''}
+      ${moving ? `AND t.status IN ('open','pending') AND EXISTS (SELECT 1 ${staffedTeam} AND g.id=?)` : ''}
+      ${incident?.state === 'replied' ? "AND EXISTS (SELECT 1 FROM surf_incidents i WHERE i.ticket_id=t.id AND i.state='replied')" : ''}
       AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = ? AND g.active = 1 AND (
         u.role = 'admin' OR EXISTS (SELECT 1 FROM memberships m WHERE m.group_id = g.id AND m.user_id = u.id)
       ))
       AND (? IS NULL OR EXISTS (SELECT 1 FROM memberships m JOIN users a ON a.id = m.user_id
-        WHERE m.user_id = ? AND m.group_id = ? AND a.active = 1 AND a.role IN ('admin','agent')))`,
-    gateArgs: [ctx.actor.id, id, version, ...from, status, group, assignee, assignee, group],
+        WHERE m.user_id = ? AND m.group_id = ? AND a.active = 1 AND a.role IN ('admin','agent')
+          AND ${ticketParticipant(!!ctx.company,'a.id')}))`,
+    gateArgs: [ctx.actor.id, id, version, ...from, status,
+      ...(finishing ? [assignee] : []),
+      ...(moving ? [JSON.stringify(ctx.company?.approvers ?? []),group] : []),group,assignee,assignee,group],
     detail: `(SELECT json_object('fromStatus', status,'status',?,'fromGroup',group_id,'group',?,
+      ${incident ? "'fromState',(SELECT state FROM surf_incidents WHERE ticket_id=tickets.id),'state',?," : ''}
+      ${classification ? "'fromClassification',json(?),'classification',json(?)," : ''}
       'fromAssignee',assignee_id,'assignee',?,'category',?,'impact',?,'urgency',?,'tagsChanged',tags != ?)
       FROM tickets WHERE id = ?)`,
-    detailArgs: [status, group, assignee, category, impact, urgency, tags.join(', '), id],
+    detailArgs: [status, group, ...(incident ? [incident.state] : []),
+      ...(classification ? [JSON.stringify({version:previous.version,path:previous.path}), JSON.stringify(classification)] : []),
+      assignee, category, impact, urgency, tags.join(', '), id],
     write: (event, now) => [statement(ctx, `UPDATE tickets SET status = ?, category = ?, impact = ?,
       urgency = ?, routing_source = CASE WHEN group_id IS NOT ? OR assignee_id IS NOT ?
         THEN 'manual' ELSE routing_source END,
       group_id = ?, assignee_id = ?, tags = ?, updated_at = ?, version = version + 1,
       resolved_at = CASE WHEN ? IN ('open','pending') THEN NULL
         WHEN ? = 'resolved' AND resolved_at IS NULL THEN ? ELSE resolved_at END
-      WHERE id = ? AND ${committed}`, status, category, impact, urgency, group, assignee,
+      WHERE id = ? AND ${committed}`, status, category, storedImpact, storedUrgency, group, assignee,
     group, assignee, tags.join(', '), now, status, status, now, id, event),
-    ...automationStatements(ctx.db, automation, {
+    ...(incident ? [changeIncident(ctx,event,id,now,incident.state,impact,urgency)] : []),
+    ...(classification ? [statement(ctx,`UPDATE surf_incidents SET classification=? WHERE ticket_id=? AND ${committed}`,
+      JSON.stringify(classification),id,event)] : []),
+    ...automationStatements(ctx, automation, {
       event, now, ticketId: id, trigger: 'ticket.updated', facts: { category },
     })],
   });
   return json(result);
 }
 
-export async function replyCreate(ctx: Context, id: string) {
+export async function channelReply(ctx:Context) {
+  if (!ctx.company?.channelDemo) return missing();
+  const body=await jsonInput(ctx.request,['body','channel','channelCompany','messageId','inReplyTo']);
+  const source=await inbound(ctx,body,true);
+  if (!source.ticketId) return missing();
+  return replyCreate(ctx,source.ticketId,{source,body:body.body});
+}
+
+export async function replyCreate(ctx: Context, id: string,
+  external?:{source:Awaited<ReturnType<typeof inbound>>;body:unknown}) {
   const current = await viewTicket(ctx, id);
-  const body = await jsonInput(ctx.request, ['body','visibility','articleId','articleVersion','templateId','assistId']);
+  const source=external?.source;
+  if (source && (!current.ticket.incident_state || current.ticket.requester_id!==ctx.actor.id)) return missing();
+  const body:Record<string,unknown> = external ? {body:external.body,visibility:'public'}
+    : await jsonInput(ctx.request, ['body','visibility','articleId','articleVersion','templateId','assistId']);
   const message = field(body.body, '返信', 8000);
   const visibility = choice(body.visibility, ['public','private'] as const);
   if (visibility === 'private' && !current.ticket.can_manage) return forbidden();
@@ -1395,7 +1532,7 @@ export async function replyCreate(ctx: Context, id: string) {
   }
   const assistId = body.assistId === undefined ? null : field(body.assistId, '提案', 80);
   const input = [id, message, visibility, citationId, citationVersion, ...(templateId ? [templateId] : []),
-    ...(assistId ? [{ assistId }] : [])];
+    ...(assistId ? [{ assistId }] : []),...(source ? [source.channel,source.replyTo] : [])];
   const approval = assistApproval + ' AND s.article_id IS ? AND s.article_version IS ?' + policySend;
   const approvalArgs = [ctx.actor.id, id, assistId, citationId, citationVersion, message.replace(/\r\n?/g,'\n')];
   if (assistId) {
@@ -1407,16 +1544,19 @@ export async function replyCreate(ctx: Context, id: string) {
     }
   }
   const result = await commit(ctx, {
+    inboundKey:source?.key,
     action: 'ticket.reply', target: id, input,
     gate: assistId ? approval : `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
-      WHERE t.id = ? AND t.status != 'closed' AND t.merged_into_id IS NULL AND ${visibleTicket}
-      AND (? = 'public' OR ${staffTicket})`,
-    gateArgs: assistId ? approvalArgs : [ctx.actor.id, id, visibility],
+      WHERE t.id = ? AND (t.status != 'closed' ${current.ticket.incident_state && visibility==='public' ? 'OR t.requester_id=u.id' : ''})
+      AND t.merged_into_id IS NULL AND ${visibleTicket}
+      AND (? = 'public' OR ${staffTicket}) ${source ? ' AND t.requester_id=u.id'+source.gate : ''}`,
+    gateArgs: assistId ? approvalArgs : [ctx.actor.id, id, visibility,...(source?.args ?? [])],
     detail: assistId ? "json_object('visibility',?,'articleId',?,'articleVersion',?,'assistId',?)"
       : "json_object('visibility',?,'articleId',?,'articleVersion',?)",
     detailArgs: [visibility, citationId, citationVersion, ...(assistId ? [assistId] : [])],
     write: (event, now) => [
       ...replyStatements(ctx,event,now,id,message,visibility,citationId,citationVersion),
+      ...(source ? [source.record(event,id)] : []),
       ...(assistId ? [reviewStatement(ctx, event, assistId, 'used', message)] : []),
       ...(templateId ? [templateUseStatement(ctx, { event, now, templateId, ticketId: id })] : []),
     ],

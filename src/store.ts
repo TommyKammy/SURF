@@ -1,9 +1,11 @@
 import { conflict, HttpError, uuid } from './http.js';
 import type { Actor } from './identity.js';
+import type { Company } from './company.js';
 
 export type Value = string | number | null;
 
 export interface Context {
+  company?: Company;
   db: D1DatabaseSession;
   actor: Actor;
   request: Request;
@@ -113,6 +115,8 @@ export async function replayed(
 }
 
 export async function commit(ctx: Context, command: {
+  // A local simulated provider may retry with a different HTTP operation ID.
+  inboundKey?: readonly string[];
   action: string;
   target: string;
   input: unknown;
@@ -122,7 +126,8 @@ export async function commit(ctx: Context, command: {
   detailArgs?: Value[];
   write: (event: string, now: string) => D1PreparedStatement[];
 }) {
-  const operation = operationId(ctx);
+  const httpOperation = operationId(ctx);
+  const operation = command.inboundKey ? 'inbound-' + await requestHash('inbound',command.inboundKey) : httpOperation;
   const hash = await requestHash(command.action, command.input);
   const event = crypto.randomUUID();
   const now = new Date().toISOString();

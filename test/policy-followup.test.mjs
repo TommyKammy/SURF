@@ -146,3 +146,33 @@ test('foreign reply, staff intervention and concurrent conflicting decisions can
   assert.equal(total.selfResolved+total.humanRequested,1);
   assert.equal(total.unconfirmed,1);
 });
+
+test('a past SLA window keeps self-resolution until the exact reopening, even after a later staff resolution',async t=>{
+  const {api,db}=await setup(t);
+  await prepare(api);
+  const row=await open(api);
+  const {ticket}=await answer(api,row,'resolved');
+  const {ticket:again}=await api('requester',row.path+'/resolution',{action:'reopen',version:ticket.version});
+  await api('agent',row.path+'/replies',{visibility:'public',body:'対応しました。'});
+  const {ticket:now}=await api('agent',row.path);
+  await api('agent',row.path,{version:now.version,status:'resolved',category:now.category,impact:1,urgency:1,
+    groupId:'helpdesk',assigneeId:null,tags:''},'PATCH');
+  const asOf=to=>api('agent','reports?from='+ticket.created_at+'&to='+to);
+  const past=await asOf(ticket.resolved_at);
+  assert.deepEqual(past.skipped,[]);
+  assert.equal(past.sla.first_response.eligible,0);
+  assert.equal(past.summary.resolved_in_period_count,1);
+  assert.equal(past.counts.resolved,1);
+  assert.equal(past.mttr.sample,1);
+  for(const dim of [past.byGroup,past.byCategory,past.byAssignee]) assert.equal(dim[0].first_response.eligible,0);
+  for(const time of [ticket.created_at,again.updated_at]) {
+    const report=await asOf(time);
+    assert.equal(report.counts.open,1);
+    assert.equal(report.sla.first_response.eligible,1);
+    assert.equal(report.mttr.sample,0);
+  }
+  const current=await api('agent','reports?from='+ticket.created_at);
+  assert.equal(current.sla.first_response.eligible,1);
+  assert.equal(current.mttr.sample,1);
+  assert.equal(await db.prepare('SELECT first_response_waived FROM ticket_sla WHERE ticket_id=?').bind(row.id).first('first_response_waived'),0);
+});

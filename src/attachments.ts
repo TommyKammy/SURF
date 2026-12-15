@@ -149,6 +149,7 @@ async function resolveTarget(ctx: Context, type: AttachmentTargetType, id: strin
   const target = await statement(ctx, targetQuery(type), ctx.actor.id, id, ctx.session)
     .first<TargetRow>();
   if (!target) return missing();
+  if (ctx.company?.approvers.includes(ctx.actor.id)) target.can_manage = 0;
   return target;
 }
 
@@ -215,7 +216,7 @@ async function attachmentById(
   attachmentId, type, targetId).first<AttachmentRow>();
 }
 
-async function sha256Hex(bytes: Uint8Array) {
+export async function sha256Hex(bytes: Uint8Array) {
   // Copy into an ArrayBuffer-backed view so the DOM CryptoBuffer type is
   // independent of the caller's view type.
   const copy = new Uint8Array(bytes);

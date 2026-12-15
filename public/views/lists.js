@@ -1,6 +1,7 @@
-import { badge, categories, escape as e, icon, number, t, time } from '../ui.js';
+import { categories, escape as e, icon, number, t, time } from '../ui.js';
 import { empty } from './common.js';
 import { dueCell } from './due.js';
+import { ticketBadge } from './incident-status.js';
 
 const labelColors = {
   紫: '#8063AC', 青: '#467DB0', 緑: '#428267', 橙: '#AE743B', 赤: '#B75560',
@@ -51,7 +52,7 @@ export function ticketRow(ticket, selectedId = '', options = {}) {
   const selected = ticket.id === selectedId;
   return `<tr data-row-id="${e(ticket.id)}" class="${selected ? 'selected' : ''}">
       ${options.due ? dueCell(ticket) : ''}<td><a class="ticket-title" href="#tickets?id=${e(ticket.id)}" data-open="${e(ticket.id)}" aria-expanded="${selected}">
-        <span class="ticket-subject"><strong>${e(ticket.title)}</strong>${badge(ticket.status)}</span>
+        <span class="ticket-subject"><strong>${e(ticket.title)}</strong>${ticketBadge(ticket)}</span>
         <small>${number(ticket.number, ticket.kind)} <span>・</span> ${e(t(categories[ticket.category]))} <span>・</span> P${e(ticket.priority)}
           ${ticket.assignee ? ` <span>・</span> ${e(ticket.assignee)}` : ''}
           ${mergeSummary(ticket)}</small>

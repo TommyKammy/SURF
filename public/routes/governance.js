@@ -20,7 +20,9 @@ let currentOverview = null;
 let currentReviewId = null;
 let currentDetail = null;
 let restoreFocusId = null;
-const focusStorageKey = 'surf.governance.focusRow';
+const focusStorageKey = () => state.user?.company
+  ? 'surf.governance.focusRow.' + JSON.stringify([state.user.company,state.user.id])
+  : 'surf.governance.focusRow';
 
 function rowFor(id) {
   if (!id) return null;
@@ -45,20 +47,20 @@ function markRowClosed(id) {
 function rememberClosedReview(id) {
   if (!id) return;
   restoreFocusId = id;
-  try { sessionStorage.setItem(focusStorageKey, id); } catch { /* tab-only */ }
+  try { sessionStorage.setItem(focusStorageKey(), id); } catch { /* tab-only */ }
 }
 
 function clearFocusMemory() {
   restoreFocusId = null;
-  try { sessionStorage.removeItem(focusStorageKey); } catch { /* tab-only */ }
+  try { sessionStorage.removeItem(focusStorageKey()); } catch { /* tab-only */ }
 }
 
 function takeFocusMemory() {
   let id = restoreFocusId;
   restoreFocusId = null;
   try {
-    id ??= sessionStorage.getItem(focusStorageKey);
-    sessionStorage.removeItem(focusStorageKey);
+    id ??= sessionStorage.getItem(focusStorageKey());
+    sessionStorage.removeItem(focusStorageKey());
   } catch { /* tab-only */ }
   return id;
 }

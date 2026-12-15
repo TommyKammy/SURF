@@ -14,30 +14,31 @@
   <a class="skip" href="#main">メインコンテンツへ</a>
   <div id="shell" class="shell">
     <aside id="sidebar" class="sidebar" aria-label="ワークスペース">
-      <a class="brand" href="#home"><span class="mark" aria-hidden="true">≋</span><span>SURF<small>SERVICE DESK</small></span></a>
-      <button class="jump" type="button" data-action="palette" aria-keyshortcuts="Meta+K Control+K" data-ui-title="移動・検索" title="移動・検索">
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
-        <span data-ui="移動・検索">移動・検索</span><kbd aria-hidden="true">K</kbd>
-      </button>
+      <a class="brand" href="#home" aria-label="SURF"><img class="mark" src="/favicon.svg" alt="" width="28" height="28"><span>SURF<small>Service Desk</small></span></a>
       <nav id="nav" aria-label="メインナビゲーション"></nav>
-      <div class="local"><i></i> <span data-ui="ローカルワークスペース">ローカルワークスペース</span></div>
-      <div class="account-row">
-        <button id="account" class="account" type="button" data-action="accounts" aria-haspopup="dialog"></button>
-        <button id="theme-toggle" type="button" aria-label="配色を切り替える" title="配色を切り替える">
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></g>
-            <path class="moon" d="M20.5 14.5a8.8 8.8 0 0 1-11-11 9 9 0 1 0 11 11Z"/>
-          </svg>
-        </button>
+      <div class="local">
+        <a href="#settings" data-ui-title="アカウント設定"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="/icons.svg#settings"/></svg><span data-ui="アカウント設定">アカウント設定</span></a>
+        <small data-ui="ローカルワークスペース">ローカルワークスペース</small>
       </div>
     </aside>
     <div class="workspace">
       <header class="topbar">
+        <button type="button" id="rail" aria-controls="sidebar" aria-expanded="true" data-ui-title="サイドバーの開閉" title="サイドバーの開閉"><svg class="icon" width="18" height="18" aria-hidden="true"><use href="/icons.svg#collapse"/></svg></button>
+        <a class="root-crumb" href="#home" data-ui="ワークスペース">ワークスペース</a>
+        <svg class="icon root-crumb" width="15" height="15" aria-hidden="true"><use href="/icons.svg#chevron"/></svg>
         <span id="crumb">IT サポート</span>
-        <button class="jump" type="button" data-action="palette" aria-keyshortcuts="Meta+K Control+K">
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+        <button class="jump" type="button" data-action="palette" aria-keyshortcuts="Meta+K Control+K" data-ui-title="移動・検索" title="移動・検索">
+          <svg width="18" height="18" aria-hidden="true"><use href="/icons.svg#search"/></svg>
           <span data-ui="移動・検索">移動・検索</span><kbd aria-hidden="true">K</kbd>
         </button>
+        <a class="mailbox" href="#inbox" data-ui-title="受信箱" hidden><svg class="icon" width="19" height="19" aria-hidden="true"><use href="/icons.svg#bell"/></svg></a>
+        <button id="theme-toggle" type="button" aria-label="配色を切り替える">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <g class="sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M19.1 4.9 17 7M7 17l-2.1 2.1"/></g>
+            <path class="moon" d="M20.5 14.5a8.8 8.8 0 0 1-11-11 9 9 0 1 0 11 11Z"/>
+          </svg>
+        </button>
+        <button id="account" class="account" type="button" data-action="accounts" aria-haspopup="dialog" hidden></button>
       </header>
       <main id="main" tabindex="-1" aria-busy="true"><p class="loading" role="status">ワークスペースを読み込んでいます…</p></main>
     </div>

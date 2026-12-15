@@ -13,6 +13,7 @@ import { categories } from './domain.js';
 import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, staffTicket, statement, type Context } from './store.js';
 import { taskResolutionGate } from './fulfillment.js';
+import { completionGate } from './incident-closure.js';
 import { insertTicket } from './tickets.js';
 
 export const outageStatuses = ['investigating', 'identified', 'monitoring', 'resolved'] as const;
@@ -369,7 +370,8 @@ export async function outagePost(ctx: Context, id: string) {
   // Every statement selects the same linked tickets: open, not merged and
   // workable by the poster. The counts are taken first, in the same batch.
   const eligible = `SELECT count(*) ${eligibleFrom}`;
-  const resolvable = `${eligible} AND ${taskResolutionGate('t')}`;
+  const canResolve = taskResolutionGate('t') + completionGate(ctx);
+  const resolvable = `${eligible} AND ${canResolve}`;
   const result = await commit(ctx, {
     action: 'outage.post', target: id, input,
     gate: `SELECT 1 FROM outages o JOIN users u ON ${activeActor}
@@ -397,10 +399,10 @@ export async function outagePost(ctx: Context, id: string) {
       statement(ctx, `UPDATE tickets SET updated_at = ?, version = version + 1,
           status = CASE WHEN ? = 1 AND id IN (SELECT t.id FROM users u JOIN outage_tickets ot ON ${activeActor}
               JOIN tickets t ON t.id = ot.ticket_id WHERE ot.outage_id = ? AND t.status IN ('open','pending')
-              AND t.merged_into_id IS NULL AND ${staffTicket} AND ${taskResolutionGate('t')}) THEN 'resolved' ELSE status END,
+              AND t.merged_into_id IS NULL AND ${staffTicket} AND ${canResolve}) THEN 'resolved' ELSE status END,
           resolved_at = CASE WHEN ? = 1 AND id IN (SELECT t.id FROM users u JOIN outage_tickets ot ON ${activeActor}
               JOIN tickets t ON t.id = ot.ticket_id WHERE ot.outage_id = ? AND t.status IN ('open','pending')
-              AND t.merged_into_id IS NULL AND ${staffTicket} AND ${taskResolutionGate('t')}) THEN COALESCE(resolved_at, ?) ELSE resolved_at END
+              AND t.merged_into_id IS NULL AND ${staffTicket} AND ${canResolve}) THEN COALESCE(resolved_at, ?) ELSE resolved_at END
         WHERE (? = 1 OR ? = 1) AND ${committed} AND id IN (SELECT t.id FROM users u JOIN outage_tickets ot ON ${activeActor}
           JOIN tickets t ON t.id = ot.ticket_id WHERE ot.outage_id = ? AND t.status IN ('open','pending')
           AND t.merged_into_id IS NULL AND ${staffTicket})`,

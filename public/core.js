@@ -195,12 +195,7 @@ export function updateThemeLabel() {
   themeToggle.title = label;
 }
 
-export const navGroups = [
-  { cap:'ワークスペース', links: [['home','home','ホーム'],['inbox','inbox','受信箱'],['tickets','tickets','チケット'],['requests','check','申請・承認'],['knowledge','book','ナレッジ'],['templates','reply','定型返信'],['schedules','repeat','定期起票'],['absences','user','不在・当番']] },
-  { cap:'サービス', links: [['catalog','grid','サービスカタログ'],['assets','box','資産・CMDB'],['licenses','key','SaaS ライセンス'],['changes','swap','変更管理'],['outages','alert','障害のお知らせ'],['sla','clock','SLA・ルーティング'],['reports','chart','レポート']] },
-];
-export const adminLinks = [['users','users','ユーザー管理'],['groups','group','グループ管理'],['departments','building','部署管理'],['workflows','tickets','ワークフロー設定'],['automation','bolt','自動化ルール'],['fulfillment','check','入社・退職の作業'],['audit','shield','監査ログ'],['governance','lock','権限棚卸し'],['integrations','group','ローカル連携']];
-export const sectionOf = { ticket:'tickets', policies:'knowledge', article:'knowledge', edit:'knowledge', request:'requests', settings:'', catalog:'catalog', inbox:'inbox', asset:'assets', sla:'sla', changes:'changes', governance:'governance', integrations:'integrations' };
+const sectionOf = { ticket:'tickets', policies:'knowledge', article:'knowledge', edit:'knowledge', request:'requests', asset:'assets' };
 export const pageTitle = {
   home:'ホーム', inbox:'受信箱', tickets:'チケット', ticket:'チケット詳細', catalog:'サービスカタログ', requests:'申請・承認',
   request:'申請詳細', knowledge:'ナレッジ', policies:'ナレッジ', article:'記事', edit:'記事を編集', reports:'運用・レポート',
@@ -211,30 +206,50 @@ export const pageTitle = {
 
 export function refreshChrome(page) {
   const section = sectionOf[page] ?? page;
-  // Requesters get only their own entry points: home, services and knowledge.
-  const groups = state.user?.role === 'requester'
-    ? [{ cap: 'ワークスペース', links: [['home','home','ホーム'],['catalog','grid','サービスを申請'],['knowledge','book','ナレッジ']] }]
-    : navGroups.map((group) => ({ ...group, links: group.links.filter(([id]) => id !== 'reports' || state.user) }));
-  if (state.auditor?.granted) {
-    groups.push({ cap:'管理', links: adminLinks.filter(([id]) => id === 'audit' || id === 'governance') });
-  } else if (state.user?.role === 'admin') {
-    groups.push({ cap:'管理', links: adminLinks });
-  } else if (state.user?.role === 'agent') {
-    // An agent named as an access-review supervisor sees only their reviews.
-    groups.push({ cap:'管理', links: adminLinks.filter(([id]) => id === 'governance') });
+  const role = state.user?.role;
+  const requester = role === 'requester';
+  const restricted = state.user?.approval_only;
+  shell.classList.toggle('no-unlink', Boolean(state.user?.company && role !== 'admin'));
+  const auditor = state.auditor?.granted;
+  const admin = role === 'admin' && !auditor;
+  const link = ([id, glyph, label = pageTitle[id]]) => `<a href="#${id}" title="${e(t(label))}" ${section === id ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${e(t(label))}</span></a>`;
+  const primary = restricted ? [['requests','check','承認待ち']] : requester
+    ? [['home','home'],['catalog','grid','サービスを申請'],['knowledge','book']]
+    : [['home','home'],['inbox','inbox'],['tickets','tickets'],['requests','check'],['knowledge','book'],['reports','chart','レポート']];
+
+  // Filter before grouping so a single destination never needs a submenu.
+  function group(label, glyph, ...items) {
+    const links = items.filter(Boolean);
+    const children = links.map(link).join('');
+    if (links.length < 2) return children;
+    const active = links.some(([id]) => section === id);
+    return `<details name="sidebar" ${active ? 'open' : ''}><summary title="${e(t(label))}">${icon(glyph)}<span>${e(t(label))}</span>${icon('chevron')}</summary>${children}</details>`;
   }
-  // Side navigation (titles name the rail icons) and the phone bottom tabs.
-  const link = ([id, glyph, label]) => `<a href="#${id}" title="${e(t(label))}" ${section === id ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${e(t(label))}</span></a>`;
-  nav.innerHTML = state.user ? groups.map((group) => `<p class="nav-cap">${e(t(group.cap))}</p>${group.links.map(link).join('')}`).join('') : '';
-  tabbar.innerHTML = state.user ? groups[0].links.slice(0, 4).map(link).join('') +
+  const operations = requester || restricted ? '' :
+    group('チケット運用','filter',['templates','reply'],['schedules','repeat'],['absences','user'],['sla','clock']) +
+    group('サービス管理','grid',['catalog','book'],admin && ['workflows','tickets'],admin && ['fulfillment','check']) +
+    group('資産・ライセンス','box',['assets','grid'],['licenses','key']) +
+    group('変更・障害','swap',['changes','repeat'],['outages','alert']);
+  const administration = restricted ? '' : (admin ?
+    group('自動化・連携','bolt',['automation','filter'],!state.user?.company && ['integrations','group']) +
+    group('ユーザー・組織','users',['users','user'],['groups','group'],['departments','building']) : '') +
+    group('監査・権限','shield',(admin || auditor) && ['audit','tickets'],(!requester || auditor) && ['governance','lock','権限棚卸し']);
+  nav.innerHTML = role ? [primary.map(link).join(''),operations,administration].filter(Boolean).join('<hr>') : '';
+  nav.querySelector(':scope > a[aria-current]')?.scrollIntoView({block:'nearest'});
+  tabbar.innerHTML = role ? primary.slice(0,4).map(link).join('') +
     `<button type="button" data-action="menu" aria-controls="sidebar" aria-expanded="false">${icon('menu')}<span>${e(t('メニュー'))}</span></button>` : '';
   tabbar.hidden = !state.user;
   tabbar.setAttribute('aria-label', t('主要メニュー'));
-  account.innerHTML = state.user ? `<span class="avatar">${e(state.user.name.slice(0,1))}</span><span><strong>${e(state.user.name)}</strong><small>${e(t(roles[state.user.role] ?? state.user.role))}</small></span>` : '';
+  const roleLabel = restricted ? t('承認待ち') : t(roles[role] ?? role ?? '');
+  account.innerHTML = state.user ? `<span class="avatar" aria-hidden="true">${e(Array.from(state.user.name)[0])}</span><span><strong>${e(state.user.name)}</strong><small>${e([state.user.company,roleLabel].filter(Boolean).join(' · '))}</small></span>` : '';
   account.hidden = !state.user;
+  account.title = state.user?.name ?? '';
+  shell.querySelector('.mailbox').hidden = !role || requester || Boolean(restricted);
+  const jump = shell.querySelector('[data-action="palette"]');
+  if (jump) jump.hidden = Boolean(restricted);
   themeToggle.hidden = false;
-  crumb.textContent = state.user ? t(pageTitle[page] ?? 'IT サポート') : t('IT サポート');
-  document.title = `SURF | ${state.user ? t(pageTitle[page] ?? 'IT サポート') : t('IT サポート')}`;
+  crumb.textContent = t((role && pageTitle[page]) || 'IT サポート');
+  document.title = 'SURF | ' + crumb.textContent;
   applyStaticText();
 }
 

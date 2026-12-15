@@ -4,7 +4,7 @@ import { auditorGrantFor, auditorLogWindow } from './governance.js';
 import { parseCalendar } from './reports.js';
 import { completedBusinessMinutes, type BusinessCalendar } from './sla-calendar.js';
 import { activeActor, rows, statement, visibleTicket, type Context } from './store.js';
-import { recentArticles } from './articles.js';
+import { portalTopics, recentArticles } from './articles.js';
 import { recentTickets, todayQueue } from './tickets.js';
 import { portalOutages } from './outages.js';
 
@@ -296,8 +296,9 @@ interface PortalTicketRow extends Record<string, unknown> {
 export async function homePortal(ctx: Context) {
   const now = new Date();
   const since = new Date(now.getTime() - PORTAL_RESOLVED_DAYS * 86_400_000).toISOString();
-  const [tickets, inbox, articles, services, outages] = await Promise.all([
+  const [tickets, inbox, articles, services, outages, topics] = await Promise.all([
     rows<PortalTicketRow>(statement(ctx, `SELECT t.id,t.number,t.kind,t.title,t.status,t.updated_at,
+        ${ctx.company ? '(SELECT state FROM surf_incidents WHERE ticket_id=t.id) AS incident_state,' : ''}
         assigned.name AS assignee,author.name AS reply_author,substr(r.body,1,160) AS reply_body
       FROM tickets t JOIN users u ON ${activeActor}
       LEFT JOIN users assigned ON assigned.id = t.assignee_id
@@ -314,14 +315,16 @@ export async function homePortal(ctx: Context) {
       JOIN support_groups g ON g.id = v.fulfillment_group_id AND g.active = 1 JOIN users u ON ${activeActor}
       ORDER BY v.item_id LIMIT ?`, ctx.actor.id, PORTAL_SERVICE_LIMIT)),
     portalOutages(ctx),
+    portalTopics(ctx),
   ]);
   const ticketItems = tickets.map((row) => {
     // A requester's public reply reopens a pending ticket (and resumes its
     // SLA), so pending always means the support side is waiting on them.
-    const waiting = row.status === 'pending';
+    const waiting = row.incident_state ? row.incident_state === 'waiting_user' : row.status === 'pending';
     const next = row.status === 'resolved' ? { step: 'resolved' }
       : waiting ? { step: 'answer', from: row.reply_author ?? row.assignee, question: row.reply_body }
-        : row.assignee ? { step: 'working', from: row.assignee } : { step: 'received' };
+        : (row.incident_state ? row.incident_state !== 'open' : row.assignee)
+          ? { step: 'working', from: row.assignee } : { step: 'received' };
     return {
       type: 'ticket', id: row.id, number: row.number, kind: row.kind, title: row.title,
       status: row.status, updatedAt: row.updated_at, link: `#tickets?id=${encodeURIComponent(row.id)}`,
@@ -349,6 +352,7 @@ export async function homePortal(ctx: Context) {
     items: items.slice(0, PORTAL_REQUEST_LIMIT),
     articles,
     services,
+    topics,
     outages,
   });
 }

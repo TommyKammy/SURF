@@ -308,11 +308,12 @@ test('only an affirmative decision about the exact approved article can publish 
 });
 
 test('a stale job or intervening staff, policy or publication change cancels the model decision', async () => {
-  for (const change of ['note', 'reply', 'assignment', 'stop', 'expired', 'withdraw']) {
+  for (const change of ['note', 'reply', 'assignment', 'stop', 'expired', 'withdraw', 'competing']) {
     await configure('openai');
     const title = 'TypeScript TS2307 hold-' + change;
     const id = await create({ ...external, title });
     await until(() => one('SELECT 1 FROM test_calls WHERE title=? AND hold=1', title), title);
+    let other;
     try {
       assert.equal((await ok('requester', ticketPath(id))).ticket.auto_reply_pending, true);
       if (change === 'note' || change === 'reply') {
@@ -327,6 +328,9 @@ test('a stale job or intervening staff, policy or publication change cancels the
       } else if (change === 'stop') {
         await configure('off');
         await configure('openai'); // Same settings, new revision.
+      } else if (change === 'competing') {
+        other = (await ok('admin','articles',{title:article.title,body:'環境の更新中です。担当者にご相談ください。',
+          category:'IT/開発',publication:'publish',visibility:'company'})).targetId;
       } else if (change === 'expired') {
         await app.db.prepare('UPDATE ticket_assist_runs SET created_at=? WHERE ticket_id=?')
           .bind(new Date(Date.now() - 120000).toISOString(), id).run();
@@ -339,6 +343,7 @@ test('a stale job or intervening staff, policy or publication change cancels the
       assert.equal(kept.sent, 0, change);
       assert.equal(Boolean(kept.first_response_at), change === 'reply');
     } finally {
+      if (other) await app.db.prepare('UPDATE articles SET published_version=NULL WHERE id=?').bind(other).run();
       if (change === 'withdraw') {
         await app.db.prepare('UPDATE articles SET published_version=1 WHERE id=?').bind(article.id).run();
       }

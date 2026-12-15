@@ -22,6 +22,19 @@ export const importFields = [
 const copy = {
   ja: {
     title: '資産・CMDB',
+    stock:'貸与状況',available:'引当可能',reserved:'予約済み',shipped:'輸送中',received:'貸与中',
+    reserve:'在庫を予約',ship:'発送',receive:'受領',recover:'未着機器を回収',withdraw:'運用離脱',releaseLoan:'予約取消',
+    loanParent:'貸与申請の親作業票を開く',loanLocked:'貸与処理中です。割当と状態は申請の親作業票で管理します。',
+    ledger: '機器台帳', kind: '機器種別', pc: 'PC', mobile: 'モバイル', peripheral: '周辺機器',
+    product: '製品名・型番', assetDepartment: '台帳上の部署', userDepartment: '利用者の所属',
+    ledgerSearch: '資産ID・名称・製品・部署・場所',
+    review: '要確認', issue_department: '所属不一致', issue_inactive: '利用者が無効です',
+    issue_category: '分類を端末に戻してください', issue_location: '設置場所が未登録です',
+    issue_unregistered: '機器情報が未登録です', issue_unassigned: '利用中の機器に利用者がいません',
+    issue_assigned: '在庫または廃止済みの機器に利用者がいます',
+    ledgerHint: '設置場所も入力してください。利用者の所属と異なる部署は要確認として表示します。',
+    mine: '自分の資産',
+    mineIntro: 'あなたが利用者として登録されている資産です。',
     intro: '利用できる資産だけを表示します。チケットとの関連、利用者と状態の履歴、CSV 取込を管理できます。',
     visibleOnly: '権限のない資産は一覧・候補・集計に含まれません。',
     newAsset: '資産を登録',
@@ -34,6 +47,7 @@ const copy = {
     group: '担当グループ',
     chooseGroup: '担当グループを選択',
     assignee: '利用者',
+    assigneeSearch: '利用者を検索',
     unassigned: '未割り当て',
     autoGroup: '所属グループから自動',
     filter: '絞り込む',
@@ -63,7 +77,7 @@ const copy = {
     ciGroup: 'CIグループ',
     os: 'OS',
     osVersion: 'OSバージョン',
-    warrantyEnd: 'PC保証期限',
+    warrantyEnd: '保証期限',
     criticality: '重要度',
     businessOwner: '業務責任者',
     businessOwnerSearch: '業務責任者を検索',
@@ -155,7 +169,7 @@ const copy = {
     fieldNotes: '備考',
     fieldOs: 'OS',
     fieldOsVersion: 'OSバージョン',
-    fieldWarrantyEnd: 'PC保証期限',
+    fieldWarrantyEnd: '保証期限',
     fieldCriticality: '重要度',
     fieldBusinessOwnerId: '業務責任者',
     relatedAssets: '関連資産',
@@ -181,7 +195,8 @@ const copy = {
     contractEditTitle: '保証・サポート契約を編集',
     contractKind: '契約の種類',
     contractKindWarranty: '保証',
-    contractKindSupport: 'サポート',
+    contractKindSupport: 'サポート', contractKindLease:'リース',
+    transfer:'異動を反映',lend:'代替機を貸し出す',return:'返却を記録',restock:'点検後に在庫へ戻す',retire:'廃棄を確定',
     contractName: '契約名',
     contractContact: '連絡先',
     contractExpiresOn: '契約期限',
@@ -213,6 +228,19 @@ const copy = {
   },
   en: {
     title: 'Assets & CMDB',
+    stock:'Loan status',available:'Available',reserved:'Reserved',shipped:'In transit',received:'On loan',
+    reserve:'Reserved',ship:'Shipped',receive:'Received',recover:'Recovered',withdraw:'Withdrawn',releaseLoan:'Reservation cancelled',
+    loanParent:'Open parent request',loanLocked:'Assignment and status are managed on the parent request ticket during the loan.',
+    ledger: 'Equipment register', kind: 'Equipment type', pc: 'PC', mobile: 'Mobile', peripheral: 'Peripheral',
+    product: 'Product / model', assetDepartment: 'Recorded department', userDepartment: 'Assignee department',
+    ledgerSearch: 'ID, name, model, department or location',
+    review: 'Needs review', issue_department: 'Department mismatch', issue_inactive: 'Inactive assignee',
+    issue_category: 'Restore the Device category', issue_location: 'Missing location',
+    issue_unregistered: 'Equipment details missing', issue_unassigned: 'In use without an assignee',
+    issue_assigned: 'Stock or retired equipment has an assignee',
+    ledgerHint: 'Enter a location too. Department mismatches are flagged for review.',
+    mine: 'My assets',
+    mineIntro: 'Assets assigned to you.',
     intro: 'Only assets you can access are shown. Manage ticket links, status and assignee history, and CSV imports.',
     visibleOnly: 'Assets outside your permissions are excluded from lists, suggestions and counts.',
     newAsset: 'Add asset',
@@ -225,6 +253,7 @@ const copy = {
     group: 'Assignment group',
     chooseGroup: 'Choose an assignment group',
     assignee: 'Assignee',
+    assigneeSearch: 'Search assignees',
     unassigned: 'Unassigned',
     autoGroup: 'From group membership',
     filter: 'Filter',
@@ -254,7 +283,7 @@ const copy = {
     ciGroup: 'CI group',
     os: 'OS',
     osVersion: 'OS version',
-    warrantyEnd: 'PC warranty end',
+    warrantyEnd: 'Warranty end',
     criticality: 'Criticality',
     businessOwner: 'Business owner',
     businessOwnerSearch: 'Search business owners',
@@ -346,7 +375,7 @@ const copy = {
     fieldNotes: 'Notes',
     fieldOs: 'OS',
     fieldOsVersion: 'OS version',
-    fieldWarrantyEnd: 'PC warranty end',
+    fieldWarrantyEnd: 'Warranty end',
     fieldCriticality: 'Criticality',
     fieldBusinessOwnerId: 'Business owner',
     relatedAssets: 'Related assets',
@@ -372,7 +401,8 @@ const copy = {
     contractEditTitle: 'Edit warranty or support contract',
     contractKind: 'Contract type',
     contractKindWarranty: 'Warranty',
-    contractKindSupport: 'Support',
+    contractKindSupport: 'Support', contractKindLease:'Lease',
+    transfer:'Transfer applied',lend:'Issue a spare',return:'Record return',restock:'Restock after inspection',retire:'Confirm disposal',
     contractName: 'Contract name',
     contractContact: 'Contact',
     contractExpiresOn: 'Contract expiry',
@@ -447,14 +477,14 @@ const changeActionKey = {
   'change.cancel': 'changeActionCancel',
 };
 const fieldKey = {
-  name: 'fieldName', category: 'fieldCategory', status: 'fieldStatus', groupId: 'fieldGroupId',
+  equipment: 'ledger', name: 'fieldName', category: 'fieldCategory', status: 'fieldStatus', groupId: 'fieldGroupId',
   assignedUserId: 'fieldAssignedUserId', serialNumber: 'fieldSerialNumber',
   location: 'fieldLocation', notes: 'fieldNotes',
   os: 'fieldOs', osVersion: 'fieldOsVersion', warrantyEnd: 'fieldWarrantyEnd',
   criticality: 'fieldCriticality', businessOwnerId: 'fieldBusinessOwnerId',
 };
 const badgeTone = { in_use: 'resolved', in_stock: 'pending', maintenance: 'open', retired: 'closed' };
-const contractKindKey = { warranty: 'contractKindWarranty', support: 'contractKindSupport' };
+const contractKindKey = { warranty: 'contractKindWarranty', support: 'contractKindSupport', lease:'contractKindLease' };
 export const contractKinds = Object.freeze(['warranty', 'support']);
 const renewalPageSize = 50;
 const renewalMaxOffset = 1_000_000;
@@ -572,7 +602,7 @@ export function assetContractsPanel(asset = {}, state = {}) {
   const nextOffset = offset + limit;
   const today = todayInTokyo();
   const head = `<div class="cmdb-section-head">
-    <h3 tabindex="-1">${e(l('contracts'))}</h3>
+    <h3 tabindex="-1">${e(asset.companyContracts?(getLanguage()==='en'?'Warranty, support and lease contracts':'保証・サポート・リース契約'):l('contracts'))}</h3>
     <div class="contract-head-actions">
       ${loaded && !denied ? `<button class="button secondary" type="button"
         data-action="asset-contracts-reload" data-id="${e(assetId)}">${e(l('contractsReload'))}</button>` : ''}
@@ -595,11 +625,11 @@ export function assetContractsPanel(asset = {}, state = {}) {
   } else if (loading) {
     body = `<p class="muted" role="status">${e(l('contractsLoading'))}</p>`;
   } else if (!loaded) {
-    body = `<p class="muted">${e(l('contractsIntro'))}</p>
+    body = `<p class="muted">${e(asset.companyContracts?(getLanguage()==='en'?'Check contracts and renewal dates.':'契約内容と更新期限を確認できます。'):l('contractsIntro'))}</p>
       <div class="form-actions contract-load-action"><button class="button secondary" type="button"
         data-action="asset-contracts-load" data-id="${e(assetId)}">${e(l('contractsLoad'))}</button></div>`;
   } else {
-    body = `<p class="muted">${e(l('contractsEmpty'))}</p>`;
+    body = `<p class="muted">${e(asset.companyContracts?(getLanguage()==='en'?'No contracts registered.':'登録されている契約はありません。'):l('contractsEmpty'))}</p>`;
   }
   const page = Math.floor(offset / limit) + 1;
   const pager = loaded && !error && (offset > 0 || truncated)
@@ -616,6 +646,11 @@ export function assetContractsPanel(asset = {}, state = {}) {
   </section>`;
 }
 
+export function companyContractTitle(creating) {
+  return getLanguage()==='en' ? (creating?'Add asset contract':'Edit asset contract')
+    : (creating?'資産の契約を追加':'資産の契約を編集');
+}
+
 export function assetContractForm(asset = {}, contract = {}, creating = true) {
   const assetId = String(asset?.id ?? '');
   const contractId = contractValue(contract, 'id');
@@ -624,8 +659,8 @@ export function assetContractForm(asset = {}, contract = {}, creating = true) {
   const name = contractValue(contract, 'name');
   const contact = contractValue(contract, 'contact');
   const expiresOn = contractValue(contract, 'expiresOn', 'expires_on');
-  const title = creating ? l('contractCreateTitle') : l('contractEditTitle');
-  const kindChoices = Object.fromEntries(contractKinds.map((value) => [value, contractKindLabel(value)]));
+  const title = asset.companyContracts ? companyContractTitle(creating) : creating ? l('contractCreateTitle') : l('contractEditTitle');
+  const kindChoices = Object.fromEntries((asset.companyContracts?[...contractKinds,'lease']:contractKinds).map((value) => [value, contractKindLabel(value)]));
   return `<form id="${creating ? 'asset-contract-create' : 'asset-contract-edit'}"
     class="form-stack" data-asset-contract data-id="${e(assetId)}"
     ${creating ? '' : `data-contract-id="${e(contractId)}" data-version="${e(version)}"`}>
@@ -773,6 +808,11 @@ export function importFieldLabel(key) {
   return l(fieldKey[key] ?? key);
 }
 
+function stockBadge(asset) {
+  return ['reserved','shipped'].includes(asset.loan_state)
+    ? `<span class="badge pending"><i></i>${e(l(asset.loan_state))}</span>` : statusBadge(asset.status);
+}
+
 function statusBadge(status) {
   return `<span class="badge ${e(badgeTone[status] ?? '')}"><i></i>${e(assetStatusLabel(status))}</span>`;
 }
@@ -798,8 +838,18 @@ function groupChoices(groups = []) {
   return Object.fromEntries(groups.map((group) => [group.id, group.name]));
 }
 
-function userChoices(users = [], current = null) {
-  const entries = users.map((user) => [user.id, user.name]);
+function assigneeField(name, users, asset) {
+  const search = users.length >= 50;
+  return `${search ? `<label>${e(l('assigneeSearch'))}<span class="search-field">${icon('search')}
+    <input type="search" data-assignee-search maxlength="80" autocomplete="off"
+      placeholder="${e(l('businessOwnerSearchPlaceholder'))}"></span>
+    <span class="muted" data-assignee-search-status role="status"></span></label>` : ''}
+    <label>${e(l('assignee'))}<select name="${name}" data-assignee-select>${options(
+      userChoices(users, asset), asset.assigned_user_id ?? '', l('unassigned'))}</select></label>`;
+}
+
+export function userChoices(users = [], current = null) {
+  const entries = users.map(user => [user.id, [user.name, user.department, user.id].filter(Boolean).join(' · ')]);
   if (current && current.assigned_user_id && !entries.some(([id]) => id === current.assigned_user_id)) {
     entries.push([current.assigned_user_id, current.assignee ?? current.assigned_user_id]);
   }
@@ -877,17 +927,47 @@ function attributeInput(name, asset, context) {
     ${searchable ? '<span class="muted" data-owner-search-status role="status"></span>' : ''}</label>`;
 }
 
+function equipmentChoices() {
+  return {pc:l('pc'), mobile:l('mobile'), peripheral:l('peripheral')};
+}
+
+function equipmentFields(asset) {
+  return `<fieldset class="form-stack"><legend>${e(l('ledger'))}</legend>
+    <div class="form-grid">
+      <label>${e(l('kind'))}<select name="equipmentKind" required>${options(equipmentChoices(),
+        asset.equipmentKind ?? asset.equipment_kind ?? '',l('notSet'))}</select></label>
+      <label>${e(l('product'))}<input name="product" required maxlength="160" value="${e(asset.product ?? '')}"></label>
+    </div>
+    <label>${e(l('assetDepartment'))}<input name="assetDepartment" required maxlength="120"
+      value="${e(asset.assetDepartment ?? asset.asset_department ?? '')}"></label>
+    <small class="muted">${e(l('ledgerHint'))}</small>
+  </fieldset>`;
+}
+
+function equipmentDetail(asset) {
+  if (!asset.equipment_kind && !asset.ledger_issue) return '';
+  return `<dt>${e(l('kind'))}</dt><dd>${e(asset.equipment_kind ? l(asset.equipment_kind) : '—')}</dd>
+    <dt>${e(l('product'))}</dt><dd>${e(asset.product ?? '—')}</dd>
+    <dt>${e(l('assetDepartment'))}</dt><dd>${e(asset.asset_department ?? '—')}</dd>
+    <dt>${e(l('userDepartment'))}</dt><dd>${e(asset.user_department ?? '—')}</dd>
+    ${asset.ledger_issue ? `<dt>${e(l('review'))}</dt><dd><strong>${e(l('issue_'+asset.ledger_issue))}</strong></dd>` : ''}`;
+}
+
 export function assetAttributeFields(
   asset = {}, context = {}, category = asset.category,
 ) {
   const names = categoryAttributeNames[category] ?? [];
   if (!names.length) return '';
-  return `<div class="form-grid">${names
+  return `${category === 'device' && context.equipmentLedger ? equipmentFields(asset) : ''}
+    <div class="form-grid">${names
     .map((name) => attributeInput(name, asset, context)).join('')}</div>`;
 }
 
 export function assetAttributePayload(values = {}, category = '') {
   const payload = {};
+  if (category === 'device' && values.equipmentKind !== undefined) {
+    payload.equipment = {kind:values.equipmentKind,product:values.product,department:values.assetDepartment};
+  }
   for (const name of categoryAttributeNames[category] ?? []) {
     const raw = values[name];
     const value = raw === null || raw === undefined ? '' : String(raw).trim();
@@ -932,18 +1012,26 @@ export function assetMetrics(counts = {}) {
     ${metric(l('retired'), counts.retired, 'shield', 'violet')}
     ${metric(l('unassignedCount'), counts.unassigned, 'user', 'amber')}
     ${metric(l('linked'), counts.linked, 'tickets', 'blue')}
+    ${counts.reserved || counts.shipped ? metric(l('reserved'),counts.reserved,'clock','amber')+
+      metric(l('shipped'),counts.shipped,'tickets','blue') : ''}
   </div>`;
 }
 
 export function assetFilters(params, context = {}) {
   const groups = context.groups ?? [];
   const users = context.users ?? [];
+  const selected = params.get('assigneeId');
+  const people = userChoices(users, { assigned_user_id: selected, assignee: context.assigneeName });
   return `<form id="asset-filters" class="filters" data-asset-filter>
-    <label>${e(l('search'))}<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="80" value="${e(params.get('q'))}" placeholder="${e(l('searchPlaceholder'))}"></span></label>
+    <label>${e(l('search'))}<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="80" value="${e(params.get('q'))}" placeholder="${e(l(context.equipmentLedger ? 'ledgerSearch' : 'searchPlaceholder'))}"></span></label>
     <label>${e(l('status'))}<select name="status">${options(statusChoices(), params.get('status'), l('all'))}</select></label>
     <label>${e(l('category'))}<select name="category">${options(categoryChoices(), params.get('category'), l('all'))}</select></label>
+    ${context.equipmentLedger ? `<label>${e(l('kind'))}<select name="equipmentKind">${options(equipmentChoices(),params.get('equipmentKind'),l('all'))}</select></label>
+      <label>${e(l('stock'))}<select name="stock">${options({available:l('available'),reserved:l('reserved'),shipped:l('shipped'),received:l('received')},params.get('stock'),l('all'))}</select></label>
+      <label>${e(l('ledger'))}<select name="ledger">${options({review:l('review'),department:l('issue_department')},params.get('ledger'),l('all'))}</select></label>` : ''}
     ${groups.length ? `<label>${e(l('group'))}<select name="groupId">${options(groupChoices(groups), params.get('groupId'), l('all'))}</select></label>` : ''}
-    ${users.length ? `<label>${e(l('assignee'))}<select name="assigneeId">${options(userChoices(users), params.get('assigneeId'), l('all'))}</select></label>` : ''}
+    ${users.length ? `<label>${e(l('assignee'))}<select name="assigneeId">${options(people, selected, l('all'))}</select></label>`
+      : selected ? `<input type="hidden" name="assigneeId" value="${e(selected)}">` : ''}
     <button class="button secondary" type="submit">${e(l('filter'))}</button>
   </form>`;
 }
@@ -952,24 +1040,30 @@ function assetRow(asset, selectedId = '') {
   const selected = asset.id === selectedId;
   return `<button type="button" class="row operation-row${selected ? ' active' : ''}" data-open="${e(asset.id)}" data-row-id="${e(asset.id)}" aria-controls="item-detail" aria-expanded="${selected}">
     <span class="normal" aria-hidden="true">◇</span>
-    <span class="operation-info"><strong>${e(asset.name)}</strong>${statusBadge(asset.status)}
-      <small><span class="mono">${e(asset.asset_tag)}</span> · ${e(assetCategoryLabel(asset.category))} · ${e(asset.group_name ?? '')}${asset.assignee ? ` · ${e(asset.assignee)}` : ` · ${e(l('unassigned'))}`}</small></span>
+    <span class="operation-info"><strong>${e(asset.name)}</strong>${stockBadge(asset)}
+      <small><span class="mono">${e(asset.asset_tag)}</span> · ${e(asset.equipment_kind ? l(asset.equipment_kind) : assetCategoryLabel(asset.category))} · ${e(asset.group_name ?? '')}${asset.assignee ? ` · ${e(asset.assignee)}` : ` · ${e(l('unassigned'))}`}</small>
+      ${asset.ledger_issue ? `<small><strong>${e(l('review'))} · ${e(l('issue_'+asset.ledger_issue))}</strong></small>` : ''}</span>
   </button>`;
 }
 
 export function assetsPage(params, data = {}, user = {}) {
   const assets = data.assets ?? [];
+  const assignee = params.get('assigneeId');
+  const mine = assignee && assignee === user.id;
   const canWrite = user.role === 'admin'
     || (user.role === 'agent' && (data.options?.groups?.length ?? 0) > 0);
   const actions = canWrite ? `<div class="form-actions">
     <button class="button secondary" type="button" data-action="asset-import">${e(l('importCsv'))}</button>
     <button class="button primary" type="button" data-action="asset-create">${e(l('newAsset'))}</button>
   </div>` : '';
-  return `<div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('intro'))}</p></div>${actions}</div>
+  return `<div class="page-heading"><div><h1>${e(l(mine ? 'mine' : 'title'))}</h1><p>${e(l(mine ? 'mineIntro' : 'intro'))}</p></div>${actions}</div>
     ${assetViewTabs(params, data, user)}
     ${data.counts ? assetMetrics(data.counts) : ''}
+    ${data.assetReview ? `<div class="form-actions"><a class="button secondary" href="#assets?view=inventory&section=mine">自分の棚卸に回答</a>
+      ${user.role==='admin'?'<a class="button secondary" href="#assets?view=inventory">棚卸・異動・端末照合</a>':''}</div>`:''}
+    ${expiryPanel(data.expiry)}
     <section class="card">
-      ${assetFilters(params, data.options ?? data)}
+      ${assetFilters(params, { ...(data.options ?? data), assigneeName: mine ? user.name : assets[0]?.assignee })}
       <div class="list">${assets.length ? assets.map((asset) => assetRow(asset, params.get('id') ?? '')).join('') : empty(l('noAssets'))}</div>
       ${data.truncated ? `<p class="muted limit">${e(l('latest'))}</p>` : ''}
     </section>
@@ -1028,7 +1122,9 @@ function changeHistoryBody(detail) {
 function historyItem(entry, context) {
   const detail = entry.detail ?? {};
   let body = '';
-  if (entry.kind === 'status' && detail.from !== undefined) {
+  if (detail.movement) {
+    body = `<p>${e(l(detail.movement==='cancel'?'releaseLoan':detail.movement))}</p>`;
+  } else if (entry.kind === 'status' && detail.from !== undefined) {
     body = `<p>${e(assetStatusLabel(detail.from))} → ${e(assetStatusLabel(detail.to))}</p>`;
   } else if (entry.kind === 'assigned' && detail.from !== undefined) {
     const from = entry.from_user ?? detail.from;
@@ -1084,15 +1180,20 @@ export function assetPanel(asset, history = [], tickets = [], context = {}, user
       || (user.role === 'agent' && !context.auditor && !user.auditor);
   const contractMarkup = contractAccess ? assetContractsPanel(asset, contracts ?? {}) : '';
   const tools = canManage ? `<div class="tools">
+    ${asset.loan_state ? `<p class="muted">${e(l('loanLocked'))}</p>
+      ${asset.loan_parent ? `<a href="#ticket/${e(encodeURIComponent(asset.loan_parent))}">${e(l('loanParent'))}</a>` : ''}` : asset.lifecycle?.locked ? '' : `
     <button class="button secondary" type="button" data-action="asset-edit" data-id="${e(asset.id)}">${e(l('edit'))}</button>
-    <button class="button secondary" type="button" data-action="asset-assign" data-id="${e(asset.id)}">${e(l('changeAssignee'))}</button>
+    <button class="button secondary" type="button" data-action="asset-assign" data-id="${e(asset.id)}">${e(l('changeAssignee'))}</button>`}
     <button class="button secondary" type="button" data-action="asset-link" data-id="${e(asset.id)}">${e(l('linkTicket'))}</button>
   </div>` : `<p class="muted">${e(l('readOnly'))}</p>`;
-  return `<div class="detail-meta">${statusBadge(asset.status)}<span>${e(assetCategoryLabel(asset.category))}</span><span>${e(asset.group_name ?? '')}</span></div>
+  return `<div class="detail-meta">${stockBadge(asset)}<span>${e(assetCategoryLabel(asset.category))}</span><span>${e(asset.group_name ?? '')}</span></div>
     <dl class="props">
       <dt>${e(l('assetTag'))}</dt><dd class="mono">${e(asset.asset_tag)}</dd>
       <dt>${e(l('name'))}</dt><dd>${e(asset.name)}</dd>
-      <dt>${e(l('assignee'))}</dt><dd>${e(asset.assignee ?? l('unassigned'))}</dd>
+      <dt>${e(l('assignee'))}</dt><dd>${user.role === 'admin' && asset.assigned_user_id
+        ? `<a href="#users?id=${e(encodeURIComponent(asset.assigned_user_id))}">${e(asset.assignee ?? asset.assigned_user_id)}</a>`
+        : e(asset.assignee ?? l('unassigned'))}</dd>
+      ${equipmentDetail(asset)}
       ${assetAttributeDetail(asset, context)}
       <dt>${e(l('serialNumber'))}</dt><dd>${e(asset.serial_number ?? '—')}</dd>
       <dt>${e(l('location'))}</dt><dd>${e(asset.location ?? '—')}</dd>
@@ -1100,6 +1201,7 @@ export function assetPanel(asset, history = [], tickets = [], context = {}, user
       <dt>${e(l('updated'))}</dt><dd>${time(asset.updated_at)}</dd>
       <dt>${e(l('version'))}</dt><dd>${e(asset.version)}</dd>
     </dl>${tools}
+    ${canManage ? lifecyclePanel(asset) : ''}
     ${relationMarkup}
     ${contractMarkup}
     <section class="section"><h3>${e(l('relatedTickets'))}</h3>${relatedTickets(asset, tickets, canManage, context)}</section>
@@ -1116,8 +1218,12 @@ export function assetForm(asset = {}, context = {}, creating = false) {
   }
   const users = context.users ?? [];
   const groupMap = groupChoices(groups);
-  const userMap = userChoices(users, asset);
   const title = creating ? l('createTitle') : l('editTitle');
+  const device = !creating && asset.companyContracts && asset.category === 'device';
+  const categories = device ? {device:assetCategoryLabel('device')} : categoryChoices();
+  const states = device && asset.status !== 'in_stock'
+    ? {[asset.status]:assetStatusLabel(asset.status)} : statusChoices();
+  if (device && asset.status !== 'retired') delete states.retired;
   return `<form id="${creating ? 'asset-create' : 'asset-edit'}" class="form-stack"${creating ? '' : ` data-id="${e(asset.id)}" data-version="${e(asset.version)}"`}>
     <h2>${e(title)}</h2>
     ${creating
@@ -1125,12 +1231,12 @@ export function assetForm(asset = {}, context = {}, creating = false) {
       : `<label>${e(l('assetTag'))}<span class="readonly-value mono">${e(asset.asset_tag)}</span></label>`}
     <label>${e(l('name'))}<input name="name" required maxlength="140" value="${e(valueOf(asset.name))}"></label>
     <div class="form-grid">
-      <label>${e(l('category'))}<select name="category">${options(categoryChoices(), asset.category ?? 'other')}</select></label>
-      <label>${e(l('status'))}<select name="status">${options(statusChoices(), asset.status ?? 'in_stock')}</select></label>
+      <label>${e(l('category'))}<select name="category">${options(categories, asset.category ?? 'other')}</select></label>
+      <label>${e(l('status'))}<select name="status">${options(states, asset.status ?? 'in_stock')}</select></label>
     </div>
     <div data-asset-attributes>${assetAttributeFields(asset, context, asset.category ?? 'other')}</div>
     <label>${e(l('group'))}<select name="groupId" required>${options(groupMap, asset.group_id ?? '', l('chooseGroup'))}</select></label>
-    <label>${e(l('assignee'))}<select name="assignedUserId">${options(userMap, asset.assigned_user_id ?? '', l('unassigned'))}</select></label>
+    ${assigneeField('assignedUserId', users, asset)}
     <div class="form-grid">
       <label>${e(l('serialNumber'))}<input name="serialNumber" maxlength="120" value="${e(valueOf(asset.serial_number))}"></label>
       <label>${e(l('location'))}<input name="location" maxlength="200" value="${e(valueOf(asset.location))}"></label>
@@ -1145,9 +1251,8 @@ export function assetForm(asset = {}, context = {}, creating = false) {
 
 export function assetAssignForm(asset, context = {}) {
   return `<form id="asset-assign" class="form-stack" data-id="${e(asset.id)}" data-version="${e(asset.version)}">
-    <h2>${e(l('assignTitle'))}</h2>
     <p class="muted">${e(asset.asset_tag)} · ${e(asset.name)}</p>
-    <label>${e(l('assignee'))}<select name="userId">${options(userChoices(context.users ?? [], asset), asset.assigned_user_id ?? '', l('unassigned'))}</select></label>
+    ${assigneeField('userId', context.users ?? [], asset)}
     <p class="muted">${e(l('keepEmpty'))}</p>
     ${errorSlot}<div class="form-actions">
       <button type="button" class="button secondary" data-action="close">${e(l('cancel'))}</button>
@@ -1244,7 +1349,7 @@ export function importPreview(preview, context = {}) {
 function assetLinkRow(asset) {
   return `<a href="#assets?id=${e(asset.id)}" data-open="${e(asset.id)}">
     <span><strong>${e(asset.name)}</strong><small><span class="mono">${e(asset.asset_tag)}</span> · ${e(assetCategoryLabel(asset.category))} · ${e(asset.group_name ?? '')}</small></span>
-    ${statusBadge(asset.status)}${icon('chevron')}
+    ${stockBadge(asset)}${icon('chevron')}
   </a>`;
 }
 
@@ -1260,4 +1365,46 @@ export function assetSuggestions(ticket, assets = []) {
     ${assets.map((asset) => `<div class="suggestion-row"><span><strong>${e(asset.name)}</strong> <small class="mono">${e(asset.asset_tag)}</small></span>
       <button class="button secondary" type="button" data-action="ticket-asset-link" data-ticket="${e(ticket.id)}" data-asset="${e(asset.id)}">${e(l('link'))}</button></div>`).join('')}
   </section>`;
+}
+
+function expiryPanel(mail) {
+  if(!mail?.items?.length) return '';
+  const en=getLanguage()==='en';
+  return `<section class="card padded" data-expiry><h2>${en?'Contract expiry · simulated mail':'契約満了のお知らせ（模擬メール）'}</h2>
+    <ul class="list">${mail.items.map(m=>`<li><a href="#assets?id=${e(encodeURIComponent(m.asset_id))}">
+      <strong>${e(m.asset_tag)}</strong> · ${e(contractKindLabel(m.kind))} · ${e(m.expires_on)}</a>
+      <small>${time(m.sent_at)}</small></li>`).join('')}</ul>
+    ${mail.truncated?`<p>${en?'First 50 shown. See renewals for more.':'先頭50件を表示しています。契約更新一覧で全件を確認してください。'}</p>`:''}</section>`;
+}
+
+function lifecyclePanel(asset) {
+  const life=asset.lifecycle;
+  if (!life || (!life.actions.length && !life.pairs.length && !life.certificates?.length)) return '';
+  const en=getLanguage()==='en';
+  const text=(ja,english)=>en?english:ja;
+  const certificate=kind=>kind==='erase'?text('消去証明書','Erasure certificate'):text('廃棄証明書','Disposal certificate');
+  const proof=kind=>`<label>${certificate(kind)}<select name="${kind}" required><option value="">—</option>
+    ${life.files.map(f=>`<option value="${e(f.id)}">#${e(f.number)} · ${e(f.filename)}</option>`).join('')}
+    </select></label>`;
+  const form=mode=>{
+    const disposal=mode==='retire';
+    const unavailable=disposal && life.files.length<2;
+    return `<details class="section"><summary>${e(l(mode))}</summary>
+      ${disposal?`<p>${text('関連作業票に非公開PDFを2通添付し、検査後に再表示してください。資産ID・発行元・内容を照合のうえ選択します。確定後は在庫に戻せません。',
+      'Attach two private PDFs to a linked ticket and reload after inspection. Check the asset ID, issuer and contents. Disposal is final.')}</p>`:''}
+      <form class="form-stack" data-lifecycle="${mode}" data-id="${e(asset.id)}" data-version="${e(asset.version)}">
+        ${mode==='lend'?`<label>${text('引当可能な同種の代替機の資産ID','Available spare asset ID of the same type')}<input name="assetTag" maxlength="40" required></label>`:''}
+        ${disposal?proof('erase')+proof('disposal'):`<label>${text('使用・保管場所','Location')}<input name="location" maxlength="200" required></label>`}
+        <label>${text('確認記録','Inspection / handover record')}<input name="reason" required maxlength="400"></label>
+        ${disposal?`<label><input type="checkbox" name="verified" required> ${text('現物と両証明書の一致を確認しました','Both certificates match this device')}</label>`:''}
+        ${errorSlot}<div class="form-actions"><button class="button secondary" ${unavailable?'disabled':''}>${e(l(mode))}</button></div>
+      </form></details>`;
+  };
+  return `<section class="section" data-lifecycle-panel><h3>${text('代替機・返却・廃棄','Replacement and return')}</h3>
+    ${life.pairs.map(p=>`<p>${p.is_original?text('代替機','Spare'):text('元機器','Original')}
+      <a href="#assets?id=${e(encodeURIComponent(p.id))}">${e(p.asset_tag)}</a> · ${time(p.started)} →
+      ${p.ended?time(p.ended):text('貸出中','On loan')}</p>`).join('')}
+    ${life.side==='original'?`<p>${text('代替機の資産詳細から先に返却を記録してください。','Return the spare first on its asset page.')}</p>`:''}
+    ${(life.certificates??[]).map(c=>`<p>${certificate(c.kind)} <a href="#ticket/${e(encodeURIComponent(c.ticket_id))}">${e(c.filename)}</a></p>`).join('')}
+    ${life.actions.map(form).join('')}</section>`;
 }

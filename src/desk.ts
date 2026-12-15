@@ -8,6 +8,7 @@
  * viewTicket expose the label, queue, merge and citation fields added here.
  */
 import { uuid } from './http.js';
+import { handoverOptions, handover, relatedCandidates, updateRelation } from './ticket-transfer.js';
 import type { Context } from './store.js';
 import { articleDraftFromTicket, articleVersionRead, draftList, draftRead, draftReview,
   draftSave, draftSubmit, reviewQueue, reviewerOptions } from './desk-articles.js';
@@ -66,6 +67,13 @@ export function deskRoute(ctx: Context, url: URL): Response | Promise<Response> 
   }
 
   if (collection === 'tickets' && id !== undefined && uuid.test(id)) {
+    if (ctx.company?.intake && path.length === 3) {
+      if (action === 'handover' && method === 'GET') return handoverOptions(ctx,id);
+      if (action === 'handover' && method === 'POST') return handover(ctx,id);
+      if (action === 'related' && method === 'GET') return relatedCandidates(ctx,id,url);
+      if (action === 'related' && method === 'POST') return updateRelation(ctx,id,false);
+      if (action === 'related' && method === 'DELETE') return updateRelation(ctx,id,true);
+    }
     if (path.length === 3 && action === 'accept' && method === 'POST') return ticketAccept(ctx, id);
     if (path.length === 3 && action === 'resolution' && method === 'POST') return ticketResolution(ctx, id);
     if (path.length === 3 && action === 'labels' && method === 'PATCH') return ticketLabelsUpdate(ctx, id);

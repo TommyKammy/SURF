@@ -3,6 +3,30 @@ import { fileURLToPath } from 'node:url';
 import { loadQualityReport } from './assist-quality-report.mjs';
 import { assistConfig } from './assist-config.mjs';
 import { start } from './runtime.mjs';
+import { companyOptions } from './company.mjs';
+
+if (!['0','1'].includes(process.env.SURF_INTAKE ?? '0')) throw new Error('Invalid SURF_INTAKE');
+const company = process.env.SURF_COMPANY_ID === undefined ? undefined : {
+  intake: process.env.SURF_INTAKE === '1',
+  channelDemo: process.env.SURF_CHANNEL_DEMO === '1',
+  noticeTemplates: process.env.SURF_NOTICE_TEMPLATES ? JSON.parse(process.env.SURF_NOTICE_TEMPLATES) : undefined,
+  contacts: process.env.SURF_INTAKE_CONTACTS ? JSON.parse(process.env.SURF_INTAKE_CONTACTS) : undefined,
+  classificationTree: process.env.SURF_INTAKE_TREE ? JSON.parse(process.env.SURF_INTAKE_TREE) : undefined,
+  priorities: process.env.SURF_INTAKE_PRIORITIES ? JSON.parse(process.env.SURF_INTAKE_PRIORITIES) : undefined,
+  catalogProxies: process.env.SURF_CATALOG_PROXIES ? JSON.parse(process.env.SURF_CATALOG_PROXIES) : undefined,
+  proxies: process.env.SURF_INTAKE_PROXIES ? JSON.parse(process.env.SURF_INTAKE_PROXIES) : undefined,
+  id: process.env.SURF_COMPANY_ID, mode: process.env.SURF_COMPANY_MODE ?? 'locked',
+  entraLinks: process.env.SURF_ENTRA_LINKS ? JSON.parse(process.env.SURF_ENTRA_LINKS) : undefined,
+  managerAlternates: (process.env.SURF_MANAGER_ALTERNATES ?? '').split(',').map(value => value.trim()).filter(Boolean),
+  approvers: (process.env.SURF_APPROVERS ?? '').split(',').map(value => value.trim()).filter(Boolean),
+  reportClient: process.env.SURF_REPORT_CLIENT ? JSON.parse(process.env.SURF_REPORT_CLIENT) : undefined,
+  reportClients: process.env.SURF_REPORT_CLIENTS ? JSON.parse(process.env.SURF_REPORT_CLIENTS) : undefined,
+};
+if (company) companyOptions(company);
+else if (process.env.SURF_ENTRA_LINKS || process.env.SURF_MANAGER_ALTERNATES || process.env.SURF_COMPANY_MODE || process.env.SURF_APPROVERS || process.env.SURF_REPORT_CLIENT || process.env.SURF_REPORT_CLIENTS || process.env.SURF_INTAKE === '1' || process.env.SURF_INTAKE_PROXIES || process.env.SURF_INTAKE_PRIORITIES
+    || process.env.SURF_INTAKE_CONTACTS || process.env.SURF_INTAKE_TREE) {
+  throw new Error('SURF_COMPANY_ID is required for company settings');
+}
 
 const port = Number(process.env.SURF_PORT ?? 8794);
 // 0 asks the OS for a free loopback port. Tests use it to avoid racing another
@@ -16,15 +40,17 @@ const interval = Number(process.env.SURF_OPERATIONS_INTERVAL_MS ?? process.env.S
 if (!Number.isFinite(interval) || interval < 1000) {
   throw new Error('SURF_OPERATIONS_INTERVAL_MS は 1000 以上で指定してください。');
 }
-const runnerEnabled = !['0', 'false', 'off', 'no'].includes(
+const runnerEnabled = company?.mode !== 'locked' && !['0', 'false', 'off', 'no'].includes(
   String(process.env.SURF_OPERATIONS_RUNNER ?? '').toLowerCase(),
 );
-const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL('../.local/data', import.meta.url));
+const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL(
+  company ? '../.local/companies/' + company.id + '/data' : '../.local/data', import.meta.url));
 const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
 
 // The coding subscription is reserved for the isolated development trial.
-const { enabled, openai } = assistConfig();
-const { mf, url } = await start({ port, persist, embeddings:process.env.SURF_POLICY_EMBEDDINGS!=='0', qualityReport: await loadQualityReport(), assist: { enabled, openai } });
+const { enabled, openai } = company ? { enabled:false } : assistConfig();
+const { mf, url } = await start({ port, persist, company, embeddings:!company && process.env.SURF_POLICY_EMBEDDINGS!=='0',
+  qualityReport: company ? undefined : await loadQualityReport(), assist: { enabled, openai } });
 let child = null;
 let restartTimer = null;
 let stopping = false;
@@ -40,7 +66,7 @@ function launch() {
   if (!runnerEnabled || stopping) return;
   const processHandle = spawn(process.execPath, [
     runner, '--url', url.origin, '--interval', String(interval),
-  ], { stdio: 'inherit', env: process.env });
+  ], { stdio: 'inherit', env: company ? {SURF_COMPANY_ID:company.id} : process.env });
   child = processHandle;
   let finished = false;
   const finish = (reason) => {
@@ -80,7 +106,7 @@ async function shutdown() {
   process.exit(0);
 }
 
-console.log(`SURF ITSM  |  ${url.origin}  |  ローカルデモ`);
+console.log(`SURF ITSM  |  ${url.origin}  |  ローカルデモ${company ? ' / ' + company.id + ' / ' + company.mode : ''}`);
 console.log(runnerEnabled
   ? `自動処理    |  SLA期限スキャン + 自動化の時間経過 + 模擬配送/承認済み作業  |  ${interval}ms`
   : '自動処理    |  SURF_OPERATIONS_RUNNER により停止中');

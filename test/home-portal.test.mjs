@@ -150,6 +150,30 @@ test('the requester home shows published outages with a report button or a link 
   assert.match(html, /outage-banner done/);
 });
 
+test('guide titles and subtree counts reflect only published articles the requester can open', async () => {
+  const cookie = await login('admin');
+  async function add(title, category, visibility = 'company', publication = 'publish') {
+    const body = { title, category, visibility, publication, body: '本文' };
+    if (visibility === 'department') body.department = '別の部署';
+    await json(await call('articles', { cookie, method: 'POST', body }));
+  }
+  await add('公開の手順', '備品');
+  await add('貸出の手順', '備品/貸出');
+  await add('非公開の資料', '備品', 'staff');
+  await add('別部署の資料', '備品/貸出', 'department');
+  await add('未公開の資料', '備品/修理', 'company', 'draft');
+  await add('非公開の分類', '内部専用', 'staff');
+  const viewer = { cookie: cookies.requester };
+  const { topics } = await json(await call('home/portal', viewer));
+  assert.equal(topics.length, 3);
+  assert.doesNotMatch(JSON.stringify(topics), /非公開|別部署|未公開|内部専用|修理/);
+  assert.deepEqual(topics.find(t => t.category === '備品'), { category: '備品', title: '公開の手順', total: 2 });
+  for (const { category, total } of topics) {
+    const { articles } = await json(await call('articles?' + new URLSearchParams({ category }), viewer));
+    assert.equal(articles.length, total);
+  }
+});
+
 test('the requester ticket detail does not name the support group', () => {
   const ticket = {
     id: waitingId, number: 9, kind: 'incident', title: 'T', status: 'open', priority: 2, category: 'other',

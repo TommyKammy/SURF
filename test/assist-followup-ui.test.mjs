@@ -17,6 +17,9 @@ test('only the owner can choose a follow-up, while the recorded result is visibl
   const replies = [{ id: 'abc', auto_reply: true, author: 'SURF Assist', body: 'Steps' }];
   const render = (patch, user = owner) => ticketPanel({ ...ticket, ...patch }, replies, false, user);
   assert.match(render({}), /data-outcome="resolved".*data-outcome="unresolved"/s);
+  const stale=render({assist_followup:{...follow,canResolve:false}});
+  assert.match(stale,/再確認.*data-outcome="unresolved"/s);
+  assert.doesNotMatch(stale,/data-outcome="resolved"/);
   assert.doesNotMatch(render({}, { ...owner, id: 'other' }), /data-assist-followup/);
   assert.doesNotMatch(render({ can_manage: true }, agent), /data-assist-followup/);
   for (const patch of [{ assist_followup: null }, { assist_followup: { ...follow, canRespond: false } }, { status: 'closed' }]) {

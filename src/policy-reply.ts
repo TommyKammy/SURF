@@ -11,14 +11,14 @@ type Article={links:string;broken:number;id:string;version:number;title:string;b
 type Stop={id:string;version:number;policy:string;reason:string};
 
 // Only published company articles can be used in automated replies.
-const publications=`SELECT a.id,k.version,k.title,k.body,k.policy_links AS links,NOT (${validLinks('k.policy_links')}) AS broken,
+const publishedArticles=(includeLong=false)=>`SELECT a.id,k.version,k.title,k.body,k.policy_links AS links,NOT (${validLinks('k.policy_links')}) AS broken,
     ${checkedSources} AS checked,
     (SELECT max(h.version) FROM policy_reply_stops h WHERE h.article_id=a.id) AS stopped,
     EXISTS (SELECT 1 FROM article_drafts draft JOIN article_reviews r ON r.draft_id=draft.id
       WHERE draft.article_id=a.id AND draft.author_id<>r.reviewer_id AND r.decision='approve'
         AND r.published_version=k.version) AS reviewed
   FROM articles a JOIN article_versions k ON k.article_id=a.id AND k.version=a.published_version
-  WHERE k.visibility='company' AND length(k.body)<=1200 AND a.id IN
+  WHERE k.visibility='company' ${includeLong?'':'AND length(k.body)<=1200'} AND a.id IN
     (SELECT json_extract(value,'$.id') FROM json_each(?))`;
 const columns=`v.id,v.code,v.title,v.edition,v.revision,v.body_sha256 AS sha,v.body,
   old.id AS previous,old.revision AS prior,old.body AS oldBody,old.body_sha256 AS oldSha`;
@@ -51,7 +51,7 @@ async function conflicts(pair:Pair,articles:Article[]) {
 export async function approvalStops(ctx:Context,id:string) {
   const approved=await ctx.db.prepare('SELECT articles FROM assist_reply_policies ORDER BY version DESC LIMIT 1').first<string>('articles');
   if(!approved || approved==='[]') return [];
-  const articles=await ctx.db.prepare(publications).bind(approved).all<Article>();
+  const articles=await ctx.db.prepare(publishedArticles()).bind(approved).all<Article>();
   if(!articles.results.length) return [];
   const pair=await ctx.db.prepare(`SELECT ${columns} FROM policy_versions v JOIN policy_versions old ON old.id=(
       SELECT p.id FROM policy_versions p JOIN policy_decisions d ON d.version_id=p.id
@@ -92,15 +92,21 @@ export async function checkLinkedText(db:Db, articles:LinkedArticle[], blocked:M
   }
 }
 
+// Use only trusted column names here. Recheck the exact version in the
+// transaction, including a stop recorded after the last source inspection.
+export const currentArticle = (id:string,version:string) => `NOT EXISTS (
+  SELECT 1 FROM policy_reply_stops h WHERE h.article_id=${id} AND h.version=${version})
+  AND NOT EXISTS (SELECT 1 FROM article_policy_issues i WHERE i.article_id=${id} AND i.version=${version})`;
+
 // Bind the live D1 revision set at claim and posting time.
 export const sameSnapshot=`(SELECT stamp FROM policy_reply_snapshot)=?`;
 export const notStopped=`NOT EXISTS (SELECT 1 FROM policy_reply_stops h
   WHERE h.article_id=a.id AND h.version=a.published_version) AND ${validLinks('v.policy_links')}`;
 
-export async function checkReplies(db:Db,ids:string[],persist=false) {
+export async function checkReplies(db:Db,ids:string[],persist=false,includeLong=false) {
   const stamp=await db.prepare('SELECT stamp FROM policy_reply_snapshot').first<string>('stamp');
   if(stamp===null) throw Error('Missing policy snapshot');
-  const {results:articles}=await db.prepare(publications).bind(JSON.stringify(ids.map(id=>({id})))).all<Article>();
+  const {results:articles}=await db.prepare(publishedArticles(includeLong)).bind(JSON.stringify(ids.map(id=>({id})))).all<Article>();
   const blocked=new Map<string,string>();
   for(const a of articles) {
     if(a.stopped===a.version) blocked.set(a.id,'stopped');

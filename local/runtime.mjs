@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { indexClauses } from '../src/policy-clauses.ts';
 import { splitSqlStatements } from './sql-statements.mjs';
+import { checkCompany, companyOptions, upgradeCompany } from './company.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -34,10 +35,12 @@ async function apply(db, file, version) {
 }
 
 export async function start({
+  company: companyInput,
   port = 0, persist = false, embeddings = false, modules, modulesRoot, assist, outboundService, qualityReport, monitorDemo=false, dialogComparison,
   migrationsDir = new URL('../migrations/', import.meta.url),
   chatSigningSecret = process.env.SURF_CHAT_SIGNING_SECRET,
 } = {}) {
+  const company = companyInput === undefined ? undefined : companyOptions(companyInput);
   const workerModules = modules ?? [{ type: 'ESModule', path: root + 'dist/index.js' }];
   const workerModulesRoot = modulesRoot ?? (modules === undefined ? root + 'dist' : root);
   // Localhost-only signing material. By default it is random for each process
@@ -68,7 +71,9 @@ export async function start({
       ...(monitorDemo && outboundService ? { SURF_MONITOR_DEMO:'1' } : {}),
       ...(monitorDemo && outboundService && dialogComparison ? { SURF_DIALOG_COMPARISON:JSON.stringify(dialogComparison) } : {}),
       ...(qualityReport ? { SURF_QUALITY_REPORT: JSON.stringify(qualityReport) } : {}),
-      ATTACHMENT_SIGNING_KEY: attachmentSigningKey, CHAT_SIGNING_SECRET: chatSecret,
+      ...(company ? { SURF_COMPANY: JSON.stringify(company) } : persist ? { SURF_UNSCOPED_PERSISTENCE:'1' } : {}),
+      ATTACHMENT_SIGNING_KEY: company ? randomBytes(32).toString('hex') : attachmentSigningKey,
+      CHAT_SIGNING_SECRET: company ? randomBytes(32).toString('hex') : chatSecret,
       ...(assist?.enabled ? {
         OPENAI_API_KEY: assist.openai || '', OPENCODE_GO_API_KEY: assist['opencode-go'] || '',
       } : {}),
@@ -83,6 +88,7 @@ export async function start({
   }), telemetry: { enabled: false }, enableDevRegistry: false });
   try {
     const db = await mf.getD1Database('DB');
+    await checkCompany(db, await mf.getR2Bucket('ATTACHMENTS'), company, {initialize:true});
     await db.prepare('CREATE TABLE IF NOT EXISTS local_migrations (version TEXT PRIMARY KEY NOT NULL)').run();
     const migrationRoot = migrationsDir instanceof URL ? fileURLToPath(migrationsDir) : migrationsDir;
     for (const file of (await readdir(migrationRoot)).sort()) {
@@ -95,6 +101,65 @@ export async function start({
     // Startup tests may apply only some migrations; the ledger seed needs its tables.
     if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saas_license_assignments'").first()) {
       await apply(db, new URL('./license-seed.sql', import.meta.url), 'local-license-seed-v1');
+    }
+    if (company) {
+      await upgradeCompany(db);
+      await apply(db, new URL('./incident-workflow.sql', import.meta.url), 'local-incident-workflow-v1');
+      await apply(db, new URL('./incident-transfer.sql', import.meta.url), 'local-incident-transfer-v1');
+      await apply(db, new URL('./incident-notices.sql', import.meta.url), 'local-incident-notices-v1');
+      await apply(db, new URL('./incident-closure.sql', import.meta.url), 'local-incident-closure-v1');
+      await apply(db, new URL('./incident-guidance.sql', import.meta.url), 'local-incident-guidance-v1');
+      await apply(db, new URL('./incident-review.sql', import.meta.url), 'local-incident-review-v1');
+      await apply(db, new URL('./manager-routing.sql', import.meta.url), 'local-manager-routing-v1');
+      await apply(db, new URL('./entra-sync.sql', import.meta.url), 'local-entra-sync-v1');
+      await apply(db, new URL('./approval-mail.sql', import.meta.url), 'local-approval-mail-v1');
+      await apply(db, new URL('./phase3-routing.sql', import.meta.url), 'local-phase3-routing-v1');
+      await apply(db, new URL('./contractor-work.sql', import.meta.url), 'local-contract-work-v1');
+      await apply(db, new URL('./channel-demo.sql', import.meta.url), 'local-channel-demo-v1');
+      await apply(db, new URL('./asset-ledger.sql', import.meta.url), 'local-asset-ledger-v1');
+      await apply(db, new URL('./equipment-loans.sql', import.meta.url), 'local-equipment-loans-v1');
+      await apply(db, new URL('./asset-lifecycle.sql', import.meta.url), 'local-asset-lifecycle-v1');
+      await apply(db, new URL('./device-work.sql', import.meta.url), 'local-device-work-v1');
+      await apply(db, new URL('./asset-review.sql', import.meta.url), 'local-asset-review-v1');
+      await apply(db, new URL('./asset-review-recheck.sql', import.meta.url), 'local-asset-review-recheck-v1');
+      await apply(db, new URL('./report-recovery.sql', import.meta.url), 'local-report-recovery-v1');
+      if (company.contractorDemo && company.mode==='demo' && company.managerAlternates.includes('alternate-manager')) {
+        await applyMigration(db,'local-alternate-manager-v1',`
+          INSERT INTO users(id,issuer,subject,name,role,department)
+            VALUES ('alternate-manager','urn:surf:local','alternate-manager','代替上長','agent','総務');
+        `);
+      }
+      if (company.contractorDemo) await apply(db, new URL('./device-seed.sql', import.meta.url), 'local-device-seed-v1');
+      if (company.intake && company.mode === 'demo') {
+        await apply(db, new URL('./incident-seed.sql', import.meta.url), 'local-incident-intake-v1');
+        await applyMigration(db, 'local-incident-colleague-v1', `
+          INSERT INTO users(id,issuer,subject,name,role,department)
+            VALUES ('desk-peer','urn:surf:local','desk-peer','ヘルプデスク副担当','agent','IT');
+          INSERT INTO memberships(user_id,group_id) VALUES ('desk-peer','helpdesk');
+        `);
+      }
+      await db.batch([
+        db.prepare("CREATE INDEX IF NOT EXISTS surf_intake_history ON operations(target_id) WHERE action='ticket.create'"),
+        db.prepare(`CREATE TRIGGER IF NOT EXISTS surf_end_session AFTER UPDATE OF active,role ON users
+          WHEN OLD.active <> NEW.active OR OLD.role <> NEW.role
+          BEGIN DELETE FROM local_sessions WHERE user_id=NEW.id; END`),
+        db.prepare('DELETE FROM local_sessions'),
+        ...(company.mode==='demo' ? [db.prepare('UPDATE surf_catalog_owner_policy SET owners=? WHERE singleton=1')
+          .bind(JSON.stringify(company.catalogOwners))] : []),
+        ...(company.mode==='demo' ? [db.prepare(`INSERT INTO surf_routing_resets(request_id,version,reason,occurred_at)
+          SELECT id,version,'alternate',strftime('%FT%H:%M:%fZ','now') FROM surf_pending_managers
+          WHERE manual=nominated AND registered IS NOT nominated
+          AND nominated NOT IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(company.managerAlternates))] : []),
+        db.prepare('DELETE FROM surf_notice_templates'),
+        ...Object.entries(company.noticeTemplates).map(([event,copy])=>
+          db.prepare('INSERT INTO surf_notice_templates VALUES(?,?,?)').bind(event,copy.subject,copy.body)),
+        db.prepare('DELETE FROM surf_app_contacts'),
+        ...Object.entries(company.contacts).map(([department,{email,owner}]) =>
+          db.prepare('INSERT INTO surf_app_contacts(department,email,owner) VALUES(?,?,?)').bind(department,email,owner)),
+        db.prepare('INSERT OR REPLACE INTO surf_reply_policy(singleton,enabled,approvers) VALUES(1,?,?)')
+          .bind(Number(company.intake && company.mode==='demo'),JSON.stringify(company.approvers)),
+        db.prepare('UPDATE surf_company SET run=? WHERE singleton=1 AND company=?').bind(company.run,company.id),
+      ]);
     }
     if (native) {
       const dispose=mf.dispose.bind(mf);

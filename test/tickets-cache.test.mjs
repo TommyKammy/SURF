@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  authorizationKey, createTicketCache, filterKey, listKey,
+  authorizationKey, createTicketCache, filterKey, listKey, ticketDraftKey,
 } from '../public/tickets-cache.js';
 
 const agent = { id: 'agent', role: 'agent', authz_version: 3, groups: [{ id: 'helpdesk' }] };
+
+test('matching user IDs and revisions cannot share company draft or authorization keys', () => {
+  for (const key of [authorizationKey, ticketDraftKey]) {
+    assert.equal(new Set([agent,{...agent,company:'alpha'},{...agent,company:'bravo'}].map(key)).size,3);
+  }
+  assert.equal(ticketDraftKey(agent),'surf.desk.ticket.agent');
+});
 
 function listPayload(...tickets) {
   return { tickets, truncated: false, queue: 'all', groupId: null };

@@ -1,0 +1,116 @@
+import { forbidden, HttpError, json, missing, uuid } from './http.js';
+import type { Actor } from './identity.js';
+
+export interface Company {
+  id: string;
+  mode: 'demo' | 'locked';
+  run: string;
+  approvers: string[];
+  managerAlternates?: string[];
+  contractorDemo?: boolean;
+  entraLinks?: Record<string,string>;
+  intake: boolean;
+  channelDemo?: boolean;
+  priorities?: number[][];
+  contacts?: Record<string,{email:string; owner:string}>;
+  classificationTree?: Record<string,Record<string,string[]>>;
+  classificationVersion?: string;
+  catalogProxies?: Record<string,string[]>;
+  catalogOwners?: Record<string,Record<string,string>>;
+  proxies: Record<string, string[]>;
+  clients: {
+    id: string;
+    perMinute: number;
+    keys: { digest: string; expiresAt: number }[];
+  }[];
+}
+
+// SQL expressions are supplied only by the caller. Consult the current
+// company policy even for previously published rules or queued messages.
+// A missing policy must not grant ticket access. Catalog approvals are separate.
+export function ticketParticipant(scoped:boolean, user:string) {
+  return scoped ? `EXISTS (SELECT 1 FROM surf_reply_policy tp WHERE tp.singleton=1
+    AND ${user} NOT IN (SELECT value FROM json_each(tp.approvers)))` : '1';
+}
+
+// Only the launcher's server-side binding selects a site. Neither a URL
+// parameter nor the browser's session determines which persistence is mounted.
+export async function companyGate(db: D1DatabaseSession, company: Company, path: string) {
+  if (!await db.prepare('SELECT 1 FROM surf_company WHERE singleton=1 AND company=? AND run=?')
+    .bind(company.id, company.run).first()) {
+    throw new HttpError(503, 'COMPANY_NOT_READY', '会社別の環境を確認できません。');
+  }
+  if (path === '/api/v1/external/summary') return;
+  if (company.mode !== 'demo' || /^\/api\/v1\/integrations(?:\/|$)/.test(path)) missing();
+}
+
+// A restriction on top of the normal directory, request ACL and read-only
+// auditor gate. No new permission is granted by this list.
+export function restrictCompanyAccess(company: Company, actor: Actor, url: URL, method: string) {
+  const path = url.pathname.slice('/api/v1/'.length);
+  if (actor.role !== 'admin' && (method === 'DELETE' || path.endsWith('/unlink'))) forbidden();
+  if (!company.approvers.includes(actor.id)) return;
+  if (actor.role !== 'agent') forbidden();
+  if (method === 'GET' && ['me','governance/status'].includes(path)) return;
+  const [collection,id,action,file,operation] = path.split('/');
+  if (collection !== 'requests') forbidden();
+  if (path === 'requests' && method === 'GET' && url.searchParams.get('mode') === 'approval') return;
+  if (!uuid.test(id)) forbidden();
+  if (method === 'GET' && (action === undefined || action === 'attachments')) return;
+  if (method === 'POST' && (action === 'decision' ||
+      (action === 'attachments' && uuid.test(file) && operation === 'download'))) return;
+  forbidden();
+}
+
+// Compare every configured key. Keys in rotation share a client and quota.
+async function reportClient(company: Company, request: Request) {
+  const supplied = /^Bearer ([a-f0-9]{64})$/.exec(request.headers.get('authorization') ?? '');
+  if (!supplied || request.headers.has('cookie')) return;
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(company.id + ':' + supplied[1]));
+  const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual(a:ArrayBuffer, b:Uint8Array):boolean };
+  let match;
+  const now = Date.now();
+  for (const client of company.clients) {
+    for (const key of client.keys) {
+      const expected = Uint8Array.from(key.digest.match(/../g)!, pair => parseInt(pair,16));
+      if (subtle.timingSafeEqual(hash, expected) && key.expiresAt > now) match = client;
+    }
+  }
+  return match;
+}
+
+// Bound rejected credential receipts without letting anonymous callers exhaust
+// any authenticated client's allowance. Keep one overflow receipt per window.
+async function failedAuthentication(db: D1DatabaseSession, correlation: string) {
+  const result = await db.prepare(`INSERT INTO access_events(correlation_id,action,reason_code,occurred_at)
+    SELECT ?, 'external', CASE WHEN n < 10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,
+      strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    FROM (SELECT count(*) AS n FROM access_events WHERE action='external'
+      AND reason_code IN ('CLIENT_INVALID','CLIENT_LIMIT')
+      AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))
+    WHERE n <= 10 RETURNING reason_code`).bind(correlation).first<{reason_code:string}>();
+  const limited = result?.reason_code !== 'CLIENT_INVALID';
+  const response = json({schemaVersion:1, correlationId:correlation,
+    code:limited ? 'CLIENT_LIMIT' : 'CLIENT_INVALID',
+    message:limited ? '認証の試行上限に達しました。' : '連携用の認証を確認してください。'}, limited ? 429 : 401);
+  if (limited) response.headers.set('retry-after','60');
+  return response;
+}
+
+export async function externalSummary(db: D1DatabaseSession, company: Company | undefined,
+  request: Request, correlation: string) {
+  if (!company?.clients.length) missing();
+  const client = await reportClient(company,request);
+  if (!client) return failedAuthentication(db,correlation);
+  if (request.method !== 'GET' || new URL(request.url).search) forbidden();
+  // Admission and its audit receipt are one conditional write. Retries use
+  // new correlation IDs and count towards the same rolling quota.
+  const receipt = await db.prepare(`INSERT INTO surf_report_reads(id,occurred_at,client_id)
+    SELECT ?,unixepoch(),? WHERE
+      (SELECT count(*) FROM surf_report_reads WHERE client_id=? AND occurred_at > unixepoch()-60) < ?`)
+    .bind(correlation,client.id,client.id,client.perMinute).run();
+  if (receipt.meta.changes !== 1) throw new HttpError(429, 'REPORT_LIMIT', '呼出回数の上限に達しました。');
+  const counts = await db.prepare(`SELECT status,count(*) AS count FROM tickets
+    WHERE parent_ticket_id IS NULL AND merged_into_id IS NULL GROUP BY status ORDER BY status`).all();
+  return json({ schemaVersion:1, company:company.id, correlationId:correlation, counts:counts.results });
+}

@@ -100,10 +100,12 @@ test('merge target identifiers are hidden from source-only viewers but kept for 
   });
   const targetId = createdTarget.targetId;
 
-  // A distinctive number makes a numeric target-number leak unambiguous.
-  await app.db.prepare('UPDATE tickets SET number = 4242 WHERE id = ?').bind(targetId).run();
+  // Search the entire response, including revision hashes and UUIDs. A short
+  // sentinel (4242) can occur in either even when the target is inaccessible.
+  const targetNumber = 1_424_242_424;
+  await app.db.prepare('UPDATE tickets SET number = ? WHERE id = ?').bind(targetNumber, targetId).run();
   const target = await ticket(targetId, admin);
-  assert.equal(target.number, 4242);
+  assert.equal(target.number, targetNumber);
   const source = await ticket(sourceId, requester);
 
   assert.equal((await call('tickets/' + targetId, { cookie: requester })).status, 404);
@@ -156,7 +158,7 @@ test('merge target identifiers are hidden from source-only viewers but kept for 
   const adminDetail = await body(await call('tickets/' + sourceId, { cookie: admin }));
   assert.equal(adminDetail.ticket.merged, true);
   assert.equal(adminDetail.ticket.merged_into.id, targetId);
-  assert.equal(adminDetail.ticket.merged_into.number, 4242);
+  assert.equal(adminDetail.ticket.merged_into.number, targetNumber);
   assertNoRawMergedId(adminDetail, 'admin detail');
   const adminTargetDetail = await body(await call('tickets/' + targetId, { cookie: admin }));
   assert.equal(adminTargetDetail.ticket.has_merge_history, true);
@@ -167,13 +169,13 @@ test('merge target identifiers are hidden from source-only viewers but kept for 
   const adminRow = adminList.tickets.find((entry) => entry.id === sourceId);
   assert.ok(adminRow);
   assert.equal(adminRow.merged_into.id, targetId);
-  assert.equal(adminRow.merged_into.number, 4242);
+  assert.equal(adminRow.merged_into.number, targetNumber);
   assertNoRawMergedId(adminList, 'admin list');
 
   const adminRecords = await body(await call(`tickets/${sourceId}/merge-records`, { cookie: admin }));
   assert.equal(adminRecords.ticket.merged_into.id, targetId);
   assert.equal(adminRecords.root.id, targetId);
-  assert.equal(adminRecords.root.number, 4242);
+  assert.equal(adminRecords.root.number, targetNumber);
   const adminSourceRow = adminRecords.sources.find((entry) => entry.id === sourceId);
   assert.ok(adminSourceRow);
   assert.equal(adminSourceRow.merged, true);

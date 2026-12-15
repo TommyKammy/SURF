@@ -7,7 +7,7 @@
 //   <surf-delivery-queue></surf-delivery-queue>
 //   <surf-ticket-delivery ticket-id="..."></surf-ticket-delivery>
 
-import { getLanguage, locale, t } from './ui.js';
+import { getLanguage, locale, number, t } from './ui.js';
 
 const styleId = 'surf-delivery-style';
 
@@ -228,6 +228,19 @@ export async function renderNotificationPreferences(container) {
   }
 }
 
+function surveyAlerts(items) {
+  if (!items?.length) return '';
+  return `<section class="delivery-card" data-survey-alerts>
+    <h3>${esc(tr('満足度の低評価通知'))}</h3>
+    <p class="delivery-muted">${esc(tr('1〜2点の回答を直近10件まで表示します。コメントはチケットで確認できます。'))}</p>
+    <ul>${items.map(item=>`<li>
+      <a href="#ticket/${esc(item.id)}">${esc(number(item.number,item.kind))}</a>
+      <strong>${esc(item.rating)}/5</strong>
+      <time class="delivery-muted" datetime="${esc(item.answered_at)}">${esc(formatTime(item.answered_at))}</time>
+    </li>`).join('')}</ul>
+  </section>`;
+}
+
 export async function renderDeliveryQueue(container, options = {}) {
   const controller = beginRender(container);
   const { signal } = controller;
@@ -249,6 +262,7 @@ export async function renderDeliveryQueue(container, options = {}) {
     me = identity.me;
     const auditVisible = identity.auditVisible;
     container.innerHTML = `
+      ${me?.role==='admin' ? surveyAlerts(data.surveyAlerts) : ''}
       <div class="delivery-card">
         <div class="delivery-toolbar">
           <h3>${esc(tr('通知・作業キュー'))}</h3>
@@ -267,7 +281,8 @@ export async function renderDeliveryQueue(container, options = {}) {
           <tbody>${data.messages.map((message) => `
             <tr>
               <td data-label="${esc(tr('状態'))}">${badge(message.status)}<div class="delivery-muted">${esc(message.channel)}</div></td>
-              <td data-label="${esc(tr('種類・宛先'))}">${esc(message.event_type)}<div class="delivery-muted">${esc(message.subject)}<br>${esc(message.address)}</div></td>
+              <td data-label="${esc(tr('種類・宛先'))}">${esc(message.event_type==='ticket.department.guidance' ? tr('担当部門のご案内')
+                : message.event_type==='ticket.survey.low' ? tr('満足度の低評価通知') : message.event_type)}<div class="delivery-muted">${esc(message.subject)}<br>${esc(message.address)}</div></td>
               <td data-label="${esc(tr('対象'))}">${targetLink(message.target)}</td>
               <td data-label="${esc(tr('試行'))}">${message.attempts}${message.last_error ? `<div class="delivery-muted">${esc(message.last_error)}</div>` : ''}</td>
               <td data-label="${esc(tr('日時'))}">${esc(formatTime(message.created_at))}</td>

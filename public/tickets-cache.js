@@ -26,17 +26,24 @@ export function filterKey(search) {
     .join('&');
 }
 
+export function ticketDraftKey(user) {
+  if (!user) return '';
+  if (user.company) return 'surf.company.ticket.' + JSON.stringify([user.company,user.id]);
+  return 'surf.desk.ticket.' + user.id;
+}
+
 // /me exposes authz_version. The fallback keeps older payloads usable without
 // silently treating a role, department or membership change as the same user.
 export function authorizationKey(user) {
   if (!user) return '';
+  const id = user.company ? JSON.stringify([user.company,user.id]) : user.id;
   if (user.authz_version !== undefined && user.authz_version !== null) {
-    return `${user.id}|authz:${user.authz_version}`;
+    return `${id}|authz:${user.authz_version}`;
   }
   const groups = Array.isArray(user.groups)
     ? user.groups.map((group) => String(group?.id ?? group)).sort().join(',')
     : '';
-  return `${user.id}|fallback:${user.role ?? ''}|${user.department ?? ''}|${user.active ?? ''}|${groups}`;
+  return `${id}|fallback:${user.role ?? ''}|${user.department ?? ''}|${user.active ?? ''}|${groups}`;
 }
 
 export function listKey(user, search) {

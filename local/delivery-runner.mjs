@@ -21,6 +21,7 @@ const interval = Number(options.interval ?? 60000);
 const limit = Number(options.limit ?? 50);
 const slaEnabled = options.sla !== 'false';
 let cookie = '';
+const companyHeader = { 'x-surf-runner-company':process.env.SURF_COMPANY_ID ?? '-' };
 let stopped = false;
 let wake = null;
 
@@ -57,7 +58,7 @@ function usage() {
 async function login() {
   const response = await fetch(base + '/api/v1/local/login', {
     method: 'POST',
-    headers: { origin: base, 'content-type': 'application/json' },
+    headers: { ...companyHeader, origin: base, 'content-type': 'application/json' },
     body: JSON.stringify({ persona: options.persona }),
   });
   if (!response.ok) {
@@ -72,6 +73,7 @@ async function post(path, payload) {
     const response = await fetch(base + path, {
       method: 'POST',
       headers: {
+        ...companyHeader,
         origin: base,
         'content-type': 'application/json',
         'idempotency-key': crypto.randomUUID(),

@@ -5,9 +5,10 @@ import {
 import { authorizationKey, createTicketCache, filterKey, listKey } from '../tickets-cache.js';
 import { categories, escape as e, getLanguage, locale, number, options, statuses, t, time } from '../ui.js';
 import { expandTemplate } from '../reply-template-vars.js';
-import { header } from '../views/common.js';
+import { header, newTicket } from '../views/common.js';
 import { articleLinks, articleEditor } from '../views/knowledge.js';
 import * as view from '../views/tickets.js';
+import { bindIntake, bindClassification } from '../views/incident-intake.js';
 
 let assetsUiPromise;
 function assetsUi() {
@@ -236,10 +237,26 @@ function watchAuthorization(signal) {
   const check = async () => {
     if (checking || signal.aborted || document.visibilityState === 'hidden') return;
     checking = true;
+    const previous = state.current;
     try {
-      await verifyUser(signal);
+      const viewer = await verifyUser(signal);
+      // A handover can revoke access without changing the user's role or
+      // memberships. Recheck both the open record and its visible links.
+      if (!viewer?.incident_intake || !previous?.can_manage || previous !== state.current || signal.aborted) return;
+      const {ticket} = await api('tickets/'+encodeURIComponent(previous.id),{signal});
+      if (signal.aborted || previous !== state.current) return;
+      if (!ticket.can_manage) return assignmentChanged(previous.id,true);
+      if (ticket.group_id !== previous.group_id || ticket.assignee_id !== previous.assignee_id ||
+          JSON.stringify(ticket.related) !== JSON.stringify(previous.related)) {
+        cache.invalidateLists();
+        await update(t('チケットを更新しました。'));
+      }
     } catch (error) {
+      if (signal.aborted) return;
       if (error.status === 401) sessionExpired();
+      else if (previous?.can_manage && previous === state.current && [403,404].includes(error.status)) {
+        assignmentChanged(previous.id,true);
+      }
     } finally {
       checking = false;
     }
@@ -876,7 +893,7 @@ async function ticketExtras(ticket, signal) {
     lastSla = { ticketId: ticket.id, sla: sla.sla };
     const ui = await slaUi();
     const alertList = failed(alerts) ? [] : (alerts.alerts ?? []);
-    html += ui.slaPanel(sla.sla, alertList, state.user);
+    html += ui.slaPanel(sla.sla, alertList, state.user, ticket.guidance_delivered);
   }
   if (!failed(linked)) {
     const ui = await assetsUi();
@@ -1090,12 +1107,28 @@ function updateSuggestions(form) {
 export async function openTicketDialog({ title = '' } = {}) {
   view.setDraftUser(state.user);
   clearSuggestions();
-  openDialog(t('新規チケット'), view.newTicketForm());
+  let intake = null;
+  if (state.user.incident_intake) {
+    const {signal,user} = state;
+    try {
+      intake = await api('incident-options',{signal});
+    } catch (error) {
+      if (!signal.aborted && error.status === 401) sessionExpired();
+      else if (!signal.aborted) notify(error.message);
+      return;
+    }
+    if (signal.aborted || !state.user || authorizationKey(user) !== authorizationKey(state.user) || !intake) return;
+  }
+  openDialog(t('新規チケット'), view.newTicketForm(intake));
   const form = dom.dialog.querySelector('#create-ticket');
   if (!form) return;
+  if (intake) bindIntake(form,intake,view.readTicketDraft(),view.saveTicketDraft);
+  // The delegated route handler loads asynchronously. Save the last edit
+  // before closing the dialog can detach the form.
+  form.addEventListener('input', () => view.saveTicketDraft(form));
   // Consent is per submission. Do not cache it in the ticket draft or
   // delay intake when provider availability cannot be read.
-  void api('assist/providers').then(({ providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply }) => {
+  if (!intake) void api('assist/providers').then(({ providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply }) => {
     if (form.isConnected && dom.dialog.open && !form.hasAttribute('aria-busy')) {
       form.querySelector('.form-error')?.insertAdjacentHTML('beforebegin', view.externalAssistConsent(providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply));
       const policy = form.querySelector('[data-policy-consent]');
@@ -1258,9 +1291,9 @@ async function renderListPage(params, signal, user) {
     history.replaceState(null, '', '#tickets' + (next.size ? '?' + next : ''));
   }
   const selected = detailVisible ? id : '';
-  const filterContext = { role: activeUser.role, groups: navigation.groups, labels: navigation.labels, queue, groupId };
+  const filterContext = { role: activeUser.role, intake: activeUser.incident_intake, groups: navigation.groups, labels: navigation.labels, queue, groupId };
   viewCountQuery = { groupId: groupId || navigation.groups[0]?.id || '' };
-  return header('チケット', '受け付けた問い合わせと対応状況を確認できます。', `<button class="button primary" data-action="new-ticket">${e(t('新規チケット'))}</button>`) +
+  return header('チケット', '受け付けた問い合わせと対応状況を確認できます。', newTicket()) +
     view.ticketViews(params, { ...filterContext, groupId: groupId || navigation.groups[0]?.id || '' }) +
     `<section class="card">${view.ticketFilters(params, filterContext)}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor })}</div></section>`;
 }
@@ -1545,6 +1578,22 @@ async function respondToAssist(action, button) {
 }
 
 export async function action(name, button) {
+  if (['handover-ticket','related-ticket','unlink-ticket'].includes(name)) {
+    const ticket = state.current;
+    const {openTransfer} = await import('../ticket-transfer.js');
+    if (ticket !== state.current || !button.isConnected) return true;
+    await openTransfer(name,button,ticket,move=>{
+      cache.invalidateLists();
+      if (!move) return update(t('チケットを更新しました。'));
+      replyDrafts.delete(replyDraftKey(ticket.id));
+      cancelDetail();
+      hideDetail();
+      state.current = null;
+      history.replaceState(null,'','#tickets');
+      return update(t('担当グループが変更されました。'));
+    });
+    return true;
+  }
   if (['assist-outcome', 'assist-outcome-cancel', 'assist-outcome-submit'].includes(name)) {
     return respondToAssist(name, button);
   }
@@ -1573,11 +1622,19 @@ export async function action(name, button) {
     const ticket = state.current;
     button.disabled = true;
     try {
-      const { groups,agents } = await api('assignment-options', { signal });
-      if (signal.aborted) return true;
+      const [{groups,agents},config] = await Promise.all([
+        api('assignment-options', { signal }),
+        state.user.incident_intake && ticket.incident_state && ticket.intake ? api('incident-options',{signal}) : null,
+      ]);
+      if (signal.aborted || state.current !== ticket) return true;
       openDialog(t('チケットを編集'), view.ticketManageForm(ticket,groups,agents));
       const form = document.querySelector('#manage-ticket');
+      if (config) bindClassification(form,config,ticket);
       form.elements.groupId.addEventListener('change', () => {
+        const moving = Boolean(ticket.incident_state && form.elements.groupId.value !== ticket.group_id);
+        const notice = form.querySelector('[data-move-notice]');
+        if (notice) notice.hidden = !moving;
+        form.elements.status.disabled = form.elements.assigneeId.disabled = moving;
         form.elements.assigneeId.innerHTML = options(Object.fromEntries(agents.filter((agent) =>
           agent.group_id === form.elements.groupId.value).map((agent) => [agent.id,view.agentLabel(agent)])), '', t('未割り当て'));
       });
@@ -1853,6 +1910,25 @@ async function pickTemplate(id) {
 }
 
 export function submitForm(form, values, formData) {
+  if(form.dataset?.loan) {
+    submit(form,'tickets/'+state.current.id+'/equipment','POST',{
+      ...values,kind:form.dataset.kind,mode:form.dataset.loan,version:Number(form.dataset.version),
+    },()=>{cache.invalidateLists();return update(t('チケットを更新しました。'));});
+    return true;
+  }
+  if(form.id==='device-work') {
+    submit(form,'tickets/'+state.current.id+'/device-work','POST',{
+      version:Number(form.dataset.version),mode:values.mode,fault:values.fault,
+    },()=>{cache.invalidateLists();return update(t('チケットを更新しました。'));});
+    return true;
+  }
+  if(form.id==='contract-work') {
+    submit(form,'tickets/'+state.current.id+'/contract-work','POST',{
+      version:Number(form.dataset.version),mode:values.mode,
+      fault:values.mode==='manual'?'none':values.fault,reason:values.reason,
+    },()=>{cache.invalidateLists();return update(t('チケットを更新しました。'));});
+    return true;
+  }
   if (form.id === 'policy-question') {
     const composer=document.getElementById('reply');
     if(composer) saveReplyDraft(composer);
@@ -1878,6 +1954,13 @@ export function submitForm(form, values, formData) {
     return true;
   }
   if (form.id === 'create-ticket') {
+    if (!values.onBehalfOf) delete values.onBehalfOf;
+    if (['email','teams'].includes(values.channel)) {
+      values.channelCompany=form.dataset.company;
+      values.messageId=form.dataset.messageId ??= crypto.randomUUID();
+    }
+    if (values.application === '__other__') values.application = values.otherApp;
+    delete values.otherApp;
     if (values.policyAutoReply) values.policyAutoReply=true;
     if (values.policyQuestion) values.policyQuestion=true;
     if (values.dialogue) values.dialogue = true;
@@ -1887,7 +1970,7 @@ export function submitForm(form, values, formData) {
     if (values.policyAssist) values.policyAssist = true;
     if (values.knowledgeAssist) values.knowledgeAssist = values.knowledgeAssist.split(',');
     submit(form,'tickets','POST',{ ...values, impact:Number(values.impact), urgency:Number(values.urgency) }, (result) => {
-      view.clearTicketDraft();
+      if (!values.onBehalfOf) view.clearTicketDraft();
       cache.invalidateLists();
       location.hash = '#ticket/' + result.targetId;
     });
@@ -1895,7 +1978,7 @@ export function submitForm(form, values, formData) {
   }
   if (form.id === 'manage-ticket') {
     submit(form,'tickets/' + state.current.id,'PATCH',{
-      ...values, version:state.current.version, impact:Number(values.impact), urgency:Number(values.urgency), assigneeId:values.assigneeId || null,
+      ...values, status:values.status ?? 'open', version:state.current.version, impact:Number(values.impact), urgency:Number(values.urgency), assigneeId:values.assigneeId || null,
     }, () => {
       cache.invalidateLists();
       return update(t('チケットを更新しました。'));
@@ -1924,7 +2007,14 @@ export function submitForm(form, values, formData) {
       const ticketId = state.current.id;
       const draftKey = replyDraftKey(ticketId);
       const nextStatus = staff() ? String(values.nextStatus ?? '') : '';
-      await submit(form,'tickets/' + ticketId + '/replies','POST',payload,
+      let path='tickets/' + ticketId + '/replies';
+      if (['email','teams'].includes(values.channel)) {
+        const thread=state.current.channelThreads;
+        path='channel-replies';
+        payload={body:values.body,channel:values.channel,channelCompany:thread.company,
+          inReplyTo:thread.refs[values.channel],messageId:form.dataset.messageId ??= crypto.randomUUID()};
+      }
+      await submit(form,path,'POST',payload,
         async (data) => {
           replyDrafts.delete(draftKey);
           cache.invalidateLists();
@@ -2017,7 +2107,6 @@ export function input(event) {
     return true;
   }
   if (form?.id === 'create-ticket') {
-    view.saveTicketDraft(form);
     if (!['title','description'].includes(event.target.name) || isComposingInput(event)) return true;
     updateSuggestions(form);
     return true;

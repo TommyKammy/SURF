@@ -154,3 +154,44 @@ test('only the ticket owner can submit, and access to the summary follows the re
   await send(path,1,'BuildRunner',{action:'human'});
   assert.equal((await request('agent',path)).status,404);
 });
+
+test('a dialogue left at the desk notifies staff without repeating assignment notices or echoing input',async t=>{
+  const {api,open,send,db}=await worker(t);
+  const path=await open(),key=crypto.randomUUID();
+  const ask=()=>send(path,1,'非公開の補足',{action:'human'},key);
+  const {ticket,replies}=await ask();
+  assert.equal((await ask()).replay,true);
+  assert.equal(ticket.group_id,'helpdesk');
+  assert.deepEqual(replies,[]);
+  const moved=await send(await open(),1,'BuildRunner',{action:'human'});
+  assert.equal(moved.ticket.group_id,'platform');
+  await send(await open(),1,'TypeScript');
+  await api('admin','deliveries/process',{limit:100});
+  const {results}=await db.prepare(`SELECT e.aggregate_id,e.payload,m.recipient_user_id,m.subject,m.body
+    FROM delivery_events e JOIN delivery_messages m ON m.event_id=e.id
+    WHERE json_extract(e.payload,'$.assistState')='human' AND m.channel='email'`).all();
+  assert.deepEqual(results.filter(m=>m.recipient_user_id==='agent').map(m=>m.aggregate_id),[ticket.id]);
+  assert.ok(results.every(m=>m.aggregate_id===ticket.id && m.recipient_user_id!=='requester'));
+  assert.doesNotMatch(JSON.stringify(results),/非公開の補足|BuildRunner|作業中/);
+  assert.equal(await db.prepare('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?').bind(ticket.id).first('first_response_at'),null);
+});
+
+test('human notices follow current ownership and the recipient’s channels and language',async t=>{
+  const {api,open,send,db}=await worker(t);
+  const path=await open();
+  const {ticket}=await send(path,1,'',{action:'human'});
+  await db.prepare("UPDATE users SET language='en' WHERE id='platform-agent'").run();
+  await db.prepare(`INSERT INTO delivery_preferences(user_id,kind,email,slack,teams,updated_at)
+    VALUES('platform-agent','status_change',0,0,1,datetime('now'))`).run();
+  await api('admin',path,{version:ticket.version,status:'open',category:ticket.category,impact:1,urgency:1,
+    groupId:'platform',assigneeId:null,tags:''},'PATCH');
+  await api('admin','deliveries/process',{limit:100});
+  const {results}=await db.prepare(`SELECT recipient_user_id,channel,subject FROM delivery_messages
+    WHERE target_id=? AND event_id LIKE 'assist-human:%'`).bind(ticket.id).all();
+  assert.ok(!results.some(m=>m.recipient_user_id==='agent'));
+  const platform=results.filter(m=>m.recipient_user_id==='platform-agent');
+  assert.deepEqual(platform.map(m=>m.channel),['teams']);
+  assert.match(platform[0].subject,/Human support requested/);
+  const listed=await api('agent','deliveries?targetId='+ticket.id);
+  assert.ok(!listed.messages.some(m=>m.event_id.startsWith('assist-human:')));
+});

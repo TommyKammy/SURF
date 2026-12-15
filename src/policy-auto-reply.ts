@@ -1,7 +1,7 @@
 import { caution, untouchedTicket, type Db, type Ticket } from './assist-common.js';
 import { assistVisibility, searchTerms } from './assist-search.js';
 import { restrictedReply } from './assist-auto-reply.js';
-import { catalogue, permitted, unsafe, type PolicyMatch } from './assist-regulations.js';
+import { catalogue, matchPolicy, permitted, unsafe, type PolicyMatch } from './assist-regulations.js';
 import { eligible, hash, policyFrom } from './policy-access.js';
 import { fold, splitClauses } from './policy-clauses.js';
 import { scoped, warning } from './policy-comparison.js';
@@ -112,6 +112,42 @@ const uncontested=`NOT EXISTS(SELECT 1 FROM policy_versions v JOIN policy_decisi
   AND NOT EXISTS(SELECT 1 FROM articles a JOIN article_versions v ON v.article_id=a.id AND v.version=a.published_version
     WHERE ${assistVisibility} AND EXISTS(SELECT 1 FROM json_each(?) term WHERE
       instr(lower(v.title),term.value)>0 OR instr(lower(v.body),term.value)>0))`;
+// Bind by topic, not position. A new article inserted at the beginning
+// of the document must not silently reassign the old clause's results.
+// This local comparison may precede a grant and cannot authorize a post.
+export async function revisedClause(db:Db,ticket:Ticket,code:string,original:string,match:PolicyMatch) {
+  if(!match || !('id' in match) || match.semantic || match.code!==code || !match.catalogue) return;
+  const item=fact(match.quote);
+  if(!item || fact(original)?.topic!==item.topic || !exactQuestion(ticket,item.topic,item.place)) return;
+  const row=await db.prepare(`SELECT v.title,v.body,EXISTS(
+      SELECT 1 FROM policy_reply_grants r WHERE r.version_id=v.id AND r.ordinal=g.ordinal
+        AND r.sha=v.body_sha256 AND r.enabled=1 AND r.seq=(SELECT max(seq) FROM policy_reply_grants
+          WHERE version_id=v.id AND ordinal=g.ordinal)) AS enabled
+    FROM users u JOIN policy_clauses g ON g.version_id=? AND g.ordinal=?
+    JOIN policy_versions v ON v.id=g.version_id AND v.body_sha256=g.body_sha256
+    JOIN policy_decisions d ON d.version_id=v.id LEFT JOIN policy_withdrawals w ON w.code=v.code
+    WHERE u.id=? AND ${eligible('u')} AND ${permitted} AND v.allow_reply=1 AND g.content=?
+      AND (${uncontested})`)
+    .bind(match.id,match.ordinal,ticket.requester_id,fold(match.quote),
+      item.subject,JSON.stringify(searchTerms(ticket.title+'\n'+ticket.description)))
+    .first<{title:string;body:string;enabled:number}>();
+  if(!row || !options(row.title,row.body).some(c=>c.ordinal===match.ordinal && c.quote===match.quote)) return;
+  return {id:match.id,revision:match.revision,ordinal:match.ordinal,title:match.title,edition:match.edition,
+    body:match.quote+'\n'+match.label,enabled:!!row.enabled};
+}
+
+// A separate current clause may add an exception without replacing the
+// quoted document. Re-run matching as well as the exact posting exclusion.
+export async function stillUncontested(db:Db,ticket:Ticket,id:string,ordinal:number) {
+  const match=await matchPolicy(db,ticket);
+  if (!match || !('id' in match) || match.semantic || match.id!==id || match.ordinal!==ordinal) return false;
+  const item=fact(match.quote);
+  if (!item || !exactQuestion(ticket,item.topic,item.place)) return false;
+  return !!await db.prepare(`SELECT 1 FROM users u JOIN policy_reply_grants g ON g.version_id=? AND g.ordinal=?
+    WHERE u.id=? AND ${eligible('u')} AND (${uncontested}) LIMIT 1`)
+    .bind(id,ordinal,ticket.requester_id,item.subject,JSON.stringify(searchTerms(ticket.title+'\n'+ticket.description))).first();
+}
+
 const authorize=`UPDATE policy_auto_jobs SET state='answered',reply_id=?,finished_at=?,
   grant_seq=(SELECT max(seq) FROM policy_reply_grants WHERE version_id=? AND ordinal=?)
   WHERE run_id=? AND state='pending' AND EXISTS(

@@ -21,6 +21,7 @@
  * operation, at most `maxAppliedPerTicket` rules apply to a ticket per
  * operation, and an idle rule applies once per idle period of a ticket.
  */
+import { ticketParticipant } from './company.js';
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { categories, statuses } from './domain.js';
 import { absentAt, nowSql, oncallAt, standInAt } from './absences.js';
@@ -44,7 +45,7 @@ const maxIdleMinutes = 525_600;
 
 // Priority is generated from impact x urgency. Setting a priority picks the
 // smallest pair that produces it (see tickets.priority in 0001_core.sql).
-const priorityPairs: Record<number, readonly [number, number]> = {
+export const priorityPairs: Record<number, readonly [number, number]> = {
   1: [3, 3], 2: [2, 2], 3: [1, 2], 4: [1, 1],
 };
 
@@ -236,7 +237,7 @@ async function checkReferences(ctx: Context, rules: Rule[]) {
     groups.size ? rows<{ id: string }>(statement(ctx, `SELECT id FROM support_groups
       WHERE active = 1 AND id IN (${placeholders(groups.size)})`, ...groups)) : [],
     users.size ? rows<{ id: string }>(statement(ctx, `SELECT id FROM users
-      WHERE active = 1 AND role IN ('agent','admin') AND id IN (${placeholders(users.size)})`, ...users)) : [],
+      WHERE active = 1 AND role IN ('agent','admin') AND ${ticketParticipant(!!ctx.company,'users.id')} AND id IN (${placeholders(users.size)})`, ...users)) : [],
     labels.size ? rows<{ id: string }>(statement(ctx, `SELECT id FROM ticket_labels
       WHERE id IN (${placeholders(labels.size)})`, ...labels)) : [],
     users.size ? rows<{ user_id: string; group_id: string }>(statement(ctx, `SELECT m.user_id,m.group_id
@@ -346,17 +347,17 @@ export async function automationFor(db: Db, trigger: Trigger): Promise<Loaded | 
 }
 
 // Members who are absent now are not assigned (item 8).
-const memberBase = (group: string) => `FROM memberships m
+const memberBase = (group: string, scoped:boolean) => `FROM memberships m
   JOIN users a ON a.id = m.user_id AND a.active = 1 AND a.role IN ('agent','admin')
   JOIN support_groups sg ON sg.id = m.group_id AND sg.active = 1
-  WHERE m.group_id = ${group} AND NOT ${absentAt('m.user_id', nowSql)}`;
+  WHERE m.group_id = ${group} AND ${ticketParticipant(scoped,'a.id')} AND NOT ${absentAt('m.user_id', nowSql)}`;
 
 /**
  * The values one rule leaves on the ticket, computed from `t0` (the ticket as
  * the previous statement left it) in a single SELECT, so the assignee choice
  * is evaluated once per rule and only when the rule ran.
  */
-function pickFor(a: RuleActions): Fragment {
+function pickFor(a: RuleActions, scoped:boolean): Fragment {
   // G: the group after this rule. A changed group keeps the assignee only
   // when they are a member of it; an unchanged group keeps the assignee.
   const group: Fragment = a.groupId
@@ -367,7 +368,7 @@ function pickFor(a: RuleActions): Fragment {
     }
     : { sql: 't0.group_id', args: [] };
   const isMember = (user: Fragment): Fragment => ({
-    sql: `EXISTS (SELECT 1 ${memberBase(group.sql)} AND m.user_id = ${user.sql})`,
+    sql: `EXISTS (SELECT 1 ${memberBase(group.sql, scoped)} AND m.user_id = ${user.sql})`,
     args: [...group.args, ...user.args],
   });
   const kept: Fragment = a.groupId
@@ -393,16 +394,16 @@ function pickFor(a: RuleActions): Fragment {
     };
   } else if (a.assign === 'oncall') {
     assignee = {
-      sql: `COALESCE(${oncallAt(group.sql, nowSql)}, ${kept.sql})`,
+      sql: `COALESCE(${oncallAt(group.sql, nowSql, ticketParticipant(scoped,'ou.id'))}, ${kept.sql})`,
       args: [...group.args, ...kept.args],
     };
   } else if (a.assign === 'round_robin') {
     assignee = {
       sql: `COALESCE(
-        (SELECT m.user_id ${memberBase(group.sql)} AND m.user_id > COALESCE(
+        (SELECT m.user_id ${memberBase(group.sql, scoped)} AND m.user_id > COALESCE(
           (SELECT c.last_user_id FROM automation_cursors c WHERE c.group_id = ${group.sql}), '')
           ORDER BY m.user_id LIMIT 1),
-        (SELECT m.user_id ${memberBase(group.sql)} ORDER BY m.user_id LIMIT 1),
+        (SELECT m.user_id ${memberBase(group.sql, scoped)} ORDER BY m.user_id LIMIT 1),
         ${kept.sql})`,
       args: [...group.args, ...group.args, ...group.args, ...kept.args],
     };
@@ -412,7 +413,7 @@ function pickFor(a: RuleActions): Fragment {
     // stops at leastOpenCap: members at the cap count as equally loaded, so
     // a create reads at most that many index entries per member.
     assignee = {
-      sql: `COALESCE((SELECT m.user_id ${memberBase(group.sql)}
+      sql: `COALESCE((SELECT m.user_id ${memberBase(group.sql, scoped)}
         ORDER BY (SELECT count(*) FROM (SELECT 1 FROM tickets x WHERE x.assignee_id = m.user_id
           AND x.status IN ('open','pending') LIMIT ${leastOpenCap})), m.user_id LIMIT 1),
         ${kept.sql})`,
@@ -442,7 +443,7 @@ function pickFor(a: RuleActions): Fragment {
  */
 function ruleStatements(db: Db, input: {
   event: string; now: string; revision: number; rule: Rule; ticketId: string; trigger: Trigger;
-  afterStop: boolean; limited: boolean;
+  afterStop: boolean; limited: boolean; scoped:boolean;
 }): D1PreparedStatement[] {
   const { event, now, revision, rule, ticketId, trigger, afterStop, limited } = input;
   const runId = crypto.randomUUID();
@@ -470,7 +471,7 @@ function ruleStatements(db: Db, input: {
   ];
   const a = rule.actions;
   if (a.groupId || a.assign !== 'none' || a.priority !== null) {
-    const pick = pickFor(a);
+    const pick = pickFor(a,input.scoped);
     // An idle rule must not reset the idle clock it is measuring, so it keeps
     // updated_at; version still moves for optimistic concurrency. A rule that
     // changes nothing does not move the version either.
@@ -527,15 +528,16 @@ function ticketTail(db: Db, input: {
 }
 
 /** Every statement for one ticket: its rules in order, then the tail. */
-function ticketStatements(db: Db, input: {
+function ticketStatements(ctx: Context, input: {
   event: string; now: string; revision: number; ticketId: string; trigger: Trigger; rules: Rule[];
 }): D1PreparedStatement[] {
   if (!input.rules.length) return [];
+  const db=ctx.db;
   // The stop check is needed only after a rule that can stop, and the count
   // only once more rules than the limit could apply to this ticket.
   return [
     ...input.rules.flatMap((rule, index) => ruleStatements(db, {
-      ...input, rule,
+      ...input, rule, scoped:!!ctx.company,
       afterStop: input.rules.slice(0, index).some((earlier) => earlier.stop),
       limited: index >= maxAppliedPerTicket,
     })),
@@ -544,13 +546,13 @@ function ticketStatements(db: Db, input: {
 }
 
 /** Statements for a created or updated ticket, appended after its own write. */
-export function automationStatements(db: Db, loaded: Loaded | null, input: {
+export function automationStatements(ctx: Context, loaded: Loaded | null, input: {
   event: string; now: string; ticketId: string; trigger: Trigger; facts?: TicketFacts;
 }): D1PreparedStatement[] {
   if (!loaded) return [];
   const rules = loaded.rules
     .filter((rule) => rule.enabled && rule.trigger === input.trigger && mayMatch(rule, input.facts ?? {}));
-  return ticketStatements(db, { ...input, revision: loaded.revision, rules });
+  return ticketStatements(ctx, { ...input, revision: loaded.revision, rules });
 }
 
 async function sha256(text: string) {
@@ -576,7 +578,8 @@ async function automationOptions(ctx: Context) {
     statement(ctx, `SELECT id,name FROM support_groups WHERE active = 1 ORDER BY name`),
     statement(ctx, `SELECT a.id,a.name,m.group_id FROM memberships m
       JOIN users a ON a.id = m.user_id AND a.active = 1 AND a.role IN ('agent','admin')
-      JOIN support_groups g ON g.id = m.group_id AND g.active = 1 ORDER BY a.name,m.group_id`),
+      JOIN support_groups g ON g.id = m.group_id AND g.active = 1
+      WHERE ${ticketParticipant(!!ctx.company,'a.id')} ORDER BY a.name,m.group_id`),
     statement(ctx, `SELECT id,name,color FROM ticket_labels ORDER BY name`),
     statement(ctx, `SELECT DISTINCT department FROM users WHERE active = 1 AND department IS NOT NULL
       AND department != '' ORDER BY department`),
@@ -817,7 +820,7 @@ export async function automationScan(ctx: Context, nowOverride?: string) {
     detailArgs: [pairs.length, loaded?.revision ?? null],
     write: (event) => {
       eventId = event;
-      return [...byTicket].flatMap(([ticketId, rules]) => ticketStatements(ctx.db, {
+      return [...byTicket].flatMap(([ticketId, rules]) => ticketStatements(ctx, {
         event, now, revision: loaded!.revision, rules, ticketId, trigger: 'ticket.idle',
       }));
     },

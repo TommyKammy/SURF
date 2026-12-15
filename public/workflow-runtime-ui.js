@@ -107,7 +107,15 @@ export function renderRuntimeRequestForm({
   return `<form id="${escape(id)}" class="form-stack"
     data-item-id="${escape(item?.item_id ?? request?.item_id ?? '')}" data-revision="${escape(revision)}"
     data-content-version="${escape(contentVersion)}" data-resubmit="${resubmit ? 'true' : 'false'}">
+    ${!resubmit && item?.targets?.length ? `<div class="catalog-field">
+      <label for="catalog-beneficiary">申請者（承認経路の基準）</label>
+      <select id="catalog-beneficiary" name="onBehalfOf">
+        ${optionList(item.targets.map(p=>({value:p.id,label:[p.name,p.department,p.email || p.id].filter(Boolean).join(' · ')})),'','自分')}
+      </select>
+      <small class="muted">代理申請の進捗確認・修正・取消は選択した方が行います。</small>
+    </div>` : ''}
     ${renderRuntimeFields(fields, resubmit ? (request?.answers ?? answers) : answers)}
+    ${resubmit && request.bind_subject ? '<small class="muted">対象者には申請者の登録名を使用します。</small>' : ''}
     <p class="form-error" hidden></p>
     <div class="form-actions"><button class="button primary" type="submit">${escape(t(resubmit ? '修正して再申請' : '承認を依頼する'))}</button></div>
   </form>`;

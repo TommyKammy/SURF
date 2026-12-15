@@ -1,5 +1,9 @@
 import { badge, categories, escape as e, icon, kinds, levels, locale, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
+import { intakeSummary } from './incident-intake.js';
+import { completionNote, incidentChoices, incidentFilters, ticketBadge } from './incident-status.js';
+import { transferControls } from './ticket-transfer.js';
+import { ticketDraftKey } from '../tickets-cache.js';
 import { dialogueConsent, dialoguePanel, policyQuestionConsent, policyQuestionPanel } from './assist-dialog.js';
 import { dueLabel } from './due.js';
 import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
@@ -9,18 +13,14 @@ export { labelChips, ticketRow, ticketTable };
 const field = (label, inner) => `<label>${e(t(label))}${inner}</label>`;
 const select = (name, entries, value, placeholder) => `<select name="${name}">${options(entries, value, placeholder ? t(placeholder) : undefined)}</select>`;
 
-let draftUser = null;
+let storageKey = '';
 
 export function setDraftUser(user) {
-  draftUser = user ? { id: user.id, name: user.name } : null;
-}
-
-function draftKey() {
-  return draftUser ? `surf.desk.ticket.${draftUser.id}` : '';
+  storageKey = ticketDraftKey(user);
 }
 
 export function readTicketDraft() {
-  const key = draftKey();
+  const key = storageKey;
   if (!key) return {};
   try {
     const stored = localStorage.getItem(key);
@@ -32,10 +32,11 @@ export function readTicketDraft() {
 }
 
 export function saveTicketDraft(form) {
-  const key = draftKey();
-  if (!key || form?.id !== 'create-ticket') return;
+  const key = storageKey;
+  if (!key || form?.id !== 'create-ticket' || form.elements.onBehalfOf?.value) return;
   const value = {};
-  for (const name of ['kind', 'title', 'description', 'category', 'impact', 'urgency']) {
+  for (const name of ['kind', 'title', 'description', 'category', 'impact', 'urgency',
+    'intakeVersion','topic','application','otherApp','classification','subcategory','item']) {
     const input = form.elements.namedItem(name);
     if (input) value[name] = input.value;
   }
@@ -43,7 +44,7 @@ export function saveTicketDraft(form) {
 }
 
 export function clearTicketDraft() {
-  const key = draftKey();
+  const key = storageKey;
   if (!key) return;
   try { localStorage.removeItem(key); } catch { /* tab-only */ }
 }
@@ -117,7 +118,7 @@ function chipValue(key, value, context) {
   switch (key) {
     case 'queue': return queueNames(staff)[value] ?? value;
     case 'groupId': return (context.groups ?? []).find((group) => group.id === value)?.name ?? value;
-    case 'status': return statuses[value] ?? value;
+    case 'status': return statuses[value] ?? incidentFilters(!staff)[value] ?? value;
     case 'category': return categories[value] ?? value;
     case 'kind': return kinds[value] ?? value;
     case 'priority': return value.split(',').map((entry) => priorityNames[entry] ?? entry).join(', ');
@@ -173,7 +174,7 @@ export function ticketFilters(params, context = {}) {
       <div class="condition-grid">
         ${field('キュー', select('queue', queueNames(staff), context.queue ?? 'all'))}
         ${staff ? field('担当グループ', select('groupId', groupNames, context.groupId ?? '', 'すべてのグループ')) : ''}
-        ${field('ステータス', select('status', statuses, params.get('status'), 'すべて'))}
+        ${field('ステータス', select('status', context.intake ? {...statuses,...incidentFilters(!staff)} : statuses, params.get('status'), 'すべて'))}
         ${field('カテゴリ', select('category', categories, params.get('category'), 'すべて'))}
         ${field('受付種別', select('kind', kinds, params.get('kind'), 'すべて'))}
         ${field('優先度', select('priority', priorityNames, params.get('priority'), 'すべて'))}
@@ -194,20 +195,23 @@ export function ticketFilters(params, context = {}) {
   </form>${chips.length ? `<div class="condition-chips">${chips.join('')}<a class="condition-reset" href="${e('#tickets' + (reset.size ? '?' + reset : ''))}">${e(t('条件をすべて解除'))}</a></div>` : ''}`;
 }
 
-function effort(impact = 1, urgency = 1) {
-  return `<div class="form-grid">${field('影響度', select('impact', levels, impact))}${field('緊急度', select('urgency', levels, urgency))}</div>`;
+function effort(impact = 1, urgency = 1, matrix) {
+  const choices = matrix ? {...levels,4:locale().startsWith('en') ? 'Urgent' : '緊急'} : levels;
+  return `<div class="form-grid">${field('影響度', select('impact', choices, impact))}${field('緊急度', select('urgency', choices, urgency))}</div>`;
 }
 
-export function newTicketForm() {
+export function newTicketForm(intake = null) {
   const draft = readTicketDraft();
-  const impact = ['1', '2', '3'].includes(String(draft.impact)) ? String(draft.impact) : '2';
-  const urgency = ['1', '2', '3'].includes(String(draft.urgency)) ? String(draft.urgency) : '2';
+  const values = intake?.priorities ? ['1','2','3','4'] : ['1','2','3'];
+  const impact = values.includes(String(draft.impact)) ? String(draft.impact) : '2';
+  const urgency = values.includes(String(draft.urgency)) ? String(draft.urgency) : '2';
   return `<form id="create-ticket" class="form-stack">
+    ${intake ? `<div class="form-stack" data-intake><input type="hidden" name="intakeVersion" value="${e(intake.version)}"></div>` : ''}
     ${field('受付種別', select('kind', kinds, draft.kind ?? 'incident'))}
     ${field('件名', `<input name="title" required maxlength="140" value="${e(draft.title)}" placeholder="${e(t('例：社内 VPN に接続できない'))}">`)}
     ${field('詳細', `<textarea name="description" rows="5" required maxlength="8000" placeholder="${e(t('発生時刻、影響範囲、試したことを入力してください'))}">${e(draft.description)}</textarea>`)}
     <div id="suggestions" class="suggestions" aria-live="polite" hidden></div>
-    ${field('カテゴリ', select('category', categories, draft.category ?? 'other'))}${effort(impact, urgency)}
+    ${intake ? '' : field('カテゴリ', select('category', categories, draft.category ?? 'other'))}${effort(impact, urgency, intake?.priorities)}
     ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
     <button class="button primary" type="submit">${e(t('チケットを送信'))}</button></div>
   </form>`;
@@ -305,6 +309,7 @@ export function citationOptions(articles = [], selected = null) {
 // from its current state are offered.
 function nextStatusOptions(ticket) {
   const entries = { '': '状態を変えない' };
+  if (ticket.incident_state) return {...entries,...incidentChoices(ticket,true)};
   if (ticket.status === 'pending') entries.open = '未対応に戻す';
   else entries.pending = '保留にする';
   entries.resolved = '解決にする';
@@ -322,6 +327,9 @@ function replyForm(ticket, context) {
         <label><input type="radio" name="visibility" value="public" ${memo ? '' : 'checked'}>${e(t('公開返信'))}</label>
         <label><input type="radio" name="visibility" value="private" ${memo ? 'checked' : ''}>${icon('lock')}${e(t('内部メモ'))}</label>
       </fieldset>` : ''}
+      ${!staff && ticket.channelThreads ? field('返信元',select('channel',{
+        portal:'ポータル',...(ticket.channelThreads.refs.email?{email:'メール（模擬）'}:{}),
+        ...(ticket.channelThreads.refs.teams?{teams:'Teams（模擬）'}:{})},'portal')) : ''}
       <label>${e(t('返信内容'))}
         <textarea name="body" required maxlength="8000" rows="4" data-submit-shortcut>${e(draft.body ?? '')}</textarea></label>
       ${staff ? `<small class="muted assist-hint">${e(t('回答案と引用の組み合わせを保持しています。選び直すには返信欄を空にしてください。'))}</small>` : ''}
@@ -380,11 +388,11 @@ function assistFollowup(ticket, user) {
     </div>`;
   }
   if (!owner || follow.canRespond !== true || !follow.replyId || isMerged(ticket) || ['resolved', 'closed'].includes(ticket.status)) return '';
-  const stale=follow.policy && !follow.canResolve;
+  const stale=follow.canResolve===false;
   return `<div class="assist-followup" data-assist-followup="${e(follow.replyId)}">
     <div data-assist-question>
       <div class="assist-row">
-        <h3 id="assist-question">${e(t(stale?'この条文の自動返信は停止しています。担当者にご相談ください。':follow.policy?'規程の案内で解決しましたか？':'自動返信で解決しましたか？'))}</h3>
+        <h3 id="assist-question">${e(t(stale?'回答の根拠を再確認する必要があります。担当者にご相談ください。':follow.policy?'規程の案内で解決しましたか？':'自動返信で解決しましたか？'))}</h3>
         <div class="assist-row" role="group" aria-labelledby="assist-question">
           ${stale?'':`<button type="button" class="button secondary" data-action="assist-outcome" data-outcome="resolved">
             ${icon('check')} ${e(t('解決した'))}</button>`}
@@ -445,7 +453,7 @@ function ticketConversation(ticket, replies, truncated, context = {}) {
     ${handoff ? '<section class="ticket-assist" data-ticket-handoff hidden aria-live="polite"></section>' : ''}
     <div data-conversation-history>${conversationHistory(ticket, replies, truncated, context.user)}</div>
     ${assist ? '<section class="ticket-assist" data-ticket-assist hidden aria-live="polite"></section>' : ''}
-    ${ticket.status === 'closed' || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : replyForm(ticket, context)}
+    ${(ticket.status === 'closed' && !(ticket.incident_state && ticket.requester_id === context.user?.id)) || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : replyForm(ticket, context)}
   </section>`;
 }
 
@@ -484,7 +492,7 @@ function actionBar(ticket, user) {
     mine && terminal && !merged ? `<button class="button secondary" type="button" data-action="reopen-ticket">${e(t('再開する'))}</button>` : '',
   ].join('');
   return `<div class="ticket-actionbar">
-    <div class="actionbar-state">${badge(ticket.status)}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span>${assignee}</div>
+    <div class="actionbar-state">${ticketBadge(ticket)}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span>${assignee}</div>
     ${staff ? `<div class="actionbar-deadlines" data-ticket-deadlines aria-live="polite"></div>` : ''}
     ${buttons ? `<div class="actionbar-buttons">${buttons}</div>` : ''}
   </div>`;
@@ -514,6 +522,7 @@ function ticketInformation(ticket, user) {
       ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}
       ${staff && ticket.survey ? `<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>` : ''}</dl>
     ${tools(ticket, staff)}
+    ${transferControls(ticket,user)}
   </aside>`;
 }
 
@@ -558,6 +567,7 @@ function surveySection(ticket, user) {
     const closes = new Date(Date.parse(ticket.resolved_at) + 14 * 86_400_000).toISOString();
     return `<section class="card padded survey-card"><h2>${e(t('対応の満足度を教えてください'))}</h2>
       <p class="muted">${e(t('今後の改善に使います。回答は1回だけで、担当者が読みます。'))} ${e(t('回答期限'))} ${time(closes)}</p>
+      ${user?.incident_intake ? `<p class="muted" data-survey-disclosure>${e(t('1〜2点の場合は管理者にも通知します。コメントは通知メールに含めません。'))}</p>` : ''}
       <form id="ticket-survey" class="form-stack">
         <fieldset class="survey-scale"><legend>${e(t('満足度'))}</legend>
           ${[5, 4, 3, 2, 1].map((rating) => `<label><input type="radio" name="rating" value="${rating}" required> <span class="survey-score${rating <= 2 ? ' low' : ''}">${rating}</span> ${e(t(surveyRatings[rating]))}</label>`).join('')}
@@ -637,13 +647,92 @@ function fulfillmentSection(ticket, user) {
   return parts.join('');
 }
 
+function deviceWork(job) {
+  if (!job) return '';
+  const labels={new:'資産台帳と対象端末を照合してください。',ready:'端末と配布対象を確認しました。',
+    blocked:'端末・使用者・アプリの登録を確認し、再照合してください。',waiting:'配布結果の確認待ちです。',
+    unknown:'応答を受け取れませんでした。再配布の前に結果を照合してください。',
+    failed:'配布に失敗しました。原因を確認して再試行してください。',
+    mismatch:'配布結果と端末の状態が一致しません。再照合してください。',verified:'端末への反映を確認しました。'};
+  const actions={inspect:'端末を照会',deploy:job.status==='failed'?'配布を再試行':'アプリを配布',check:'配布結果を照合'};
+  const provider={none:'未配布',pending:'保留',failed:'失敗',installed:'配布済み'};
+  return `<section class="card padded" data-device-job>
+    <h2>Intune アプリ配布（模擬）</h2>
+    <p>${e(job.asset)} · ${e(job.app)}</p>
+    ${job.os ? `<p>${e(job.os)} · ${e(job.serial)}</p>
+      <p>配布 ${e(job.attempt)} 回 · サービス側 ${e(provider[job.provider])} · 端末側 ${job.installed?'反映済み':'未反映'}</p>` : ''}
+    <strong>${e(labels[job.status])}</strong>
+    ${job.action ? `<form id="device-work" class="form-stack" data-version="${e(job.version)}">
+      <input type="hidden" name="mode" value="${e(job.action)}">
+      ${job.action==='deploy'?field('模擬条件',select('fault',{
+        none:'正常',pending:'配布保留',failed:'配布失敗',lost:'応答消失',lag:'端末への反映遅延'},'none')):''}
+      ${errorSlot}<button class="button primary">${e(actions[job.action])}</button>
+    </form>` : ''}
+  </section>`;
+}
+
+function contractWork(ticket) {
+  const job=ticket.contractJob;
+  if (!job) return '';
+  const result={pending:'実行待ち',confirmed:'照合済み',matched:'既に反映済み',manual_match:'手動対応を照合済み',
+    unreachable:'接続失敗',group_pending:'グループ未付与',unknown:'応答なし',retry:'照合済み・未反映',
+    disabled:'無効なIDです。再発行には別のIDが必要です。',missing:'対象IDが見つかりません。',superseded:'後続の作業を確認してください。'};
+  const verify=job.status!=='ready';
+  return `<section class="card padded" data-contract-job>
+    <h2>${e(t('委託者ID作業（模擬）'))}</h2>
+    <p>${e(t(job.kind==='issue'?'発行・グループ付与':'無効化'))} · ${e(job.target)}</p>
+    <strong>${e(t(result[job.result]))}</strong>
+    ${job.status==='verified'?'':`<form id="contract-work" class="form-stack" data-version="${e(job.version)}">
+      ${verify?'<input type="hidden" name="mode" value="reconcile">':`
+        ${field('処理',select('mode',job.result==='retry'?{execute:'再実行',manual:'手動対応'}:{execute:'実行'},'execute'))}
+        ${field('模擬条件',select('fault',{none:'正常',before:'接続失敗',lost:'応答なし',
+          ...(job.kind==='issue'?{partial:'グループ未付与'}:{})},'none'))}
+        ${job.result==='retry'?field('手動対応の理由','<input name="reason" maxlength="400">'):''}`}
+      ${errorSlot}<button class="button primary">${e(t(verify?'処理結果を照合':'作業を実行'))}</button></form>`}
+  </section>`;
+}
+
+const loanLabels={
+  pc:'PC',mobile:'モバイル',peripheral:'周辺機器',waiting:'引当待ち',reserved:'予約済み',shipped:'輸送中',
+  received:'受領済み・使用中',withdrawn:'運用離脱済み',reserve:'在庫を予約',ship:'発送を記録',
+  cancel:'予約を取り消す',recover:'未着機器の回収を記録',receive:'受領を確認',withdraw:'回収して運用から外す',
+};
+
+function loanForm(line,mode) {
+  const list='stock-'+line.kind;
+  return `<form class="form-stack" data-loan="${mode}" data-kind="${line.kind}" data-version="${line.version}">
+    ${mode==='reserve'?`<label>資産ID<input name="assetTag" list="${list}" maxlength="40" required autocomplete="off"></label>
+      <datalist id="${list}">${line.stock.map(a=>`<option value="${e(a.asset_tag)}">${e(a.product)} · ${e(a.location)}</option>`).join('')}</datalist>
+      <small class="muted">${line.stock.length?'同じ機器種別の在庫を最大25件表示します。資産IDを直接入力できます。':'引当可能な在庫がありません。資産台帳を確認してください。'}</small>`:''}
+    ${['cancel','recover','withdraw'].includes(mode)?`<label>${mode==='cancel'?'取消理由':'現物の回収記録'}<input name="reason" required maxlength="400"></label>`:''}
+    ${mode==='receive' || mode==='withdraw'?`<label>${mode==='receive'?'使用場所（拠点・フロア）':'回収後の保管場所'}<input name="location" required maxlength="200"></label>`:''}
+    ${errorSlot}<div class="form-actions"><button class="button ${['cancel','recover','withdraw'].includes(mode)?'secondary':'primary'}">${loanLabels[mode]}</button></div>
+  </form>`;
+}
+
+function loanSection(lines) {
+  if (!lines?.length) return '';
+  return `<section class="card padded" data-loans><h2>機器貸与</h2>
+    ${lines.map(line=>`<section class="section" data-equipment="${line.kind}">
+      <h3>${loanLabels[line.kind]} · ${loanLabels[line.state]}</h3>
+      <p>${e(line.method)}${line.tag?` · <span class="mono">${e(line.tag)}</span> · ${e(line.product)}`:''}</p>
+      ${line.modes.includes('receive')?'<p>現物と資産IDが一致したら、受領を確認してください。</p>':''}
+      ${line.modes.map(mode=>loanForm(line,mode)).join('')}
+    </section>`).join('')}</section>`;
+}
+
 function ticketFlow(ticket, replies, truncated, user, context = {}) {
   return `<div class="detail-grid"><div class="detail-flow">
       ${actionBar(ticket, user)}
       <section class="card padded"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span>${user?.role === 'requester' ? '' : `<span>${e(ticket.group_name)}</span>`}</div>
+        ${intakeSummary(ticket.intake,ticket.classification,ticket.guidance_delivered)}
+        ${completionNote(ticket,user?.incident_intake)}
         ${mergeNotice(ticket)}
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
       </section>
+      ${loanSection(ticket.equipment)}
+      ${deviceWork(ticket.deviceJob)}
+      ${contractWork(ticket)}
       ${fulfillmentSection(ticket, user)}
       ${outageSection(ticket, user)}
       ${surveySection(ticket, user)}
@@ -672,10 +761,17 @@ export function ticketManageForm(ticket, groups, agents) {
   const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
   const agentOptions = Object.fromEntries(agents.filter((person) => person.group_id === ticket.group_id).map((person) => [person.id, agentLabel(person)]));
   return `<form id="manage-ticket" class="form-stack">
-    <div class="form-grid">${field('ステータス', select('status', Object.fromEntries(transitions[ticket.status].map((state) => [state, statuses[state]])), ticket.status))}
-    ${field('カテゴリ', select('category', categories, ticket.category))}</div>${effort(ticket.impact, ticket.urgency)}
-    ${field('担当グループ', select('groupId', groupNames, ticket.group_id))}
+    <div class="form-grid">${field('ステータス', select('status', ticket.incident_state ? incidentChoices(ticket)
+      : Object.fromEntries(transitions[ticket.status].map((state) => [state, statuses[state]])), ticket.incident_state ?? ticket.status))}
+    ${field('カテゴリ', select('category', categories, ticket.category))}</div>${effort(ticket.impact, ticket.urgency, ticket.priorities)}
+    ${field('担当グループ', select('groupId', ticket.incident_state && ['resolved','closed'].includes(ticket.status)
+      ? {[ticket.group_id]:ticket.group_name} : groupNames, ticket.group_id))}
+    ${ticket.incident_state ? `<small class="muted" data-move-notice hidden>${locale().startsWith('en') ?
+      'The new team receives the ticket open and unassigned.' : 'グループを変更すると未割当のオープンに戻り、移管先で再受付します。'}</small>` : ''}
     ${field('担当者', select('assigneeId', agentOptions, ticket.assignee_id, '未割り当て'))}
+    ${ticket.incident_state ? `<small class="muted">${locale().startsWith('en')
+      ? 'To resolve or close, choose an assignee and category and complete all required work, linked targets and child tickets.'
+      : '完結・クローズには担当者とカテゴリの指定、関連作業・関連先・子チケットの完了が必要です。'}</small>` : ''}
     ${field('タグ（カンマ区切り）', `<input name="tags" maxlength="160" value="${e(ticket.tags)}">`)}
     ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('変更を保存'))}</button></div>
   </form>`;

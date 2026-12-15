@@ -1,3 +1,5 @@
+import { proxyTargets } from './incident-intake.js';
+import { cancelHeld, queueList } from './manager-routing.js';
 import { approvalInitial, approvalTransition, decisions, type RequestState } from './approval-state.js';
 import { normalizeCatalogAnswers, parseCatalogFields } from './catalog-schema.js';
 import { fulfillmentDetail, fulfillmentPlan, fulfillmentStatements } from './fulfillment.js';
@@ -5,7 +7,9 @@ import { choice, conflict, field, HttpError, integer, json, jsonInput, missing }
 import { activeActor, commit, committed, rows, statement, visibleTicket, type Context } from './store.js';
 import { insertTicket } from './tickets.js';
 import {
+  bindsProxySubject,
   isRuntimeRevision,
+  heldRequestRead,
   runtimeFormView,
   runtimeRequestAction,
   runtimeRequestCreate,
@@ -84,6 +88,7 @@ export async function catalogRead(ctx: Context, item: string) {
     const view = await runtimeFormView(row);
     return json({ item: {
       item_id: row.item_id, revision: row.revision, title: row.title, summary: row.summary,
+      targets: await proxyTargets(ctx,'catalog'), bind_subject:bindsProxySubject(ctx,item),
       fields: view.legacy_fields, form_fields: view.form_fields,
       workflow: view.workflow, workflow_revision: view.workflow_revision,
       workflow_digest: view.workflow_digest, content_digest: view.content_digest,
@@ -131,18 +136,25 @@ async function legacyRequestList(ctx: Context, mode: typeof requestModes[number]
 }
 
 export async function requestList(ctx: Context, url: URL) {
-  const mode = choice(url.searchParams.get('mode') ?? 'mine', requestModes);
+  const requested=url.searchParams.get('mode') ?? 'mine';
+  if(ctx.company && requested==='routing') {
+    const {requests,canRoute}=await queueList(ctx,requested);
+    return json({requests:requests.slice(0,100),truncated:requests.length>100,canRoute});
+  }
+  const mode = choice(requested, requestModes);
   // Old and extended publications run side by side; each query applies its own
   // visibility rule before the two bounded result sets are merged.
-  const [legacy, extended] = await Promise.all([
+  const [legacy, extended, held] = await Promise.all([
     legacyRequestList(ctx, mode),
     runtimeRequestListData(ctx, url),
+    queueList(ctx,mode),
   ]);
-  const merged = [...legacy.requests, ...extended.requests]
+  const merged = [...legacy.requests, ...extended.requests, ...held.requests]
     .sort((left, right) => String(right.updated_at).localeCompare(String(left.updated_at)) ||
       String(left.id).localeCompare(String(right.id)));
   return json({
     requests: merged.slice(0, 100),
+    ...(held.canRoute ? {canRoute:true} : {}),
     truncated: legacy.truncated || extended.truncated || merged.length > 100,
   });
 }
@@ -171,14 +183,18 @@ async function requestSnapshot(ctx: Context, id: string) {
 }
 
 async function requestKind(ctx: Context, id: string) {
-  const marker = await statement(ctx, `SELECT route_json FROM catalog_requests WHERE id = ?`, id)
-    .first<{ route_json: string | null }>();
+  const marker = await statement(ctx, `SELECT route_json,workflow_state FROM catalog_requests WHERE id = ?`, id)
+    .first<{ route_json: string | null; workflow_state: string | null }>();
+  if (ctx.company && (!marker || marker.workflow_state==='routing')) return 'held';
   if (!marker) return missing();
   return marker.route_json ? 'runtime' : 'legacy';
 }
 
 export async function requestRead(ctx: Context, id: string) {
-  if (await requestKind(ctx, id) === 'runtime') return runtimeRequestRead(ctx, id);
+  const kind=await requestKind(ctx,id);
+  if (kind!=='runtime' && new URL(ctx.request.url).searchParams.has('mail')) return missing();
+  if (kind==='held') return heldRequestRead(ctx,id);
+  if (kind==='runtime') return runtimeRequestRead(ctx,id);
   return legacyRequestRead(ctx, id);
 }
 
@@ -198,7 +214,7 @@ async function legacyRequestRead(ctx: Context, id: string) {
 }
 
 export async function requestCreate(ctx: Context) {
-  const input = await jsonInput(ctx.request, ['itemId','revision','answers']);
+  const input = await jsonInput(ctx.request, ['itemId','revision','answers','onBehalfOf']);
   const item = field(input.itemId, '申請種別', 40);
   const revision = integer(input.revision, 1, 2_147_483_647);
   // Resolve the submitted immutable revision so a retry still works after a new catalog publication.
@@ -211,6 +227,7 @@ export async function requestCreate(ctx: Context) {
   // Extended publications are fail-closed on the runtime path. They never fall
   // back to approval-state.ts, which only understands workflow revision 1.
   if (isRuntimeRevision(row)) return runtimeRequestCreate(ctx, input);
+  if ('onBehalfOf' in input) throw new HttpError(400,'INVALID_INPUT','この申請では代理申請を利用できません。');
   const state = approvalInitial(row.workflow_revision);
   const answers = normalizeCatalogAnswers(input.answers, form(row));
   const id = crypto.randomUUID();
@@ -247,7 +264,10 @@ const routeStillAssigned = `EXISTS (SELECT 1 FROM users approver
   WHERE o.item_id = r.item_id AND o.approver_id = r.owner_id AND approver.active = 1 AND approver.role IN ('agent','admin'))`;
 
 export async function requestAction(ctx: Context, id: string, action: 'decision' | 'resubmit' | 'cancel') {
-  if (await requestKind(ctx, id) === 'runtime') return runtimeRequestAction(ctx, id, action);
+  const kind=await requestKind(ctx,id);
+  if (kind==='held' && action==='resubmit') return runtimeRequestAction(ctx,id,action); // replay only
+  if (kind==='held') return action==='cancel'?cancelHeld(ctx,id):missing();
+  if (kind==='runtime') return runtimeRequestAction(ctx,id,action);
   return legacyRequestAction(ctx, id, action);
 }
 
@@ -278,7 +298,7 @@ async function legacyRequestAction(ctx: Context, id: string, action: 'decision' 
     action: 'catalog.' + action, target: id, input: [id, version, decision, reason, answers],
     gate: plan ? `SELECT 1 FROM catalog_requests r JOIN users u ON ${activeActor}
       WHERE r.id = ? AND r.version = ? AND r.content_version = ? AND r.state = ?
-      AND ${decision ? decide : 'r.requester_id = u.id'} ${action === 'resubmit' ? 'AND ' + routeStillAssigned : ''}
+      AND ${decision ? decide : 'r.requester_id = u.id'} ${action === 'resubmit' ? 'AND ' + routeStillAssigned + (ctx.company?' AND u.manager_id=r.manager_id':'') : ''}
       ${ticketId ? "AND EXISTS (SELECT 1 FROM catalog_approvals a WHERE a.request_id = r.id AND a.content_version = r.content_version AND a.step = 'manager' AND a.actor_id = r.manager_id AND a.decision = 'approve')" : ''}`
       : 'SELECT 1 WHERE 0',
     gateArgs: plan ? [ctx.actor.id,id,plan.expectedRecordVersion,row.content_version,plan.from] : [],

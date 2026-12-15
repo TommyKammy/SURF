@@ -27,7 +27,7 @@ import {
   type Context,
 } from './store.js';
 
-export const contractKinds = ['warranty', 'support'] as const;
+export const contractKinds = ['warranty', 'support', 'lease'] as const;
 export type ContractKind = typeof contractKinds[number];
 
 const contractLimitDefault = 50;
@@ -39,7 +39,7 @@ const contractFields = ['kind', 'name', 'contact', 'expiresOn'] as const;
 // revoking a newer grant must not fall back to an older row. The grant check is
 // embedded in content SELECTs and commit gates so an authorization change
 // between the initial route check and the actual read/write cannot expose data.
-const contractAuditorClear = `NOT EXISTS (
+export const contractAuditorClear = `NOT EXISTS (
   SELECT 1 FROM governance_auditor_grants ag
   LEFT JOIN governance_auditor_revocations ar ON ar.grant_id = ag.id
   WHERE ag.user_id = u.id
@@ -144,7 +144,8 @@ function calendarDate(value: unknown, label: string) {
   return date;
 }
 
-function contractInput(body: Record<string, unknown>): ContractInput {
+function contractInput(body: Record<string, unknown>,ctx:Context): ContractInput {
+  if (!ctx.company && body.kind==='lease') invalid('契約の種類を確認してください。');
   return {
     kind: choice(body.kind, contractKinds),
     name: contractText(body.name, '契約名', 160),
@@ -319,7 +320,7 @@ export async function assetContractCreate(ctx: Context, id: string) {
   await requireContractStaff(ctx);
   await writableContractAsset(ctx, id);
   const body = await jsonInput(ctx.request, [...contractFields]);
-  const input = contractInput(body);
+  const input = contractInput(body,ctx);
   const contractId = crypto.randomUUID();
   const fingerprint = [id, input.kind, input.name, input.contact, input.expiresOn];
   const result = await commit(ctx, {
@@ -358,7 +359,7 @@ export async function assetContractUpdate(ctx: Context, id: string, contractId: 
   if (!current) return missing();
   const body = await jsonInput(ctx.request, ['version', ...contractFields]);
   const version = integer(body.version, 1, 2_147_483_647);
-  const input = contractInput(body);
+  const input = contractInput(body,ctx);
   const changes = changesFor(current, input);
   const changedFields = Object.keys(changes);
   const changed = changedFields.length > 0;

@@ -46,22 +46,12 @@ let relationTargetTimer = null;
 let relationTargetController = null;
 let relationDialogAssetId = null;
 let relationCloseBound = false;
-let ownerSearchSeq = 0;
-let ownerSearchTimer = null;
-let ownerSearchController = null;
+const userSearches = new WeakMap();
 const attributeDrafts = new WeakMap();
 const renewalLimit = 50;
 const renewalMaxOffset = 1_000_000;
 let contractState = emptyContractState();
 let preserveContractsOnDispose = false;
-function resetOwnerSearch() {
-  ownerSearchSeq += 1;
-  clearTimeout(ownerSearchTimer);
-  ownerSearchTimer = null;
-  ownerSearchController?.abort();
-  ownerSearchController = null;
-}
-
 function emptyRelationState(assetId = null) {
   return {
     assetId, relations: [], nextCursor: null, loaded: false, loading: false, error: null,
@@ -335,11 +325,6 @@ function resetRelationSearch() {
   relationDialogAssetId = null;
 }
 
-function ownerSearchStatus(form, message) {
-  const status = form.querySelector?.('[data-owner-search-status]');
-  if (status) status.textContent = message;
-}
-
 function currentAttributeDraft(form, category) {
   const draft = attributeDrafts.get(form) ?? {};
   let values = {};
@@ -348,7 +333,7 @@ function currentAttributeDraft(form, category) {
   } catch {
     values = {};
   }
-  for (const name of assetsUiModule.assetAttributeNames) {
+  for (const name of [...assetsUiModule.assetAttributeNames,'equipmentKind','product','assetDepartment']) {
     if (Object.prototype.hasOwnProperty.call(values, name)) draft[name] = values[name];
   }
   const owner = form.querySelector?.('[data-owner-select]');
@@ -363,55 +348,44 @@ function currentAttributeDraft(form, category) {
 }
 
 function refreshAssetAttributes(form, ui, category) {
-  resetOwnerSearch();
   const draft = currentAttributeDraft(form, category);
   const container = form.querySelector?.('[data-asset-attributes]');
   if (container) container.innerHTML = ui.assetAttributeFields(draft, optionsCache, draft.category);
 }
 
-function scheduleOwnerSearch(form, input) {
-  const term = String(input.value ?? '').trim().slice(0, 80);
-  const seq = ++ownerSearchSeq;
-  clearTimeout(ownerSearchTimer);
-  ownerSearchController?.abort();
-  ownerSearchController = null;
-  ownerSearchStatus(form, t('検索しています…'));
-  ownerSearchTimer = setTimeout(() => {
-    void searchBusinessOwners(form, term, seq);
-  }, 250);
-}
-
-async function searchBusinessOwners(form, term, seq) {
+// A service can have an owner and an assignee. Each search keeps its own
+// pending request and preserves the selected user outside the first 50.
+function scheduleUserSearch(form, input, kind) {
+  const previous = userSearches.get(input);
+  clearTimeout(previous?.timer);
+  previous?.controller.abort();
   const controller = new AbortController();
-  ownerSearchController?.abort();
-  ownerSearchController = controller;
-  try {
-    const ui = await assetsUi();
-    if (seq !== ownerSearchSeq || controller.signal.aborted || !form.isConnected) return;
-    const query = term ? '?q=' + encodeURIComponent(term) : '';
-    const result = await api('assets/options' + query, { signal: controller.signal });
-    if (seq !== ownerSearchSeq || controller.signal.aborted || !form.isConnected) return;
-    const select = form.querySelector?.('[data-owner-select]');
-    if (!select) return;
-    const selectedId = select.value;
-    const selectedLabel = select.selectedOptions?.[0]?.textContent?.trim() ?? '';
-    const users = Array.isArray(result?.users) ? result.users : [];
-    select.innerHTML = selectOptions(
-      ui.businessOwnerOptions(users, selectedId, selectedLabel), selectedId, t('未設定'),
-    );
-    ownerSearchStatus(form, term
-      ? (users.length ? t('候補を更新しました。') : t('該当するユーザーはいません。'))
-      : '');
-  } catch (error) {
-    if (error?.name === 'AbortError' || controller.signal.aborted || seq !== ownerSearchSeq) return;
-    if (error.status === 401) {
-      await sessionExpired();
-      return;
+  const signal = AbortSignal.any([state.signal, controller.signal]);
+  const status = form.querySelector(`[data-${kind}-search-status]`);
+  const select = form.querySelector(`[data-${kind}-select]`);
+  if (!status || !select) return;
+  const term = input.value.trim().slice(0, 80);
+  status.textContent = t('検索しています…');
+  const current = () => !signal.aborted && input.isConnected && form.closest('dialog')?.open;
+  const timer = setTimeout(async () => {
+    if (!current()) return;
+    try {
+      const { users } = await api('assets/options?' + new URLSearchParams({ q: term }), { signal });
+      if (!current()) return;
+      const id = select.value;
+      const label = select.selectedOptions[0]?.textContent;
+      const entries = kind === 'owner'
+        ? assetsUiModule.businessOwnerOptions(users, id, label)
+        : assetsUiModule.userChoices(users, { assigned_user_id: id, assignee: label });
+      select.innerHTML = selectOptions(entries, id, select.options[0].textContent);
+      status.textContent = term ? t(users.length ? '候補を更新しました。' : '該当するユーザーはいません。') : '';
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return sessionExpired();
+      status.textContent = error.message;
     }
-    ownerSearchStatus(form, error.message);
-  } finally {
-    if (ownerSearchController === controller) ownerSearchController = null;
-  }
+  }, 250);
+  userSearches.set(input, { controller, timer });
 }
 
 function refreshRelationSection(asset) {
@@ -425,7 +399,7 @@ function refreshRelationSection(asset) {
 
 function queryForList() {
   const search = new URLSearchParams();
-  for (const key of ['q', 'status', 'category', 'groupId', 'assigneeId']) {
+  for (const key of ['q', 'status', 'category', 'groupId', 'assigneeId', 'equipmentKind', 'ledger', 'stock']) {
     if (state.params.get(key)) search.set(key, state.params.get(key));
   }
   return search;
@@ -463,6 +437,15 @@ async function detailFor(id, signal) {
 
 export async function render() {
   const { params, signal, user } = state;
+  if(params.get('view')==='inventory') {
+    const admin=user.role==='admin';
+    const section=admin?(params.get('section')||'inventory'):'mine';
+    const query=new URLSearchParams({section,page:params.get('page')||'0',filter:params.get('filter')||'all'});
+    const [ui,data]=await Promise.all([import('../asset-review.js'),api('asset-review'+
+      (section==='mine'?'/mine':'?'+query),{signal})]);
+    currentDetail=null;
+    return signal.aborted?null:ui.reviewPage(data,section,admin);
+  }
   const id = state.page === 'asset' ? state.pathId : params.get('id');
   const search = queryForList();
   const contractAccess = contractViewAllowed();
@@ -470,7 +453,7 @@ export async function render() {
   const [options, list, summary, detail, renewalData] = await Promise.all([
     loadOptions(signal),
     renewalView ? null : api('assets' + (search.size ? '?' + search : ''), { signal }),
-    renewalView ? null : api('assets/summary', { signal }),
+    renewalView || search.has('assigneeId') ? null : api('assets/summary', { signal }),
     detailFor(id, signal),
     renewalView ? renewalsFor(params, signal) : null,
   ]);
@@ -591,7 +574,7 @@ export async function action(name, button) {
     const id = currentDetail?.asset?.id;
     if (!id || !contractViewAllowed() || !contractStateFor(id).canManage) return true;
     if (button.dataset.id && button.dataset.id !== id) return true;
-    openDialog(t('保証・サポート契約を追加'),
+    openDialog(currentDetail.asset.companyContracts ? ui.companyContractTitle(true) : t('保証・サポート契約を追加'),
       ui.assetContractForm(currentDetail.asset, {}, true));
     return true;
   }
@@ -605,7 +588,7 @@ export async function action(name, button) {
     const contract = target.contracts.find((entry) => entry.id === contractId
       && entry.assetId === id);
     if (!contract) return true;
-    openDialog(t('保証・サポート契約を編集'),
+    openDialog(currentDetail.asset.companyContracts ? ui.companyContractTitle(false) : t('保証・サポート契約を編集'),
       ui.assetContractForm(currentDetail.asset, contract, false));
     return true;
   }
@@ -685,13 +668,11 @@ export async function action(name, button) {
     return true;
   }
   if (name === 'asset-create') {
-    resetOwnerSearch();
     openDialog(t('資産を登録'), ui.assetForm({}, optionsCache, true));
     return true;
   }
   if (name === 'asset-edit') {
     const asset = await assetFor(button);
-    resetOwnerSearch();
     openDialog(t('資産を編集'), ui.assetForm(asset, optionsCache, false));
     return true;
   }
@@ -762,7 +743,6 @@ export async function action(name, button) {
 }
 
 function dialogClose() {
-  resetOwnerSearch();
   const dialog = document.querySelector('#dialog');
   if (dialog?.open) dialog.close();
 }
@@ -778,6 +758,30 @@ function mappingFrom(values) {
 }
 
 export function submitForm(form, values) {
+  if(form.dataset?.review) {
+    const path='asset-review/'+form.dataset.review;
+    const payload={...values};
+    for(const key of ['revision','version','id']) if(key in payload)payload[key]=Number(payload[key]);
+    const send=()=>submit(form,path,'POST',payload,()=>update('処理結果を反映しました。'));
+    if(form.dataset.review==='import'){
+      const file=payload.file;
+      delete payload.file;
+      if(!file || file.size>6*1024*1024)formMessage(form,'CSVを6MB以内に分けてください。');
+      else file.text().then(csv=>{
+        if(!form.isConnected)return;
+        payload.csv=csv;
+        return send();
+      }).catch(()=>formMessage(form,'CSVを読み込めません。'));
+    } else send();
+    return true;
+  }
+  if (form.dataset?.lifecycle) {
+    submit(form,'assets/'+encodeURIComponent(form.dataset.id)+'/lifecycle','POST',{
+      ...values,mode:form.dataset.lifecycle,version:Number(form.dataset.version),
+      ...(form.dataset.lifecycle==='retire'?{verified:form.elements.verified.checked}:{}),
+    },()=>update(t('資産を更新しました。')));
+    return true;
+  }
   if (form.id === 'asset-renewal-filters') {
     const groupId = String(values.groupId ?? '').trim();
     setHash(renewalHash({ groupId }));
@@ -792,7 +796,7 @@ export function submitForm(form, values) {
     const contact = String(values.contact ?? '').trim();
     const expiresOn = String(values.expiresOn ?? '').trim();
     const version = Number(form.dataset.version);
-    const validKinds = assetsUiModule?.contractKinds ?? [];
+    const validKinds = [...(assetsUiModule?.contractKinds ?? []),...(currentDetail?.asset?.companyContracts?['lease']:[])];
     if (!id || !validKinds.includes(kind) || !name || !contact || !validDateText(expiresOn)) {
       formMessage(form, t('契約の種類、名称、連絡先、期限を確認してください。'));
       return true;
@@ -948,12 +952,10 @@ export function input(event) {
     }, 200);
     return;
   }
-  if (form.id !== 'asset-create' && form.id !== 'asset-edit') return;
-  const ownerSearch = event.target.closest?.('[data-owner-search]')
-    ?? (event.target.dataset?.ownerSearch !== undefined ? event.target : null);
-  if (!ownerSearch) return;
+  if (!['asset-create', 'asset-edit', 'asset-assign'].includes(form.id)) return;
   if (event.isComposing || event.inputType === 'insertCompositionText') return;
-  scheduleOwnerSearch(form, event.target);
+  if (event.target.matches('[data-owner-search]')) scheduleUserSearch(form, event.target, 'owner');
+  if (event.target.matches('[data-assignee-search]')) scheduleUserSearch(form, event.target, 'assignee');
 }
 
 export function change(event) {
@@ -970,7 +972,6 @@ export function change(event) {
     refreshAssetAttributes(form, assetsUiModule, category);
     return;
   }
-  resetOwnerSearch();
   void assetsUi().then((ui) => {
     if (form.isConnected) refreshAssetAttributes(form, ui, category);
   }).catch((error) => console.error(error));
@@ -978,7 +979,6 @@ export function change(event) {
 
 export function dispose() {
   resetRelationSearch();
-  resetOwnerSearch();
   relationState = emptyRelationState();
   if (preserveContractsOnDispose) preserveContractsOnDispose = false;
   else contractState = emptyContractState();

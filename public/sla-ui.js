@@ -97,6 +97,7 @@ const copy = {
     running: '対応中',
     completed: '完了',
     firstWaived: '依頼者が自己解決（対象外）',
+    guidanceWaived: '担当部門の案内で自動解決（対象外）',
     notResponded: '未応答',
     notResolved: '未解決',
     businessDaysValue: '営業日',
@@ -197,6 +198,7 @@ const copy = {
     running: 'Running',
     completed: 'Completed',
     firstWaived: 'Not applicable (self-resolved)',
+    guidanceWaived: 'Not applicable (department contact delivered)',
     notResponded: 'No response yet',
     notResolved: 'Not resolved',
     businessDaysValue: 'Business days',
@@ -294,7 +296,7 @@ function alertRows(alerts) {
     </tr>`).join('')}</tbody></table></div>`;
 }
 
-export function slaPanel(sla, alerts = [], user = {}) {
+export function slaPanel(sla, alerts = [], user = {}, guided = false) {
   if (!sla) return '';
   const staff = user.role !== 'requester';
   const actions = staff ? `<div class="tools">
@@ -311,7 +313,7 @@ export function slaPanel(sla, alerts = [], user = {}) {
     <h2>SLA</h2>
     <div class="detail-meta">${statusBadge(overallStatus(sla))}
       <span>P${e(sla.priority)}</span>
-      <span>${e(l('firstResponse'))}: ${waived ? e(l('firstWaived')) : sla.firstResponse.completedAt ? time(sla.firstResponse.completedAt) : e(l('notResponded'))}</span>
+      <span>${e(l('firstResponse'))}: ${waived ? e(l(guided ? 'guidanceWaived' : 'firstWaived')) : sla.firstResponse.completedAt ? time(sla.firstResponse.completedAt) : e(l('notResponded'))}</span>
       <span>${e(l('resolution'))}: ${sla.resolution.completedAt ? time(sla.resolution.completedAt) : e(l('notResolved'))}</span>
     </div>
     <dl class="props">

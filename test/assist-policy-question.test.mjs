@@ -154,3 +154,28 @@ test('new subject and article numbers are taken from the approved source and sta
   assert.equal((await api('agent',path+'/assist')).status,'stale');
   assert.equal((await request('agent',path+'/replies',{assistId:s.id,body:s.draft,visibility:'public'})).status,409);
 });
+
+test('requesting a person notifies staff once without disclosing the question or changing ticket state',async t=>{
+  const {api,open,db}=await setup(t);
+  const a=await open(), b=await open(stay);
+  const key=crypto.randomUUID();
+  const decline=()=>api('requester',a.endpoint,{token:a.q.token,answer:'human'},'POST',key);
+  const {ticket,replies}=await decline();
+  assert.equal((await decline()).replay,true);
+  assert.deepEqual(replies,[]);
+  for(const k of ['version','status','updated_at','group_id']) assert.equal(ticket[k],a.ticket[k]);
+  await api('requester',b.endpoint,{token:b.q.token,answer:'confirmed'});
+  for(let i=0;i<2;i++) await api('admin','deliveries/process',{limit:100});
+  const {results}=await db.prepare(`SELECT e.aggregate_id,e.payload,m.recipient_user_id,m.subject,m.body,m.channel
+    FROM delivery_events e JOIN delivery_messages m ON m.event_id=e.id JOIN delivery_sink r ON r.message_id=m.id
+    WHERE json_extract(e.payload,'$.assistState')='human'`).all();
+  assert.equal(results.filter(m=>m.recipient_user_id==='agent' && m.channel==='email').length,1);
+  for(const m of results) {
+    assert.equal(m.aggregate_id,a.id);
+    assert.ok(!['requester','platform-agent'].includes(m.recipient_user_id));
+    assert.match(m.subject,/有人対応/);
+    assert.doesNotMatch(JSON.stringify(m),/ビデオカメラ|映像室|返納場所|token|catalogue/);
+    assert.ok(m.body.includes(a.id));
+  }
+  assert.equal(await db.prepare('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?').bind(a.id).first('first_response_at'),null);
+});

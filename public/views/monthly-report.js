@@ -1,8 +1,8 @@
 /**
  * Monthly report (#reports?view=monthly), loaded only for that view.
  *
- * A fixed month shows the report stored on the 1st (the whole organization,
- * as mailed); a month not fixed yet is counted now over the tickets the
+ * Company agents see live results even for a fixed month.
+ * A month not fixed yet is counted now over the tickets the
  * viewer can read. Administrators choose the recipients and can fix a past
  * month by hand. Low satisfaction ratings link to their tickets.
  */
@@ -13,6 +13,13 @@ import { empty } from './common.js';
 const copy = {
   ja: {
     title: '月次レポート',
+    demo: '日本時間で集計します。配信はデモ内で記録し、実メールは送りません。',
+    legacyBasis: 'この月は旧方式で確定済みです。回答率に再開前の回答が含まれる場合があります。',
+    basis: '満足度は回答月別です。回答率は当月に解決した親・単独チケットのうち、月末までにその解決への回答があった割合です。再開前の回答は再解決に含めません。当月分は現時点で集計します。',
+    visible: '全社の集計は確定済みです。ここには現在閲覧できるチケットだけを再集計して表示します。',
+    csv: '月次集計CSV', retry: '未配信の {n} 人に再送', retried: '未配信分を記録しました。',
+    confirmRetry: '{month} の確定時に宛先がなく、現在配信可能な人だけに再送しますか？',
+    sent: '配信済み {n} 人（再送分を含む）', pending: '未配信 {n} 人',
     intro: '毎月1日9時（日本時間）に前月の数字を確定し、配信先にメールで送ります。確定した月は保存した数字を表示します。',
     month: '月', show: '表示', fixedMonths: '確定済みの月',
     fixedAt: '{date} に確定（{how}）', automatic: '自動', byHand: '{name} が確定', mailedTo: 'メール {n} 人', skipped: '宛先のメールがない {n} 人には送っていません',
@@ -33,6 +40,13 @@ const copy = {
     roles: { requester: '依頼者', agent: '担当者', admin: '管理者' },
   },
   en: {
+    legacyBasis: 'This snapshot uses the earlier calculation. Its rate may include responses from before a ticket was reopened.',
+    basis: 'Ratings use the answer month. Response rate counts parent and standalone tickets resolved in the month with a response for that resolution by month end, or to date for the current month. Earlier resolutions are excluded.',
+    demo: 'Months use JST. Demo delivery is recorded locally. No actual email is sent.',
+    visible: 'The organization report is fixed. Figures here are recalculated for tickets you can currently read.',
+    csv: 'Monthly CSV', retry: 'Retry for {n} unsent recipients', retried: 'Retry recorded.',
+    confirmRetry: 'Retry the fixed {month} report only for eligible recipients originally missing an address?',
+    sent: 'Sent to {n} including retries', pending: '{n} unsent',
     title: 'Monthly report',
     intro: 'At 09:00 JST on the 1st, the previous month is fixed and mailed to the recipients. A fixed month shows the stored figures.',
     month: 'Month', show: 'Show', fixedMonths: 'Fixed months',
@@ -129,7 +143,15 @@ function lowRatings(data) {
 
 function status(data) {
   if (data.fixed) {
+    if (data.scope === 'visible') return `<p class="muted">${e(l('visible'))}</p>`;
     const how = data.fixed.automatic ? l('automatic') : l('byHand', { name: data.fixed.generatedBy });
+    if (state.user?.company) {
+      const sent = data.mailings.length;
+      const pending = data.fixed.mailed + data.fixed.skipped - sent;
+      return `<p class="muted">${l('fixedAt', { date: time(data.fixed.generatedAt), how: e(how) })} ·
+        ${e(l('sent', { n: sent }))} · ${e(l('pending', { n: pending }))}</p>
+        ${data.retryable ? `<button class="button secondary" data-action="monthly-retry" data-month="${e(data.month)}">${e(l('retry', { n: data.retryable }))}</button>` : ''}`;
+    }
     return `<p class="muted">${l('fixedAt', { date: time(data.fixed.generatedAt), how: e(how) })} · ${e(l('mailedTo', { n: data.fixed.mailed }))}${
       data.fixed.skipped ? ` · ${e(l('skipped', { n: data.fixed.skipped }))}` : ''}</p>`;
   }
@@ -146,6 +168,7 @@ function picker(data) {
   return `<form id="monthly-month" class="filters" aria-label="${e(l('month'))}">
       <label>${e(l('month'))}<input type="month" name="month" value="${e(data.month)}" max="${e(data.current)}" min="2000-01" required></label>
       <button class="button secondary" type="submit">${e(l('show'))}</button>
+      ${state.user?.company ? `<a class="button secondary" download href="/api/v1/reports/monthly?month=${e(data.month)}&amp;format=csv">${e(l('csv'))}</a>` : ''}
     </form>
     ${data.months.length ? `<p class="muted">${e(l('fixedMonths'))}: ${data.months.map((month) => month === data.month
       ? `<strong>${e(monthLabel(month))}</strong>`
@@ -181,11 +204,12 @@ export async function render(tabs) {
   if (signal.aborted) return null;
   const list = data.canManage ? await api('reports/monthly/recipients', { signal }) : null;
   if (signal.aborted) return null;
-  return `<div class="page-heading"><div><h1>${e(l('title'))}${lang() === 'en' ? ': ' : '：'}${e(monthLabel(data.month))}</h1><p>${e(l('intro'))}</p></div></div>
+  return `<div class="page-heading"><div><h1>${e(l('title'))}${lang() === 'en' ? ': ' : '：'}${e(monthLabel(data.month))}</h1><p>${e(l(state.user?.company ? 'demo' : 'intro'))}</p></div></div>
     ${tabs}
     ${picker(data)}
     ${status(data)}
     ${figures(data.report)}
+    ${state.user?.company ? `<p class="muted">${e(l(data.report.responseBasis === 'resolution' ? 'basis' : 'legacyBasis'))}</p>` : ''}
     <div class="monthly-grid">${distribution(data.report)}${categoryList(data.report)}</div>
     ${lowRatings(data)}
     ${mailings(data)}
@@ -206,11 +230,15 @@ export function submitForm(form, values) {
 }
 
 export async function action(name, button) {
-  if (name !== 'monthly-fix' && name !== 'monthly-recipient') return false;
+  if (name === 'monthly-retry' && !window.confirm(l('confirmRetry', { month: monthLabel(button.dataset.month) }))) return true;
+  if (name !== 'monthly-retry' && name !== 'monthly-fix' && name !== 'monthly-recipient') return false;
   if (name === 'monthly-fix' && !window.confirm(l('fixConfirm', { month: monthLabel(button.dataset.month) }))) return true;
   button.disabled = true;
   try {
-    if (name === 'monthly-fix') {
+    if (name === 'monthly-retry') {
+      await api('reports/monthly/retry', { method: 'POST', operation: crypto.randomUUID(), payload: { month: button.dataset.month } });
+      await update(l('retried'));
+    } else if (name === 'monthly-fix') {
       await api('reports/monthly', { method: 'POST', operation: crypto.randomUUID(), payload: { month: button.dataset.month } });
       await update(l('fixedDone'));
     } else {

@@ -82,6 +82,11 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
         await evaluate(`location.hash = ${JSON.stringify(hash)}`);
         await waitFor(`location.hash === ${JSON.stringify(hash)} && ${settled}`, `${label} ${hash}`);
         await sleep(150);
+        if (hash !== '#settings') {
+          const selection = await evaluate(`document.querySelector('#nav a[aria-current="page"]')?.closest('details:not([open])') ?
+            null : document.querySelector('#nav a[aria-current="page"]')?.hash`);
+          assert.equal(selection,hash,label);
+        }
         const over = await evaluate(`({ page: document.documentElement.scrollWidth - innerWidth,
           main: document.querySelector('#main').scrollWidth - document.querySelector('#main').clientWidth })`);
         assert.ok(over.page <= 0 && over.main <= 1, `${label} ${hash} scrolls sideways: ${JSON.stringify(over)}`);
@@ -108,7 +113,7 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
       return pages;
     }
 
-    // Each link is visible once scrolled into view, inside the drawer on phones.
+    // Open each parent through its control before checking its children.
     async function reachable(label, phone) {
       if (phone) {
         // A route that just rendered may still move focus to #main.
@@ -118,13 +123,16 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
           document.activeElement === document.querySelector('#nav a')`, `${label} menu`);
         await sleep(400); // the drawer slides in
       }
-      const hidden = await evaluate(`[...document.querySelectorAll('#nav a')].filter((link) => {
+      const hidden = await evaluate(`[...document.querySelectorAll('#nav summary, #nav a')].filter((link) => {
+        const group = link.closest('details');
+        if (group && !group.open && link.matches('a')) return true;
         link.scrollIntoView({ block: 'nearest' });
         const box = link.getBoundingClientRect();
         const style = getComputedStyle(document.querySelector('#sidebar'));
-        return style.visibility === 'hidden' || box.width < 20 || box.left < 0 || box.right > innerWidth + 1 ||
+        if (link.matches('summary') && !group.open) link.click();
+        return style.visibility === 'hidden' || box.width < 20 || box.height < 20 || box.left < 0 || box.right > innerWidth + 1 ||
           box.top < 0 || box.bottom > innerHeight + 1 || !link.textContent.trim();
-      }).map((link) => link.getAttribute('href'))`);
+      }).map((link) => link.title)`);
       assert.deepEqual(hidden, [], `${label} unreachable menus`);
       if (phone) {
         await escape();
@@ -162,6 +170,42 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
     const views = await evaluate(`fetch('/api/v1/tickets/views?groupId=' + encodeURIComponent(document.querySelector('#main .today-band').dataset.group)).then((response) => response.json()).then((data) => data.views)`);
     for (const [key, value] of Object.entries(band)) assert.equal(value, views[key], key);
 
+    const hierarchy = () => evaluate(`[...document.querySelectorAll('#nav > a, #nav > details')].map(row=>
+      row.hash || [...row.querySelectorAll('a')].map(link=>link.hash))`);
+    const primary = ['#home','#inbox','#tickets','#requests','#knowledge','#reports'];
+    const tickets = ['#templates','#schedules','#absences','#sla'];
+    const assets = ['#assets','#licenses'], changes = ['#changes','#outages'];
+    const audit = ['#audit','#governance'];
+    await size(1280,768);
+    assert.deepEqual(await hierarchy(),[...primary,tickets,['#catalog','#workflows','#fulfillment'],assets,changes,
+      ['#automation','#integrations'],['#users','#groups','#departments'],audit]);
+    assert.equal(await evaluate(`document.querySelector('#nav details[open]')===null &&
+      document.querySelector('#nav').scrollHeight<=document.querySelector('#nav').clientHeight`),true);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#tabbar a')].map(a=>a.hash)`),primary.slice(0,4));
+
+    // Keyboard selection opens only the requested branch. Direct links to a
+    // child must open the same branch on the next render.
+    await size(850);
+    await evaluate(`document.querySelector('#nav summary').focus()`);
+    for (const type of ['keyDown','keyUp']) {
+      await cdp.send('Input.dispatchKeyEvent',{type,key:'Enter',code:'Enter',text:type==='keyDown'?'\r':'',windowsVirtualKeyCode:13});
+    }
+    await waitFor(`document.querySelector('#nav details[open] a')?.hash==='#templates'`,'open ticket operations');
+    assert.ok(await evaluate(`(() => {
+      const label = document.querySelector('#nav summary span').getBoundingClientRect();
+      return label.width > 40 && !!document.elementFromPoint(label.right - 4, label.top + label.height / 2)?.closest('#nav summary');
+    })()`), 'expanded labels are visible above the workspace');
+    await evaluate(`document.querySelector('#nav details:has([href="#assets"]) summary').click()`);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#nav details[open]')].map(d=>d.querySelector('a').hash)`),['#assets']);
+    await evaluate(`document.querySelector('#nav a[href="#licenses"]').click()`);
+    await waitFor(`document.querySelector('#nav details[open] [aria-current]')?.hash==='#licenses' && ${settled}`,'select license');
+    await size(375);
+    await evaluate(`document.querySelector('#tabbar [data-action=menu]').click()`);
+    await waitFor(`document.activeElement?.hash==='#licenses'`,'drawer focuses current child');
+    await evaluate(`document.querySelector('#nav details:has([href="#audit"]) summary').click()`);
+    await evaluate(`document.querySelector('#nav details[open] [href="#audit"]').click()`);
+    await waitFor(`!document.querySelector('.menu-open') && location.hash==='#audit' && ${settled}`,'drawer selection');
+
     for (const width of [1440, 1024, 768, 720, 375]) {
       const phone = width <= 720;
       await size(width, width === 720 ? 450 : 900);
@@ -184,7 +228,13 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
 
     await evaluate(`import('/ui.js').then((ui) => ui.loadLanguage('en'))`);
     await evaluate(`document.documentElement.dataset.theme = 'dark'`);
-    for (const width of [1024, 375]) {
+    await size(1280,768);
+    await evaluate("location.hash='#home'");
+    await waitFor(`document.querySelector('#nav a')?.title==='Home' && ${settled}`,'English navigation');
+    assert.equal(await evaluate(`document.querySelector('#nav').scrollHeight<=document.querySelector('#nav').clientHeight`),true);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('#nav a,#nav summary')]
+      .filter(el=>/[ぁ-んァ-ヶ一-龯]/.test(el.title)).map(el=>el.title)`),[]);
+    for (const width of [1101, 1024, 375]) {
       await size(width);
       await sweep(`en dark ${width}`);
       await reachable(`en dark ${width}`, width <= 720);
@@ -196,8 +246,21 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
     await size(375);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('#tabbar > *')].map((item) => item.getAttribute('href') ?? item.dataset.action)`),
       ['#home', '#catalog', '#knowledge', 'menu']);
+    assert.deepEqual(await hierarchy(),['#home','#catalog','#knowledge']);
     await sweep('requester 375');
     await reachable('requester 375', true);
+    await size(1280);
+    await signIn('agent');
+    const agentMenu=[...primary,tickets,'#catalog',assets,changes];
+    assert.deepEqual(await hierarchy(),[...agentMenu,'#governance']);
+    await signIn('admin');
+    const grant = await evaluate(`fetch('/api/v1/governance/auditors',{method:'POST',
+      headers:{'content-type':'application/json','idempotency-key':crypto.randomUUID()},
+      body:JSON.stringify({userId:'agent',reason:'Navigation test',logFrom:'2000-01-01T00:00:00.000Z',
+        logTo:'2999-01-01T00:00:00.000Z'})}).then(r=>r.status)`);
+    assert.equal(grant,201);
+    await signIn('agent');
+    assert.deepEqual(await hierarchy(),[...agentMenu,audit]);
   } finally {
     await cdp?.close();
     await stopChrome(chrome);

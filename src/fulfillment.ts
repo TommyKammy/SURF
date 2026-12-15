@@ -13,6 +13,8 @@
 // parent cannot be resolved while a task is open, an asset recall while the
 // subject still holds an asset, an account task while the subject is active.
 
+import { absentAt, nowSql, oncallAt } from './absences.js';
+import { ticketParticipant } from './company.js';
 import { parseCatalogFields } from './catalog-schema.js';
 import { forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import {
@@ -298,24 +300,31 @@ async function resolvedGroup(ctx: Context, id: string) {
   return null;
 }
 
-/**
- * Reads the item's latest template and computes the tasks for a request that
- * is about to be approved. Returns null when the item has no template or an
- * empty one, so the approval creates only the work ticket as before.
- */
+const equipment=new Map([['pc','PC'],['mobile','モバイル'],['peripheral','周辺機器']]);
+
+// Phase 3 pilot forms require the receipt's template. Outside the pilot,
+// optional templates still use the latest revision at final approval.
 export async function fulfillmentPlan(ctx: Context, input: {
+  requestId?: string;
   itemId: string;
   requestTitle: string;
   fields: readonly FieldInfo[];
   answers: Record<string, unknown>;
   at: string;
 }): Promise<FulfillmentPlan | null> {
+  const pinned=ctx.company?.contractorDemo && input.itemId.startsWith('trial-') && input.requestId;
   const row = await statement(ctx, `SELECT revision,template_json FROM fulfillment_templates
-    WHERE item_id = ? ORDER BY revision DESC LIMIT 1`, input.itemId)
+    WHERE item_id = ? ${pinned ? 'AND revision=(SELECT revision FROM surf_fulfillment_pins WHERE request_id=?)' : ''}
+    ORDER BY revision DESC LIMIT 1`, input.itemId, ...(pinned ? [pinned] : []))
     .first<{ revision: number; template_json: string }>();
-  if (!row) return null;
-  const template = parseStored(row.template_json);
-  if (!template.tasks.length) return null;
+  const template = row && parseStored(row.template_json);
+  const starter=ctx.company?.contractorDemo && input.itemId==='trial-starter';
+  const selected=input.answers.equipment;
+  if ((pinned && !template?.tasks.length) || starter && (!Array.isArray(selected) || !selected.length ||
+      selected.some(label=>!template?.tasks.some(task=>equipment.get(task.key)===label)))) {
+    throw new HttpError(409,'TASKS_INCOMPLETE','受付時の作業テンプレートに必要な作業がありません。管理者に確認してください。');
+  }
+  if (!row || !template?.tasks.length) return null;
   const answer = (key: string) => {
     const value = input.answers[key];
     if (Array.isArray(value)) return value.filter((entry) => typeof entry === 'string').join('、');
@@ -351,6 +360,9 @@ export async function fulfillmentPlan(ctx: Context, input: {
 
   const tasks: PlannedTask[] = [];
   for (const [position, task] of template.tasks.entries()) {
+    if (starter && equipment.has(task.key)) {
+      if (!Array.isArray(selected) || !selected.includes(equipment.get(task.key))) continue;
+    }
     const groupId = await resolvedGroup(ctx, task.groupId);
     if (!groupId) {
       throw new HttpError(409, 'TASK_GROUP_UNAVAILABLE',
@@ -389,18 +401,33 @@ export async function fulfillmentPlan(ctx: Context, input: {
   return { itemId: input.itemId, revision: row.revision, subject, tasks, assets };
 }
 
+// Resolve inside each ticket INSERT. A missing eligible agent leaves the
+// ticket in the group queue. A configured on-call rotation has priority.
+export function catalogAssignment(ctx:Context, group:string, item?:string) {
+  if (!ctx.company?.contractorDemo || !item || !(item.startsWith('trial-') ||
+      ['contract-start','contract-end'].includes(item))) return {sql:'NULL',args:[]};
+  return {sql:`COALESCE(${oncallAt('?',nowSql,ticketParticipant(true,'ou.id'))},
+    (SELECT a.id FROM memberships m JOIN users a ON a.id=m.user_id
+      JOIN support_groups g ON g.id=m.group_id AND g.active=1
+      WHERE m.group_id=? AND a.active=1 AND a.role='agent'
+        AND ${ticketParticipant(true,'a.id')} AND NOT ${absentAt('a.id',nowSql)}
+      ORDER BY (SELECT count(*) FROM tickets load WHERE load.assignee_id=a.id
+        AND load.status IN ('open','pending')),a.id LIMIT 1))`,args:[group,group]};
+}
+
 /** Child task statements for the approval batch, after the parent ticket insert. */
 export function fulfillmentStatements(ctx: Context, event: string, now: string, plan: FulfillmentPlan, parent: {
   ticketId: string; requestId: string; requesterId: string; category: string;
 }) {
   const writes: D1PreparedStatement[] = [];
   for (const task of plan.tasks) {
+    const assignment=catalogAssignment(ctx,task.groupId,plan.itemId);
     writes.push(statement(ctx, `INSERT INTO tickets
       (id, requester_id, title, description, category, impact, urgency, group_id, routing_source,
-       created_at, updated_at, kind, parent_ticket_id)
-      SELECT ?, ?, ?, ?, ?, 1, 1, ?, 'catalog', ?, ?, 'request', ? WHERE ${committed}`,
+       created_at, updated_at, kind, parent_ticket_id, assignee_id)
+      SELECT ?, ?, ?, ?, ?, 1, 1, ?, 'catalog', ?, ?, 'request', ?, ${assignment.sql} WHERE ${committed}`,
     task.id, parent.requesterId, task.title, task.description, parent.category, task.groupId,
-    now, now, parent.ticketId, event));
+    now, now, parent.ticketId, ...assignment.args, event));
     writes.push(statement(ctx, `INSERT INTO ticket_tasks
       (ticket_id,parent_ticket_id,request_id,template_item_id,template_revision,task_key,position,title,
        due_on,check_kind,subject_user_id,created_at)
@@ -443,6 +470,25 @@ const unmetCheck = (alias: string) => `EXISTS (SELECT 1 FROM ticket_tasks task W
       SELECT 1 FROM saas_license_assignments seat WHERE seat.user_id = task.subject_user_id
         AND seat.released_at IS NULL))))`;
 
+// Older work tickets may already have been created with a partial template.
+// Never infer completion from the remaining children alone.
+export function equipmentGate(ctx:Context,alias:string) {
+  if (!ctx.company?.contractorDemo) return '';
+  return ` AND NOT EXISTS (
+    SELECT 1 FROM catalog_requests cr
+    JOIN catalog_submissions sub ON sub.request_id=cr.id AND sub.content_version=cr.content_version
+    JOIN json_each(sub.answers_json,'$.equipment') selected
+    WHERE cr.ticket_id=${alias}.id AND cr.item_id='trial-starter'
+      AND NOT EXISTS (SELECT 1 FROM ticket_tasks task
+        JOIN json_each('${JSON.stringify(Object.fromEntries(equipment))}') expected ON expected.key=task.task_key
+        WHERE task.parent_ticket_id=cr.ticket_id AND task.request_id=cr.id AND expected.value=selected.value)
+  )`;
+}
+
+export function tasksComplete(alias: string) {
+  return `(NOT ${openChildren(alias)} AND NOT ${unmetCheck(alias)})`;
+}
+
 /**
  * Gate fragment for a status write: moving a ticket into resolved/closed from
  * an open state needs no open child task and a met completion check. Binds
@@ -450,7 +496,7 @@ const unmetCheck = (alias: string) => `EXISTS (SELECT 1 FROM ticket_tasks task W
  */
 export function taskResolutionGate(alias = 't') {
   return `(? NOT IN ('resolved','closed') OR ${alias}.status IN ('resolved','closed')
-    OR (NOT ${openChildren(alias)} AND NOT ${unmetCheck(alias)}))`;
+    OR ${tasksComplete(alias)})`;
 }
 
 interface BlockRow {
@@ -464,6 +510,10 @@ interface BlockRow {
 
 /** The reason a ticket cannot be resolved now, or null. */
 export async function taskResolutionBlock(ctx: Context, ticketId: string) {
+  if (ctx.company?.contractorDemo && !await statement(ctx,
+    `SELECT 1 FROM tickets t WHERE t.id=?${equipmentGate(ctx,'t')}`,ticketId).first()) {
+    return {code:'TASKS_INCOMPLETE',message:'選択した機器の作業が不足しています。管理者に確認してください。'};
+  }
   const row = await statement(ctx, `SELECT
       (SELECT count(*) FROM tickets child WHERE child.parent_ticket_id = t.id
         AND child.status IN ('open','pending') AND child.merged_into_id IS NULL) AS open_tasks,
@@ -474,7 +524,12 @@ export async function taskResolutionBlock(ctx: Context, ticketId: string) {
     FROM tickets t LEFT JOIN ticket_tasks task ON task.ticket_id = t.id
     LEFT JOIN users subject ON subject.id = task.subject_user_id
     WHERE t.id = ?`, ticketId).first<BlockRow>();
-  return blockReason(row);
+  const block=blockReason(row);
+  if (!block && ctx.company && await statement(ctx,
+      'SELECT 1 FROM surf_pending_loans WHERE parent=? OR task=?',ticketId,ticketId).first()) {
+    return {code:'EQUIPMENT_PENDING',message:'貸与機器の引当または受領確認が必要です。親票で確認してください。'};
+  }
+  return block;
 }
 
 function blockReason(row: BlockRow | null) {

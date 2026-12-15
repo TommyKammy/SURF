@@ -1,0 +1,165 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+export const marker = 'surf-organization-v1';
+const validId = /^[a-z][a-z0-9-]{1,31}$/;
+
+export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients,
+  intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree } = {}) {
+  if (typeof id !== 'string' || !validId.test(id) || !['demo', 'locked'].includes(mode)) {
+    throw new Error('Invalid SURF company or mode');
+  }
+  if (typeof contractorDemo!=='boolean' || (contractorDemo && mode!=='demo')) throw new Error('Invalid contractor demo');
+  if (!Array.isArray(approvers) || !approvers.every(value => typeof value === 'string' && validId.test(value))) {
+    throw new Error('Invalid SURF approver list');
+  }
+  if (!Array.isArray(managerAlternates) || managerAlternates.length > 50 ||
+      managerAlternates.some(value => typeof value !== 'string' || !validId.test(value)) ||
+      new Set(managerAlternates).size !== managerAlternates.length) {
+    throw new Error('Invalid SURF manager alternates');
+  }
+  if (typeof intake !== 'boolean' || !proxies || typeof proxies !== 'object' || Array.isArray(proxies)
+    || Object.entries(proxies).some(([actor, targets]) => !intake || !validId.test(actor)
+      || !Array.isArray(targets) || targets.length > 50 || targets.some(target =>
+        typeof target !== 'string' || !validId.test(target) || target === actor))) {
+    throw new Error('Invalid SURF intake settings');
+  }
+  const object = value => value && typeof value === 'object' && !Array.isArray(value);
+  if (typeof channelDemo!=='boolean' || (channelDemo && (mode!=='demo' || !intake))) {
+    throw new Error('Invalid SURF channel demo');
+  }
+  const validCopy=(text,max)=>typeof text==='string' && text.trim() && text.length<=max &&
+    !/[{}\x00]/.test(text.replace(/\{(number|title|link)\}/g,''));
+  if (!object(noticeTemplates) || Object.entries(noticeTemplates).some(([event,copy]) =>
+      !channelDemo || !['ticket.created','ticket.reply.public','ticket.status.changed'].includes(event) ||
+      !object(copy) || !validCopy(copy.subject,140) || /[\r\n]/.test(copy.subject) ||
+      !validCopy(copy.body,1200) || !copy.body.includes('{link}'))) {
+    throw new Error('Invalid SURF notification template');
+  }
+  if (!object(catalogProxies) || Object.entries(catalogProxies).some(([actor,targets]) =>
+      !validId.test(actor) || !Array.isArray(targets) || targets.length>50 ||
+      targets.some(id=>typeof id!=='string' || !validId.test(id) || id===actor))) {
+    throw new Error('Invalid SURF catalog proxies');
+  }
+  if (!object(catalogOwners) || Object.entries(catalogOwners).some(([item,resources]) =>
+      !contractorDemo || !validId.test(item) || !object(resources) ||
+      Object.entries(resources).some(([name,id])=>!name.trim() || name!==name.trim() ||
+        name.length>160 || typeof id!=='string' || !validId.test(id)))) {
+    throw new Error('Invalid SURF catalog owners');
+  }
+  if (!object(entraLinks) || Object.keys(entraLinks).length>100 ||
+      Object.entries(entraLinks).some(([key,id]) => !/^[a-z0-9][a-z0-9-]{0,79}$/.test(key) ||
+        typeof id!=='string' || !validId.test(id)) ||
+      new Set(Object.values(entraLinks)).size!==Object.keys(entraLinks).length) {
+    throw new Error('Invalid SURF Entra ID mapping');
+  }
+  if (!object(contacts) || Object.entries(contacts).some(([department,entry]) =>
+      !intake || !['営業管理','法務','ファイナンス','人事','購買'].includes(department)
+      || !object(entry) || Object.keys(entry).length !== 2 || typeof entry.email !== 'string'
+      || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*example\.test$/.test(entry.email)
+      || typeof entry.owner !== 'string' || !validId.test(entry.owner) || approvers.includes(entry.owner))) {
+    throw new Error('Invalid SURF intake contacts');
+  }
+  let classificationVersion;
+  if (classificationTree !== undefined) {
+    const label = value => typeof value === 'string' && value.length > 0 && value.length <= 80
+      && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+    if (!intake || !object(classificationTree) || !Object.keys(classificationTree).length
+        || JSON.stringify(classificationTree).length > 16384
+        || Object.entries(classificationTree).some(([top,branches]) => !label(top) || !object(branches)
+          || Object.entries(branches).some(([branch,leaves]) => !label(branch) || !Array.isArray(leaves)
+            || leaves.some(leaf => !label(leaf)) || new Set(leaves).size !== leaves.length))) {
+      throw new Error('Invalid SURF intake classification tree');
+    }
+    classificationVersion = '1-' + createHash('sha256').update(JSON.stringify(classificationTree)).digest('hex');
+  }
+  const invalid = () => { throw new Error('Invalid SURF report client'); };
+  if (priorities !== undefined && (!intake || !Array.isArray(priorities) || priorities.length !== 4
+      || priorities.some((row,i) => !Array.isArray(row) || row.length !== 4 || row.some((p,j) =>
+        !Number.isInteger(p) || p < 1 || p > 4 || (i && p > priorities[i-1][j]) || (j && p > row[j-1]))))) {
+    throw new Error('Invalid SURF intake priorities');
+  }
+  if (reportClient !== undefined && reportClients !== undefined) invalid();
+  const list = reportClients === undefined
+    ? reportClient === undefined ? [] : [{...reportClient,id:'default'}]
+    : reportClients;
+  if (!Array.isArray(list) || list.length > 32) invalid();
+  const ids = new Set();
+  const digests = new Set();
+  function credential(input) {
+    const { digest, expiresAt } = input ?? {};
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) || digests.has(digest)
+        || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) invalid();
+    digests.add(digest);
+    return { digest, expiresAt };
+  }
+  const clients = list.map(input => {
+    const { company, id:clientId, perMinute, previous } = input ?? {};
+    if (company !== id || typeof clientId !== 'string' || !validId.test(clientId) || ids.has(clientId)
+        || !Number.isInteger(perMinute) || perMinute < 1 || perMinute > 600) invalid();
+    ids.add(clientId);
+    const keys = [credential(input)];
+    if (previous !== undefined) {
+      keys.push(credential(previous));
+      if (keys[1].expiresAt >= keys[0].expiresAt) invalid();
+    }
+    return { id:clientId, perMinute, keys };
+  });
+  return { id, mode, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, run: randomUUID() };
+}
+
+export async function upgradeCompany(db) {
+  const columns = (await db.prepare('PRAGMA table_info(surf_report_reads)').all()).results;
+  if (!columns.some(column => column.name === 'client_id')) {
+    await db.batch([
+      db.prepare("ALTER TABLE surf_report_reads ADD COLUMN client_id TEXT NOT NULL DEFAULT 'default'"),
+      db.prepare('CREATE INDEX surf_report_client_window ON surf_report_reads(client_id,occurred_at)'),
+      db.prepare('CREATE INDEX surf_report_failures ON access_events(action,reason_code,occurred_at)'),
+    ]);
+  }
+  // Only the built-in synthetic destinations may be mapped to a company's
+  // local sinks. A custom address cannot become an implicit external route.
+  await db.batch([
+    db.prepare(`CREATE VIEW IF NOT EXISTS surf_destinations AS
+      SELECT d.user_id,d.channel,
+        CASE d.channel WHEN 'email' THEN d.user_id || '@' || c.company || '.example.test'
+          ELSE '@' || d.user_id || '.' || c.company || '.' || d.channel || '.mock' END AS address,
+        (d.active=1 AND d.address=CASE d.channel WHEN 'email' THEN d.user_id || '@example.test'
+          ELSE '@' || d.user_id || '.' || d.channel || '.mock' END) AS active
+      FROM delivery_destinations d CROSS JOIN surf_company c WHERE c.singleton=1`),
+    db.prepare(`CREATE TRIGGER IF NOT EXISTS surf_monthly_recipient BEFORE INSERT ON report_mailings
+      WHEN NOT EXISTS (SELECT 1 FROM surf_destinations d JOIN users u ON u.id=d.user_id
+        JOIN report_recipients r ON r.user_id=u.id
+        WHERE d.user_id=NEW.user_id AND d.channel='email' AND d.address=NEW.address
+        AND d.active=1 AND u.active=1 AND r.active=1)
+      BEGIN SELECT RAISE(ABORT,'Monthly recipient changed'); END`),
+  ]);
+}
+
+// A database and bucket may be paired only while both are empty. In particular,
+// never claim an existing single-organization installation for a new company.
+export async function checkCompany(db, bucket, company, { initialize = false } = {}) {
+  const exists = await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_company'").first();
+  const object = await bucket.get(marker);
+  const mismatch = () => { throw new Error('SURF company binding mismatch (D1 / R2)'); };
+  if (!company) {
+    if (exists || object) mismatch();
+    return;
+  }
+  if (exists) {
+    const row = await db.prepare('SELECT company,pair FROM surf_company WHERE singleton=1').first();
+    if (!row || row.company !== company.id || !object || await object.text() !== row.pair) mismatch();
+    return;
+  }
+  if (!initialize || object || (await bucket.list({limit:1})).objects.length ||
+      await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").first()) mismatch();
+  const pair = randomUUID();
+  await db.batch([
+    db.prepare('CREATE TABLE surf_company (singleton INTEGER PRIMARY KEY CHECK(singleton=1), company TEXT NOT NULL, pair TEXT NOT NULL, run TEXT)'),
+    db.prepare('INSERT INTO surf_company(singleton,company,pair) VALUES(1,?,?)').bind(company.id,pair),
+    db.prepare('CREATE TABLE surf_report_reads (id TEXT PRIMARY KEY, occurred_at INTEGER NOT NULL)'),
+    db.prepare('CREATE INDEX surf_report_window ON surf_report_reads(occurred_at)'),
+    ...['UPDATE','DELETE'].map(op => db.prepare(`CREATE TRIGGER surf_report_no_${op} BEFORE ${op} ON surf_report_reads
+      BEGIN SELECT RAISE(ABORT,'Append-only report reads'); END`)),
+  ]);
+  await bucket.put(marker,pair);
+}

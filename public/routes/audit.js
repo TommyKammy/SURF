@@ -4,6 +4,7 @@ import { localizeOperations } from '../operations-labels.js';
 import { empty, header } from '../views/common.js';
 
 const actions = {
+  'ticket.handover':'移管・引継ぎ','ticket.link':'チケットの関連付け','ticket.unlink':'チケットの関連解除',
   'article.draft.assist':'記事案の作成依頼',
   'automation.assist.wrong':'AI 誤転送の確認','automation.assist.review':'AI 自動停止の原因確認',
   'automation.assist.scope':'AI 限定運用の承認・撤回',
@@ -36,17 +37,34 @@ function auditPanel(event) {
   let detail = event.detail;
   try { detail = JSON.stringify(JSON.parse(event.detail), null, 2); } catch { /* show raw */ }
   const target = href(event.target_link);
-  return `<dl><dt>${e(t('対象ID'))}</dt><dd>${target
+  const english = document.documentElement.lang === 'en';
+  const fields = [
+    [english ? 'Actor ID' : '実行者ID', event.actor_id],
+    [english ? 'Requester ID' : '依頼者ID', event.requester_id],
+    [english ? 'Delegated by' : '委任元ID', event.delegated_from],
+    [english ? 'Decision' : '決裁結果', event.decision],
+  ].filter(([,value]) => value).map(([key,value]) => `<dt>${key}</dt><dd>${e(value)}</dd>`).join('');
+  return `<dl>${fields}<dt>${e(t('対象ID'))}</dt><dd>${target
     ? `<a href="${e(target)}">${e(event.target_id)}</a>` : e(event.target_id)}</dd>
     <dt>${e(t('相関ID'))}</dt><dd>${e(event.correlation_id)}</dd>
     <dt>${e(t('ポリシー版'))}</dt><dd>${e(event.policy_revision)}</dd></dl><pre>${e(detail)}</pre>`;
 }
 
 export async function render() {
-  const data = await api('audit', { signal: state.signal });
+  const params = new URLSearchParams(state.params);
+  const query = params.get('q') ?? '';
+  params.delete('id');
+  const signal = state.signal;
+  const data = await api('audit?' + params, { signal });
   if (state.signal.aborted) return null;
   const events = data.events ?? [];
   const id = state.params.get('id');
+  if (id && !events.some(entry => entry.event_id === id)) {
+    params.set('id',id);
+    const match = await api('audit?' + params, { signal });
+    if (signal.aborted) return null;
+    if (match.events?.length) events.push(match.events[0]);
+  }
   const window = data.window ?? {};
   const auditor = data.auditor ?? {};
   const notice = auditor.read_only
@@ -59,6 +77,12 @@ export async function render() {
   </nav>`;
   const html = tabs + notice +
     header(t('監査ログ'), '確定した操作の直近100件を参照できます。') +
+    `<form id="filters" class="filters">
+      <label>${e(t('検索'))}<input type="search" name="q" maxlength="128" value="${e(query)}"
+        placeholder="${document.documentElement.lang === 'en' ? 'Actor, action or ID' : '実行者・操作名・各種ID'}"></label>
+      ${['from','to'].map(key => params.has(key) ? `<input type="hidden" name="${key}" value="${e(params.get(key))}">` : '').join('')}
+      <button class="button" type="submit">${e(t('検索'))}</button>
+      <a href="#audit">${e(t('クリア'))}</a></form>` +
     `<section class="card padded list audit-list">${events.length ? events.map((event) => `<button type="button" class="row operation-row${event.event_id === id ? ' active' : ''}" data-open="${e(event.event_id)}" data-row-id="${e(event.event_id)}">
       <span class="normal" aria-hidden="true">◇</span><span class="operation-info"><strong>${e(t(actions[event.action] ?? event.action))}</strong><span class="operation-state">${time(event.occurred_at)}</span><small>${e(event.actor)} · ${e(event.target_id)}</small></span></button>`).join('') : empty(t('記録された操作がありません。'))}</section>`;
   if (id) {
@@ -68,7 +92,7 @@ export async function render() {
     } else {
       showDetail({
         label: t('監査ログ'), id, title: t('監査イベント'),
-        body: `<div class="card padded"><p>${e(t('このイベントは直近100件に含まれていません。対象の詳細または権限棚卸しから確認してください。'))}</p>
+        body: `<div class="card padded"><p>${e(t('記録された操作がありません。'))}</p>
           ${window.from ? `<p class="muted">${e(t('ログ範囲'))}: ${e(time(window.from))} 〜 ${e(time(window.to))}</p>` : ''}</div>`,
       });
     }

@@ -1,4 +1,4 @@
-import { api, errorMessage, loadAccounts, notify, openDialog, sessionExpired, showDetail, showDetailError, state, update } from '../core.js';
+import { api, errorMessage, loadAccounts, notify, openDialog, sessionExpired, showDetail, showDetailError, state, submit, update } from '../core.js';
 import { escape as e, options, t } from '../ui.js';
 import * as view from '../views/directory.js';
 
@@ -103,18 +103,25 @@ async function usersPage() {
   const users = (data.users ?? data.items ?? []).map(normalizeUser);
   const selectedId = params.get('id') ?? '';
   if (selectedId) await showUser(selectedId, signal);
-  return view.usersPage(params, users, departments, selectedId, Boolean(data.truncated));
+  return view.usersPage(params, users, departments, selectedId, Boolean(data.truncated), data.entra);
 }
 
 async function showUser(id, signal) {
   try {
-    const detail = await api('users/' + encodeURIComponent(id), { signal });
+    const [detail, assetView] = await Promise.all([
+      api('users/' + encodeURIComponent(id), { signal }), import('../views/user-assets.js'),
+    ]);
+    if (signal.aborted) return;
     if (!detail?.user) throw new Error(t('対象を表示できません。'));
     const person = normalizeUser(detail.user);
     person.groups = (detail.groups ?? person.groups ?? []).map((group) => typeof group === 'string' ? { id: group, name: group } : group);
     person.impactItems = impactItems(detail.impact);
     person.approval_history = detail.approval_history ?? [];
-    showDetail({ label:'ユーザー管理', id:person.id, title:person.name, body:view.userPanel(person) });
+    person.assets = detail.assets ?? [];
+    person.asset_count = detail.asset_count ?? person.assets.length;
+    state.current = { person, assetView };
+    showDetail({ label:'ユーザー管理', id:person.id, title:person.name,
+      body:view.userPanel(person, assetView.panel(person)) });
   } catch (error) {
     if (signal.aborted || error.status === 401) throw error;
     showDetailError({ label:'ユーザー管理', id, title:id, error });
@@ -174,7 +181,52 @@ async function showDepartment(id, signal, departments) {
   }
 }
 
+let searchAssetsTimer;
+let searchSequence = 0;
+
+function searchAssets(form, delay = 0) {
+  const { signal, current } = state;
+  const seq = ++searchSequence;
+  clearTimeout(searchAssetsTimer);
+  const results = form.querySelector('.asset-choices');
+  results.textContent = t('資産を検索中…');
+  form.querySelector('[type=submit]').disabled = true;
+  const visible = () => !signal.aborted && seq === searchSequence && form.isConnected && form.closest('dialog')?.open;
+  searchAssetsTimer = setTimeout(async () => {
+    if (!visible()) return;
+    try {
+      const query = new URLSearchParams({ assignable: '1', q: form.elements.q.value.trim() });
+      const data = await api('assets/suggest?' + query, { signal });
+      if (visible()) results.innerHTML = current.assetView.choices(data);
+    } catch (error) {
+      if (!visible()) return;
+      if (error.status === 401) return sessionExpired();
+      results.textContent = errorMessage(error);
+    }
+  }, delay);
+}
+
 export async function action(name, button) {
+  if (name==='entra-sync') {
+    const {company,revision}=button.dataset;
+    openDialog(t('Entra ID 同期（模擬）'),`<form id="entra-preview" class="form-stack" data-company="${e(company)}">
+      <p>${e(company)} · ${e(t('合成データ専用です。承認途中の申請は再確認が必要になる場合があります。'))}</p>
+      <label>${e(t('同期版'))}<input name="revision" type="number" min="${e(revision)}" value="${e(revision)}" required></label>
+      <label>${e(t('利用者データ（JSON配列）'))}<textarea name="users" required rows="7" maxlength="45000"
+        placeholder='[{"externalId":"employee","department":"IT","managerExternalId":"boss","active":true}]'></textarea></label>
+      <p class="form-error" role="alert" hidden></p>
+      <button class="button primary">${e(t('変更を確認'))}</button></form>`);
+    return true;
+  }
+  if (name === 'user-assign' || name === 'user-release') {
+    const { person, assetView } = state.current;
+    const release = name === 'user-release';
+    const asset = release && person.assets.find(row => row.id === button.dataset.id);
+    if (release ? !asset : !person.active) return false;
+    openDialog(t(release ? '割り当てを解除' : '資産を割り当て'), assetView.assignment(person, asset));
+    if (!release) searchAssets(document.querySelector('#user-assignment'));
+    return true;
+  }
   if (name === 'directory-create') {
     await directoryDialog(button.dataset.kind, null);
     return true;
@@ -232,7 +284,49 @@ async function directoryDialog(kind, id) {
   openDialog(title, html);
 }
 
+const previews=new WeakMap();
 export function submitForm(form, values) {
+  if (form.id==='entra-preview') {
+    let users;
+    try {users=JSON.parse(values.users);} catch {
+      const error=form.querySelector('.form-error');
+      error.hidden=false;
+      error.textContent=t('JSONの形式を確認してください。');
+      return true;
+    }
+    const data={company:form.dataset.company,revision:Number(values.revision),users,dryRun:true};
+    submit(form,'directory-sync/entra','POST',data,result=>{
+      if (!form.closest('dialog')?.open) return;
+      openDialog(t('同期内容の確認'),`<form id="entra-apply" class="form-stack">
+        <p>${e(data.company)} · ${e(t('同期版'))} ${e(result.revision)}</p>
+        <strong>${e(t('変更件数'))} ${e(result.changed)} · ${e(t('無効化'))} ${e(result.disabled)}</strong>
+        <ul>${result.changes.map(p=>`<li>${e(p.id)} · ${e(p.department??'—')} · ${e(t('上長'))} ${e(p.managerId??'—')} · ${e(t(p.active?'有効':'無効'))}</li>`).join('')}</ul>
+        ${result.warnings.map(w=>`<p>${e(w.id)} · ${e(t('上長なし'))} (${e(w.code)})</p>`).join('')}
+        <p class="form-error" role="alert" hidden></p>
+        <button class="button primary">${e(t('同期を反映'))}</button></form>`);
+      previews.set(document.querySelector('#entra-apply'),{...data,dryRun:false,preview:result.preview});
+    });
+    return true;
+  }
+  if (form.id==='entra-apply' && previews.has(form)) {
+    submit(form,'directory-sync/entra','POST',previews.get(form),async result=>{
+      form.closest('dialog')?.close();
+      await loadAccounts();
+      await update(t('同期を反映しました。承認先の再確認件数')+' '+result.held);
+    });
+    return true;
+  }
+  if (form.id === 'user-assignment') {
+    const selected = form.querySelector('[name=asset]:checked, input[type=hidden][name=asset]');
+    if (!selected || state.current?.person?.id !== form.dataset.user) return false;
+    const release = selected.type === 'hidden';
+    const payload = { version: Number(selected.dataset.version), userId: release ? null : form.dataset.user };
+    submit(form, 'assets/' + encodeURIComponent(selected.value) + '/assignment', 'POST', payload, async () => {
+      form.closest('dialog')?.close();
+      await update(t(release ? '資産の割り当てを解除しました。' : '資産を割り当てました。'));
+    });
+    return true;
+  }
   if (form.id !== 'directory-form') return false;
   directorySubmit(form, values);
   return true;
@@ -319,6 +413,12 @@ async function directorySubmit(form, values) {
 let searchTimer;
 export function input(event) {
   const form = event.target.form;
+  if (form?.id === 'user-assignment') {
+    if (form.hasAttribute('aria-busy')) return true;
+    if (event.target.name === 'q') searchAssets(form, 180);
+    if (event.target.name === 'asset') form.querySelector('[type=submit]').disabled = false;
+    return true;
+  }
   if (!form || form.id !== 'directory-form') return false;
   const search = event.target.closest('[data-user-search], [data-member-search]');
   if (!search) return false;

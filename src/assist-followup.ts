@@ -1,4 +1,10 @@
-import { currentGrant } from './policy-auto-reply.js';
+import { currentArticle } from './policy-reply.js';
+import { completionGate } from './incident-closure.js';
+import { draftEvidence, samePublication } from './assist-search.js';
+import { localAdvice } from './assist-local.js';
+import { supported } from './assist-auto-reply.js';
+import type { Ticket } from './assist-common.js';
+import { currentGrant, stillUncontested } from './policy-auto-reply.js';
 import { matches, receiving } from './assist-escalation.js';
 import { choice, field, forbidden, integer, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, statement, type Context } from './store.js';
@@ -27,9 +33,41 @@ const liveClause=`EXISTS (SELECT 1 FROM policy_reply_grants g JOIN policy_versio
   JOIN policy_clauses c ON c.version_id=v.id AND c.ordinal=g.ordinal AND c.body_sha256=g.sha
   WHERE g.seq=j.grant_seq AND ${currentGrant})`;
 
-const articles={jobs:'assist_reply_jobs',outcomes:'assist_reply_outcomes',permission:'follow_up',live:'1'};
+const liveArticle=`EXISTS(SELECT 1 FROM articles a WHERE a.id=j.article_id AND a.published_version=j.article_version
+  AND ${currentArticle('a.id','j.article_version')})`;
+const articles={jobs:'assist_reply_jobs',outcomes:'assist_reply_outcomes',permission:'follow_up',live:liveArticle};
 const policies={jobs:'policy_auto_jobs',outcomes:'policy_auto_outcomes',permission:'policy_follow_up',live:liveClause};
 type Source=typeof articles;
+
+// The original citation may remain published while a second source has
+// appeared. Repeat the original checks against the requester's current
+// evidence, then compare the publication stamp again inside the write.
+export async function followupEvidence(ctx:Context,id:string,reply:string,policy:boolean) {
+  const source=policy ? policies : articles;
+  const row=await statement(ctx,`SELECT t.id,t.requester_id,t.title,t.description,t.category,t.kind,t.priority,
+      (SELECT stamp FROM assist_publication) AS publication,
+      ${policy ? 'g.version_id,g.ordinal' : `j.article_id,j.article_version,p.articles,
+        (SELECT group_concat(answer,char(10) ORDER BY step) FROM assist_dialog_turns WHERE ticket_id=t.id) AS answers`}
+    FROM tickets t JOIN users u ON ${activeActor}
+    JOIN ${source.jobs} j ON j.ticket_id=t.id
+    ${policy ? 'JOIN policy_reply_grants g ON g.seq=j.grant_seq' : 'JOIN assist_reply_policies p ON p.version=j.policy_version'}
+    WHERE t.id=? AND t.requester_id=u.id AND u.role='requester' AND j.reply_id=? AND j.state='answered'
+      AND (${source.live})`,ctx.actor.id,id,reply).first<Ticket & {
+        publication:string;version_id:string;ordinal:number;
+        article_id:string;article_version:number;articles:string;answers:string|null
+      }>();
+  if (!row) return null;
+  if (policy) {
+    return await stillUncontested(ctx.db,row,row.version_id,row.ordinal) ? row.publication : null;
+  }
+  const ticket=row.answers ? {...row,title:row.answers+'\n'+row.title} : row;
+  const evidence=await draftEvidence(ctx.db,row.requester_id,ticket.title+'\n'+ticket.description);
+  if (evidence.sourceConflict || evidence.publication!==row.publication) return null;
+  const advice=localAdvice(ticket,evidence.articles,null);
+  const match=supported(ticket,row.articles,{decision:advice.action,articles:evidence.articles});
+  return match && match.article.id===row.article_id && match.article.version===row.article_version
+    ? row.publication : null;
+}
 
 function followup(source:Source) {
   return `(SELECT json_object('replyId',j.reply_id,'outcome',f.outcome,
@@ -50,11 +88,11 @@ const destinationFor = (source:Source) => ` FROM ${source.jobs} j
   JOIN support_groups g ON g.id=?
   JOIN ticket_assist_runs s ON s.id=j.run_id JOIN assist_modes m ON m.version=s.mode_version
   WHERE m.mode='normal' AND m.scopes IS NULL AND m.version=(SELECT max(version) FROM assist_modes)
-    AND j.ticket_id=? AND p.${source.permission}=1 AND p.provider<>'off' AND (${source.live})
+    AND j.ticket_id=? AND p.${source.permission}=1 AND p.provider<>'off' AND ${samePublication} AND (${source.live})
     AND p.version=(SELECT max(version) FROM assist_routing_policies)
     AND ` + receiving + ` AND ` + committed;
 
-function transfer(ctx:Context, id:string, target:string, event:string, now:string, reason:string,source:Source) {
+function transfer(ctx:Context, id:string, target:string, event:string, now:string, reason:string,source:Source,publication:string) {
   const destination=destinationFor(source);
   return [
     // An external intake policy may not have a routing job (no consent).
@@ -62,12 +100,12 @@ function transfer(ctx:Context, id:string, target:string, event:string, now:strin
     // record for the existing handoff/receipt path. Never queue a new run.
     statement(ctx, `INSERT INTO assist_routing_jobs(ticket_id,run_id,policy_version,state,outcome,finished_at)
       SELECT j.ticket_id,j.run_id,j.followup_version,'kept','followup_only',?` + destination +
-      ` ON CONFLICT(ticket_id) DO NOTHING`, now, target, id, event),
+      ` ON CONFLICT(ticket_id) DO NOTHING`, now, target, id, publication, event),
     statement(ctx, `INSERT INTO assist_escalations(id,ticket_id,from_group_id,to_group_id,reason,created_at,followup_event)
       SELECT ?,j.ticket_id,'helpdesk',g.id,?,?,?` + destination + `
       AND EXISTS (SELECT 1 FROM assist_routing_jobs h WHERE h.ticket_id=j.ticket_id
         AND h.policy_version=j.followup_version AND h.run_id=j.run_id)`,
-    crypto.randomUUID(), reason, now, event, target, id, event),
+    crypto.randomUUID(), reason, now, event, target, id, publication, event),
   ];
 }
 
@@ -96,6 +134,8 @@ export async function recordOutcome(ctx:Context, id:string) {
   const source=ticket.policy ? policies : articles;
   const resolved = outcome === 'resolved';
   const routes = !resolved && ticket.routes ? matches(ticket, JSON.parse(ticket.routes)) : [];
+  const publication = resolved || routes.length===1
+    ? await followupEvidence(ctx,id,replyId,source===policies) : null;
   const en = (language ?? ticket.language) === 'en';
   const reason = en ? 'The automatic reply did not resolve the issue. The requester asked for human help.'
     : '自動返信では解決せず、依頼者が担当者による対応を希望しました。';
@@ -105,12 +145,13 @@ export async function recordOutcome(ctx:Context, id:string) {
     action, input, target:id,
     gate:`SELECT 1 FROM tickets t JOIN users u ON ` + activeActor + `
       JOIN ${source.jobs} j ON j.ticket_id=t.id LEFT JOIN ${source.outcomes} f ON f.ticket_id=t.id
-      WHERE t.id=? AND t.version=? AND j.reply_id=? AND (${resolved ? source.live : '1'}) AND (${respondable})`,
-    gateArgs:[ctx.actor.id, id, version, replyId],
+      WHERE t.id=? AND t.version=? AND j.reply_id=? AND (${resolved ? samePublication+' AND ('+source.live+')' : '1'}) AND (${respondable})
+        ${resolved ? completionGate(ctx) : ''}`,
+    gateArgs:[ctx.actor.id, id, version, replyId,...(resolved?[publication]:[])],
     detail:source===policies ? "json_object('replyId',?,'outcome',?,'source','policy')"
       : "json_object('replyId',?,'outcome',?)", detailArgs:[replyId, outcome],
     write:(event, now) => [
-      ...(routes.length === 1 ? transfer(ctx, id, routes[0].groupId, event, now, reason,source) : []),
+      ...(routes.length === 1 && publication ? transfer(ctx, id, routes[0].groupId, event, now, reason,source,publication) : []),
       statement(ctx, `INSERT INTO ${source.outcomes}(ticket_id,reply_id,event_id,outcome,handling,responded_at)
         SELECT ?,?,?,?,CASE WHEN ?='resolved' THEN 'resolved'
           WHEN EXISTS (SELECT 1 FROM assist_escalations WHERE followup_event=?) THEN 'transferred'

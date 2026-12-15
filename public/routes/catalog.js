@@ -1,4 +1,4 @@
-import { api, showDetail, showDetailError, state, submit } from '../core.js';
+import { api, notify, showDetail, showDetailError, state, submit } from '../core.js';
 import { t } from '../ui.js';
 import * as view from '../views/catalog.js';
 import { refreshRuntimeForm, runtimeRequestPayload } from '../workflow-runtime-ui.js';
@@ -35,6 +35,13 @@ function runtimeForm(form) {
 function refresh(event) {
   const form = event.target.form;
   if (!form || form.id !== 'catalog-submit' || !runtimeForm(form)) return false;
+  const subject=form.elements.namedItem('subject');
+  if (state.current?.bind_subject && subject && event.target.name==='onBehalfOf') {
+    const target=state.current.targets.find(p=>p.id===event.target.value);
+    if (target && !subject.readOnly) subject.dataset.original=subject.value;
+    subject.value=target?.name ?? subject.dataset.original ?? '';
+    subject.readOnly=!!target;
+  }
   refreshRuntimeForm(form);
   return true;
 }
@@ -52,7 +59,13 @@ export function submitForm(form, values) {
   const payload = runtimeForm(form)
     ? runtimeRequestPayload(form)
     : { itemId:state.current.item_id, revision:state.current.revision, answers:values };
+  if (runtimeForm(form) && values.onBehalfOf) payload.onBehalfOf=values.onBehalfOf;
   submit(form,'requests','POST',payload, (result) => {
+    if (payload.onBehalfOf) {
+      location.hash='#catalog';
+      notify('代理申請を受け付けました。受付番号 ' + result.targetId);
+      return;
+    }
     location.hash = '#request/' + result.targetId;
   });
   return true;

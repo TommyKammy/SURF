@@ -15,7 +15,8 @@ function summary(queue) {
   const urgent = next
     ? `${e(t('最も急ぐ未割当'))}: <a href="#tickets?id=${e(next.id)}">${number(next.number, next.kind)}</a>${next.due ? `（${e(dueLabel(next.due).text)}）` : ''}`
     : e(t('未割当はありません'));
-  return `${e(t('期限超過'))} <strong>${queue.overdue}</strong> · ${e(t('4時間以内'))} <strong>${queue.dueSoon}</strong> · ${urgent}`;
+  return `<span>${e(t('対応順の期限超過'))} <strong>${queue.overdue}</strong></span>
+    <span>${e(t('4時間以内'))} <strong>${queue.dueSoon}</strong></span><span>${urgent}</span>`;
 }
 
 // Slow view counts: filled after the page by routes/home.js.
@@ -24,12 +25,13 @@ function band(data) {
   const items = [
     ['自分の担当', 'mine', viewLink({ queue: 'mine', due: 'any' })],
     group ? ['未割当', 'unassigned', viewLink({ queue: 'unassigned', due: 'any', groupId: group })] : null,
-    ['期限超過', 'overdue', viewLink({ due: 'any', dueState: 'overdue' })],
+    ['期限超過（全体）', 'overdue', viewLink({ due: 'any', dueState: 'overdue' })],
     ['承認待ち', data.approvals?.total ?? 0, '#inbox?filter=action'],
     ['今日の変更', data.changes?.total ?? 0, '#changes'],
   ].filter(Boolean);
   return `<nav class="today-band" aria-label="${e(t('件数'))}" data-group="${e(group)}">${items.map(([label, value, href]) =>
-    `<a href="${e(href)}">${typeof value === 'number' ? `<strong>${value}</strong>` : `<strong data-view-count="${value}">—</strong>`}<span>${e(t(label))}</span></a>`).join('')}</nav>`;
+    `<a href="${e(href)}">${typeof value === 'number' ? `<strong>${value}</strong>` : `<strong data-view-count="${value}">—</strong>`}<span>${e(t(label))}</span>
+    <i class="topic-icon">${icon(({mine:'user',unassigned:'inbox',overdue:'clock'})[value] ?? (href==='#changes'?'swap':'check'))}</i></a>`).join('')}</nav>`;
 }
 
 function queueRow(ticket) {
@@ -73,7 +75,7 @@ function changesCard(changes) {
   return `<section class="card padded today-side"><h2>${e(t('今日の変更予定'))} <span class="view-count">${changes?.total ?? 0}</span></h2>
     ${items.length ? `<ul>${items.map((item) => sideItem(item,
       `<small class="muted">${clock(item.plannedStart)}–${item.plannedEnd ? clock(item.plannedEnd) : ''}${item.ticket?.id
-        ? ` · ${e(t('関連チケット'))} <a href="#tickets?id=${e(item.ticket.id)}">${number(item.ticket.number, item.ticket.kind)}</a>` : ''}</small>`)).join('')}</ul>`
+        ? ` / ${e(t('関連チケット'))} <a href="#tickets?id=${e(item.ticket.id)}">${number(item.ticket.number, item.ticket.kind)}</a>` : ''}</small>`)).join('')}</ul>`
       : `<p class="muted">${e(t('今日の変更予定はありません。'))}</p>`}
   </section>`;
 }

@@ -4,7 +4,6 @@ import { escape as e, icon, t } from '../ui.js';
 
 // Loaded on the first keystroke or action on the requester home, so the
 // home's first paint carries none of it.
-let services = null;
 let controller = null;
 
 // Hits are one list (the suggestion controller keeps arrays): articles first,
@@ -14,7 +13,7 @@ function results(target, hits, term) {
     ? `<li><a href="#catalog?id=${e(hit.item_id)}">${icon('inbox')}<span><strong>${e(hit.title)}</strong><small>${e(hit.summary)}</small></span><em>${e(t('申請する'))}</em></a></li>`
     : `<li><a href="#knowledge?id=${e(hit.id)}">${icon('book')}<span><strong>${e(hit.title)}</strong><small>${e(hit.category)}</small></span><em>${e(t('読む'))}</em></a></li>`).join('')}
     </ul><button type="button" class="portal-new" data-action="portal-ask" data-term="${e(term)}">${icon('plus')}
-      <span>${hits.length ? e(t('解決しない場合は、')) : ''}${e(t('「{name}」について問い合わせる').replace('{name}', term))}</span>${icon('arrow')}</button>`;
+      <span>${hits.length ? e(t('解決しない場合は、')) : ''}${e(t('「{name}」について問い合わせる').replace('{name}', () => term))}</span>${icon('arrow')}</button>`;
 }
 
 export function search(input) {
@@ -22,14 +21,16 @@ export function search(input) {
   if (!target) return;
   if (!controller || !document.contains(controller.target)) {
     controller?.destroy();
+    let services = null;
     controller = createArticleSuggestionController({
       load: async (term, signal) => {
-        services ??= api('catalog', { signal }).then((data) => data.items ?? [], (error) => { services = null; throw error; });
+        const catalog = services ?? api('catalog', { signal }).then(data => data.items ?? []);
         const needle = term.toLowerCase();
         const [found, items] = await Promise.all([
           api('articles?' + new URLSearchParams({ q: term, mode: 'suggest', limit: '3' }), { signal }),
-          services,
+          catalog,
         ]);
+        if (!signal.aborted) services = items;
         return [...(found.articles ?? []).slice(0, 3),
           ...items.filter((item) => `${item.title} ${item.summary}`.toLowerCase().includes(needle)).slice(0, 2)];
       },

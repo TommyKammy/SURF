@@ -1,3 +1,4 @@
+import { checkReplies, currentArticle, sameSnapshot } from './policy-reply.js';
 import { metered } from './assist-usage.js';
 import { assistProviders, keyFor, models, protectedReason, providers, withinBudget, type Ticket } from './assist-common.js';
 import { efforts, knowledgeDraft, type KnowledgeInput } from './assist-provider.js';
@@ -42,6 +43,7 @@ export const knowledgeSource = (tickets:'t.id=?'|'t.id IN (SELECT id FROM recent
   JOIN users author ON author.id=r.author_id AND author.active=1
   LEFT JOIN articles a ON a.id=j.article_id AND a.current_version=j.article_version AND a.published_version=j.article_version
   LEFT JOIN article_versions v ON v.article_id=a.id AND v.version=a.current_version AND v.visibility='company'
+    AND ${currentArticle('a.id','v.version')}
     AND NOT EXISTS (SELECT 1 FROM article_drafts other WHERE other.author_id=u.id AND other.article_id=a.id
       AND other.base_version=a.current_version AND other.status<>'approved')
   LEFT JOIN assist_knowledge_runs k ON k.ticket_id=t.id AND k.reply_id=r.id
@@ -76,13 +78,16 @@ async function candidate(ctx: Context, id: string, env: Env) {
   }
   const content = reusableContent(row);
   if (!content) return null;
-  const {resolution,article} = content;
+  const {resolution} = content;
+  const check = content.article ? await checkReplies(ctx.db,[content.article.id],false,true) : null;
+  const article = content.article && check && !check.blocked.has(content.article.id)
+    && check.articles[0]?.version===content.article.version ? content.article : null;
   const consent: string[] = JSON.parse(row.knowledge_consent);
   const evidence = { version: row.version, replyId: row.reply_id, reason: row.reason, resolution, article,
     providers: assistProviders(env).filter(provider => consent.includes(provider)) };
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([id, ctx.actor.id, evidence])));
   const preview = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2,'0')).join('');
-  return { row, view: { ...evidence, preview, draftId: row.draft_id, busy: !!row.busy, completed: !!row.completed } };
+  return { row, stamp:check?.stamp, view: { ...evidence, preview, draftId: row.draft_id, busy: !!row.busy, completed: !!row.completed } };
 }
 
 export function reusableContent(row: KnowledgeSource) {
@@ -154,10 +159,10 @@ export async function knowledgeAssist(ctx: Context, id: string, env: Env) {
         LEFT JOIN governance_auditor_revocations rv ON rv.grant_id=g.id WHERE g.user_id=viewer.id
         AND rv.grant_id IS NULL AND g.granted_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')
         AND g.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-      ${article ? 'AND q.article_id=? AND q.article_version=? AND q.article_title=? AND q.article_body=?' : ''}
+      ${article ? 'AND q.article_id=? AND q.article_version=? AND q.article_title=? AND q.article_body=? AND '+sameSnapshot : ''}
       ${external ? 'AND EXISTS (SELECT 1 FROM json_each(q.knowledge_consent) WHERE value=?)' : ''}`;
   const args = [ctx.actor.id, id, ctx.session, ctx.actor.id, ctx.actor.authz_version, version, replyId, row.resolution, row.reason,
-    ...(article ? [article.id, article.version, article.title, article.body] : []), ...(external ? [provider] : [])];
+    ...(article ? [article.id, article.version, article.title, article.body, data.stamp!] : []), ...(external ? [provider] : [])];
   const draftId = crypto.randomUUID();
   const model = external ? models[provider] : 'local-knowledge-extractive-v1';
   const effort = external ? efforts[provider] : null;

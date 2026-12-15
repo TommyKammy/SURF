@@ -1,5 +1,8 @@
 .surf-delivery { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--panel-gap, 16px); color: var(--ui-text, #172033); }
 .surf-delivery .delivery-toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.surf-delivery [data-survey-alerts] ul { margin: 0; padding: 0; list-style: none; }
+.surf-delivery [data-survey-alerts] li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding-block: 6px; border-top: 1px solid var(--ui-line, #d8deea); }
+.surf-delivery [data-survey-alerts] time { margin-inline-start: auto; }
 .surf-delivery .delivery-card { border: 1px solid var(--ui-line, #d8deea); border-radius: var(--radius, 12px); padding: var(--row-inset, 16px); background: var(--ui-canvas, #fff); }
 .surf-delivery.card > .delivery-card { padding: 0; border: 0; }
 .surf-delivery.card > .delivery-card + .delivery-card { padding-top: var(--panel-gap); border-top: 1px solid var(--ui-line); border-radius: 0; }

@@ -1,10 +1,14 @@
 import {
-  choice, conflict, field, forbidden, integer, invalid, json, jsonInput, missing, uuid,
+  choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid,
 } from './http.js';
 import {
   activeActor, commit, committed, manageAsset, rows, statement, visibleAsset, visibleAssetAs,
   visibleTicket, visibleTicketAs, type Context, type Value,
 } from './store.js';
+import { ticketParticipant } from './company.js';
+import {expiryInbox} from './asset-expiry.js';
+import {lifecycleDetail} from './asset-lifecycle.js';
+import { unlockedAsset } from './equipment-loans.js';
 import { visibleChange } from './changes.js';
 
 export const assetCategories = ['device', 'software', 'service', 'network', 'other'] as const;
@@ -51,6 +55,10 @@ interface AssetRow {
   created_at: string;
   updated_at: string;
   can_manage?: number;
+  equipment_kind?: string | null;
+  former_device?: number;
+  product?: string | null;
+  asset_department?: string | null;
 }
 
 interface CombinedHistoryRow {
@@ -192,9 +200,53 @@ async function activeUser(ctx: Context, id: string) {
   return Boolean(await statement(ctx, 'SELECT 1 FROM users WHERE id = ? AND active = 1', id).first());
 }
 
-async function assetFor(ctx: Context, id: string) {
-  return statement(ctx, `SELECT ${detailAssetColumns}, ${manageAsset} AS can_manage ${detailAssetJoins}
-    WHERE a.id = ? AND ${visibleAsset}`, ctx.actor.id, id).first<AssetRow>();
+const equipmentKinds = ['pc', 'mobile', 'peripheral'] as const;
+
+// An assigned asset or a visible ticket can grant read access without
+// authorizing access to the company's department reconciliation.
+function ledgerSql(ctx: Context) {
+  if (!ctx.company || ctx.actor.role === 'requester') return null;
+  return {
+    columns: ',ledger.equipment_kind,ledger.product,ledger.asset_department,ledger.user_department,ledger.ledger_issue,loan.state AS loan_state',
+    join: `LEFT JOIN surf_loans loan ON loan.asset_id=a.id AND loan.state<>'withdrawn' AND ${manageAsset}
+      LEFT JOIN surf_asset_ledger ledger ON ledger.asset_id=a.id AND ${manageAsset}`,
+  };
+}
+
+function equipmentInput(value: unknown) {
+  if (value === undefined) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(key => !['kind','product','department'].includes(key))) {
+    return invalid('機器台帳の入力項目を確認してください。');
+  }
+  const data = value as Record<string,unknown>;
+  return {
+    kind: choice(data.kind, equipmentKinds),
+    product: text(data.product, '製品名・型番', 160),
+    department: text(data.department, '台帳上の部署', 120),
+  };
+}
+
+function saveEquipment(ctx: Context, id: string, event: string, equipment: ReturnType<typeof equipmentInput>) {
+  if (!equipment) return [];
+  return [statement(ctx, `INSERT INTO surf_equipment(asset_id,kind,product,department)
+    SELECT ?,?,?,? WHERE ${committed}
+    ON CONFLICT(asset_id) DO UPDATE SET kind=excluded.kind,product=excluded.product,department=excluded.department`,
+    id,equipment.kind,equipment.product,equipment.department,event)];
+}
+
+// Keep a pre-upgrade category change from exempting a device from disposal checks.
+const formerDeviceColumn = `, CASE WHEN a.category<>'device' THEN EXISTS (
+  SELECT 1 FROM operations o WHERE o.target_id=a.id AND o.action='asset.update'
+    AND json_extract(o.detail,'$.changes.category.from')='device') ELSE 0 END AS former_device`;
+
+async function assetFor(ctx: Context, id: string, editing = false) {
+  const ledger = ledgerSql(ctx);
+  const parent = ledger ? `, (SELECT t.id FROM tickets t WHERE t.id=loan.parent
+    AND ${visibleTicket} AND ${ticketParticipant(true,'u.id')}) AS loan_parent` : '';
+  return statement(ctx, `SELECT ${detailAssetColumns}, ${manageAsset} AS can_manage ${ledger?.columns ?? ''}${parent}${editing && ctx.company ? formerDeviceColumn : ''}
+    ${detailAssetJoins} ${ledger ? ledger.join + ' AND ledger.asset_id=?' : ''}
+    WHERE a.id = ? AND ${visibleAsset}`, ctx.actor.id, ...(ledger ? [id] : []), id).first<AssetRow>();
 }
 
 function parseJson(value: string) {
@@ -338,27 +390,47 @@ export async function assetList(ctx: Context, url: URL) {
   const assigneeId = field(url.searchParams.get('assigneeId') ?? '', '利用者', 80, 0);
   const status = statusValue === null || statusValue === '' ? null : choice(statusValue, assetStatuses);
   const category = categoryValue === null || categoryValue === '' ? null : choice(categoryValue, assetCategories);
-  const result = await rows(statement(ctx, `SELECT ${assetColumns} ${assetJoins}
+  const ledger = ledgerSql(ctx);
+  const kind = url.searchParams.get('equipmentKind');
+  const stock = url.searchParams.get('stock');
+  if (stock && !ledger) return forbidden();
+  if (stock) choice(stock,['available','reserved','shipped','received']);
+  const review = url.searchParams.get('ledger');
+  if ((kind || review) && !ledger) return forbidden();
+  if (kind) choice(kind,equipmentKinds);
+  if (review) choice(review,['review','department']);
+  const result = await rows(statement(ctx, `SELECT ${assetColumns} ${ledger?.columns ?? ''}
+    ${assetJoins} ${ledger?.join ?? ''}
     WHERE ${visibleAsset}
     AND (? IS NULL OR a.status = ?)
     AND (? IS NULL OR a.category = ?)
     AND (? = '' OR a.group_id = ?)
-    AND (? = '' OR a.assigned_user_id = ?)
+    ${assigneeId ? 'AND a.assigned_user_id = ?' : ''}
+    ${kind ? 'AND ledger.equipment_kind = ?' : ''}
+    ${stock==='available' ? `AND ledger.equipment_kind IS NOT NULL AND a.id IN (SELECT id FROM surf_free_equipment)` :
+      stock ? 'AND loan.state=?' : ''}
+    ${status==='in_stock' && ledger ? 'AND loan.asset_id IS NULL' : ''}
+    ${review === 'review' ? 'AND ledger.ledger_issue IS NOT NULL' :
+      review === 'department' ? "AND ledger.ledger_issue='department'" : ''}
     AND (? = '' OR instr(lower(a.name), lower(?)) > 0
       OR instr(lower(a.asset_tag), lower(?)) > 0
       OR instr(lower(coalesce(a.serial_number, '')), lower(?)) > 0
-      OR instr(lower(coalesce(a.location, '')), lower(?)) > 0)
+      OR instr(lower(coalesce(a.location, '')), lower(?)) > 0
+      ${ledger ? `OR instr(lower(ledger.product),lower(?))>0
+        OR instr(lower(ledger.asset_department),lower(?))>0` : ''})
     ORDER BY a.updated_at DESC, a.asset_tag LIMIT 101`, ctx.actor.id,
-  status, status, category, category, groupId, groupId, assigneeId, assigneeId,
-  term, term, term, term, term));
-  return json({ assets: result.slice(0, 100), truncated: result.length > 100 });
+  status, status, category, category, groupId, groupId, ...(assigneeId ? [assigneeId] : []),
+  ...(kind ? [kind] : []), ...(stock && stock!=='available' ? [stock] : []), term, term, term, term, term, ...(ledger ? [term,term] : [])));
+  return json({ assets: result.slice(0, 100), truncated: result.length > 100, ...(ctx.company ? {assetReview:true} : {}) });
 }
 
 export async function assetSummary(ctx: Context) {
   const [counts, categories] = await ctx.db.batch([
     statement(ctx, `SELECT count(*) AS total,
       count(*) FILTER (WHERE a.status = 'in_use') AS in_use,
-      count(*) FILTER (WHERE a.status = 'in_stock') AS in_stock,
+      count(*) FILTER (WHERE a.status = 'in_stock'${ctx.company ? ' AND loan.asset_id IS NULL' : ''}) AS in_stock,
+      ${ctx.company ? `count(*) FILTER (WHERE loan.state='reserved') AS reserved,
+      count(*) FILTER (WHERE loan.state='shipped') AS shipped,` : ''}
       count(*) FILTER (WHERE a.status = 'maintenance') AS maintenance,
       count(*) FILTER (WHERE a.status = 'retired') AS retired,
       count(*) FILTER (WHERE a.assigned_user_id IS NULL) AS unassigned,
@@ -366,15 +438,28 @@ export async function assetSummary(ctx: Context) {
         SELECT 1 FROM asset_tickets link JOIN tickets t ON t.id = link.ticket_id
         WHERE link.asset_id = a.id AND ${visibleTicket}
       )) AS linked
-      FROM assets a JOIN users u ON ${activeActor} WHERE ${visibleAsset}`, ctx.actor.id),
+      FROM assets a JOIN users u ON ${activeActor}
+      ${ctx.company ? "LEFT JOIN surf_loans loan ON loan.asset_id=a.id AND loan.state<>'withdrawn'" : ''}
+      WHERE ${visibleAsset}`, ctx.actor.id),
     statement(ctx, `SELECT a.category, count(*) AS count FROM assets a JOIN users u ON ${activeActor}
       WHERE ${visibleAsset} GROUP BY a.category ORDER BY count DESC, a.category`, ctx.actor.id),
   ]);
-  return json({ counts: counts.results[0], byCategory: categories.results });
+  return json({ counts: counts.results[0], byCategory: categories.results, expiry:await expiryInbox(ctx) });
 }
 
 export async function assetSuggest(ctx: Context, url: URL) {
   const term = field(url.searchParams.get('q') ?? '', '検索語', 80, 0);
+  if (url.searchParams.get('assignable') === '1') {
+    if (ctx.actor.role !== 'admin') return forbidden();
+    const matches = await rows(statement(ctx, `SELECT a.id,a.asset_tag,a.name,a.status,a.version,g.name AS group_name
+      FROM assets a JOIN support_groups g ON g.id = a.group_id AND g.active = 1
+      JOIN users u ON ${activeActor} AND u.role = 'admin'
+      WHERE a.assigned_user_id IS NULL AND a.status <> 'retired'${unlockedAsset(ctx)}
+        AND (? = '' OR instr(lower(a.name), lower(?)) > 0 OR instr(lower(a.asset_tag), lower(?)) > 0
+          OR instr(lower(coalesce(a.serial_number, '')), lower(?)) > 0)
+      ORDER BY a.updated_at DESC, a.asset_tag LIMIT 11`, ctx.actor.id, term, term, term, term));
+    return json({ assets: matches.slice(0, 10), truncated: matches.length > 10 });
+  }
   const ticketId = url.searchParams.get('ticketId');
   let ticket: TicketRow | null = null;
   if (ticketId !== null) {
@@ -419,6 +504,7 @@ export async function assetOptions(ctx: Context, url: URL) {
     groups: groups.results,
     users: users.results.slice(0, 50),
     categories: assetCategories,
+    ...(ctx.company ? { equipmentLedger: true } : {}),
     statuses: assetStatuses,
     mappingFields: importFields.map((key) => ({ key, label: importLabels[key], required: key === 'assetTag' || key === 'name' })),
   });
@@ -441,7 +527,9 @@ export async function assetRead(ctx: Context, id: string) {
       ORDER BY link.linked_at DESC, t.number DESC LIMIT 100`, ctx.actor.id, id),
   ]);
   return json({
-    asset: { ...asset, can_manage: Boolean(asset.can_manage) },
+    asset: { ...asset, can_manage: Boolean(asset.can_manage),
+      ...(ctx.company && asset.can_manage ? {companyContracts:true,
+        lifecycle:asset.equipment_kind ? await lifecycleDetail(ctx,id) : undefined} : {}) },
     history: history.results.filter((entry): entry is CombinedHistoryRow => 'native_detail' in entry)
       .map(historyItem),
     tickets: tickets.results.filter((entry): entry is LinkRow => 'linked_at' in entry),
@@ -697,9 +785,14 @@ function historyStatement(ctx: Context, event: string, now: string, assetId: str
 export async function assetCreate(ctx: Context) {
   if (ctx.actor.role === 'requester') return forbidden();
   const body = await jsonInput(ctx.request, ['assetTag', 'name', 'category', 'status', 'groupId',
-    'assignedUserId', 'serialNumber', 'location', 'notes', ...attributeFields]);
+    'assignedUserId', 'serialNumber', 'location', 'notes', ...attributeFields, ...(ctx.company ? ['equipment'] : [])]);
+  const equipment = equipmentInput(body.equipment);
   const input = inputFor(body, true);
+  if (ctx.company && input.category==='device' && input.status==='retired') invalid('機器の廃棄には証明書が必要です。');
   checkAllowed(input.category, input);
+  if (equipment && (input.category !== 'device' || !input.location)) {
+    return invalid('機器台帳には分類「端末」と設置場所が必要です。');
+  }
   if (!await allowedGroup(ctx, input.groupId)) return forbidden();
   if (input.assignedUserId && !await activeUser(ctx, input.assignedUserId)) {
     return invalid('有効な利用者を選択してください。');
@@ -713,6 +806,7 @@ export async function assetCreate(ctx: Context) {
   if (attributesSupplied) {
     createInput.push(...attributeFields.map((key) => input[key]));
   }
+  if (equipment) createInput.push(JSON.stringify(equipment));
   // The duplicate check belongs in the commit gate, not a separate read: a
   // retry of the same operation must reach the receipt lookup instead of
   // failing on the row created by the first attempt.
@@ -729,8 +823,9 @@ export async function assetCreate(ctx: Context) {
     gateArgs: [ctx.actor.id, input.groupId, input.groupId, input.assetTag,
       input.assignedUserId, input.assignedUserId,
       input.businessOwnerId, input.businessOwnerId],
-    detail: "json_object('assetTag',?,'name',?,'status',?,'group',?,'assignee',?)",
-    detailArgs: [input.assetTag, input.name, input.status, input.groupId, input.assignedUserId],
+    detail: `json_object('assetTag',?,'name',?,'status',?,'group',?,'assignee',?${equipment ? ",'equipment',json(?)" : ''})`,
+    detailArgs: [input.assetTag, input.name, input.status, input.groupId, input.assignedUserId,
+      ...(equipment ? [JSON.stringify(equipment)] : [])],
     write: (event, now) => [
       statement(ctx, `INSERT INTO assets
         (id,asset_tag,name,category,status,group_id,assigned_user_id,serial_number,location,notes,
@@ -740,23 +835,39 @@ export async function assetCreate(ctx: Context) {
       input.assignedUserId, input.serialNumber, input.location, input.notes,
       input.os, input.osVersion, input.warrantyEnd, input.criticality, input.businessOwnerId,
       now, now, event),
+      ...saveEquipment(ctx,id,event,equipment),
       historyStatement(ctx, event, now, id, 'created', { source: 'manual' }),
     ],
   });
   return json(result, result.replay ? 200 : 201);
 }
 
+// PATCH and CSV share the same rules, including devices that have not yet
+// been enrolled in the equipment ledger. Both writes check the read version.
+function deviceEditError(current: AssetRow, category: string, status: string) {
+  if (current.category !== 'device' && !current.former_device) return null;
+  if (current.former_device && category !== 'device') return '過去に端末として登録された資産です。分類を端末に戻してください。';
+  if (category !== 'device') return '端末は他の分類に変更できません。';
+  if (current.status === 'retired' && status !== current.status) return '廃止済みの端末は再利用できません。';
+  if ((current.status === 'in_use' && status !== 'in_use') ||
+      (current.status === 'maintenance' && status !== 'maintenance')) {
+    return '端末の返却・点検は資産詳細から記録してください。未登録端末は先に機器台帳を補完してください。';
+  }
+  return null;
+}
+
 export async function assetUpdate(ctx: Context, id: string) {
-  const current = await assetFor(ctx, id);
+  const current = await assetFor(ctx, id, true);
   if (!current) return missing();
   // Replays are authorized again. Losing the group membership (or the
   // session/authz version) must not expose an old receipt.
   if (!current.can_manage) return forbidden();
   const body = await jsonInput(ctx.request, ['version', 'name', 'category', 'status', 'groupId',
-    'assignedUserId', 'serialNumber', 'location', 'notes', ...attributeFields]);
+    'assignedUserId', 'serialNumber', 'location', 'notes', ...attributeFields, ...(ctx.company ? ['equipment'] : [])]);
+  const equipment = equipmentInput(body.equipment);
   const version = integer(body.version, 1, 2_147_483_647);
   const patch = updatePatch(body);
-  const fingerprint = [id, version, patch];
+  const fingerprint = [id, version, patch, ...(equipment ? [equipment] : [])];
   const hash = await operationHash('asset.update', fingerprint);
   const receipt = await receiptFor(ctx, 'asset.update');
   if (receipt) {
@@ -773,7 +884,7 @@ export async function assetUpdate(ctx: Context, id: string) {
     // Receipts created with the stable patch fingerprint must reject every
     // different body, including one that only omits a field from the original
     // patch. Only older receipts go through the merged-row compatibility path.
-    if (receiptDetail(receipt).fingerprint === 'patch-v1') return conflict();
+    if (equipment || receiptDetail(receipt).fingerprint === 'patch-v1') return conflict();
     const legacyVersion = await legacyUpdateVersion(current, version, patch, receipt);
     if (legacyVersion !== null) {
       return json({
@@ -786,6 +897,13 @@ export async function assetUpdate(ctx: Context, id: string) {
     return conflict();
   }
   const input = mergeUpdate(current, patch);
+  if (ctx.company && (input.category==='device' || current.category==='device') && input.status==='retired')
+    invalid('資産詳細で消去・廃棄証明書を確認してください。');
+  const transitionError = ctx.company && deviceEditError(current, input.category, input.status);
+  if (transitionError) throw new HttpError(409, 'DEVICE_TRANSITION', transitionError);
+  if ((equipment || current.equipment_kind) && (input.category !== 'device' || !input.location)) {
+    return invalid('機器台帳には分類「端末」と設置場所が必要です。');
+  }
   const ownerChanged = input.businessOwnerId !== current.business_owner_id;
   if (!await allowedGroup(ctx, input.groupId)) return forbidden();
   if (input.assignedUserId && !await activeUser(ctx, input.assignedUserId)) {
@@ -795,13 +913,20 @@ export async function assetUpdate(ctx: Context, id: string) {
     return invalid('有効な業務責任者を選択してください。');
   }
   const changes = changesFor(current, input);
+  if (equipment) {
+    const before = current.equipment_kind ? {
+      kind: current.equipment_kind, product: current.product, department: current.asset_department,
+    } : null;
+    if (!before || equipment.kind !== before.kind || equipment.product !== before.product ||
+        equipment.department !== before.department) changes.equipment = { from: before, to: equipment };
+  }
   const changed = Object.keys(changes).length > 0;
   const nextVersion = changed ? current.version + 1 : current.version;
   const result = await commit(ctx, {
     action: 'asset.update', target: id,
     input: fingerprint,
     gate: `SELECT 1 FROM assets a JOIN users u ON ${activeActor}
-      WHERE a.id = ? AND a.version = ? AND ${manageAsset}
+      WHERE a.id = ? AND a.version = ? AND ${manageAsset}${unlockedAsset(ctx)}
       AND (u.role = 'admin' OR EXISTS (SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.group_id = ?))
       AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = ? AND g.active = 1)
       AND (? IS NULL OR EXISTS (SELECT 1 FROM users assignee WHERE assignee.id = ? AND assignee.active = 1))
@@ -822,6 +947,7 @@ export async function assetUpdate(ctx: Context, id: string) {
       input.serialNumber, input.location, input.notes,
       input.os, input.osVersion, input.warrantyEnd, input.criticality, input.businessOwnerId,
       now, id, version, event)];
+      if (changes.equipment) writes.push(...saveEquipment(ctx,id,event,equipment));
       const changedStatus = changes.status ? { from: current.status, to: input.status } : null;
       const changedUser = changes.assignedUserId
         ? { from: current.assigned_user_id, to: input.assignedUserId } : null;
@@ -882,7 +1008,7 @@ export async function assetAssign(ctx: Context, id: string) {
   const result = await commit(ctx, {
     action: 'asset.assign', target: id, input: fingerprint,
     gate: `SELECT 1 FROM assets a JOIN users u ON ${activeActor}
-      WHERE a.id = ? AND a.version = ? AND ${manageAsset}
+      WHERE a.id = ? AND a.version = ? AND ${manageAsset}${unlockedAsset(ctx)}
       AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = a.group_id AND g.active = 1)
       AND (? IS NULL OR EXISTS (SELECT 1 FROM users assignee WHERE assignee.id = ? AND assignee.active = 1))`,
     gateArgs: [ctx.actor.id, id, version, userId, userId],
@@ -1017,7 +1143,7 @@ interface PreparedImport {
   summary: { total: number; valid: number; invalid: number; create: number; update: number; unchanged: number };
 }
 
-function parseCsv(source: string) {
+export function parseCsv(source: string) {
   // Spreadsheet exports often start with a UTF-8 BOM; it is not part of the
   // first header or asset tag.
   const input = source.replace(/^\uFEFF/, '');
@@ -1203,7 +1329,7 @@ async function prepareImport(ctx: Context, body: Record<string, unknown>): Promi
   const userStatement = assigneesJson === '[]' ? null : statement(ctx, `SELECT id,name,active FROM users
     WHERE id IN (SELECT value FROM json_each(?))
       OR lower(name) IN (SELECT lower(value) FROM json_each(?))`, assigneesJson, assigneesJson);
-  const existingStatement = tagsJson === '[]' ? null : statement(ctx, `SELECT ${importAssetColumns}, ${manageAsset} AS can_manage
+  const existingStatement = tagsJson === '[]' ? null : statement(ctx, `SELECT ${importAssetColumns}, ${manageAsset} AS can_manage${ctx.company ? formerDeviceColumn : ''}
     ${assetJoins} WHERE lower(a.asset_tag) IN (SELECT lower(value) FROM json_each(?))`,
   ctx.actor.id, tagsJson);
   const batch = [groupStatement, membershipStatement, userStatement, existingStatement]
@@ -1270,6 +1396,14 @@ async function prepareImport(ctx: Context, body: Record<string, unknown>): Promi
       row.errors.push({ field: 'assetTag', message: 'この資産IDは更新できません。' });
     }
 
+    if (ctx.company && (current?.category==='device' || row.category==='device') &&
+        (row.status==='retired' || current?.status==='retired')) {
+      row.errors.push({field:'status',message:'端末の廃棄はCSVでは実行できません。'});
+    } else if (ctx.company && current?.can_manage) {
+      const error = deviceEditError(current, mapping.category === undefined ? current.category : row.category,
+        mapping.status === undefined ? current.status : row.status);
+      if (error) row.errors.push({field:'status',message:error});
+    }
     if (row.assigneeCell) {
       const byId = userById.get(row.assigneeCell);
       const byName = userByName.get(row.assigneeCell.toLowerCase()) ?? [];
@@ -1489,7 +1623,7 @@ export async function assetImport(ctx: Context) {
     AND NOT EXISTS (
       SELECT 1 FROM import_row i
       WHERE i.write_row = 1 AND i.new_asset = 0 AND NOT EXISTS (
-        SELECT 1 FROM assets a WHERE a.id = i.asset_id AND a.version = i.expected_version
+        SELECT 1 FROM assets a WHERE a.id = i.asset_id AND a.version = i.expected_version${unlockedAsset(ctx)}
       )
     )`;
   const result = await commit(ctx, {

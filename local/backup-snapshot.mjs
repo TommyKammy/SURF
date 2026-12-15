@@ -6,6 +6,7 @@
 // counts, row digests, attachment SHA-256 values, ACL/search results and the
 // ticket/approval history needed by the admin restore report.
 import { createHash } from 'node:crypto';
+import { marker } from './company.mjs';
 import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -186,6 +187,13 @@ async function inspectAttachments(db, r2, tables) {
   const missing = [];
   const mismatched = [];
   const orphanTargets = [];
+  if ('surf_company' in tables) {
+    const binding = await db.prepare('SELECT pair FROM surf_company WHERE singleton=1').first();
+    referenced.add(marker);
+    if (!binding || objectMap.get(marker)?.sha256 !== sha256Hex(binding.pair)) {
+      mismatched.push({ status:'company', key:marker });
+    }
+  }
 
   for (const row of sourceRows) {
     // An approved row keeps its quarantine copy under staging_key while the

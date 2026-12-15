@@ -13,6 +13,7 @@
 // unassigned tickets go to the on-call person instead of the whole group, and
 // automation rules can assign to them. Absent members are skipped.
 
+import { ticketParticipant } from './company.js';
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
 
@@ -42,22 +43,23 @@ export const standInAt = (user: string, at: string) => `(SELECT ab.stand_in_id F
  * member_ids[k mod n] for the k-th whole shift since starts_at; members who are
  * absent, inactive or no longer in the group are skipped in rotation order.
  * `group` may hold placeholders (it appears once); `at` must not.
+ * Supply a trusted SQL condition on ou to limit the rotation for a notice.
  */
-export const oncallAt = (group: string, at: string) => `(SELECT j.value FROM oncall_rotations r
+export const oncallAt = (group: string, at: string, eligible?: string) => `(SELECT j.value FROM oncall_rotations r
   JOIN support_groups og ON og.id = r.group_id AND og.active = 1
   JOIN json_each(r.member_ids) j
   JOIN users ou ON ou.id = j.value AND ou.active = 1 AND ou.role IN ('agent','admin')
   JOIN memberships om ON om.user_id = j.value AND om.group_id = r.group_id
-  WHERE r.group_id = ${group} AND r.active = 1 AND r.starts_at <= ${at} AND NOT ${absentAt('j.value', at)}
+  WHERE r.group_id = ${group} AND r.active = 1 AND r.starts_at <= ${at} ${eligible ? 'AND ('+eligible+') ' : ''}AND NOT ${absentAt('j.value', at)}
   ORDER BY ((j.key - (unixepoch(${at}) - unixepoch(r.starts_at)) / (r.shift_days * 86400))
     % json_array_length(r.member_ids) + json_array_length(r.member_ids)) % json_array_length(r.member_ids), j.key
   LIMIT 1)`;
 
 /** SQL: the user (an SQL expression) is an active agent of the group (an SQL expression). */
-const memberOf = (user: string, group: string) => `EXISTS (SELECT 1 FROM memberships hm
+const memberOf = (ctx: Context, user: string, group: string) => `EXISTS (SELECT 1 FROM memberships hm
   JOIN users hu ON hu.id = hm.user_id AND hu.active = 1 AND hu.role IN ('agent','admin')
   JOIN support_groups hg ON hg.id = hm.group_id AND hg.active = 1
-  WHERE hm.user_id = ${user} AND hm.group_id = ${group})`;
+  WHERE hm.user_id = ${user} AND hm.group_id = ${group} AND ${ticketParticipant(!!ctx.company,'hu.id')})`;
 
 function requireStaff(ctx: Context) {
   if (ctx.actor.role !== 'agent' && ctx.actor.role !== 'admin') forbidden();
@@ -109,7 +111,7 @@ function absenceView(row: AbsenceRow, ctx: Context, now: string) {
 
 async function staffOptions(ctx: Context) {
   return rows<{ id: string; name: string }>(statement(ctx, `SELECT id,name FROM users
-    WHERE active = 1 AND role IN ('agent','admin') ORDER BY name,id`));
+    WHERE active = 1 AND role IN ('agent','admin') AND ${ticketParticipant(!!ctx.company,'users.id')} ORDER BY name,id`));
 }
 
 export async function absenceList(ctx: Context, url: URL) {
@@ -145,7 +147,7 @@ export async function absenceRead(ctx: Context, id: string) {
     // stand-in can neither open them nor take them over.
     statement(ctx, `SELECT count(*) AS n FROM agent_absences a JOIN tickets t ON t.assignee_id = a.user_id
       WHERE a.id = ? AND a.state = 'active' AND a.ends_at > ? AND t.status IN ('open','pending') AND t.merged_into_id IS NULL
-        AND NOT ${memberOf('a.stand_in_id', 't.group_id')}`, id, now).first<{ n: number }>(),
+        AND NOT ${memberOf(ctx,'a.stand_in_id', 't.group_id')}`, id, now).first<{ n: number }>(),
   ]);
   if (!row) return missing();
   return json({
@@ -173,7 +175,7 @@ function handoverStatements(ctx: Context, id: string, event: string, now: string
       WHERE a.id = ? AND a.state = 'active' AND a.handover = 1 AND a.handed_over_at IS NULL
         AND a.starts_at <= ? AND a.ends_at > ?
         AND t.status IN ('open','pending') AND t.merged_into_id IS NULL
-        AND ${memberOf('a.stand_in_id', 't.group_id')} AND ${committed}
+        AND ${memberOf(ctx,'a.stand_in_id', 't.group_id')} AND ${committed}
       ORDER BY t.id LIMIT ${handoverLimit}`, now, event, id, now, now, event),
     statement(ctx, `UPDATE tickets SET assignee_id = (SELECT stand_in_id FROM agent_absences WHERE id = ?),
         version = version + 1, updated_at = ?
@@ -200,7 +202,7 @@ function returnStatements(ctx: Context, id: string, event: string, now: string) 
         SELECT 1 FROM agent_absences a JOIN tickets t ON t.id = absence_handovers.ticket_id
         WHERE a.id = absence_handovers.absence_id AND ${due}
           AND t.assignee_id = a.stand_in_id AND t.status IN ('open','pending') AND t.merged_into_id IS NULL
-          AND ${memberOf('a.user_id', 't.group_id')})
+          AND ${memberOf(ctx,'a.user_id', 't.group_id')})
         AND ${committed}`, now, event, id, now, event),
     statement(ctx, `UPDATE tickets SET assignee_id = (SELECT user_id FROM agent_absences WHERE id = ?),
         version = version + 1, updated_at = ?
@@ -243,7 +245,7 @@ export async function absenceCreate(ctx: Context) {
       WHERE x.state = 'active' AND x.starts_at < ? AND x.ends_at > ?
         AND (x.user_id IN (?,?) OR x.stand_in_id = ?)`, endsAt, startsAt, userId, standInId, userId)),
   ]);
-  const isStaff = (id: string) => people.some((person) => person.id === id && Number(person.active) === 1
+  const isStaff = (id: string) => !ctx.company?.approvers.includes(id) && people.some((person) => person.id === id && Number(person.active) === 1
     && (person.role === 'agent' || person.role === 'admin'));
   if (!isStaff(userId)) throw new HttpError(409, 'ABSENCE_INVALID', '不在を登録できるのは有効な担当者だけです。');
   if (!isStaff(standInId)) throw new HttpError(409, 'STAND_IN_INVALID', '代理担当は有効な担当者を指定してください。');
@@ -262,6 +264,7 @@ export async function absenceCreate(ctx: Context) {
     action: 'absence.create', target: id, input,
     gate: `SELECT 1 FROM users u JOIN users p ON p.id = ? AND ${staffUser('p')} JOIN users s ON s.id = ? AND ${staffUser('s')}
       WHERE ${activeActor} AND ${staffUser('u')} AND (u.role = 'admin' OR u.id = p.id) AND p.id != s.id
+        AND ${ticketParticipant(!!ctx.company,'p.id')} AND ${ticketParticipant(!!ctx.company,'s.id')}
         AND NOT EXISTS (SELECT 1 FROM agent_absences x WHERE x.state = 'active' AND x.starts_at < ? AND x.ends_at > ?
           AND (x.user_id IN (p.id, s.id) OR x.stand_in_id = p.id))`,
     gateArgs: [userId, standInId, ctx.actor.id, endsAt, startsAt],
@@ -402,13 +405,13 @@ export async function oncallList(ctx: Context) {
   const horizon = new Date(nowMs + (shiftCount + 1) * 28 * DAY).toISOString();
   const [groups, members, absences] = await ctx.db.batch([
     statement(ctx, `SELECT g.id,g.name,r.member_ids,r.shift_days,r.starts_at,r.active,r.version,r.updated_at,
-        ub.name AS updated_by_name,${oncallAt('g.id', nowSql)} AS current_id,${manageGroup('g.id')} AS can_manage
+        ub.name AS updated_by_name,${oncallAt('g.id', nowSql,ticketParticipant(!!ctx.company,'ou.id'))} AS current_id,${manageGroup('g.id')} AS can_manage
       FROM support_groups g JOIN users u ON ${activeActor}
       LEFT JOIN oncall_rotations r ON r.group_id = g.id LEFT JOIN users ub ON ub.id = r.updated_by
       WHERE g.active = 1 ORDER BY g.name, g.id`, ctx.actor.id),
     statement(ctx, `SELECT m.group_id,a.id,a.name FROM memberships m
       JOIN users a ON a.id = m.user_id AND a.active = 1 AND a.role IN ('agent','admin')
-      ORDER BY a.name, a.id`),
+      WHERE ${ticketParticipant(!!ctx.company,'a.id')} ORDER BY a.name, a.id`),
     statement(ctx, `SELECT user_id,stand_in_id,starts_at,ends_at FROM agent_absences
       WHERE state = 'active' AND ends_at > ? AND starts_at < ?`, now, horizon),
   ]);
@@ -464,7 +467,7 @@ export async function oncallSave(ctx: Context, groupId: string) {
   const [group, valid, current] = await Promise.all([
     statement(ctx, `SELECT g.id,${manageGroup('g.id')} AS can_manage FROM support_groups g JOIN users u ON ${activeActor}
       WHERE g.id = ? AND g.active = 1`, ctx.actor.id, groupId).first<{ id: string; can_manage: number }>(),
-    rows<{ value: string }>(statement(ctx, `SELECT j.value FROM json_each(?) j WHERE ${memberOf('j.value', '?')}`, members, groupId)),
+    rows<{ value: string }>(statement(ctx, `SELECT j.value FROM json_each(?) j WHERE ${memberOf(ctx,'j.value', '?')}`, members, groupId)),
     statement(ctx, 'SELECT version FROM oncall_rotations WHERE group_id = ?', groupId).first<{ version: number }>(),
   ]);
   if (!group) return missing();
@@ -477,7 +480,7 @@ export async function oncallSave(ctx: Context, groupId: string) {
     action: 'oncall.save', target: groupId, input,
     gate: `SELECT 1 FROM users u JOIN support_groups g ON g.id = ? AND g.active = 1
       WHERE ${activeActor} AND ${staffUser('u')} AND ${manageGroup('g.id')}
-        AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT ${memberOf('j.value', 'g.id')})
+        AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE NOT ${memberOf(ctx,'j.value', 'g.id')})
         AND (CASE WHEN ? IS NULL THEN NOT EXISTS (SELECT 1 FROM oncall_rotations r WHERE r.group_id = g.id)
           ELSE EXISTS (SELECT 1 FROM oncall_rotations r WHERE r.group_id = g.id AND r.version = ?) END)`,
     gateArgs: [groupId, ctx.actor.id, members, version, version],

@@ -1,6 +1,17 @@
 // English for the requester home. Loaded on its own, without the shared
 // business dictionary, so the home stays inside its JS budget.
 export default {
+  '{name}のガイド': '{name} guide',
+  '要回答 {name} 件': 'Reply needed ({name})',
+  'ヘルプセンター': 'Help center',
+  '記事を探す、サービスを申請する、依頼の進み具合を確認する。': 'Find answers, request a service or check progress.',
+  '{name}さん、何にお困りですか？': 'How can we help, {name}?',
+  '検索候補': 'Suggestions',
+  '記事 {name} 件': '{name} articles',
+  '記事 1 件': '1 article',
+  '申請する': 'Apply',
+  '社内規程': 'Internal policies',
+  'ガイドとサービス': 'Guides and services',
   '何にお困りですか？': 'How can we help?',
   '記事とサービスを検索': 'Search articles and services',
   '例：VPN につながらない、PC を借りたい': 'e.g. VPN will not connect, I need a laptop',

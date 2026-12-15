@@ -1,6 +1,8 @@
 import { HttpError } from './http.js';
 
 export interface Env {
+  SURF_COMPANY?: string;
+  SURF_UNSCOPED_PERSISTENCE?: string;
   DB: D1Database;
   POLICY_EMBEDDINGS?: Fetcher;
   POLICY_OCR_ASSETS?: Fetcher;

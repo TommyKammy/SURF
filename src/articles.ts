@@ -106,6 +106,23 @@ export async function chatArticleSuggestions(ctx: Context, text: string, limit =
   return found.slice(0, limit).map(({ id, title, category, version }) => ({ id, title, category, version }));
 }
 
+// Pick three recently updated topics. Count exactly what a category link
+// would show, including visible subcategories, never drafts or hidden titles.
+export function portalTopics(ctx: Context) {
+  return rows<{ category: string; title: string; total: number }>(statement(ctx, `WITH visible AS (
+      SELECT a.id, v.title, v.category, v.created_at
+      FROM articles a JOIN article_versions v ON v.article_id=a.id AND v.version=a.published_version
+      JOIN users u ON ${activeActor} WHERE ${visibleArticle}
+    ), ranked AS (
+      SELECT *, row_number() OVER (PARTITION BY category ORDER BY created_at DESC, id) AS rank FROM visible
+    ), topics AS (
+      SELECT * FROM ranked WHERE rank=1 ORDER BY created_at DESC, id LIMIT 3
+    )
+    SELECT t.category,t.title,(SELECT count(*) FROM visible v WHERE v.category=t.category
+      OR instr(v.category,t.category||'/')=1) AS total FROM topics t
+    ORDER BY t.created_at DESC, t.id`, ctx.actor.id));
+}
+
 export async function recentArticles(ctx: Context, limit: number) {
   return selectArticles(ctx, { terms: [], category: '', admin: false, suggest: false, limit });
 }

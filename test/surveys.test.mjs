@@ -238,3 +238,25 @@ test('each month is fixed once and mailed to the recipients chosen at that time'
   await assert.rejects(app.db.prepare(`DELETE FROM report_mailings WHERE month = ?`).bind(month).run(), /Append-only report mailings/);
   await assert.rejects(app.db.prepare(`DELETE FROM report_recipients WHERE user_id = 'exec'`).run(), /turned off, not deleted/);
 });
+
+test('month-end resolution and backlog survive later reopen and resolution in the next JST month',async()=>{
+  const id=await ticket({status:'open'});
+  const start='2023-04-27T01:00:00.000Z';
+  const resolve='2023-04-30T14:59:59.999Z';
+  const reopen='2023-04-30T15:00:00.000Z';
+  const transition=(status,at)=>app.db.prepare(`UPDATE tickets SET status=?,updated_at=?,resolved_at=?,
+      version=version+1 WHERE id=?`).bind(status,at,status==='resolved'?at:null,id);
+  await app.db.batch([
+    app.db.prepare('UPDATE tickets SET created_at=?,version=version+1 WHERE id=?').bind(start,id),
+    app.db.prepare('UPDATE ticket_sla SET created_at=? WHERE ticket_id=?').bind(start,id),
+    transition('resolved',resolve),transition('open',reopen),
+    transition('resolved','2023-05-02T02:00:00.000Z'),
+  ]);
+  const {report}=await call('survey-agent','reports/monthly?month=2023-04');
+  assert.deepEqual([report.created,report.resolved,report.backlog,report.satisfaction.resolvedTickets],[1,1,0,1]);
+  assert.notEqual(report.mttrHours,null);
+  const during=await call('survey-agent','reports?from='+start+'&to='+reopen);
+  assert.deepEqual([during.counts.open,during.counts.resolved,during.mttr.sample],[1,0,0]);
+  const other=await call('platform-agent','reports?from='+start+'&to='+resolve);
+  assert.equal(other.counts.total,0);
+});

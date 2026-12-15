@@ -4,6 +4,17 @@
 // the whole glossary. Japanese sessions never load any English dictionary.
 export default {
   // Navigation and shell
+  '自分の資産': 'My assets',
+  'サイドバーの開閉': 'Toggle sidebar',
+  'チケット運用': 'Ticket operations',
+  'サービス管理': 'Service delivery',
+  '資産・ライセンス': 'Assets & licenses',
+  '変更・障害': 'Changes & outages',
+  '自動化・連携': 'Rules & integrations',
+  'ユーザー・組織': 'People & teams',
+  '監査・権限': 'Audit & access',
+  'SaaS ライセンス': 'SaaS licenses',
+  '入社・退職の作業': 'Onboarding & offboarding',
   'ホーム': 'Home',
   'チケット': 'Tickets',
   'サービスを申請': 'Request a service',
@@ -152,13 +163,6 @@ export default {
   '変更計画の下書き': 'Change draft',
   '承認段階': 'Approval step',
   '代理元': 'Delegated from',
-  '受信箱の件数': 'Inbox counts',
-  '受信箱の表示': 'Inbox view',
-  '受信箱に戻る': 'Back to inbox',
-  '受信箱の対象を表示できません': 'The inbox item cannot be shown',
-  '現在の受信箱に該当する業務はありません。': 'There is no current work in your inbox.',
-  '自分の申請、指名承認、担当作業、変更予定を、権限のある対象だけから表示します。': 'Shows your requests, nominated approvals, assigned work and scheduled changes, limited to records you may currently access.',
-  '対象の権限と現在の所属は、詳細を開くたびに本体APIで再確認されます。': 'The target permission and current membership are re-checked by the API whenever the detail is opened.',
   '個人設定': 'Personal settings',
   '読取専用': 'Read only',
 

@@ -7,7 +7,7 @@
  * sent back through the normal HTTP API.
  */
 import { api, closeDetail, notify, setHash, showDetail, state } from '../core.js';
-import { categories, escape as e, t } from '../ui.js';
+import { categories, escape as e, getLanguage, t } from '../ui.js';
 import { localizeOperations } from '../operations-labels.js';
 import { header } from '../views/common.js';
 
@@ -29,7 +29,7 @@ function tabs(view) {
   const monitor = state.user?.role === 'admin' ? tab('monitor','#reports?view=monitor','AI 運用品質') : '';
   const improvement = state.user?.role === 'admin' ? tab('improvement','#reports?view=improvement','判断差と限定運用') : '';
   const quality = state.user?.role === 'admin' ? tab('quality','#reports?view=quality','AI 品質評価') : '';
-  return `<nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${tab('monthly', '#reports?view=monthly', '月次レポート')}${assist}${gaps}${quality}${shadow}${improvement}${monitor}</nav>`;
+  return `<nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${state.user?.company && state.auditor?.granted ? '' : tab('monthly', '#reports?view=monthly', '月次レポート')}${assist}${gaps}${quality}${shadow}${improvement}${monitor}</nav>`;
 }
 
 function reportUi() {
@@ -171,7 +171,9 @@ export async function render() {
   }
   if (params.get('view') === 'monitor' && state.user?.role === 'admin') {
     closeDetail(false);
-    const view = await import('../views/assist-monitor.js');
+    const view = params.get('scope')==='effect' ? await import('../views/assist-reply-effect.js')
+      : params.get('scope')==='normal' ? await import('../views/assist-reply-review.js')
+      : await import('../views/assist-monitor.js');
     if (signal.aborted) return null;
     return view.render(tabs('monitor'));
   }
@@ -251,11 +253,26 @@ export async function render() {
   return header('運用・レポート', 'SLA達成率、母数、平均解決時間を期間・担当グループ・担当者別に確認します。') +
     tabs('sla') +
     filterForm(params, options) +
+    (state.user?.company && ['agent','admin'].includes(state.user.role) && !state.auditor?.granted
+      ? `<div class="filters">${['csv','details'].map((format, i) => {
+          const query = new URLSearchParams(search);
+          query.set('format', format);
+          const labels = getLanguage() === 'en' ? ['Summary CSV','Ticket details CSV'] : ['集計CSV','チケット明細CSV'];
+          return `<a class="button secondary" download href="/api/v1/reports?${e(query.toString())}">${labels[i]}</a>`;
+        }).join('')}</div>` : '') +
     ui.renderOperationsReport(report) +
     sliceList(report);
 }
 
 export function submitForm(form, values) {
+  if (form.classList.contains('reply-evaluation')) {
+    void import('../views/assist-reply-effect.js').then(view => view.record(form,values));
+    return true;
+  }
+  if (form.classList.contains('reply-review')) {
+    void import('../views/assist-reply-review.js').then(view => view.record(form,values));
+    return true;
+  }
   if (form.classList.contains('assist-monitor')) {
     void import('../views/assist-monitor.js').then(view => view.review(form, values));
     return true;

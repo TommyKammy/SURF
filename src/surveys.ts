@@ -14,9 +14,11 @@
 // report_mailings (a local mock, like delivery_sink), since delivery_events
 // only accepts its fixed event types.
 
+import { auditorGrantFor } from './governance.js';
 import { categories } from './domain.js';
 import { conflict, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
-import { buildReport } from './reports.js';
+import { reportCsv, type ReportLine } from './report-csv.js';
+import { buildReport, resolutionAt } from './reports.js';
 import {
   activeActor, commit, committed, replayed, rows, staffTicket, statement, visibleTicket,
   type Context, type Value,
@@ -24,6 +26,7 @@ import {
 
 /** Days after the resolution during which the requester can answer. */
 export const surveyDays = 14;
+export const surveyAlertPrefix = 'survey-low:';
 const JST = 9 * 3_600_000;
 const recipientLimit = 100;
 const lowLimit = 50;
@@ -82,10 +85,23 @@ export async function surveyAnswer(ctx: Context, ticketId: string) {
     gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor} WHERE t.id = ? AND ${surveyOpen}`,
     gateArgs: [ctx.actor.id, ticketId],
     detail: `json_object('rating',?)`, detailArgs: [rating],
-    write: (event, now) => [statement(ctx, `INSERT INTO ticket_surveys
-        (ticket_id,requester_id,rating,comment,resolved_at,group_id,assignee_id,category,answered_at,event_id)
-      SELECT t.id,t.requester_id,?,?,t.resolved_at,t.group_id,t.assignee_id,t.category,?,?
-      FROM tickets t WHERE t.id = ? AND ${committed}`, rating, comment, now, event, ticketId, event)],
+    write: (event, now) => {
+      const writes = [statement(ctx, `INSERT INTO ticket_surveys
+          (ticket_id,requester_id,rating,comment,resolved_at,group_id,assignee_id,category,answered_at,event_id)
+        SELECT t.id,t.requester_id,?,?,t.resolved_at,t.group_id,t.assignee_id,t.category,?,?
+        FROM tickets t WHERE t.id = ? AND ${committed}`, rating, comment, now, event, ticketId, event)];
+      if (ctx.company?.intake && rating <= 2) {
+        // The existing status subscription also carries non-transition notices.
+        // Omit status (used by historical reports), title, author and free text.
+        const key = surveyAlertPrefix + ticketId;
+        writes.push(statement(ctx, `INSERT INTO delivery_events
+          (id,event_type,aggregate_type,aggregate_id,actor_id,payload,dedupe_key,created_at)
+          SELECT ?,'ticket.status.changed','ticket',ticket_id,NULL,
+            json_object('ticketId',ticket_id,'surveyRating',rating),?,answered_at
+          FROM ticket_surveys WHERE event_id=? AND rating IN (1,2)`, key, key, event));
+      }
+      return writes;
+    },
   });
   const survey = await statement(ctx, 'SELECT rating,comment,answered_at FROM ticket_surveys WHERE ticket_id = ?', ticketId)
     .first<{ rating: number; comment: string; answered_at: string }>();
@@ -93,6 +109,19 @@ export async function surveyAnswer(ctx: Context, ticketId: string) {
     ...result,
     survey: survey ? { rating: Number(survey.rating), comment: survey.comment, answeredAt: survey.answered_at } : null,
   }, result.replay ? 200 : 201);
+}
+
+// Read the committed event rather than the mail queue: an administrator can
+// see the alert even before fan-out, or with email turned off. No backfill.
+export async function recentSurveyAlerts(ctx: Context) {
+  if (!ctx.company?.intake || ctx.actor.role !== 'admin') return undefined;
+  return rows(statement(ctx, `SELECT t.id,t.number,t.kind,s.rating,s.answered_at
+    FROM ticket_surveys s JOIN tickets t ON t.id=s.ticket_id
+    JOIN delivery_events e ON e.id=? || s.ticket_id
+    JOIN users u ON ${activeActor}
+    WHERE u.role='admin' AND u.authz_version=? AND s.rating IN (1,2)
+    ORDER BY s.answered_at DESC,s.rowid DESC LIMIT 10`,
+  surveyAlertPrefix,ctx.actor.id,ctx.actor.authz_version));
 }
 
 // ---------------------------------------------------------------------------
@@ -180,39 +209,44 @@ export async function monthFigures(ctx: Context, month: string): Promise<MonthFi
   const [report, batch] = await Promise.all([
     buildReport(ctx, { from, to }),
     ctx.db.batch<Record<string, unknown>>([
-      visible(`SELECT t.category, COUNT(*) AS n FROM tickets t JOIN users u ON ${activeActor}
-        WHERE t.resolved_at >= ? AND t.resolved_at <= ? AND t.merged_into_id IS NULL AND ${visibleTicket}
-        GROUP BY t.category`, from, to),
+      // Reuse the same month-end resolution for counts, backlog and the
+      // survey population, including tickets created in earlier months.
+      statement(ctx, `WITH scoped AS MATERIALIZED (
+          SELECT t.id,t.category,t.parent_ticket_id,${resolutionAt('t.resolved_at')} AS at_end
+          FROM tickets t JOIN users u ON ${activeActor}
+          WHERE t.created_at <= ? AND t.merged_into_id IS NULL AND ${visibleTicket}
+        )
+        SELECT category, count(*) FILTER (WHERE at_end >= ?) AS n,
+          count(*) FILTER (WHERE at_end IS NULL) AS backlog,
+          count(*) FILTER (WHERE at_end >= ? AND parent_ticket_id IS NULL) AS resolved,
+          count(*) FILTER (WHERE at_end >= ? AND parent_ticket_id IS NULL AND EXISTS
+            (SELECT 1 FROM ticket_surveys sv WHERE sv.ticket_id=scoped.id
+              ${ctx.company ? 'AND sv.resolved_at=scoped.at_end AND sv.answered_at <= ?' : ''})) AS answered
+        FROM scoped GROUP BY category`, to,to,ctx.actor.id,to,from,from,from,...(ctx.company ? [to] : [])),
       visible(`SELECT t.category, COUNT(*) AS n FROM tickets t JOIN users u ON ${activeActor}
         WHERE t.created_at >= ? AND t.created_at <= ? AND t.merged_into_id IS NULL AND ${visibleTicket}
         GROUP BY t.category`, from, to),
-      visible(`SELECT COUNT(*) AS n FROM tickets t JOIN users u ON ${activeActor}
-        WHERE t.created_at <= ? AND t.merged_into_id IS NULL AND (t.resolved_at IS NULL OR t.resolved_at > ?)
-          AND ${visibleTicket}`, to, to),
       visible(`SELECT sv.rating, COUNT(*) AS n FROM ticket_surveys sv JOIN tickets t ON t.id = sv.ticket_id
         JOIN users u ON ${activeActor}
-        WHERE sv.answered_at >= ? AND sv.answered_at <= ? AND ${visibleTicket} GROUP BY sv.rating`, from, to),
-      visible(`SELECT COUNT(*) AS resolved,
-          COALESCE(SUM(EXISTS (SELECT 1 FROM ticket_surveys sv WHERE sv.ticket_id = t.id)), 0) AS answered
-        FROM tickets t JOIN users u ON ${activeActor}
-        WHERE t.resolved_at >= ? AND t.resolved_at <= ? AND t.parent_ticket_id IS NULL
-          AND t.merged_into_id IS NULL AND ${visibleTicket}`, from, to),
+        WHERE sv.answered_at >= ? AND sv.answered_at <= ? AND ${ctx.company ? staffTicket : visibleTicket}
+          ${ctx.company ? 'AND t.merged_into_id IS NULL' : ''} GROUP BY sv.rating`, from, to),
     ]),
   ]);
-  const [resolvedRows, createdRows, backlogRows, ratingRows, rateRows] = batch.map((result) => result.results);
+  const [resolvedRows, createdRows, ratingRows] = batch.map((result) => result.results);
   const resolvedBy = new Map(resolvedRows.map((row) => [String(row.category), Number(row.n)]));
   const createdBy = new Map(createdRows.map((row) => [String(row.category), Number(row.n)]));
   const distribution = [1, 2, 3, 4, 5].map((rating) =>
     Number(ratingRows.find((row) => Number(row.rating) === rating)?.n ?? 0));
   const responses = distribution.reduce((sum, count) => sum + count, 0);
   const total = distribution.reduce((sum, count, index) => sum + count * (index + 1), 0);
-  const resolvedTickets = Number(rateRows[0]?.resolved ?? 0);
-  const answeredTickets = Number(rateRows[0]?.answered ?? 0);
+  const sumTickets = (key: string) => resolvedRows.reduce((sum, row) => sum + Number(row[key]), 0);
+  const resolvedTickets = sumTickets('resolved');
+  const answeredTickets = sumTickets('answered');
   return {
     month, from, to,
     created: [...createdBy.values()].reduce((sum, count) => sum + count, 0),
     resolved: [...resolvedBy.values()].reduce((sum, count) => sum + count, 0),
-    backlog: Number(backlogRows[0]?.n ?? 0),
+    backlog: sumTickets('backlog'),
     firstResponse: target(report.sla.first_response),
     resolution: target(report.sla.resolution),
     mttrHours: report.mttr.hours ?? null,
@@ -233,7 +267,8 @@ export async function monthFigures(ctx: Context, month: string): Promise<MonthFi
 /** The month's figures with the previous month's for comparison. */
 async function monthReport(ctx: Context, month: string) {
   const [current, previous] = await Promise.all([monthFigures(ctx, month), monthFigures(ctx, shiftMonth(month, -1))]);
-  return { ...current, previous };
+  // Older immutable snapshots have no marker and may include a pre-reopen answer.
+  return { ...current, previous, ...(ctx.company ? {responseBasis: 'resolution'} : {}) };
 }
 
 type MonthReport = Awaited<ReturnType<typeof monthReport>>;
@@ -260,7 +295,9 @@ export function reportMail(report: MonthReport) {
     satisfaction.responses
       ? compare(`満足度 ${satisfaction.average} / 5（回答 ${satisfaction.responses}件、不満 ${satisfaction.low}件、解決したチケットの回答率 ${percentText(satisfaction.ratePercent)}）`,
         before.satisfaction.average === null ? '—' : `${before.satisfaction.average}`)
-      : '満足度 回答なし',
+      : report.responseBasis === 'resolution' && satisfaction.resolvedTickets
+        ? `満足度 回答なし（解決したチケットの回答率 ${percentText(satisfaction.ratePercent)}）`
+        : '満足度 回答なし',
     '',
     report.byCategory.length
       ? `カテゴリ別（受付・解決）: ${report.byCategory.map((row) => `${categoryNames[row.category] ?? row.category} ${row.created}・${row.resolved}件`).join('、')}`
@@ -275,17 +312,19 @@ export function reportMail(report: MonthReport) {
 // Fixing a month
 // ---------------------------------------------------------------------------
 
-interface RecipientRow { user_id: string; name: string; address: string | null }
+interface RecipientRow { user_id: string; version: number; authz: number; address: string | null }
 
 /** Fixes the month's report and mails it, once. Admin only; the actor's view is the whole organization. */
 async function fixMonth(ctx: Context, month: string, automatic: boolean) {
   const report = await monthReport(ctx, month);
-  const recipients = await rows<RecipientRow>(statement(ctx, `SELECT r.user_id, ru.name, d.address
+  const recipients = await rows<RecipientRow>(statement(ctx, `SELECT r.user_id, r.version, ru.authz_version AS authz, d.address
     FROM report_recipients r JOIN users ru ON ru.id = r.user_id AND ru.active = 1
-    LEFT JOIN delivery_destinations d ON d.user_id = r.user_id AND d.channel = 'email' AND d.active = 1
+    LEFT JOIN ${ctx.company ? 'surf_destinations' : 'delivery_destinations'} d ON d.user_id = r.user_id AND d.channel = 'email' AND d.active = 1
     WHERE r.active = 1 ORDER BY ru.name, r.user_id LIMIT ${recipientLimit}`));
   const mailed = recipients.filter((row) => row.address);
-  const skipped = recipients.length - mailed.length;
+  const pending = recipients.filter(row => !row.address)
+    .map(({ user_id: id, version, authz }) => ({ id, version, authz }));
+  const skipped = pending.length;
   const mail = reportMail(report);
   return commit(ctx, {
     action: 'report.monthly', target: `monthly-report:${month}`, input: [month],
@@ -298,10 +337,33 @@ async function fixMonth(ctx: Context, month: string, automatic: boolean) {
       statement(ctx, `INSERT INTO monthly_reports (month,data,mailed,skipped,automatic,generated_by,generated_at,event_id)
         SELECT ?,?,?,?,?,?,?,? WHERE ${committed}`,
       month, JSON.stringify(report), mailed.length, skipped, automatic ? 1 : 0, ctx.actor.id, now, event, event),
+      ...(ctx.company && skipped ? [statement(ctx, `INSERT INTO surf_report_recovery (month,skipped,subject,body)
+        SELECT ?,?,?,? WHERE ${committed}`, month, JSON.stringify(pending), mail.subject, mail.body, event)] : []),
       ...mailed.map((row) => statement(ctx, `INSERT INTO report_mailings (month,user_id,address,subject,body,sent_at)
         SELECT ?,?,?,?,?,? WHERE ${committed}`, month, row.user_id, row.address, mail.subject, mail.body, now, event)),
     ],
   });
+}
+
+// Eligibility and number of recipients are evaluated in the audit/write transaction.
+async function retryMonthly(ctx: Context) {
+  if (!ctx.company || ctx.actor.role !== 'admin') forbidden();
+  const month = monthValue((await jsonInput(ctx.request, ['month'])).month);
+  const action = 'report.monthly.retry';
+  const replay = await replayed(ctx, action, [month]);
+  if (replay) return json(replay);
+  const result = await commit(ctx, {
+    action, target: `monthly-report:${month}`, input: [month],
+    gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role='admin'
+      AND EXISTS (SELECT 1 FROM surf_report_retryable WHERE month=?)`,
+    gateArgs: [ctx.actor.id, month],
+    detail: `json_object('month',?,'mailed',(SELECT count(*) FROM surf_report_retryable WHERE month=?))`,
+    detailArgs: [month, month],
+    write: (event, now) => [statement(ctx, `INSERT INTO report_mailings (month,user_id,address,subject,body,sent_at)
+      SELECT month,user_id,address,subject,body,? FROM surf_report_retryable WHERE month=? AND ${committed}`,
+      now, month, event)],
+  });
+  return json(result);
 }
 
 /** POST /reports/monthly {month}: an administrator fixes a past month that was not fixed yet. */
@@ -354,13 +416,37 @@ function requireStaff(ctx: Context) {
   if (ctx.actor.role !== 'agent' && ctx.actor.role !== 'admin') forbidden();
 }
 
-/**
- * GET /reports/monthly?month=YYYY-MM. A fixed month shows the stored report
- * (the whole organization, as mailed); a month not fixed yet is counted now
- * over the tickets the actor can read. Low ratings follow the actor's view.
- */
+function monthlyCsv(report: MonthReport, scope: string, fixedAt: string | null) {
+  const lines: ReportLine[] = [['対象月(JST)','範囲','確定日時(UTC)','指標','区分','値','分子','母数']];
+  for (const r of [report, report.previous]) {
+    const add = (metric: string, value: number | null, part: number | null = null,
+      base: number | null = null, label = '') =>
+      lines.push([r.month, scope, fixedAt, metric, label, value, part, base]);
+    add('受付', r.created);
+    add('解決', r.resolved);
+    add('未解決', r.backlog);
+    add('初回応答SLA(%)', r.firstResponse.percent, r.firstResponse.met, r.firstResponse.denominator);
+    add('解決SLA(%)', r.resolution.percent, r.resolution.met, r.resolution.denominator);
+    add('平均解決時間(時間)', r.mttrHours);
+    const s = r.satisfaction;
+    add('回答数', s.responses);
+    add('平均満足度', s.average);
+    add('低評価', s.low);
+    add('回答率(%)', s.ratePercent, s.answeredTickets, s.resolvedTickets);
+    s.distribution.forEach((count, i) => add('評価分布', count, null, null, String(i + 1)));
+    for (const item of r.byCategory) {
+      add('カテゴリ別受付', item.created, null, null, item.category);
+      add('カテゴリ別解決', item.resolved, null, null, item.category);
+    }
+  }
+  return reportCsv(`monthly-${report.month}`, lines);
+}
+
+// Company agents always receive a fresh calculation under current permissions.
 export async function monthlyRead(ctx: Context, url: URL) {
   requireStaff(ctx);
+  // Fixed snapshots include prior months and backlog outside a bounded audit window.
+  if (ctx.company && await auditorGrantFor(ctx.db, ctx.actor.id)) return forbidden();
   const now = Date.now();
   const current = monthOf(now);
   const [stored, latest] = await Promise.all([
@@ -372,28 +458,37 @@ export async function monthlyRead(ctx: Context, url: URL) {
   if (month > current) invalid('これから先の月は表示できません。');
   const { from, to } = monthBounds(month);
   const admin = ctx.actor.role === 'admin';
-  const [fixed, low, mailings] = await Promise.all([
-    statement(ctx, `SELECT r.data,r.mailed,r.skipped,r.automatic,r.generated_at,g.name AS generated_by
+  const organization = !ctx.company || admin;
+  const [fixed, low, mailings, retryable] = await Promise.all([
+    statement(ctx, `SELECT ${organization ? 'r.data,r.mailed,r.skipped,r.automatic,g.name AS generated_by,' : ''} r.generated_at
       FROM monthly_reports r JOIN users g ON g.id = r.generated_by WHERE r.month = ?`, month)
       .first<{ data: string; mailed: number; skipped: number; automatic: number; generated_at: string; generated_by: string }>(),
     rows<Record<string, unknown>>(statement(ctx, `SELECT t.id,t.number,t.kind,t.title,sv.rating,sv.comment,sv.answered_at,
         a.name AS assignee
       FROM ticket_surveys sv JOIN tickets t ON t.id = sv.ticket_id LEFT JOIN users a ON a.id = sv.assignee_id
       JOIN users u ON ${activeActor}
-      WHERE sv.answered_at >= ? AND sv.answered_at <= ? AND sv.rating <= 2 AND ${staffTicket}
+      WHERE sv.answered_at >= ? AND sv.answered_at <= ? AND sv.rating <= 2 AND ${staffTicket} ${ctx.company ? 'AND t.merged_into_id IS NULL' : ''}
       ORDER BY sv.answered_at DESC, t.id LIMIT ${lowLimit}`, ctx.actor.id, from, to)),
     admin ? rows<{ name: string; address: string; sent_at: string }>(statement(ctx, `SELECT mu.name,m.address,m.sent_at
       FROM report_mailings m JOIN users mu ON mu.id = m.user_id WHERE m.month = ? ORDER BY mu.name`, month)) : Promise.resolve([]),
+    ctx.company && admin ? statement(ctx, 'SELECT count(*) AS n FROM surf_report_retryable WHERE month=?', month)
+      .first<number>('n') : null,
   ]);
-  const report = fixed ? JSON.parse(fixed.data) as MonthReport : await monthReport(ctx, month);
+  const snapshot = fixed && organization ? fixed : null;
+  const scope = snapshot ? 'organization' : 'visible';
+  const report = snapshot ? JSON.parse(snapshot.data) as MonthReport : await monthReport(ctx, month);
+  if (ctx.company && url.searchParams.get('format') === 'csv') {
+    return monthlyCsv(report, scope, snapshot?.generated_at ?? null);
+  }
   return json({
     month, current, dueMonth: dueMonth(now),
     months: stored.map((row) => row.month),
-    fixed: fixed ? {
+    fixed: fixed && organization ? {
       generatedAt: fixed.generated_at, generatedBy: fixed.generated_by, automatic: Boolean(fixed.automatic),
       mailed: Number(fixed.mailed), skipped: Number(fixed.skipped),
-    } : null,
-    scope: fixed ? 'organization' : 'visible',
+    } : fixed ? { generatedAt: fixed.generated_at } : null,
+    scope,
+    ...(ctx.company && admin ? { retryable: Number(retryable ?? 0) } : {}),
     report,
     lowRatings: low.map((row) => ({
       ticketId: row.id, number: Number(row.number), kind: row.kind, title: row.title,
@@ -411,12 +506,12 @@ export async function monthlyRead(ctx: Context, url: URL) {
 
 /** GET /reports/monthly/recipients (admin): the recipients and the users who can be added. */
 export async function recipientList(ctx: Context) {
-  if (ctx.actor.role !== 'admin') forbidden();
+  if (ctx.actor.role !== 'admin' || (ctx.company && await auditorGrantFor(ctx.db, ctx.actor.id))) forbidden();
   const [recipients, users] = await Promise.all([
     rows<Record<string, unknown>>(statement(ctx, `SELECT r.user_id,ru.name,ru.role,ru.active AS user_active,r.active,r.version,
         d.address
       FROM report_recipients r JOIN users ru ON ru.id = r.user_id
-      LEFT JOIN delivery_destinations d ON d.user_id = r.user_id AND d.channel = 'email' AND d.active = 1
+      LEFT JOIN ${ctx.company ? 'surf_destinations' : 'delivery_destinations'} d ON d.user_id = r.user_id AND d.channel = 'email' AND d.active = 1
       ORDER BY r.active DESC, ru.name, r.user_id`)),
     rows<{ id: string; name: string; role: string }>(statement(ctx, `SELECT id,name,role FROM users
       WHERE active = 1 AND id NOT IN (SELECT user_id FROM report_recipients) ORDER BY name, id`)),
@@ -482,6 +577,7 @@ export function monthlyRoute(ctx: Context, url: URL, path: string[]): Promise<Re
   if (scope !== 'monthly') return undefined;
   if (path.length === 2 && method === 'GET') return monthlyRead(ctx, url);
   if (path.length === 2 && method === 'POST') return monthlyCreate(ctx);
+  if (path.length === 3 && action === 'retry' && method === 'POST' && ctx.company) return retryMonthly(ctx);
   if (path.length === 3 && action === 'scan' && method === 'POST') return monthlyScan(ctx);
   if (path.length === 3 && action === 'recipients' && method === 'GET') return recipientList(ctx);
   if (path.length === 4 && action === 'recipients' && method === 'PUT') return recipientSave(ctx, userId);

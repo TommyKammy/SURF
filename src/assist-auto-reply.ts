@@ -3,7 +3,7 @@ import { metered } from './assist-usage.js';
 import { inScope, dialogueScope, caution, keptOutcome, keyFor, keywordIn, models, unattended, withinBudget, type Db, type Provider, type Ticket } from './assist-common.js';
 import { efforts, providerAdvice } from './assist-provider.js';
 import { approvedText, restrictedText } from './assist-reply-policy.js';
-import { searchTerms, type AssistArticle } from './assist-search.js';
+import { samePublication, searchTerms, type AssistArticle } from './assist-search.js';
 import { activeActor, staffTicket, statement, type Context } from './store.js';
 import type { Env } from './identity.js';
 
@@ -82,7 +82,7 @@ const allowed = `SELECT 1` + jobs + `
     AND p.version=(SELECT max(version) FROM assist_reply_policies)
     AND ${inScope('answer',true)} AND t.priority=4 AND t.category<>'account' AND s.decision='answer'
     AND s.article_id=? AND s.article_version=? AND v.visibility='company'
-    AND v.title=? AND v.body=? AND s.draft=? AND ${sameSnapshot} AND ${notStopped}
+    AND v.title=? AND v.body=? AND s.draft=? AND ${sameSnapshot} AND ${samePublication} AND ${notStopped}
     AND EXISTS (SELECT 1 FROM json_each(p.articles) item
       WHERE json_extract(item.value,'$.id')=a.id AND json_extract(item.value,'$.version')=v.version)
     AND NOT EXISTS (SELECT 1 FROM assist_routing_jobs h WHERE h.ticket_id=t.id AND h.state<>'pending')
@@ -98,7 +98,7 @@ async function finish(db: Db, run: string, outcome: string, failed = false) {
 // authorized escalation policy. A committed attempt consumes the automatic
 // decision for this ticket, even on timeout, refusal, or changed context.
 export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env,
-  local?: {decision:string; articles:AssistArticle[]; policyBound?:boolean; sourceConflict?:boolean}): Promise<'route'|'stop'|'ask'> {
+  local?: {decision:string; articles:AssistArticle[]; policyBound?:boolean; sourceConflict?:boolean; publication:string|null}): Promise<'route'|'stop'|'ask'> {
   const provider = ticket.reply_provider;
   if (!provider || !ticket.approvals) return 'route';
   const run = ticket.run;
@@ -115,7 +115,7 @@ export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env
       await finish(db, run, 'restricted');
       return 'stop';
     }
-    const match = local && supported(ticket,ticket.approvals,local);
+    const match = local?.publication && supported(ticket,ticket.approvals,local);
     if (!match) {
       if (ticket.dialogue && local && !caution(ticket) && await ask(db,ticket,ticket.approvals)) return 'ask';
       await finish(db, run, !local || local.decision !== 'answer' || caution(ticket) ? 'no_answer' : 'insufficient_evidence');
@@ -127,7 +127,7 @@ export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env
       await finish(db,run,'policy_impact');
       return 'stop';
     }
-    const expected = (state:string) => [run,state,article.id,article.version,article.title,article.body,excerpt,check.stamp];
+    const expected = (state:string) => [run,state,article.id,article.version,article.title,article.body,excerpt,check.stamp,local.publication];
     const model = models[provider];
     if (provider !== 'local') {
       const key = keyFor(env, provider);

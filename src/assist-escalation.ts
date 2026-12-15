@@ -3,7 +3,7 @@ import { absentAt, nowSql } from './absences.js';
 import { inScope, caution, keptOutcome, keyFor, keywordIn, models, protectedReason, unattended, withinBudget, type Db, type Provider, type Ticket } from './assist-common.js';
 import { efforts, providerAdvice } from './assist-provider.js';
 import { type Route } from './assist-policy.js';
-import type { AssistArticle } from './assist-search.js';
+import { samePublication, type AssistArticle } from './assist-search.js';
 import { conflict, forbidden, json, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
 import { activeActor, commit, committed, replayed, staffTicket, statement, type Context } from './store.js';
@@ -42,7 +42,7 @@ export type IntakeJob = Ticket & { run:string; dialogue:number; shadow:number; r
 // The model returns data, has no credentials for SURF and cannot pick an
 // arbitrary destination. Policy and model must agree on exactly one group.
 export async function routeIntake(db: Db, ticket: IntakeJob, env: Env,
-  local: { decision:string; articles:AssistArticle[]; policyBound?:boolean } | undefined) {
+  local: { decision:string; articles:AssistArticle[]; policyBound?:boolean; sourceConflict?:boolean; publication?:string|null } | undefined) {
   const provider = ticket.provider;
   if (!provider || !ticket.routes) return;
   const finish = async (outcome:string, decision:string|null=null, failed=false) => {
@@ -52,7 +52,7 @@ export async function routeIntake(db: Db, ticket: IntakeJob, env: Env,
   };
   try {
     if (!local) return await finish('local_unavailable', null, true);
-    if (local.policyBound) return await finish('protected');
+    if (local.policyBound || local.sourceConflict) return await finish('protected');
     const external = provider !== 'local';
     if (external ? caution(ticket) : protectedReason(ticket)) return await finish('protected');
     const matched = matches(ticket, JSON.parse(ticket.routes));
@@ -61,6 +61,8 @@ export async function routeIntake(db: Db, ticket: IntakeJob, env: Env,
     if (!external && local.decision !== 'escalate') return await finish('no_escalation', local.decision);
     const articles = external ? local.articles : [];
     const evidence = JSON.stringify(articles.map(a => ({ id:a.id, version:a.version })));
+    const guard = external ? samePublication + ' AND ' + fresh : fresh;
+    const guardArgs = external ? [local.publication ?? null, evidence] : [evidence];
     let decision = local.decision;
     // Only a network request needs a separate reservation. A local transfer
     // can validate directly inside the same transaction that moves the ticket.
@@ -71,12 +73,12 @@ export async function routeIntake(db: Db, ticket: IntakeJob, env: Env,
       const claim = await db.prepare(`UPDATE assist_routing_jobs AS job SET state='running',started_at=?,model=?,effort=?,evidence=?
         WHERE job.run_id=? AND job.state='pending' AND EXISTS (
           SELECT 1 FROM assist_routing_jobs j ` + ticketJoin + ` WHERE j.ticket_id=job.ticket_id AND `
-          + movable + ` AND ` + fresh + ') AND ' + withinBudget)
-        .bind(started, models[provider], efforts[provider], evidence, ticket.run, target, evidence).run();
+          + movable + ` AND ` + guard + ') AND ' + withinBudget)
+        .bind(started, models[provider], efforts[provider], evidence, ticket.run, target, ...guardArgs).run();
       if (!claim.meta.changes) return await finish('guard_or_limit');
       const teams = await db.prepare(`SELECT g.id,g.name FROM assist_routing_jobs j ` + ticketJoin +
-        ` WHERE j.run_id=? AND j.state='running' AND ` + movable + ` AND ` + fresh)
-        .bind(target, ticket.run, evidence).first<{id:string;name:string}>();
+        ` WHERE j.run_id=? AND j.state='running' AND ` + movable + ` AND ` + guard)
+        .bind(target, ticket.run, ...guardArgs).first<{id:string;name:string}>();
       if (!teams) return await finish('changed');
       const advice = await metered(db,ticket.run,'routing',provider,models[provider],usage=>providerAdvice(provider, key, models[provider], {
         title:ticket.title, description:ticket.description, category:ticket.category, kind:ticket.kind,
@@ -91,9 +93,9 @@ export async function routeIntake(db: Db, ticket: IntakeJob, env: Env,
       const result = await db.prepare(`UPDATE assist_routing_jobs SET state='kept',outcome='shadow_transfer',
         shadow_group_id=?,decision=?,model=?,finished_at=? WHERE run_id=? AND EXISTS (
         SELECT 1 FROM assist_routing_jobs j ` + ticketJoin + ` WHERE j.run_id=? AND j.state=? AND `
-        + movable + ' AND ' + fresh + ')')
+        + movable + ' AND ' + guard + ')')
         .bind(target,decision,models[provider],new Date().toISOString(),ticket.run,target,ticket.run,
-          external ? 'running' : 'pending',evidence).run();
+          external ? 'running' : 'pending',...guardArgs).run();
       if (!result.meta.changes) await finish('changed');
       return;
     }
@@ -115,8 +117,8 @@ export async function routeIntake(db: Db, ticket: IntakeJob, env: Env,
     await db.batch([
       db.prepare(`INSERT INTO assist_escalations(id,ticket_id,from_group_id,to_group_id,reason,created_at)
         SELECT ?,t.id,t.group_id,g.id,?,? FROM assist_routing_jobs j ` + ticketJoin +
-        ` WHERE j.run_id=? AND j.state=? AND ` + movable + ` AND ` + fresh +
-        ` ON CONFLICT(ticket_id) DO NOTHING`).bind(transfer, reason, at, target, ticket.run, expected, evidence),
+        ` WHERE j.run_id=? AND j.state=? AND ` + movable + ` AND ` + guard +
+        ` ON CONFLICT(ticket_id) DO NOTHING`).bind(transfer, reason, at, target, ticket.run, expected, ...guardArgs),
       db.prepare(`UPDATE tickets SET group_id=?,updated_at=?,version=version+1
         WHERE id=? AND EXISTS(SELECT 1 FROM assist_escalations WHERE id=? AND ticket_id=tickets.id)`)
         .bind(target, at, ticket.id, transfer),

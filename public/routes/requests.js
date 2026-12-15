@@ -32,9 +32,11 @@ function scheduleRequestAttachments(requestId, selector, signal) {
 export async function render() {
   const { params, page, pathId, signal, user } = state;
   if (page === 'request') {
-    const data = await api('requests/' + encodeURIComponent(pathId ?? ''), { signal });
+    const mail=params.has('mail') ? '?mail='+encodeURIComponent(params.get('mail')) : '';
+    const data = await api('requests/' + encodeURIComponent(pathId ?? '') + mail, { signal });
     if (signal.aborted) return null;
     state.current = data.request;
+    if (data.request.held) return view.requestPage(data.request,data.history,params.get('from'));
     scheduleRequestAttachments(data.request.id, '#main', signal);
     return view.requestPage(data.request, data.history, params.get('from'))
       + '<div class="card padded" data-request-attachments></div>';
@@ -53,12 +55,13 @@ export async function render() {
       showDetail({
         label:'申請詳細', id: detail.request.id, title: detail.request.title,
         status: `<div class="detail-meta">${view.statusBadge(detail.request.state)}</div>`,
-        body: view.requestPanel(detail.request, detail.history) + '<div class="card padded" data-request-attachments></div>',
+        body: view.requestPanel(detail.request, detail.history) +
+          (detail.request.held ? '' : '<div class="card padded" data-request-attachments></div>'),
       });
-      await mountRequestAttachments(detail.request.id, '#item-detail', signal);
+      if (!detail.request.held) await mountRequestAttachments(detail.request.id, '#item-detail', signal);
     }
   }
-  return view.requestsList(list.requests, mode, user, list.truncated, id ?? '');
+  return view.requestsList(list.requests, mode, user, list.truncated, id ?? '', list.canRoute);
 }
 
 export function action(name) {
@@ -68,6 +71,14 @@ export function action(name) {
 }
 
 export function submitForm(form, values) {
+  if (form.id === 'catalog-route') {
+    submit(form,'requests/' + state.current.id + '/route','POST',{version:state.current.version,...values},()=>{
+      if (location.hash==='#requests?mode=routing') return update(t('承認を依頼しました。'));
+      location.hash='#requests?mode=routing';
+      notify(t('承認を依頼しました。'));
+    });
+    return true;
+  }
   if (form.id === 'catalog-resubmit') {
     const answers = form.querySelector('[data-field-key]') ? runtimeRequestPayload(form).answers : values;
     submit(form,'requests/' + state.current.id + '/resubmit','POST',{ version:state.current.version, answers },
@@ -75,8 +86,13 @@ export function submitForm(form, values) {
     return true;
   }
   if (form.id === 'catalog-decision') {
+    if (state.current.mail) values.mail=state.current.mail;
     submit(form,'requests/' + state.current.id + '/decision','POST',{ version:state.current.version, ...values },
-      () => update(t('判断を記録しました。')));
+      () => {
+        if (!values.mail) return update(t('判断を記録しました。'));
+        location.hash='#requests?mode=approval';
+        notify(t('判断を記録しました。'));
+      });
     return true;
   }
   if (form.id === 'catalog-cancel') {

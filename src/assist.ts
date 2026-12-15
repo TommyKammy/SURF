@@ -1,3 +1,4 @@
+import { currentArticle } from './policy-reply.js';
 import { tryPolicyReply } from './policy-auto-reply.js';
 import { prepareQuestion } from './assist-policy-question.js';
 import { validLinks } from './article-policy-links.js';
@@ -9,7 +10,7 @@ import { acceptHandoff, handoff, routeIntake, type IntakeJob } from './assist-es
 import { assistProviders, caution, eligible, keyFor, latest, models, providers, withinBudget,
   type Db, type Group, type Provider, type Ticket } from './assist-common.js';
 import { efforts, providerAdvice, reviewPolicy, type AssistAdvice } from './assist-provider.js';
-import { draftEvidence, type AssistArticle } from './assist-search.js';
+import { draftEvidence, samePublication, type AssistArticle } from './assist-search.js';
 import { choice, conflict, field, forbidden, HttpError, invalid, json, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
 import { activeActor, commit, committed, replayed, staffTicket, statement, type Context } from './store.js';
@@ -19,7 +20,7 @@ type Run = {
   state: 'pending' | 'ready' | 'failed' | 'stale'; created_at: string;
   reason: string; draft: string; decision: AssistAdvice['action']; group_id: string | null;
   article_id: string | null; article_version: number | null;
-  policy_ref:string|null; policy_consent:number;
+  policy_ref:string|null; policy_consent:number; source_blocked:number; evidence:string;
 };
 // The Web entry point alone queues a recommendation, after all creation
 // rules. Neither the bot nor the requester acquires staff credentials.
@@ -42,9 +43,10 @@ const readableEvidence = `NOT EXISTS (
         AND (u.role='admin' OR v.department=u.department)))
   ))`;
 // Keep this outside the nested access checks to fit D1's expression depth at commit.
-const currentSources = `NOT EXISTS (SELECT 1 FROM json_each(s.evidence) ref
-  JOIN article_policy_issues issue ON issue.article_id=json_extract(ref.value,'$.id')
-    AND issue.version=json_extract(ref.value,'$.version'))`;
+const currentSources = `(s.evidence='[]' OR (
+  s.article_policy_stamp=(SELECT stamp FROM policy_reply_snapshot)
+  AND NOT EXISTS (SELECT 1 FROM json_each(s.evidence) ref
+    WHERE NOT (${currentArticle("json_extract(ref.value,'$.id')","json_extract(ref.value,'$.version')")}))))`;
 const usable = `((s.ticket_version=t.version AND (${readableEvidence}))
   AND ((s.group_id IS NULL OR EXISTS (SELECT 1 FROM support_groups g WHERE g.id=s.group_id AND ${activeTeam}))
     AND NOT EXISTS (SELECT 1 FROM assist_reply_jobs j WHERE j.run_id=s.id AND j.outcome='policy_impact')
@@ -81,8 +83,10 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
   };
   try {
     const blocked = Boolean(caution(ticket));
-    const [{articles:found,sourceConflict}, groups, policy] = await Promise.all([
-      blocked ? {articles:[],sourceConflict:false} : draftEvidence(db, ticket.requester_id, ticket.title + '\n' + ticket.description),
+    const [{articles:found,sourceConflict,onlyContradictions,publication,policyStamp}, groups, policy] = await Promise.all([
+      blocked ? {articles:[],sourceConflict:false,onlyContradictions:false,publication:null,policyStamp:null}
+        : draftEvidence(db, ticket.requester_id, ticket.title + '\n' + ticket.description,
+          'reply_provider' in ticket && !!ticket.reply_provider),
       groupOptions(db, ticket),
       provider==='local' && !blocked && !('shadow' in ticket && ticket.shadow)
         ? matchPolicy(db,ticket,embeddings) : manual?.policy ?? null,
@@ -90,13 +94,15 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
     let articles = found;
     if (manual) {
       const { ctx } = manual;
+      if (provider!=='local' && sourceConflict) { await complete('stale'); return; }
       // A fresh read after the reservation prevents a stale session, note,
       // team change or unpublished version from reaching a provider.
       const live = await statement(ctx, `SELECT (
           SELECT json_group_array(a.id) FROM articles a
           JOIN article_versions v ON v.article_id=a.id AND v.version=a.published_version
           JOIN json_each(?) ref ON a.id=json_extract(ref.value,'$.id') AND v.version=json_extract(ref.value,'$.version')
-          WHERE (v.policy_links='[]' OR ${validLinks('v.policy_links')})
+          WHERE NOT EXISTS (SELECT 1 FROM policy_reply_stops h WHERE h.article_id=a.id AND h.version=v.version)
+            AND (v.policy_links='[]' OR ${validLinks('v.policy_links')})
             AND (v.visibility='company' OR (v.visibility='department' AND v.department=req.department
             AND (u.role='admin' OR u.department=v.department)))
         ) AS allowed
@@ -104,9 +110,10 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
         ` JOIN users req ON req.id=t.requester_id AND req.active=1
           JOIN local_sessions l ON l.user_id=u.id AND l.token=? AND l.expires_at>unixepoch()
           JOIN ticket_assist_runs s ON s.ticket_id=t.id WHERE u.authz_version=? AND t.id=?
+          AND (? IS NULL OR ${samePublication}) AND (? IS NULL OR (SELECT stamp FROM policy_reply_snapshot)=?)
           AND s.id=? AND s.state='pending' AND s.ticket_version=t.version AND ${livePolicy} AND ` + latest +
           ` AND ` + staffTicket + ` AND ` + eligible, refs(found), ctx.actor.id, ctx.session,
-        ctx.actor.authz_version, ticket.id, runId).first<{allowed:string}>();
+        ctx.actor.authz_version, ticket.id, publication, publication, policyStamp, policyStamp, runId).first<{allowed:string}>();
       if (!live) { await complete('stale'); return; }
       const allowed: string[] = JSON.parse(live.allowed);
       articles = found.filter(item => allowed.includes(item.id));
@@ -117,6 +124,8 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
     }
     const input = { title: ticket.title, description: ticket.description, category: ticket.category, kind: ticket.kind, articles, groups };
     let advice:AssistAdvice;
+    // Conflict removes every article. Staff may still review a current policy
+    // on its own or a generic escalation for contradictory linked text.
     if (policy) {
       const base=localAdvice(ticket,articles,groups[0]?.id ?? null);
       advice=policyAdvice(policy,base,articles);
@@ -138,14 +147,15 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
     const evidence = provider === 'local' ? (cited ? [cited] : []) : articles;
     const question=provider==='local' && 'clarify' in ticket && ticket.clarify && !policy && !blocked && !found.length && !sourceConflict
       ? await prepareQuestion(db,ticket) : null;
-    const result = await db.prepare(`UPDATE ticket_assist_runs AS s SET state='ready',decision=?,draft=?,reason=?,
-      article_id=?,article_version=?,group_id=?,evidence=?,policy_ref=?,policy_question=?,search_status=?,finished_at=?
+    const state=sourceConflict && !policy && !onlyContradictions ? 'stale' : 'ready';
+    const result = await db.prepare(`UPDATE ticket_assist_runs AS s SET state=?,decision=?,draft=?,reason=?,
+      article_id=?,article_version=?,group_id=?,evidence=?,article_policy_stamp=?,source_blocked=?,policy_ref=?,policy_question=?,search_status=?,finished_at=?
       WHERE s.id=? AND s.state='pending' AND EXISTS (SELECT 1 FROM tickets t
         WHERE t.id=s.ticket_id AND t.version=s.ticket_version AND ` + latest + ` AND ` + eligible + `)`)
-      .bind(advice.action, advice.draft, advice.reason, cited?.id ?? null, cited?.version ?? null,
-        advice.groupId, refs(evidence), policy ? JSON.stringify(policy) : null, question ? JSON.stringify(question) : null, provider !== 'local' ? null : blocked ? 'blocked' : found.length || policy ? 'found' : 'empty', new Date().toISOString(), runId).run();
+      .bind(state, advice.action, advice.draft, advice.reason, cited?.id ?? null, cited?.version ?? null,
+        advice.groupId, refs(evidence), policyStamp, Number(sourceConflict), policy ? JSON.stringify(policy) : null, question ? JSON.stringify(question) : null, provider !== 'local' ? null : blocked ? 'blocked' : found.length || policy ? 'found' : 'empty', new Date().toISOString(), runId).run();
     if (!result.meta.changes) await complete('stale');
-    else return { decision:advice.action, articles, policy, sourceConflict, policyBound:!!policy || !!question };
+    else return { decision:advice.action, articles, policy, publication, sourceConflict, policyBound:!!policy || !!question };
   } catch {
     await complete('failed');
   }
@@ -227,7 +237,7 @@ async function read(ctx: Context, id: string, env: Env) {
   }
   const bundle=evidence && 'sources' in evidence ? evidence : null;
   const externalBlocked=evidence && (!policy?.external || !run.policy_consent || status!=='ready' || run.decision!=='answer');
-  const availableProviders = caution(ticket) || externalBlocked ? [] : assistProviders(env).filter(p => consent.includes(p));
+  const availableProviders = caution(ticket) || externalBlocked || run.source_blocked || (!run.usable && run.evidence!=='[]') ? [] : assistProviders(env).filter(p => consent.includes(p));
   const suggestion = status === 'ready' ? {
     ...(policy ? {policy} : {}), ...(bundle ? {policies:bundle.sources} : {}), id: run.id, action: run.decision, draft: run.draft, reason: run.reason,
     article: run.article_id ? { id: run.article_id, version: run.article_version, title: run.article } : null,
@@ -236,7 +246,7 @@ async function read(ctx: Context, id: string, env: Env) {
   } : null;
   const routingNote = [run.routing,run.posting].some(state => state === 'running' || state === 'pending')
     ? (Date.parse(run.created_at) < Date.now()-60000 ? 'failed' : 'pending') : run.routing;
-  return { ticket, run, response: { status, routingNote, ...(run.replyOutcome==='policy_impact'?{replyPaused:true}:{}), provider: run.provider, model: run.model, effort: run.effort, availableProviders, suggestion } };
+  return { ticket, run, response: { status, routingNote, ...(run.source_blocked || run.replyOutcome==='policy_impact'?{replyPaused:true}:{}), provider: run.provider, model: run.model, effort: run.effort, availableProviders, suggestion } };
 }
 
 const ineligible = { status: 'ineligible', provider: 'local', model: models.local, availableProviders: [], suggestion: null };

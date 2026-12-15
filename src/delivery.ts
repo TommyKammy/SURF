@@ -11,12 +11,19 @@
  * before the existing generic ticket/request routes. Scheduled integration: call
  * processDeliveryCycle(env.DB, ...) or deliveryScheduled(env.DB, ...).
  */
+import { notDecided, notSubmitter } from './request-access.js';
+import { ticketParticipant } from './company.js';
 import {
   choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid,
 } from './http.js';
 import { catalogEffectiveApproverSql as sharedEffectiveApproverSql } from './catalog-approver.js';
 import { oncallAt } from './absences.js';
-import { surveyDays } from './surveys.js';
+import { guidanceCurrent, guidancePrefix, resolveGuidance } from './incident-guidance.js';
+import {dueReview,sendReview} from './asset-review.js';
+import {expiryCandidates,sendExpiry} from './asset-expiry.js';
+import { dueReminders, enqueueReminders, reminderCurrent, reminderPrefix, replyAudience } from './incident-reminders.js';
+import { dueFollowups, followupCurrent, followupPrefix, recordFollowups, waitCutoff } from './incident-closure.js';
+import { recentSurveyAlerts, surveyAlertPrefix, surveyDays } from './surveys.js';
 import {
   activeActor, commit, committed, replayed, rows, statement, staffTicket, visibleTicket,
   type Context, type Value,
@@ -68,7 +75,9 @@ interface Recipient {
   id: string;
   name: string;
   role: string;
+  language: string;
   kind: NotificationKind;
+  grantId?: string;
 }
 
 interface EventRow {
@@ -282,8 +291,8 @@ async function groupStaff(db: Db, groupId: string) {
 
 async function userBrief(db: Db, id: string | null) {
   if (!id) return null;
-  return db.prepare('SELECT id,name,role,active FROM users WHERE id = ?').bind(id)
-    .first<{ id: string; name: string; role: string; active: number }>();
+  return db.prepare('SELECT id,name,role,active,language FROM users WHERE id = ?').bind(id)
+    .first<{ id: string; name: string; role: string; active: number; language: string }>();
 }
 
 export interface CatalogRequestContext {
@@ -366,14 +375,14 @@ async function absenceStandIns(db: Db, userId: string, groupId: string, at: stri
     .bind(userId, at, at, groupId))).map((row) => row.stand_in_id);
 }
 
-async function onCallUser(db: Db, groupId: string, at: string) {
-  const found = await db.prepare(`SELECT ${oncallAt('p.g', 'p.at')} AS id FROM (SELECT ? AS g, ? AS at) p`)
+async function onCallUser(db: Db, groupId: string, at: string, scoped: boolean) {
+  const found = await db.prepare(`SELECT ${oncallAt('p.g', 'p.at',ticketParticipant(scoped,'ou.id'))} AS id FROM (SELECT ? AS g, ? AS at) p`)
     .bind(groupId, at).first<{ id: string | null }>();
   return found?.id ?? null;
 }
 
 export async function catalogDelegates(db: Db, approverId: string, at: string) {
-  return rows<{ delegate_id: string }>(db.prepare(`SELECT d.delegate_id
+  return rows<{ delegate_id: string; grant_id: string }>(db.prepare(`SELECT d.delegate_id,d.id AS grant_id
     FROM catalog_approval_delegations d
     JOIN users u ON u.id = d.delegate_id AND u.active = 1 AND u.role IN ('agent','admin')
     WHERE d.delegator_id = ? AND d.state = 'active'
@@ -466,6 +475,19 @@ async function eventCopy(db: Db, event: EventRow) {
     case 'ticket.reply.public': {
       const ticket = await ticketContext(db, event.aggregate_id);
       if (!ticket) break;
+      if (event.id.startsWith(reminderPrefix)) {
+        const label = ticketLabel(ticket);
+        const link = targetLink('ticket',ticket.id);
+        return {
+          subject: `【リマインド】${ticket.title} [${label}] ユーザーから返信がありました`,
+          body: `ユーザーから返信がありました。\n対応を開始している場合はステータスを変更してください。\n\n件名：${ticket.title}\n${link}`,
+          english: {
+            subject: `Reminder: requester replied [${label}] ${ticket.title}`,
+            body: `The requester has replied. If work has started, update the ticket status.\n\n${ticket.title}\n${link}`,
+          },
+          target_type:'ticket' as const, target_id:ticket.id, target_label:`${label} ${ticket.title}`,
+        };
+      }
       return {
         subject: `${payload.authorId === 'surf-assist' ? 'SURF Assist 自動返信' : '公開返信'}: ${ticketLabel(ticket)} ${ticket.title}`,
         body: `${ticketLabel(ticket)}に公開返信がありました。\n${String(payload.body ?? '')}\n${targetLink('ticket', ticket.id)}`,
@@ -476,6 +498,67 @@ async function eventCopy(db: Db, event: EventRow) {
     case 'ticket.status.changed': {
       const ticket = await ticketContext(db, event.aggregate_id);
       if (!ticket) break;
+      if (event.id.startsWith(guidancePrefix)) {
+        const label=ticketLabel(ticket);
+        const link=targetLink('ticket',ticket.id);
+        return {
+          subject: `【担当部門のご案内】${label}`,
+          body: `${label} のお問い合わせ先は${payload.department}です。\n連絡先：${payload.contact}\n${link}`,
+          english: {
+            subject: `Department contact for ${label}`,
+            body: `Please contact ${payload.department} about ${label}.\nEmail: ${payload.contact}\n${link}`,
+          },
+          target_type:'ticket' as const,target_id:ticket.id,target_label:label,
+        };
+      }
+      if (event.id.startsWith(surveyAlertPrefix)) {
+        const label = ticketLabel(ticket);
+        const score = String(payload.surveyRating) + '/5';
+        const link = targetLink('ticket',ticket.id);
+        return {
+          subject: `【満足度・低評価】${label}（${score}）`,
+          body: `${label} の満足度は ${score} です。チケットで回答を確認してください。\n${link}`,
+          english: {
+            subject: `Low satisfaction rating: ${label} (${score})`,
+            body: `${label} was rated ${score}. Review the response on the ticket.\n${link}`,
+          },
+          target_type: 'ticket' as const, target_id: ticket.id, target_label: label,
+        };
+      }
+      if (event.id.startsWith(followupPrefix)) {
+        const label = ticketLabel(ticket);
+        const link = targetLink('ticket',ticket.id);
+        const prompt = payload.followup==='prompt';
+        const timeout = payload.followup==='timeout';
+        const subject = prompt ? '【リマインド】ポータルをご確認ください' : '【クローズ】対応を終了しました';
+        const reason = prompt ? 'ご案内した内容をご確認のうえ、ポータルからご返信ください。'
+          : timeout ? '確認のお願いから240時間が経過したため、チケットをクローズしました。'
+          : '完結から48時間が経過したため、チケットをクローズしました。';
+        const english = prompt ? 'Please check the response and reply in the portal.'
+          : timeout ? 'This ticket closed after 240 hours without a response.'
+          : 'This ticket closed 48 hours after resolution.';
+        return {
+          subject:`${subject} [${label}] ${ticket.title}`,
+          body:`${ticket.requester_name} さん\n\n${ticket.title}\n${reason}${prompt ? '' : ' 引き続きサポートが必要な場合はポータルからご返信ください。'}\n${link}`,
+          english:{
+            subject:`${prompt ? 'Reminder: please check the portal' : 'Ticket closed'} [${label}] ${ticket.title}`,
+            body:`${ticket.title}\n${english}${prompt ? '' : ' Reply in the portal if you still need help.'}\n${link}`,
+          },
+          target_type:'ticket' as const,target_id:ticket.id,target_label:`${label} ${ticket.title}`,
+        };
+      }
+      if (payload.assistState === 'human') {
+        const label = ticketLabel(ticket);
+        return {
+          subject: `有人対応の依頼: ${label}`,
+          body: `${label} の自動案内が終了しました。担当者がチケットを確認してください。\n${targetLink('ticket', ticket.id)}`,
+          english: {
+            subject: `Human support requested: ${label}`,
+            body: `Automated assistance has ended for ${label}. Please review the ticket.\n${targetLink('ticket', ticket.id)}`,
+          },
+          target_type: 'ticket' as const, target_id: ticket.id, target_label: label,
+        };
+      }
       return {
         subject: `状態変更: ${ticketLabel(ticket)} ${String(payload.status ?? ticket.status)}`,
         body: `${ticketLabel(ticket)}「${ticket.title}」の状態が ${String(payload.fromStatus ?? '')} から ${String(payload.status ?? '')} に変わりました。\n${
@@ -540,6 +623,14 @@ async function eventCopy(db: Db, event: EventRow) {
     case 'work.job.started':
     case 'work.job.succeeded':
     case 'work.job.failed': {
+      if (event.id.startsWith('contract-alert:')) {
+        const ticket=await ticketContext(db,event.aggregate_id);
+        if (!ticket) break;
+        const label=ticketLabel(ticket);
+        return {subject:`【要照合】委託者ID作業 ${label}`,
+          body:`委託者IDの処理結果を確認してください。再実行前に対象を照合してください。\n${targetLink('ticket',ticket.id)}`,
+          target_type:'ticket' as const,target_id:ticket.id,target_label:label};
+      }
       const job = await workContext(db, String(payload.jobId ?? ''));
       const ticket = job ? await ticketContext(db, job.ticket_id) : null;
       if (!job || !ticket) break;
@@ -563,24 +654,53 @@ async function eventCopy(db: Db, event: EventRow) {
   };
 }
 
-async function eventRecipients(db: Db, event: EventRow) {
+// Re-evaluate the administrator's authority and subscription on delivery,
+// including retries. Ticket staff and monthly report recipients do not qualify.
+const surveyMailAdmin = `u.active=1 AND u.role='admin'
+  AND EXISTS (SELECT 1 FROM surf_reply_policy p WHERE p.enabled=1
+    AND u.id NOT IN (SELECT value FROM json_each(p.approvers)))
+  AND COALESCE((SELECT email FROM delivery_preferences
+    WHERE user_id=u.id AND kind='status_change'),1)=1`;
+
+async function eventRecipients(db: Db, event: EventRow, scoped:boolean, now:string,receipt:boolean) {
+  if (event.id.startsWith(guidancePrefix)) {
+    if (!scoped) return [];
+    return rows<Recipient>(db.prepare(`SELECT u.id,u.name,u.role,u.language,'status_change' AS kind
+      FROM delivery_events e JOIN tickets t ON t.id=e.aggregate_id JOIN users u ON u.id=t.requester_id
+      WHERE e.id=? AND ${guidanceCurrent}`).bind(event.id));
+  }
+  if (event.id.startsWith(surveyAlertPrefix)) {
+    if (!scoped) return [];
+    return rows<Recipient>(db.prepare(`SELECT u.id,u.name,u.role,u.language,'status_change' AS kind
+      FROM users u WHERE ${surveyMailAdmin}`));
+  }
   const payload = parseObject(event.payload);
   const recipients: Recipient[] = [];
   const seen = new Set<string>();
-  const add = async (userId: string | null | undefined, kind: NotificationKind, skipActor = false) => {
+  const add = async (userId: string | null | undefined, kind: NotificationKind, skipActor = false, grantId?: string) => {
     if (!userId || (skipActor && userId === event.actor_id)) return;
     const user = await userBrief(db, userId);
     if (!user || user.active !== 1) return;
     const key = `${user.id}:${kind}`;
     if (seen.has(key)) return;
     seen.add(key);
-    recipients.push({ id: user.id, name: user.name, role: user.role, kind });
+    recipients.push({ id: user.id, name: user.name, role: user.role, language: user.language, kind, grantId });
   };
   const addGroup = async (groupId: string | null | undefined, kind: NotificationKind, skipActor = false) => {
     if (!groupId) return;
     for (const member of await groupStaff(db, groupId)) await add(member.id, kind, skipActor);
   };
 
+  if (scoped && event.id.startsWith('loan-ship:')) {
+    const ticket=await ticketContext(db,event.aggregate_id);
+    await add(ticket?.requester_id,'status_change');
+    return recipients;
+  }
+  if (scoped && event.id.startsWith('contract-alert:')) {
+    const ticket=await ticketContext(db,event.aggregate_id);
+    if (ticket?.group_id==='platform') await addGroup(ticket.group_id,'work_result');
+    return recipients;
+  }
   switch (event.event_type) {
     case 'ticket.created':
     case 'ticket.reply.public':
@@ -589,11 +709,26 @@ async function eventRecipients(db: Db, event: EventRow) {
     case 'ticket.sla.alert': {
       const ticket = await ticketContext(db, event.aggregate_id);
       if (!ticket) break;
+      const reminder = event.id.startsWith(reminderPrefix);
+      if (scoped && event.id.startsWith(followupPrefix)) {
+        return rows<Recipient>(db.prepare(`SELECT u.id,u.name,u.role,u.language,'status_change' AS kind
+          FROM delivery_events e JOIN tickets t ON t.id=e.aggregate_id JOIN users u ON u.id=t.requester_id
+          WHERE e.id=? AND ${followupCurrent}`).bind(event.id,waitCutoff(now)));
+      }
+      if (scoped && event.event_type==='ticket.reply.public' && (reminder ||
+          (event.actor_id===ticket.requester_id && await db.prepare(
+            'SELECT 1 FROM surf_incidents WHERE ticket_id=?').bind(ticket.id).first()))) {
+        return rows<Recipient>(db.prepare(`SELECT u.id,u.name,u.role,u.language,'public_reply' AS kind
+          FROM delivery_events e JOIN tickets t ON t.id=e.aggregate_id JOIN users u
+          WHERE e.id=? AND ${staffTicket} AND ${replyAudience}
+          ${reminder ? 'AND '+reminderCurrent : ''}`).bind(event.id,...(reminder ? [now] : [])));
+      }
       const kind = event.event_type === 'ticket.reply.public' ? 'public_reply'
         : event.event_type === 'ticket.sla.alert' ? 'sla_alert' : 'status_change';
       // A child task of an onboarding/offboarding request is not the
       // requester's ticket; they follow progress on the parent.
-      if (!ticket.parent_ticket_id) await add(ticket.requester_id, kind, true);
+      const human = event.event_type === 'ticket.status.changed' && payload.assistState === 'human';
+      if (!ticket.parent_ticket_id && !human) await add(ticket.requester_id, kind, !receipt);
       // Absences and on-call (item 8) are read as of the event: an absent
       // assignee's stand-in is told too, and an unassigned ticket's notice
       // goes to the group's on-call person when the group has one.
@@ -601,7 +736,7 @@ async function eventRecipients(db: Db, event: EventRow) {
         await add(ticket.assignee_id, kind, true);
         for (const standIn of await absenceStandIns(db, ticket.assignee_id, ticket.group_id, event.created_at)) await add(standIn, kind, true);
       } else {
-        const onCall = event.event_type === 'ticket.created' ? null : await onCallUser(db, ticket.group_id, event.created_at);
+        const onCall = event.event_type === 'ticket.created' ? null : await onCallUser(db, ticket.group_id, event.created_at, scoped);
         if (onCall) await add(onCall, kind, true);
         else await addGroup(ticket.group_id, kind, true);
       }
@@ -613,10 +748,19 @@ async function eventRecipients(db: Db, event: EventRow) {
       const request = await catalogContext(db, event.aggregate_id);
       if (!request) break;
       const effective = await catalogEffectiveApprover(db, request);
-      await add(effective?.approver_id, 'approval_request');
+      const submission=await db.prepare("SELECT actor_id FROM operations WHERE target_id=? AND action='catalog.submit'")
+        .bind(request.id).first<{actor_id:string}>();
+      const prior=await rows<{actor_id:string}>(db.prepare(`SELECT actor_id FROM catalog_request_steps
+        WHERE request_id=? AND content_version=?`).bind(request.id,request.content_version));
+      const eligible=(id:string)=>id!==request.requester_id && id!==submission?.actor_id &&
+        !prior.some(step=>step.actor_id===id);
+      const grant = event.id.startsWith('grant:') ? payload.grantId : null;
+      if (!grant && effective && eligible(effective.approver_id)) await add(effective.approver_id, 'approval_request');
       if (effective) {
         for (const delegate of await catalogDelegates(db, effective.approver_id, event.created_at)) {
-          await add(delegate.delegate_id, 'approval_request');
+          if ((!grant || grant===delegate.grant_id) && eligible(delegate.delegate_id)) {
+            await add(delegate.delegate_id, 'approval_request', false, delegate.grant_id);
+          }
         }
       }
       break;
@@ -690,9 +834,15 @@ async function preferenceMap(db: Db, kind: NotificationKind) {
   return new Map(records.map((record) => [record.user_id, record]));
 }
 
-async function destinationMap(db: Db) {
+async function companyDelivery(db: Db) {
+  return Boolean(await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_company'").first());
+}
+
+async function destinationMap(db: Db, scoped: boolean, ticket: boolean) {
   const records = await rows<{ user_id: string; channel: DeliveryChannel; address: string; active: number }>(
-    db.prepare('SELECT user_id,channel,address,active FROM delivery_destinations'),
+    db.prepare(`SELECT d.user_id,d.channel,d.address,d.active
+      FROM ${scoped ? 'surf_destinations' : 'delivery_destinations'} d
+      WHERE ${ticketParticipant(scoped && ticket,'d.user_id')}`),
   );
   return new Map(records.map((record) => [`${record.user_id}:${record.channel}`, record]));
 }
@@ -734,6 +884,20 @@ async function approvalAuthority(db: Db, requestId: string) {
   return request ? catalogEffectiveApprover(db, request) : null;
 }
 
+// Only ordinary requester notices can be customized. Keep reminders,
+// escalations, approvals, internal notes and staff notifications separate.
+async function requesterNotice(db:Db,event:EventRow,ticket:TicketContext) {
+  if (!/^ticket-(created|reply|status):/.test(event.id)) return;
+  const copy=await db.prepare(`SELECT subject,body FROM surf_notice_templates
+    WHERE event_type=? AND EXISTS (SELECT 1 FROM surf_incidents WHERE ticket_id=?)`)
+    .bind(event.event_type,ticket.id).first<{subject:string;body:string}>();
+  if (!copy) return;
+  const values:Record<string,string>={number:ticketLabel(ticket),title:ticket.title.replace(/[\r\n]+/g,' '),
+    link:targetLink('ticket',ticket.id)};
+  const render=(value:string)=>value.replace(/\{(title|number|link)\}/g,(_,key:string)=>values[key]);
+  return {subject:render(copy.subject),body:render(copy.body)};
+}
+
 export async function fanoutDeliveryEvents(db: Db, options: {
   now?: string; consumer?: string; limit?: number;
 } = {}) {
@@ -742,15 +906,26 @@ export async function fanoutDeliveryEvents(db: Db, options: {
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
   const events = await rows<EventRow>(db.prepare(`SELECT e.id,e.event_type,e.aggregate_type,e.aggregate_id,
     e.actor_id,e.payload,e.created_at FROM delivery_events e
-    WHERE NOT EXISTS (SELECT 1 FROM delivery_event_dispatches d WHERE d.event_id = e.id)
-    ORDER BY e.created_at,e.id LIMIT ?`).bind(limit));
+    WHERE (e.id NOT LIKE 'grant:%' OR e.created_at<=?)
+      AND NOT EXISTS (SELECT 1 FROM delivery_event_dispatches d WHERE d.event_id = e.id)
+    ORDER BY e.created_at,e.id LIMIT ?`).bind(now,limit));
   let messages = 0;
+  const scoped = events.length > 0 && await companyDelivery(db);
   for (const event of events) {
     const copy = await eventCopy(db, event);
-    const recipients = await eventRecipients(db, event);
     const approvalScope = await catalogApprovalScope(db, event);
-    const destinations = await destinationMap(db);
+    const destinations = await destinationMap(db, scoped, copy.target_type === 'ticket');
     const ticket = copy.target_type === 'ticket' ? await ticketContext(db, copy.target_id) : null;
+    const notice=scoped && ticket ? await requesterNotice(db,event,ticket) : undefined;
+    const receipt=!!notice && event.event_type==='ticket.created';
+    const shipment=scoped && event.id.startsWith('loan-ship:');
+    // Reuse the ordinary status event so a completed request has one
+    // notification per channel, even on retry or later closure.
+    const completion=scoped && ticket?.kind==='request' && !ticket.parent_ticket_id &&
+      event.id.startsWith('ticket-status:') && parseObject(event.payload).status==='resolved' &&
+      await db.prepare("SELECT 1 FROM catalog_requests WHERE ticket_id=? AND state='approved'")
+        .bind(ticket.id).first();
+    const recipients = await eventRecipients(db, event, scoped, now,receipt);
     const approval = approvalScope ? await approvalAuthority(db, copy.target_id) : null;
     const statements: D1PreparedStatement[] = [];
     const threadStatements: D1PreparedStatement[] = [];
@@ -762,10 +937,15 @@ export async function fanoutDeliveryEvents(db: Db, options: {
         ? { email: stored.email, slack: stored.slack, teams: stored.teams, version: stored.version }
         : { ...fallback, version: 0 };
       for (const channel of deliveryChannels) {
+        if (channel!=='email' && (event.id.startsWith('grant:') || event.id.startsWith(reminderPrefix) || event.id.startsWith(followupPrefix)
+          || event.id.startsWith(guidancePrefix) || event.id.startsWith(surveyAlertPrefix))) continue;
+        if (shipment && channel!=='email') continue;
+        if (receipt && ticket?.requester_id===recipient.id && channel==='slack') continue;
         if (preference[channel] !== 1) continue;
+        if (scoped && !destinations.has(recipient.id + ':' + channel)) continue;
         const address = destinationAddress(destinations, recipient.id, channel);
         if (!address) continue;
-        let { subject, body } = copy;
+        let { subject, body } = recipient.language === 'en' && copy.english ? copy.english : copy;
         let threadKey: string | null = null;
         let chatActions: string | null = null;
         if (channel !== 'email') {
@@ -795,9 +975,33 @@ export async function fanoutDeliveryEvents(db: Db, options: {
             });
           }
         }
+        if (notice && ticket && recipient.id===ticket.requester_id && recipient.language!=='en' &&
+            (channel==='email' || channel==='teams')) {
+          ({subject,body}=notice);
+        }
+        if (ticket && recipient.id===ticket.requester_id && (shipment || completion)) {
+          const label=ticketLabel(ticket);
+          const kind=String(parseObject(event.payload).equipment);
+          const device=kind==='pc'?'PC':kind==='mobile'?'モバイル':'周辺機器';
+          const en=recipient.language==='en';
+          subject=shipment ? (en ? `Equipment shipped [${label}]` : `【発送のお知らせ】${label} ${device}`)
+            : (en ? `Work completed [${label}]` : `【作業完了】${label}`);
+          body=(shipment ? (en ? 'Confirm receipt in the portal when your equipment arrives.' :
+            `${device}を発送しました。到着後、ポータルで受領を確認してください。`)
+            : (en ? 'Your requested work is complete.' : '申請された作業が完了しました。')) +
+            '\n'+targetLink('ticket',ticket.id);
+        }
         const id = crypto.randomUUID();
+        if (scoped && channel==='email' && approvalScope?.includes(':workflow:') &&
+            recipient.kind==='approval_request') {
+          const link=`#request/${copy.target_id}?mail=${id}`;
+          body=body.replace(targetLink('catalog_request',copy.target_id),
+            `本人確認後に承認・却下（配送から24時間有効）\n${link}`);
+        }
+        const grant = scoped && channel==='email' && approvalScope?.includes(':workflow:') && recipient.grantId
+          ? `:grant:${recipient.grantId}` : '';
         const dedupeKey = approvalScope
-          ? `${approvalScope}:${channel}:${recipient.id}:${recipient.kind}`
+          ? `${approvalScope}:${channel}:${recipient.id}:${recipient.kind}${grant}`
           : `${event.id}:${channel}:${recipient.id}:${recipient.kind}`;
         statements.push(db.prepare(`INSERT OR IGNORE INTO delivery_messages
           (id,event_id,channel,recipient_user_id,recipient_name,address,subject,body,target_type,target_id,
@@ -828,16 +1032,49 @@ function nextBackoff(attempt: number) {
 // that inserts the sink receipt, closes the message and records the attempt.
 // Approval notices additionally require the effective approver (or an active
 // delegate), matching the recipient selection at fan-out time.
-function messageAuthorizationSql(message: MessageRow, alias: string, at: string) {
+function messageAuthorizationSql(message: MessageRow, alias: string, at: string, scoped: boolean) {
   const recipientActive = `EXISTS (SELECT 1 FROM users recipient
-    WHERE recipient.id = ${alias}.recipient_user_id AND recipient.active = 1)`;
+    WHERE recipient.id = ${alias}.recipient_user_id AND recipient.active = 1)
+    ${scoped ? `AND EXISTS (SELECT 1 FROM surf_destinations d
+      WHERE d.user_id=${alias}.recipient_user_id AND d.channel=${alias}.channel
+      AND ${ticketParticipant(message.target_type === 'ticket','d.user_id')}
+      AND d.address=${alias}.address AND d.address=? AND d.active=1)` : ''}`;
   const approver = catalogEffectiveApproverSql('r');
+  if (message.event_id.startsWith('loan-ship:')) {
+    if (!scoped) return '0';
+    return `(${recipientActive} AND ${alias}.channel='email' AND ${alias}.target_type='ticket'
+      AND EXISTS (SELECT 1 FROM surf_loans l JOIN tickets t ON t.id=l.parent
+        JOIN catalog_requests r ON r.id=l.request_id AND r.ticket_id=t.id AND r.state='approved'
+        WHERE t.id=${alias}.target_id AND t.merged_into_id IS NULL AND t.status IN ('open','pending')
+        AND t.requester_id=${alias}.recipient_user_id AND r.requester_id=t.requester_id
+        AND l.state='shipped' AND 'loan-ship:'||l.last_event=${alias}.event_id))`;
+  }
+  if (message.event_id.startsWith(guidancePrefix)) {
+    if (!scoped) return '0';
+    return `(${recipientActive} AND ${alias}.channel='email' AND ${alias}.target_type='ticket'
+      AND EXISTS (SELECT 1 FROM delivery_events e JOIN tickets t ON t.id=e.aggregate_id JOIN users u ON u.id=t.requester_id
+        WHERE e.id=${alias}.event_id AND t.id=${alias}.target_id AND u.id=${alias}.recipient_user_id
+          AND ${guidanceCurrent}))`;
+  }
+  if (message.event_id.startsWith(surveyAlertPrefix)) {
+    if (!scoped) return '0';
+    return `(${recipientActive} AND ${alias}.channel='email' AND ${alias}.target_type='ticket'
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id=${alias}.recipient_user_id AND ${surveyMailAdmin})
+      AND EXISTS (SELECT 1 FROM ticket_surveys s WHERE s.ticket_id=${alias}.target_id
+        AND s.rating IN (1,2) AND ${alias}.event_id='${surveyAlertPrefix}' || s.ticket_id))`;
+  }
   if (['catalog.requested', 'catalog.approval_required'].includes(message.event_type ?? '')) {
     return `(${recipientActive} AND EXISTS (
       SELECT 1 FROM catalog_requests r
       JOIN users approver ON approver.id = (${approver})
         AND approver.active = 1 AND approver.role IN ('agent','admin')
-      WHERE r.id = ${alias}.target_id
+      WHERE r.id = ${alias}.target_id AND r.requester_id<>${alias}.recipient_user_id
+        AND ${notSubmitter('r.id',alias+'.recipient_user_id')}
+        AND ${notDecided('r',alias+'.recipient_user_id')}
+        ${scoped ? `AND (r.route_json IS NULL OR ${alias}.channel<>'email' OR EXISTS (
+          SELECT 1 FROM surf_valid_approval_messages valid WHERE valid.id=${alias}.id))
+          AND (r.route_json IS NULL OR instr(${alias}.dedupe_key,
+          'catalog-approval:' || r.id || ':workflow:' || r.content_version || ':' || r.step_index || ':' || r.workflow_state || ':')=1)` : ''}
         AND (${alias}.recipient_user_id = approver.id OR EXISTS (
           SELECT 1 FROM catalog_approval_delegations d
           JOIN users delegate ON delegate.id = d.delegate_id
@@ -849,9 +1086,40 @@ function messageAuthorizationSql(message: MessageRow, alias: string, at: string)
     ))`;
   }
   if (message.target_type === 'ticket') {
+    if (scoped && message.event_id.startsWith(followupPrefix)) {
+      return `(${recipientActive} AND ${alias}.channel='email' AND EXISTS (
+        SELECT 1 FROM tickets t JOIN users u ON u.id=${alias}.recipient_user_id
+        JOIN delivery_events e ON e.id=${alias}.event_id AND e.aggregate_id=t.id
+        WHERE t.id=${alias}.target_id AND ${followupCurrent}))`;
+    }
+    if (scoped && message.event_type==='ticket.reply.public') {
+      const reminder = message.event_id.startsWith(reminderPrefix);
+      const staffRecipient = `(${staffTicket} AND ${replyAudience})`;
+      // Staff-authored answers to the requester and legacy tickets retain
+      // their ordinary visibility rules.
+      const allowed = reminder
+        ? `${alias}.channel='email' AND ${reminderCurrent} AND ${staffRecipient}`
+        : `e.actor_id<>t.requester_id OR NOT EXISTS (SELECT 1 FROM surf_incidents WHERE ticket_id=t.id)
+           OR ${staffRecipient}`;
+      return `(${recipientActive} AND EXISTS (
+        SELECT 1 FROM tickets t JOIN users u ON u.id=${alias}.recipient_user_id
+        JOIN delivery_events e ON e.id=${alias}.event_id AND e.aggregate_id=t.id
+        WHERE t.id=${alias}.target_id AND u.active=1 AND ${visibleTicket} AND (${allowed})
+      ))`;
+    }
+    const access = message.event_id.startsWith('contract-alert:') ? `(t.group_id='platform' AND ${staffTicket})`
+      : message.event_id.startsWith('assist-human:') ? staffTicket : visibleTicket;
     return `(${recipientActive} AND EXISTS (
       SELECT 1 FROM tickets t JOIN users u ON u.id = ${alias}.recipient_user_id
-      WHERE t.id = ${alias}.target_id AND u.active = 1 AND ${visibleTicket}
+      WHERE t.id = ${alias}.target_id AND u.active = 1 AND ${access}
+      ${scoped && message.event_id.startsWith('ticket-status:') ? `AND NOT EXISTS (
+        SELECT 1 FROM delivery_events evt JOIN catalog_requests r ON r.ticket_id=t.id
+        WHERE evt.id=${alias}.event_id AND json_extract(evt.payload,'$.status')='resolved'
+          AND (t.merged_into_id IS NOT NULL OR t.status NOT IN ('resolved','closed')
+            OR r.requester_id<>t.requester_id OR r.state<>'approved' OR EXISTS (
+              SELECT 1 FROM delivery_events newer WHERE newer.aggregate_id=t.id AND newer.id LIKE 'ticket-status:%'
+                AND newer.rowid>evt.rowid AND json_extract(newer.payload,'$.status') IN ('open','pending')
+            )))` : ''}
     ))`;
   }
   return `(${recipientActive} AND EXISTS (
@@ -867,24 +1135,33 @@ function messageAuthorizationSql(message: MessageRow, alias: string, at: string)
   ))`;
 }
 
-function messageAuthorizationArgs(message: MessageRow, now: string) {
-  return ['catalog.requested', 'catalog.approval_required'].includes(message.event_type ?? '')
-    ? [now, now] : [];
+function messageAuthorizationArgs(message: MessageRow, now: string, scoped: boolean) {
+  const args = scoped ? [message.address] : [];
+  if (scoped && message.event_id.startsWith(reminderPrefix)) args.push(now);
+  if (scoped && message.event_id.startsWith(followupPrefix)) args.push(waitCutoff(now));
+  if (['catalog.requested', 'catalog.approval_required'].includes(message.event_type ?? '')) args.push(now, now);
+  return args;
 }
 
-async function messageAuthorized(db: Db, message: MessageRow, now: string) {
+async function messageAuthorized(db: Db, message: MessageRow, now: string, scoped: boolean) {
   return Boolean(await db.prepare(`SELECT 1 AS ok FROM delivery_messages m
-    WHERE m.id = ? AND ${messageAuthorizationSql(message, 'm', '?')}`)
-    .bind(message.id, ...messageAuthorizationArgs(message, now)).first());
+    WHERE m.id = ? AND ${messageAuthorizationSql(message, 'm', '?',scoped)}`)
+    .bind(message.id, ...messageAuthorizationArgs(message, now,scoped)).first());
 }
 
 async function commitDelivered(
-  db: Db, message: MessageRow, consumer: string, now: string, detail: Record<string, unknown>,
+  db: Db, message: MessageRow, consumer: string, now: string, detail: Record<string, unknown>, scoped: boolean,
 ) {
   const attempt = message.attempts + 1;
   const sinkId = `sink:${message.id}`;
-  const authorized = messageAuthorizationSql(message, 'm', '?');
-  const authorizedArgs = messageAuthorizationArgs(message, now);
+  const authorized = messageAuthorizationSql(message, 'm', '?',scoped);
+  const authorizedArgs = messageAuthorizationArgs(message, now,scoped);
+  // For guidance require this very batch to have inserted the authorized
+  // receipt. No change can interleave, and the full eligibility predicate
+  // need not be nested again under the status UPDATE (SQLite depth limit).
+  const guidance = scoped && message.event_id.startsWith(guidancePrefix);
+  const confirm = guidance ? 'changes()=1' :
+    `EXISTS (SELECT 1 FROM delivery_messages m WHERE m.id = ? AND ${authorized})`;
   const result = await db.batch([
     db.prepare(`INSERT OR IGNORE INTO delivery_sink
       (id,message_id,channel,address,subject,body,detail,created_at)
@@ -900,9 +1177,9 @@ async function commitDelivered(
       WHERE id = ? AND status = 'processing' AND lease_owner = ?
         AND (lease_until IS NULL OR lease_until > ?)
         AND EXISTS (SELECT 1 FROM delivery_sink WHERE id = ? AND message_id = ?)
-        AND EXISTS (SELECT 1 FROM delivery_messages m WHERE m.id = ?
-          AND ${authorized})`).bind(
-      attempt, now, now, message.id, consumer, now, sinkId, message.id, message.id, ...authorizedArgs,
+        AND ${confirm}`).bind(
+      attempt, now, now, message.id, consumer, now, sinkId, message.id,
+      ...(guidance ? [] : [message.id,...authorizedArgs]),
     ),
     db.prepare(`INSERT INTO delivery_attempts(message_id,attempt,consumer_id,outcome,detail,occurred_at)
       SELECT ?,?,?, 'delivered',?,?
@@ -914,11 +1191,27 @@ async function commitDelivered(
       message.id, attempt, consumer, JSON.stringify(detail), now,
       message.id, attempt, now, sinkId, message.id, message.id, attempt,
     ),
+    ...(guidance ? resolveGuidance(db,message.id,now) : []),
   ]);
   return result[1]?.meta.changes === 1;
 }
 
 function authorizationFailure(message: MessageRow) {
+  if (message.event_id.startsWith(guidancePrefix)) {
+    return {error:'受付内容・担当者・連絡先または通知条件が変わったため案内を停止しました。',reason:'incident_guidance_expired'};
+  }
+  if (message.event_id.startsWith(surveyAlertPrefix)) {
+    return { error:'管理者権限・通知設定・宛先を確認できないため低評価通知を停止しました。', reason:'survey_admin_changed' };
+  }
+  if (message.event_id.startsWith(followupPrefix)) {
+    return {error:'返信・状態・宛先または通知設定の変更により、古い案内の配送を停止しました。',reason:'incident_followup_expired'};
+  }
+  if (message.event_id.startsWith(reminderPrefix)) {
+    return {
+      error: '返信状況・担当・通知設定の変更または対象日の経過により再通知を停止しました。',
+      reason: 'reply_reminder_expired',
+    };
+  }
   if (['catalog.requested', 'catalog.approval_required'].includes(message.event_type ?? '')) {
     return {
       error: '承認権限が変更または失効したため、待機中の承認依頼を配送しませんでした。',
@@ -1001,6 +1294,7 @@ export async function processDeliveryMessages(db: Db, options: DeliveryCycleOpti
   let retried = 0;
   let failed = 0;
   let suppressed = 0;
+  const scoped = queue.length > 0 && await companyDelivery(db);
   for (const message of queue) {
     const claim = await db.prepare(`UPDATE delivery_messages SET status = 'processing',
       lease_owner = ?,lease_until = ?,updated_at = ?
@@ -1010,7 +1304,7 @@ export async function processDeliveryMessages(db: Db, options: DeliveryCycleOpti
     ).run();
     if (claim.meta.changes !== 1) continue;
     claimed += 1;
-    if (!await messageAuthorized(db, message, now)) {
+    if (!await messageAuthorized(db, message, now,scoped)) {
       const denied = authorizationFailure(message);
       await suppressMessage(db, message, consumer, now, denied.error, denied.reason);
       suppressed += 1;
@@ -1025,14 +1319,14 @@ export async function processDeliveryMessages(db: Db, options: DeliveryCycleOpti
         targetId: message.target_id,
         ...custom.detail,
       };
-      if (await commitDelivered(db, message, consumer, now, detail)) {
+      if (await commitDelivered(db, message, consumer, now, detail,scoped)) {
         delivered += 1;
         continue;
       }
       // The final authorization and lease guard rejected the write. Record a
       // suppression only while this consumer still owns an unexpired lease;
       // otherwise leave the message to the consumer that took it over.
-      if (!await messageAuthorized(db, message, now)) {
+      if (!await messageAuthorized(db, message, now,scoped)) {
         const denied = authorizationFailure(message);
         await suppressMessage(db, message, consumer, now, denied.error, denied.reason);
         suppressed += 1;
@@ -1247,7 +1541,7 @@ async function preferenceRows(ctx: Context) {
 
 export async function notificationPreferencesRead(ctx: Context) {
   const destinations = await rows<{ channel: DeliveryChannel; address: string; active: number }>(
-    statement(ctx, `SELECT channel,address,active FROM delivery_destinations WHERE user_id = ?
+    statement(ctx, `SELECT channel,address,active FROM ${ctx.company ? 'surf_destinations' : 'delivery_destinations'} WHERE user_id = ?
       ORDER BY channel`, ctx.actor.id),
   );
   return json({
@@ -1389,13 +1683,17 @@ const deliveryVisible = `((m.recipient_user_id = u.id OR u.role = 'admin' OR (u.
     WHERE vt.id = m.target_id AND vm.user_id = u.id))
   OR (m.target_type = 'catalog_request' AND EXISTS (
     SELECT 1 FROM catalog_requests vr WHERE vr.id = m.target_id AND (vr.manager_id = u.id OR vr.owner_id = u.id))))))
+  AND ((m.event_id NOT LIKE 'assist-human:%' AND m.event_id NOT LIKE 'incident-reminder:%') OR EXISTS
+    (SELECT 1 FROM tickets t WHERE t.id=m.target_id AND ${staffTicket}))
+  AND (m.event_id NOT LIKE '${surveyAlertPrefix}%' OR u.role='admin')
   AND ${catalogApprovalVisibility})`;
 
 function messageView(row: Record<string, unknown>) {
   return {
     id: row.id,
     event_id: row.event_id,
-    event_type: row.event_type,
+    event_type: String(row.event_id).startsWith(guidancePrefix) ? 'ticket.department.guidance'
+      : String(row.event_id).startsWith(surveyAlertPrefix) ? 'ticket.survey.low' : row.event_type,
     channel: row.channel,
     recipient_user_id: row.recipient_user_id,
     recipient_name: row.recipient_name,
@@ -1431,7 +1729,8 @@ export async function deliveryList(ctx: Context, url: URL) {
       OR instr(lower(m.address),lower(?)) > 0)
     ORDER BY m.created_at DESC,m.id DESC LIMIT 101`,
   ctx.actor.id, status, status, channel, channel, targetId, targetId, term, term, term, term));
-  return json({ messages: records.slice(0, 100).map(messageView), truncated: records.length > 100 });
+  const surveyAlerts = !targetId && !status && !channel && !term ? await recentSurveyAlerts(ctx) : undefined;
+  return json({ messages: records.slice(0, 100).map(messageView), truncated: records.length > 100, surveyAlerts });
 }
 
 async function messageDetail(ctx: Context, id: string) {
@@ -1486,22 +1785,18 @@ export async function deliveryRetry(ctx: Context, id: string) {
 }
 
 export async function deliveryEventRetry(ctx: Context, eventId: string) {
-  const visible = await statement(ctx, `SELECT e.id FROM delivery_events e JOIN users u ON ${activeActor}
-    WHERE e.id = ? AND (u.role = 'admin' OR EXISTS (
+  const retryable = `FROM delivery_events e JOIN users u ON ${activeActor}
+    WHERE e.id = ? AND (e.id NOT LIKE '${surveyAlertPrefix}%' OR u.role='admin')
+    AND (u.role = 'admin' OR EXISTS (
       SELECT 1 FROM delivery_messages m WHERE m.event_id = e.id AND m.recipient_user_id = u.id)
       OR (e.aggregate_type = 'ticket' AND EXISTS (
         SELECT 1 FROM tickets t JOIN memberships mb ON mb.group_id = t.group_id
-        WHERE t.id = e.aggregate_id AND mb.user_id = u.id)))`, ctx.actor.id, eventId)
-    .first<{ id: string }>();
+        WHERE t.id = e.aggregate_id AND mb.user_id = u.id)))`;
+  const visible = await statement(ctx, `SELECT 1 ${retryable}`,ctx.actor.id,eventId).first();
   if (!visible) return missing();
   const result = await commit(ctx, {
     action: 'delivery.event.retry', target: eventId, input: [eventId],
-    gate: `SELECT 1 FROM delivery_events e JOIN users u ON ${activeActor}
-      WHERE e.id = ? AND (u.role = 'admin' OR EXISTS (
-        SELECT 1 FROM delivery_messages m WHERE m.event_id = e.id AND m.recipient_user_id = u.id)
-        OR (e.aggregate_type = 'ticket' AND EXISTS (
-          SELECT 1 FROM tickets t JOIN memberships mb ON mb.group_id = t.group_id
-          WHERE t.id = e.aggregate_id AND mb.user_id = u.id)))`,
+    gate: `SELECT 1 ${retryable}`,
     gateArgs: [ctx.actor.id, eventId],
     detail: "json_object('eventId',?)", detailArgs: [eventId],
     write: (event, now) => [
@@ -1546,7 +1841,7 @@ function emptyDeliveryCycle(consumer: string) {
   };
 }
 
-export async function deliveryProcess(ctx: Context) {
+export async function deliveryProcess(ctx: Context, now = new Date().toISOString()) {
   if (ctx.actor.role !== 'admin') return forbidden();
   let body: Record<string, unknown> = {};
   if ((ctx.request.headers.get('content-type') ?? '').includes('application/json')) {
@@ -1567,9 +1862,11 @@ export async function deliveryProcess(ctx: Context) {
   const replay = await replayed(ctx, 'delivery.process', [limit]);
   if (replay) return json(replay);
   const consumer = `admin-${ctx.actor.id}`;
-  const now = new Date().toISOString();
+  const [reminders,followups,expiry,review] = await Promise.all([
+    dueReminders(ctx,now),dueFollowups(ctx,now,limit),expiryCandidates(ctx,now,limit),dueReview(ctx,now,limit),
+  ]);
   const awaiting = await statement(ctx, `SELECT
-    EXISTS (SELECT 1 FROM delivery_events e WHERE NOT EXISTS (
+    EXISTS (SELECT 1 FROM delivery_events e WHERE (e.id NOT LIKE 'grant:%' OR e.created_at<=?) AND NOT EXISTS (
       SELECT 1 FROM delivery_event_dispatches d WHERE d.event_id = e.id)) AS events,
     EXISTS (SELECT 1 FROM delivery_messages m WHERE
       (m.status IN ('pending','retry') AND m.next_attempt_at <= ?)
@@ -1577,8 +1874,8 @@ export async function deliveryProcess(ctx: Context) {
     EXISTS (SELECT 1 FROM delivery_work_jobs j WHERE
       (j.state = 'approved' AND j.next_attempt_at <= ?)
       OR (j.state = 'running' AND (j.lease_until IS NULL OR j.lease_until <= ?))) AS jobs`,
-  now, now, now, now).first<{ events: number; messages: number; jobs: number }>();
-  if (!awaiting?.events && !awaiting?.messages && !awaiting?.jobs && automatic) {
+  now, now, now, now, now).first<{ events: number; messages: number; jobs: number }>();
+  if (!review && !expiry.length && !followups.length && !reminders && !awaiting?.events && !awaiting?.messages && !awaiting?.jobs && automatic) {
     // A pure scheduler tick with nothing to deliver must not append audit
     // history or outbox rows. The next tick that actually changes state is
     // committed; explicit manual presses are always audited below.
@@ -1588,11 +1885,22 @@ export async function deliveryProcess(ctx: Context) {
     action: 'delivery.process', target: 'delivery:queue', input: [limit],
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
-    detail: "json_object('limit',?)", detailArgs: [limit],
-    write: () => [],
+    detail: '?',
+    detailArgs: [JSON.stringify({limit,reminderDay:reminders?.day,
+      followupCandidates:followups.length || undefined})],
+    write: event => [
+      ...(review ? sendReview(ctx,review,event,now,limit):[]),
+      ...(expiry.length ? [sendExpiry(ctx,expiry,event,now)] : []),
+      ...(reminders ? [enqueueReminders(ctx,reminders,event,now,limit)] : []),
+      ...(followups.length ? [recordFollowups(ctx,followups,event,now)] : []),
+    ],
   });
-  const cycle = await processDeliveryCycle(ctx.db, { limit, consumer });
-  return json({ ...result, ...cycle });
+  if (result.replay) return json(result);
+  const cycle = await processDeliveryCycle(ctx.db, { limit, consumer, now });
+  const expirySent=expiry.length ? await statement(ctx,`SELECT count(*) AS n FROM surf_expiry_mail m
+    JOIN operations o ON o.event_id=m.event_id WHERE o.actor_id=? AND o.operation_id=?`,
+    ctx.actor.id,result.operationId).first<number>('n') : 0;
+  return json({ ...result, ...cycle, ...(expiry.length ? {expirySent} : {}) });
 }
 
 const proposalSelect = `SELECT p.id,p.ticket_id,p.template_id,p.state,p.created_by,p.adopted_by,p.adopted_at,

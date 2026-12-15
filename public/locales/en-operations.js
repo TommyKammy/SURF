@@ -122,6 +122,7 @@ export default {
   '直接影響を受けるサービスはありません。': 'No services are directly affected.',
   '影響を受けるサービス': 'Affected service',
   '変更対象CI': 'Changed CI',
+  '該当するユーザーはいません。': 'No matching users.',
   '候補を更新しました。': 'Candidates updated.',
   '対象資産を選択してください。': 'Choose a target asset.',
   '同じ資産同士は関連付けできません。': 'An asset cannot be related to itself.',

@@ -2,6 +2,7 @@ import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInpu
 import { activeActor, commit, committed, replayed, staffTicket, staffTicketAs, statement,
   visibleTicket, type Context } from './store.js';
 import { viewTicket } from './tickets.js';
+import { completionGate } from './incident-closure.js';
 
 interface QueueRow {
   id: string;
@@ -72,7 +73,7 @@ export async function ticketResolution(ctx: Context, id: string) {
     input: [id, action, version],
     gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
       WHERE t.id = ? AND t.requester_id = u.id AND t.version = ? AND t.merged_into_id IS NULL
-      AND t.status IN (${allowed})`,
+      AND t.status IN (${allowed})${action === 'confirm' ? completionGate(ctx) : ''}`,
     gateArgs: [ctx.actor.id, id, version],
     detail: `(SELECT json_object('fromStatus',status,'status',?) FROM tickets WHERE id = ?)`,
     detailArgs: [action === 'confirm' ? 'closed' : 'open', id],
@@ -113,6 +114,19 @@ interface MergeTicket {
 // Onboarding/offboarding parents and their tasks keep their own resolution
 // guards (src/fulfillment.ts), so neither side of a merge may be one.
 const taskLinkedMessage = '入社・退職の作業チケットとその作業は統合できません。';
+
+// Incoming links follow the surviving ticket via surf_current_links. Refuse
+// a self-link, duplicate edge or new dependency cycle. The preview is advisory:
+// link changes do not bump ticket versions, so repeat inside the commit.
+const mergeLinkConflict = `EXISTS (
+  WITH RECURSIVE reachable(id) AS (
+    SELECT ? UNION SELECT l.destination FROM surf_current_links l JOIN reachable r ON r.id=l.origin
+  )
+  SELECT 1 FROM surf_current_links incoming WHERE incoming.destination=?
+    AND (incoming.origin IN reachable OR EXISTS (SELECT 1 FROM surf_current_links other
+      WHERE other.first_id=min(incoming.origin,?) AND other.second_id=max(incoming.origin,?))))`;
+const linkConflictArgs = (source:string,target:string) => [target,source,target,target];
+const linkConflictMessage = '統合すると関連チケットの重複または循環が発生します。管理者に関連付けの確認を依頼してください。';
 
 async function inTaskTree(ctx: Context, ...ids: string[]) {
   const row = await statement(ctx, `SELECT 1 FROM tickets t WHERE t.id IN (?, ?) AND (t.parent_ticket_id IS NOT NULL
@@ -282,6 +296,9 @@ export async function mergePreview(ctx: Context, id: string, url: URL) {
     warnings.push({ code: 'TARGET_TERMINAL', message: '統合先は解決済みまたはクローズ済みです。' });
   }
   const taskLinked = await inTaskTree(ctx, id, targetId);
+  const linkConflict = !!ctx.company && !!await statement(ctx,`SELECT 1 WHERE ${mergeLinkConflict}`,
+    ...linkConflictArgs(id,targetId)).first();
+  if (linkConflict) warnings.push({code:'LINK_CONFLICT',message:linkConflictMessage});
   if (taskLinked) warnings.push({ code: 'TASK_LINKED', message: taskLinkedMessage });
   const moveReplies = source.requester_id === target.requester_id
     && source.group_id === target.group_id;
@@ -306,7 +323,7 @@ export async function mergePreview(ctx: Context, id: string, url: URL) {
     labels: { source: sourceLabels.results, target: targetLabels.results, union },
     relations,
     warnings,
-    blocked: taskLinked,
+    blocked: taskLinked || linkConflict,
     preview: {
       id: target.id,
       number: target.number,
@@ -371,8 +388,10 @@ export async function mergeConfirm(ctx: Context, id: string) {
       AND s.id != t.id AND s.merged_into_id IS NULL AND t.merged_into_id IS NULL
       AND s.parent_ticket_id IS NULL AND t.parent_ticket_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id IN (s.id, t.id))
-      AND ${staffTicketAs('s')} AND ${staffTicket}`,
-    gateArgs: [targetId, ctx.actor.id, id, sourceVersion, targetVersion],
+      AND ${staffTicketAs('s')} AND ${staffTicket}${completionGate(ctx,'s')}
+      ${ctx.company ? 'AND NOT '+mergeLinkConflict : ''}`,
+    gateArgs: [targetId, ctx.actor.id, id, sourceVersion, targetVersion,
+      ...(ctx.company ? linkConflictArgs(id,targetId) : [])],
     detail: `json_object('sourceId',?,'targetId',?,'sourceNumber',?,'targetNumber',?,
       'replies',?,'publicReplies',?,'privateReplies',?,'citedReplies',?,
       'labels',?,'attachments',?,'privateAttachments',?,'assets',?,'reason',?)`,

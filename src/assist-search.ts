@@ -1,4 +1,4 @@
-import { checkLinkedText } from './policy-reply.js';
+import { checkLinkedText, checkReplies } from './policy-reply.js';
 import { validLinks } from './article-policy-links.js';
 import { activeActor, visibleArticle } from './store.js';
 
@@ -80,11 +80,23 @@ export async function rankedArticles<M extends 'manual' | 'chat' | 'assist'>(db:
 
 // Never expose link metadata to providers. A conflict must not promote a
 // lower-ranked match into an automatic answer.
-export async function draftEvidence(db: D1DatabaseSession, requesterId: string, query: string) {
+export const samePublication = '(SELECT stamp FROM assist_publication)=?';
+
+export async function draftEvidence(db: D1DatabaseSession, requesterId: string, query: string, persist=false) {
+  const publication = await db.prepare('SELECT stamp FROM assist_publication').first<string>('stamp');
+  if (!publication) throw Error('Missing publication generation');
   const rows = await rankedArticles(db, requesterId, query, 'assist');
-  const conflicts=new Map<string,string>();
-  await checkLinkedText(db,rows,conflicts);
-  return { articles: conflicts.size ? [] : evidence(rows), sourceConflict:conflicts.size>0 };
+  const company = rows.filter(row=>row.visibility==='company');
+  const check = rows.length ? await checkReplies(db,company.map(a=>a.id),persist,true) : null;
+  const conflicts = check?.blocked ?? new Map<string,string>();
+  for (const row of rows) {
+    if (row.broken || (row.visibility==='company' &&
+        !check?.articles.some(a=>a.id===row.id && a.version===row.version))) conflicts.set(row.id,'changed');
+  }
+  await checkLinkedText(db,rows.filter(a=>a.visibility!=='company'),conflicts);
+  return { articles:conflicts.size ? [] : evidence(rows), sourceConflict:conflicts.size>0,
+    onlyContradictions:conflicts.size>0 && [...conflicts.values()].every(reason=>reason==='contradiction'),
+    publication, policyStamp:check?.stamp ?? null };
 }
 
 export async function assistSearch(db: Db, requesterId: string, query: string): Promise<AssistArticle[]> {

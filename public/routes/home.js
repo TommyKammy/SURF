@@ -18,7 +18,7 @@ export async function render() {
     import(staff ? '../views/today.js' : '../views/portal.js'),
     loadTranslationPart(staff ? 'today' : 'portal'),
   ]);
-  return signal.aborted || signal !== state.signal ? null : staff ? view.today(data) : view.portal(data);
+  return signal.aborted || signal !== state.signal ? null : staff ? view.today(data) : view.portal(data, state.user.name);
 }
 
 const portal = () => import('../views/portal-search.js');
@@ -27,8 +27,10 @@ const portal = () => import('../views/portal-search.js');
 // page busy until mount returns), as in the ticket list.
 export function mount() {
   const band = document.querySelector('#main .today-band'), { signal } = state;
-  if (band) void api('tickets/views?groupId=' + encodeURIComponent(band.dataset.group), { signal }).then(({ views }) => {
-    if (!signal.aborted) for (const slot of band.querySelectorAll('[data-view-count]')) slot.textContent = views[slot.dataset.viewCount] ?? '—';
+  if (band) void api('tickets/views?groupId=' + encodeURIComponent(band.dataset.group), { signal }).then(data => {
+    // Navigation can cancel the body while api() is decoding the response.
+    if (signal.aborted || !data?.views) return;
+    for (const slot of band.querySelectorAll('[data-view-count]')) slot.textContent = data.views[slot.dataset.viewCount] ?? '—';
   }, () => {});
 }
 
@@ -42,6 +44,19 @@ export async function submitForm(form, values) {
 }
 
 export async function action(name, button) {
+  if (name === 'topic-search') {
+    const input = document.querySelector('#portal-search input');
+    input.value = button.value;
+    input.focus();
+    input.dispatchEvent(new Event('input',{ bubbles: true }));
+    return;
+  }
+  if (name === 'my-requests') {
+    const title = document.querySelector('.portal-grid h2');
+    title.focus({ preventScroll: true });
+    title.scrollIntoView({ block: 'start' });
+    return;
+  }
   if (name === 'home-accept') return (await import('../views/today-accept.js')).accept(button);
   if (name === 'portal-answer' || name === 'outage-report') return (await portal())[name.slice(7)](button);
   if (name !== 'portal-ask') return false;

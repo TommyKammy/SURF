@@ -1,5 +1,5 @@
 import {
-  allowsNavigation, api, applyLanguage, applyStaticText, channel, closeDetail, dom, loadAccounts,
+  accountName, allowsNavigation, api, applyLanguage, applyStaticText, channel, closeDetail, dom, loadAccounts,
   loadAuditorStatus, openDialog, refreshChrome, rememberLocation, reset, setRenderer,
   setUnauthorizedHandler, showError, stableLocation, state,
 } from './core.js';
@@ -10,12 +10,26 @@ const { main, dialog, dialogContent, shell, nav, tabbar } = dom;
 // The palette and J/K live in keys.js, loaded on first use.
 const keys = (name, arg) => import('./keys.js').then((module) => module[name](arg));
 
+const rail = document.querySelector('#rail');
+rail.onclick = () => {
+  const collapsed = shell.classList.toggle('collapsed');
+  rail.setAttribute('aria-expanded', String(!collapsed));
+};
+
+// Keep new children in view even for the last group in a short sidebar.
+nav.addEventListener('toggle', ({target}) => {
+  if (target.open) target.scrollIntoView({block:'nearest'});
+}, true);
+
 // Phone menu: the side navigation as a drawer.
 function setMenu(open, focus = true) {
   const button = tabbar.querySelector('[data-action="menu"]');
   shell.classList.toggle('menu-open', open);
   button?.setAttribute('aria-expanded', String(open));
-  if (focus) (open ? nav.querySelector('a') : button)?.focus();
+  if (!focus) return;
+  const current = nav.querySelector('[aria-current]');
+  const group = current?.closest('details:not([open])');
+  (open ? group?.querySelector('summary') ?? current ?? nav.querySelector('a') : button)?.focus();
 }
 
 const routeModules = {
@@ -65,8 +79,6 @@ const routeDictionaries = {
 };
 
 async function loadRouteTranslations(page) {
-  // Home uses only the core dictionary. Every other screen also gets the
-  // shared business vocabulary plus its own lazy dictionary.
   if (page === 'home') return;
   await loadTranslations(routeDictionaries[page] ?? []);
 }
@@ -75,36 +87,19 @@ let activeModule = null;
 
 // Intake dialog forms (openable anywhere) go to their owning route module.
 const dialogFormModules = {
-  'create-ticket': () => import('./routes/tickets.js'),
-  'save-article': () => import('./routes/knowledge.js'),
+  'create-ticket': routeModules.tickets,
+  'save-article': routeModules.knowledge,
 };
-const dialogFormLoads = new Map();
 
 function dialogFormLoader(form) {
   if (!dialog.open || !form || !dialog.contains(form)) return null;
   return dialogFormModules[form.id] ?? null;
 }
 
-function loadDialogFormModule(form) {
-  let pending = dialogFormLoads.get(form.id);
-  if (!pending) {
-    pending = dialogFormModules[form.id]().catch((error) => {
-      dialogFormLoads.delete(form.id);
-      throw error;
-    });
-    dialogFormLoads.set(form.id, pending);
-  }
-  return pending;
-}
-
 function disposeActiveModule() {
   const module = activeModule;
   activeModule = null;
   try { module?.dispose?.(); } catch (error) { console.error(error); }
-}
-
-function accountName(item) {
-  return item.name ?? item.title ?? item.id;
 }
 
 function accountChoices() {
@@ -184,6 +179,10 @@ async function render(focus = false) {
   disposeActiveModule();
   reset();
   const signal = state.signal;
+  const restricted = state.user?.approval_only;
+  if (restricted && !/^#(?:requests\?mode=approval(?:&|$)|request\/)/.test(location.hash)) {
+    history.replaceState(null, '', '#requests?mode=approval');
+  }
   const raw = location.hash.slice(1) || 'home';
   const [route, query] = raw.split('?');
   const [page, pathId] = route.split('/');
@@ -248,7 +247,7 @@ async function authenticate(id) {
   container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   try {
     await api(id ? 'local/login' : 'local/logout', { method:'POST', payload: id ? { persona:id } : {} });
-    history.replaceState(null, '', id && ['manager','service-owner'].includes(id) ? '#requests?mode=approval' : '#home');
+    history.replaceState(null, '', id && ['manager','service-owner','alternate-manager'].includes(id) ? '#requests?mode=approval' : '#home');
     rememberLocation();
     channel.postMessage('session-changed');
     state.loadingSession = false;
@@ -315,7 +314,7 @@ document.addEventListener('click', async (event) => {
   if (action === 'close') return dialog.close();
   if (action === 'close-detail') return closeActiveDetail(true);
   if (action === 'menu') return setMenu(!shell.classList.contains('menu-open'));
-  if (action === 'palette') return keys('palette');
+  if (action === 'palette' && !state.user?.approval_only) return keys('palette');
   if (action === 'new-ticket') {
     await loadTranslations(['tickets']);
     if (!button.isConnected) return;
@@ -345,9 +344,10 @@ document.addEventListener('submit', async (event) => {
     location.hash = '#' + state.page + (params.size ? '?' + params : '');
     return;
   }
-  if (dialogFormLoader(form)) {
+  const load = dialogFormLoader(form);
+  if (load) {
     try {
-      const module = await loadDialogFormModule(form);
+      const module = await load();
       if (form.isConnected) module?.submitForm?.(form, values, formData);
     } catch (error) {
       console.error(error);
@@ -359,8 +359,9 @@ document.addEventListener('submit', async (event) => {
 
 document.addEventListener('input', (event) => {
   const form = event.target.form;
-  if (dialogFormLoader(form)) {
-    void loadDialogFormModule(form).then((module) => {
+  const load = dialogFormLoader(form);
+  if (load) {
+    void load().then((module) => {
       if (form.isConnected) module?.input?.(event);
     }).catch((error) => console.error(error));
     return;
@@ -370,8 +371,9 @@ document.addEventListener('input', (event) => {
 
 document.addEventListener('change', (event) => {
   const form = event.target.form;
-  if (dialogFormLoader(form)) {
-    void loadDialogFormModule(form).then((module) => {
+  const load = dialogFormLoader(form);
+  if (load) {
+    void load().then((module) => {
       if (form.isConnected) module?.change?.(event);
     }).catch((error) => console.error(error));
     return;
@@ -393,7 +395,8 @@ document.addEventListener('keydown', (event) => {
   }
   if ((event.metaKey || event.ctrlKey) && event.key === 'k' && !dialog.open && state.user) {
     event.preventDefault();
-    return keys('palette');
+    if (!state.user?.approval_only) return keys('palette');
+    return;
   }
   if (dialog.open) return;
   if (!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
@@ -410,6 +413,7 @@ document.addEventListener('keydown', (event) => {
     setMenu(false);
     return;
   }
+  if (event.key === 'Escape' && nav.contains(event.target)) return main.focus();
   if (event.key === 'Escape' && shell.classList.contains('reading')) {
     event.preventDefault();
     closeActiveDetail(true);

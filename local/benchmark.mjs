@@ -11,6 +11,8 @@ import { start } from './runtime.mjs';
 // 同一条件のウォームアップ後に一覧、キーワード検索、最終承認を各100回測る。
 // 第1パスは dist/index.js 直起動の非計装HTTP、第2パスは別DBでD1のstatement数とrows_readを測る。
 const ITERATIONS = 100;
+const company = process.argv.includes('--company')
+  ? {id:'benchmark',mode:'demo',approvers:['manager','service-owner']} : undefined;
 const READ_WARMUP = 10;
 const APPROVAL_WARMUP = 5;
 const SEARCH_TERM = 'VPN';
@@ -353,7 +355,7 @@ async function setupPass(instrumented) {
     { type: 'ESModule', path: fileURLToPath(WRAPPER_MODULE) },
     { type: 'ESModule', path: fileURLToPath(DIST_MODULE) },
   ] : undefined;
-  app = await start({ persist: dir, modules });
+  app = await start({ persist: dir, modules, company });
   origin = app.url.origin;
 
   await seedSyntheticData(app.db);
@@ -532,6 +534,7 @@ async function main() {
     dist_sha256: dist.sha256,
     transport: 'loopback HTTP (127.0.0.1)',
     persistence: 'temporary resourcePersistencePath',
+    company: company?.id ?? null,
     concurrency: 1,
     passes: 2,
     instrumented_entry: 'local/benchmark-worker.mjs -> dist/index.js',
@@ -630,7 +633,7 @@ async function main() {
   console.log('');
   console.log('[再現条件]');
   console.log('- 監督者が実施済みの build 後の dist/index.js を使用。本スクリプトはビルドしない');
-  console.log('- 実行: node local/benchmark.mjs');
+  console.log('- 実行: node local/benchmark.mjs' + (company ? ' --company' : ''));
   console.log('- 2パス: 第1パスは dist/index.js を直接起動して非計装HTTPレイテンシを測定。第2パスは同じ初期データの別一時DBで local/benchmark-worker.mjs 経由のD1計装を測定');
   console.log('- ウォームアップ: 一覧・検索は各10回、最終承認は5件。計測は各シナリオ100回');
   console.log('- 百分位: nearest-rank (p50=ceil(0.50*n), p95=ceil(0.95*n))。レイテンシは HTTP 応答本文の読み取りまで');

@@ -283,7 +283,7 @@ async function createTicket(
         crypto.randomUUID(), input.messageId, input.threadKey, input.inReplyTo, input.sender.email,
         input.sender.id, input.subject, input.text, input.hash, ticketId, now, event,
       ),
-      ...automationStatements(ctx.db, automation, {
+      ...automationStatements(ctx, automation, {
         event, now, ticketId, trigger: 'ticket.created',
         facts: { category, kind: 'incident', text: `${input.subject}\n${input.text}`,
           department: input.sender.department ?? null },

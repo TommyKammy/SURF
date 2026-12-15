@@ -1,8 +1,10 @@
 import { escape as e, icon, options, t } from '../ui.js';
 import { operationRow, statusChip } from './common.js';
 
-export function usersPage(params, users, departments, selectedId = '', truncated = false) {
-  return `<div class="page-heading"><div><h1>${e(t('ユーザー一覧'))}</h1><p>${e(t('社員のプロフィール、ロール、在籍状態、担当グループを管理します。'))}</p></div>
+export function usersPage(params, users, departments, selectedId = '', truncated = false, sync = null) {
+  return `<div class="page-heading"><div><h1>${e(t('ユーザー一覧'))}</h1><p>${e(t('社員のプロフィール、所属、ロールと利用資産を管理します。'))}</p></div>
+    ${sync ? `<button class="button secondary" type="button" data-action="entra-sync"
+      data-company="${e(sync.company)}" data-revision="${e(sync.revision+1)}">${e(t('Entra ID 同期（模擬）'))}</button>`:''}
     <button class="primary" type="button" data-action="directory-create" data-kind="users">${e(t('＋ 新規登録'))}</button></div>
     <section class="card">
       <form id="filters" class="filters" data-directory-filter="users">
@@ -15,7 +17,7 @@ export function usersPage(params, users, departments, selectedId = '', truncated
       <div class="list">${users.length ? users.map((user) => operationRow({
         id: user.id,
         title: user.name,
-        subtitle: `${e(user.email ?? '—')} · ${e(user.department ?? t('未設定'))} · ${e(t(roleLabel(user.role)))}`,
+        subtitle: `${e(user.email ?? '—')} · ${e(user.department ?? t('未設定'))} · ${e(t(roleLabel(user.role)))} · ${e(t('利用資産'))} ${Number(user.asset_count ?? 0)}`,
         state: statusChip(user.active),
         selected: user.id === selectedId,
       })).join('') : `<p class="empty">${e(t('該当するユーザーはありません。'))}</p>`}</div>
@@ -23,7 +25,7 @@ export function usersPage(params, users, departments, selectedId = '', truncated
     </section>`;
 }
 
-export function userPanel(user) {
+export function userPanel(user, assetsPanel = '') {
   const groups = user.groups ?? [];
   return `<dl class="props">
       <dt>${e(t('メールアドレス'))}</dt><dd>${e(user.email ?? '—')}</dd>
@@ -34,6 +36,7 @@ export function userPanel(user) {
       <dt>${e(t('状態'))}</dt><dd>${statusChip(user.active)}</dd>
     </dl>
     <div class="tools"><button class="button secondary" type="button" data-action="directory-edit" data-kind="users" data-id="${e(user.id)}">${e(t('設定を編集'))}</button></div>
+    ${assetsPanel}
     <section class="section"><h3>${e(t('所属グループ'))}</h3>
       ${groups.length ? `<div class="member-links">${groups.map((group) => `<a href="#groups?id=${e(group.id)}" data-open="${e(group.id)}">${e(group.name)}</a>`).join('')}</div>` : `<p class="muted">${e(t('所属グループはありません'))}</p>`}
     </section>

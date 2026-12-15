@@ -13,6 +13,7 @@
 import {
   createArticleSuggestionController, deskSuggestionTerm, isComposingInput,
 } from './article-suggestions.js';
+import { ticketDraftKey as userDraftKey } from './tickets-cache.js';
 
 const STATUS = { open: '未対応', pending: '保留', resolved: '解決済み', closed: 'クローズ' };
 const KIND = { incident: 'インシデント', request: 'リクエスト' };
@@ -143,7 +144,7 @@ export function mountDesk(root, { user, api, fetchImpl } = {}) {
     </section>`;
 
   const panel = root.querySelector('[data-desk-panel]');
-  const ticketDraftKey = () => state.user ? `surf.desk.ticket.${state.user.id}` : '';
+  const ticketDraftKey = () => userDraftKey(state.user);
   const readTicketDraft = () => {
     try {
       const stored = localStorage.getItem(ticketDraftKey());

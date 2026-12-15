@@ -28,6 +28,18 @@ export function requestDelegationSql(approver: string, actor = 'u') {
       AND d.starts_at <= ${requestNowExpression} AND d.ends_at >= ${requestNowExpression})`;
 }
 
+// A delegate acts under their own identity. Resubmission starts a new history.
+export function notDecided(request:string, user:string) {
+  return `NOT EXISTS (SELECT 1 FROM catalog_request_steps prior
+    WHERE prior.request_id=${request}.id AND prior.content_version=${request}.content_version
+      AND prior.actor_id=${user})`;
+}
+
+export function notSubmitter(request:string, user:string) {
+  return `NOT EXISTS (SELECT 1 FROM operations submitted
+    WHERE submitted.action='catalog.submit' AND submitted.target_id=${request} AND submitted.actor_id=${user})`;
+}
+
 export function requestAccessSql() {
   const approver = requestEffectiveApproverSql('r');
   const approverActive = `EXISTS (SELECT 1 FROM users approver
@@ -49,8 +61,8 @@ export function requestAccessSql() {
   const legacyManage = `(u.role = 'admin' OR (u.role = 'agent'
     AND (${legacyManager} OR ${legacyOwnerAtStep})))`;
 
-  const runtimeManage = `(u.role = 'admin' OR ${pastActor} OR (
-    u.role IN ('agent','admin') AND ${approverActive}
+  const runtimeManage = `(u.role = 'admin' OR (${pastActor} AND r.workflow_state IS NOT 'routing') OR (
+    u.role IN ('agent','admin') AND ${approverActive} AND ${notSubmitter('r.id','u.id')}
     AND (${approver} = u.id OR ${requestDelegationSql(approver)})))`;
   const manage = `((r.route_json IS NOT NULL AND ${runtimeManage})
     OR (r.route_json IS NULL AND ${legacyManage}))`;

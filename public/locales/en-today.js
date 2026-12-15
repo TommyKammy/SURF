@@ -2,6 +2,8 @@
 // shared business dictionary, so the home stays inside its JS budget.
 export default {
   '今日の対応': 'Today',
+  '対応順の期限超過': 'Overdue in your queue',
+  '期限超過（全体）': 'All overdue',
   '対応順': 'Work in deadline order',
   '4時間以内': 'Within 4 hours',
   '最も急ぐ未割当': 'Most urgent unassigned',
