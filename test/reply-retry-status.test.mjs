@@ -255,3 +255,57 @@ test('returning to an uncertain answer after a failed edit reuses its key and no
   assert.equal(await count("SELECT count(*) n FROM replies WHERE ticket_id=? AND visibility='public'"),1);
   assert.equal(await count("SELECT count(*) n FROM delivery_events WHERE aggregate_id=? AND event_type='ticket.reply.public'"),1);
 });
+
+for (const change of ['none','follow-up','handover','resolved']) test(
+  'staff retry uses the original reply version after a lost response: '+change,{skip:!chromeAvailable},async t=>{
+    const s=await setup(t);
+    const {ticket}=await ok(await s.call(s.path+'/accept',s.agent,{}));
+    const template=await s.template('resolved');
+    await withPage(t,s,'agent',async({click,evaluate,until})=>{
+      await evaluate(`location.hash='#ticket/${s.id}'`);
+      await click('[data-action=reply-template-open]');
+      await click('[data-action=reply-template-pick][data-id="'+template+'"]');
+      await until("document.querySelector('#reply [name=nextStatus]')?.value==='resolved'");
+      await evaluate(`{
+        const send=window.fetch.bind(window);
+        window.receipts=[];
+        window.patches=0;
+        window.fetch=async(url,options)=>{
+          if (options?.method==='PATCH' && String(url).endsWith('/${s.path}')) window.patches++;
+          const response=await send(url,options);
+          if (options?.method==='POST' && String(url).endsWith('/replies') && response.ok) {
+            const data=await response.clone().json();
+            receipts.push([data.replyVersion,data.replay]);
+            if (receipts.length===1) throw new TypeError('Synthetic lost response');
+          }
+          return response;
+        };
+        document.querySelector('#reply').requestSubmit();
+      }`);
+      await until("receipts.length===1 && !!document.querySelector('#reply .form-error:not([hidden])')");
+      const row=await s.read();
+      assert.equal(row.version,ticket.version+1);
+      if (change==='follow-up') {
+        await ok(await s.call(s.path+'/replies',await s.login('requester'),{body:'Still broken',visibility:'public'}));
+      } else if (change==='handover') {
+        await ok(await s.call(s.path+'/handover',await s.login('admin'),{
+          version:row.version,groupId:row.group_id,assigneeId:'desk-peer',note:'Take over',
+        }));
+      } else if (change==='resolved') {
+        await ok(await s.call(s.path,await s.login('admin'),{version:row.version,status:'resolved',
+          category:row.category,impact:row.impact,urgency:row.urgency,groupId:row.group_id,
+          assigneeId:row.assignee_id,tags:row.tags},'PATCH'));
+      }
+      const before=await s.read();
+      await evaluate("document.querySelector('#reply').requestSubmit()");
+      await until("receipts.length===2 && document.querySelector('#reply textarea')?.value===''");
+      assert.deepEqual(await evaluate('receipts'),[[row.version,false],[row.version,true]]);
+      assert.equal(await evaluate('patches'),change==='none'?1:0);
+      if (change!=='none') assert.match(await evaluate("document.querySelector('#toast').textContent"),/状態を変更していません/);
+      const result=await ok(await s.call(s.path,s.agent));
+      assert.equal(result.replies.filter(r=>r.body==='Reply resolved').length,1);
+      assert.equal(result.ticket.incident_state,change==='none'?'resolved':before.incident_state);
+      assert.equal(result.ticket.version,before.version+(change==='none'?1:0));
+      assert.equal(result.ticket.assignee_id,before.assignee_id);
+    });
+  });

@@ -288,6 +288,7 @@ export default {
   '未対応に戻す': 'Back to open',
   '保留にする': 'Set to pending',
   '⌘/Ctrl + Enter で送信': '⌘/Ctrl + Enter to send',
+  '返信は保存されています。チケットが更新されたため状態を変更していません。最新の会話と状態を確認してください。': 'Your reply was saved. The ticket changed, so the status was left unchanged. Review the latest conversation and status.',
   '投稿しました。状態は変更できませんでした。': 'Posted. The status could not be changed.',
   '投稿して状態を変更しました。': 'Posted and changed the status.',
   // Outage links and the requester's outage notice

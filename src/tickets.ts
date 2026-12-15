@@ -1491,6 +1491,19 @@ export async function channelReply(ctx:Context) {
   return replyCreate(ctx,source.ticketId,{source,body:body.body});
 }
 
+// A retry returns today's readable conversation, but only the original receipt
+// can authorize the UI to follow the reply with a status change. Old receipts
+// without a saved version deliberately require a fresh decision.
+async function replyResponse(ctx: Context, id: string, result: Awaited<ReturnType<typeof commit>>) {
+  const [view, replyVersion] = await Promise.all([
+    viewTicket(ctx, id),
+    statement(ctx, `SELECT json_extract(detail,'$.replyVersion') AS reply_version FROM operations
+      WHERE actor_id = ? AND operation_id = ? AND action = 'ticket.reply' AND target_id = ?`,
+    ctx.actor.id, result.operationId, id).first<number>('reply_version'),
+  ]);
+  return json({ ...result, ...view, replyVersion }, result.replay ? 200 : 201);
+}
+
 export async function replyCreate(ctx: Context, id: string,
   external?:{source:Awaited<ReturnType<typeof inbound>>;body:unknown}) {
   const current = await viewTicket(ctx, id);
@@ -1540,7 +1553,7 @@ export async function replyCreate(ctx: Context, id: string,
   if (assistId) {
     if (!current.ticket.can_manage || visibility !== 'public') return forbidden();
     const previous = await replayed(ctx, 'ticket.reply', input);
-    if (previous) return json({ ...previous, ...await viewTicket(ctx, id) });
+    if (previous) return replyResponse(ctx, id, previous);
     if (!await statement(ctx, approval, ...approvalArgs).first()) {
       throw new HttpError(409, 'ASSIST_STALE', '提案または引用が最新ではありません。返信欄を空にし、最新のチケットを確認してください。');
     }
@@ -1553,9 +1566,12 @@ export async function replyCreate(ctx: Context, id: string,
       AND t.merged_into_id IS NULL AND ${visibleTicket}
       AND (? = 'public' OR ${staffTicket}) ${source ? ' AND t.requester_id=u.id'+source.gate : ''}`,
     gateArgs: assistId ? approvalArgs : [ctx.actor.id, id, visibility,...(source?.args ?? [])],
-    detail: assistId ? "json_object('visibility',?,'articleId',?,'articleVersion',?,'assistId',?)"
-      : "json_object('visibility',?,'articleId',?,'articleVersion',?)",
-    detailArgs: [visibility, citationId, citationVersion, ...(assistId ? [assistId] : [])],
+    // The receipt precedes replyStatements in the same transaction. Only
+    // public replies increment the ticket version.
+    detail: `json_object('visibility',?,'articleId',?,'articleVersion',?,
+      'replyVersion',(SELECT version + ? FROM tickets WHERE id = ?)${assistId ? ",'assistId',?" : ''})`,
+    detailArgs: [visibility, citationId, citationVersion, visibility === 'public' ? 1 : 0, id,
+      ...(assistId ? [assistId] : [])],
     write: (event, now) => [
       ...replyStatements(ctx,event,now,id,message,visibility,citationId,citationVersion),
       ...(source ? [source.record(event,id)] : []),
@@ -1563,5 +1579,5 @@ export async function replyCreate(ctx: Context, id: string,
       ...(templateId ? [templateUseStatement(ctx, { event, now, templateId, ticketId: id })] : []),
     ],
   });
-  return json({ ...result, ...await viewTicket(ctx, id) }, result.replay ? 200 : 201);
+  return replyResponse(ctx, id, result);
 }

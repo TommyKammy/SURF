@@ -139,7 +139,7 @@ test('Chrome: search, page and release beyond seat 1000, with a read-only Englis
     await evaluate("window.confirm=message=>{window.question=message;return true}");
     await click(release+'[data-seat="'+seat(1000)+'"]');
     await until("document.querySelector('#item-detail .props')?.innerText.includes('1001 / 1100')");
-    assert.match(await evaluate('window.question'),/最後の利用者/);
+    assert.match(await evaluate('window.question'),/最後の利用者.*返却/);
     assert.match(await evaluate("document.querySelector('#item-detail .props').innerText"),/空き 99 席/);
     await search('最後の利用者');
     await until(status+"?.endsWith('該当 0 席')");
@@ -189,12 +189,99 @@ test('Chrome: swapping two activity flags during paging refreshes to the current
     const holder="document.querySelector('#license-seats .seat-row')?.innerText";
     await until(status+"?.includes('1 / 3')");
     assert.match(await evaluate(holder),/seat_3@/);
+    const form="document.querySelector('#license-form')";
+    const email="document.querySelector('#license-assign [name=email]')";
+    await evaluate(`{
+      const edit=${form};
+      edit.closest('details').open=true;
+      edit.elements.notes.value='Unsaved note';
+      edit.elements.active.checked=false;
+      ${email}.value='new@example.test';
+      window.confirm=message=>{window.question=message;return false};
+    }`);
     await s.sql("UPDATE users SET active=1-active WHERE id IN ('fixture3','fixture199')").run();
     const next="document.querySelector('[data-action=license-next]').click()";
     await evaluate(next);
     await until(holder+"?.includes('seat_199@')");
     assert.match(await evaluate(status),/1 \/ 3/);
+    assert.equal(await evaluate(form+".closest('details').open"),true);
+    assert.equal(await evaluate(form+'.elements.notes.value'),'Unsaved note');
+    assert.equal(await evaluate(form+'.elements.active.checked'),false);
+    assert.equal(await evaluate(email+'.value'),'new@example.test');
+    assert.equal(await evaluate('!!window.question'),false);
     await evaluate(next);
     await until(status+"?.includes('2 / 3')");
+    await s.sql("UPDATE saas_licenses SET notes='New revision',version=version+1 WHERE id=?",license).run();
+    await evaluate(next);
+    await until('!!window.question');
+    assert.match(await evaluate('window.question'),/未保存/);
+    assert.equal(await evaluate(form+'.elements.notes.value'),'Unsaved note');
+    await evaluate('window.confirm=()=>true');
+    await evaluate(next);
+    await until(form+"?.elements.notes.value==='New revision'");
+    assert.equal(await evaluate(email+'.value'),'');
+    await evaluate(form+".elements.notes.value='Private draft'");
+    await s.sql("DELETE FROM memberships WHERE user_id='agent' AND group_id='helpdesk'").run();
+    await evaluate(next);
+    await until("!!document.querySelector('#license-seats') && !"+form);
+    assert.equal(await evaluate("!!document.querySelector('#license-assign, #license-seats [data-action=license-release]')"),false);
+    assert.doesNotMatch(await evaluate("document.querySelector('#item-detail').innerText"),/Private draft/);
+  });
+});
+
+test('release rechecks both holder transitions and replays the original success only',async t=>{
+  const s=await setup(t);
+  await s.add(0,4);
+  for (const [n,active] of [[3,false],[1,true]]) {
+    const url=path+'/seats/'+seat(n)+'/release';
+    const key=crypto.randomUUID();
+    const release=expectedUserActive=>s.call(url,s.agent,{
+      reason:active?'returned':'offboarding',expectedUserActive,
+    },'POST',key);
+    assert.equal((await release(String(active))).status,400);
+    const toggle=()=>s.sql('UPDATE users SET active=1-active WHERE id=?','fixture'+n).run();
+    await toggle();
+    const stale=await release(active);
+    assert.equal(stale.status,409);
+    assert.equal((await stale.json()).code,'HOLDER_CHANGED');
+    assert.equal(await s.sql('SELECT release_reason FROM saas_license_assignments WHERE id=?',seat(n)).first('release_reason'),null);
+    await toggle();
+    assert.equal((await ok(await release(active))).replay,false);
+    await toggle();
+    assert.equal((await ok(await release(active))).replay,true);
+    assert.equal((await release(!active)).status,409);
+    assert.equal(await s.sql('SELECT release_reason FROM saas_license_assignments WHERE id=?',seat(n)).first('release_reason'),
+      active?'returned':'offboarding');
+  }
+});
+
+test('Chrome: a reactivated holder stays assigned until the new release reason is confirmed',
+  {skip:!chromeAvailable},async t=>{
+  const s=await setup(t);
+  await s.add(0,4);
+  await browser(t,async({cdp,evaluate,until})=>{
+    await cdp.send('Page.navigate',{url:s.origin});
+    const login="document.querySelector('[data-action=login][data-id=agent]')";
+    await until('!!'+login);
+    await evaluate(login+'.click()');
+    await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket]')");
+    await evaluate(`location.hash='#licenses?id=${license}'`);
+    const button=`document.querySelector('#license-seats [data-seat="${seat(3)}"]')`;
+    await until(button+"?.dataset.reason==='offboarding'");
+    await s.sql("UPDATE users SET active=1 WHERE id='fixture3'").run();
+    await evaluate(`{
+      window.prompts=[];
+      window.confirm=q=>{prompts.push(q);return true};
+      document.querySelector('#license-form [name=notes]').value='Keep draft';
+      ${button}.click();
+    }`);
+    await until(button+"?.dataset.reason==='returned'");
+    assert.match(await evaluate('prompts[0]'),/Test User.*退職/);
+    assert.equal((await s.get()).license.used,5);
+    await evaluate(button+'.click()');
+    await until("!!document.querySelector('#license-seats') && !"+button);
+    assert.match(await evaluate('prompts[1]'),/Test User.*返却/);
+    assert.equal((await s.get()).history[0].reason,'returned');
+    assert.equal(await evaluate("document.querySelector('#license-form [name=notes]').value"),'Keep draft');
   });
 });

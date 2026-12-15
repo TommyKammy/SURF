@@ -7,7 +7,7 @@
  * members of the license's group can change it, other agents read it.
  * Loaded only for #licenses.
  */
-import { api, notify, sessionExpired, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, dom, notify, sessionExpired, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
 import { escape as e, getLanguage, icon, time } from '../ui.js';
 import { empty } from '../views/common.js';
 
@@ -30,7 +30,9 @@ const copy = {
     searchLabel: '利用者名・メールアドレス', search: '検索', clear: '条件を解除', noMatch: '該当する席はありません。',
     matches: '該当 {n} 席', previous: '前へ', next: '次へ', changed: '台帳が更新されたため、最新の内容を表示しました。',
     holders: '割り当て中の席', noHolders: '割り当てている席はありません。', release: '解除', released: '席を解除しました。',
-    releaseConfirm: '{name}さんの席を解除しますか？', history: '解除した席の履歴', noHistory: '解除した席はありません。',
+    discard: '台帳本体が更新されました。未保存の入力を破棄して最新の内容を表示しますか？',
+    retry: '利用者の状態や割当が変更されました。対象と解除理由を再確認してください。',
+    releaseConfirm: '{name}さんの席を解除しますか？（解除理由：{reason}）', history: '解除した席の履歴', noHistory: '解除した席はありません。',
     reasons: { returned: '返却', offboarding: '退職', reassigned: '付け替え', other: 'その他' },
     assignedAt: '割り当て', limit: '最大 {n} 件まで表示しています。', inactiveLicense: '無効なライセンス',
     costLine: '{cost}（{billing}）· 月額換算 {monthly}',
@@ -53,7 +55,9 @@ const copy = {
     searchLabel: 'Name or e-mail', search: 'Search', clear: 'Clear search', noMatch: 'No matching seats.',
     matches: 'Matching seats: {n}', previous: 'Previous', next: 'Next', changed: 'The license changed. The latest details are shown.',
     holders: 'Assigned seats', noHolders: 'No seats assigned.', release: 'Release', released: 'Seat released.',
-    releaseConfirm: 'Release the seat held by {name}?', history: 'Released seats', noHistory: 'No seats released yet.',
+    discard: 'The license changed. Discard your unsaved edits and load the latest details?',
+    retry: 'The holder or assignment changed. Check the holder and release reason again.',
+    releaseConfirm: 'Release the seat held by {name}? Reason: {reason}', history: 'Released seats', noHistory: 'No seats released yet.',
     reasons: { returned: 'Returned', offboarding: 'Left the company', reassigned: 'Reassigned', other: 'Other' },
     assignedAt: 'Assigned', limit: 'Showing up to {n} licenses.', inactiveLicense: 'Inactive license',
     costLine: '{cost} ({billing}) · {monthly} a month',
@@ -184,7 +188,8 @@ async function browseSeats(term, cursors) {
         data.license.used !== license.used || data.license.reclaim !== license.reclaim ||
         (term === current.term && data.pageRevision !== current.pageRevision) ||
         (cursors.length && !data.seats.length)) {
-      return update(l('changed'));
+      if (!data.license.canManage) return update(l('changed'));
+      return await refreshSeats(l('changed'));
     }
     state.current = { license, term, cursors, next: data.nextCursor, pageRevision: data.pageRevision };
     panel.querySelector('input').value = term;
@@ -237,7 +242,37 @@ function licenseDetail(data) {
     ${license.canManage ? `<details><summary>${e(l('edit'))}</summary>${licenseForm(license, data.groups)}</details>` : `<p class="muted">${e(l('readOnly'))}</p>`}`;
 }
 
-export async function render() {
+// Refresh the ledger and first page without clearing the editor before
+// the new permissions and version are known. Never cache drafts across routes.
+async function refreshSeats(message) {
+  const { current, signal, user } = state;
+  if (!current?.license?.canManage) return update(message);
+  try {
+    const html = await render({ current, user });
+    if (signal.aborted || html === null) return;
+    dom.main.innerHTML = html;
+    notify(message);
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.status === 401) return sessionExpired();
+    if (error.status === 403 || error.status === 404) return update(l('missing'));
+    notify(error.message);
+  }
+}
+
+function changedInputs() {
+  const edits = [];
+  for (const field of document.querySelectorAll('#license-form [name], #license-assign [name]')) {
+    const checked = field.type === 'checkbox';
+    const initial = field.options ? [...field.options].find(option => option.defaultSelected)?.value
+      : checked ? field.defaultChecked : field.defaultValue;
+    const value = checked ? field.checked : field.value;
+    if (value !== initial) edits.push({ form: field.form.id, name: field.name, property: checked ? 'checked' : 'value', value });
+  }
+  return edits;
+}
+
+export async function render(refresh) {
   const { params, signal, user } = state;
   if (user.role !== 'agent' && user.role !== 'admin') {
     return `<div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('staffOnly'))}</p></div></div>`;
@@ -253,10 +288,24 @@ export async function render() {
     try {
       const detail = await api(seatPath(id), { signal });
       if (signal.aborted) return null;
+      if (refresh && (refresh.current !== state.current || refresh.user !== state.user || state.detailRecordId !== id)) return null;
+      const previous = refresh?.current.license;
+      const edits = previous?.id === id && detail.license.canManage ? changedInputs() : [];
+      const editing = document.querySelector('#license-form')?.closest('details').open;
+      if (edits.length && previous.version !== detail.license.version) {
+        if (!confirm(l('discard'))) return null;
+        edits.length = 0;
+      }
       state.current = { license: detail.license, term: '', cursors: [], next: detail.nextCursor, pageRevision: detail.pageRevision };
       showDetail({ label: l('title'), id, ref: '', title: detail.license.name, body: licenseDetail(detail) });
+      for (const edit of edits) {
+        const field = document.getElementById(edit.form)?.elements.namedItem(edit.name);
+        if (field) field[edit.property] = edit.value;
+      }
+      if (editing && detail.license.canManage) document.querySelector('#license-form').closest('details').open = true;
     } catch (error) {
-      if (error.status === 401) throw error;
+      if (signal.aborted) return null;
+      if (refresh || error.status === 401) throw error;
       showDetailError({ label: l('title'), id, title: l('title'), error: Object.assign(new Error(l('missing')), { status: error.status ?? 404 }) });
     }
   }
@@ -320,15 +369,20 @@ export async function action(name, button) {
     return browseSeats(term, name === 'license-next' ? [...cursors, next] : cursors.slice(0, -1));
   }
   if (name !== 'license-release') return false;
-  if (!confirm(l('releaseConfirm', { name: button.dataset.name }))) return true;
+  const { reason } = button.dataset;
+  if (!confirm(l('releaseConfirm', { reason: l('reasons')[reason], name: button.dataset.name }))) return true;
+  const { signal } = state;
   button.disabled = true;
   try {
     await api(`licenses/${encodeURIComponent(button.dataset.license)}/seats/${encodeURIComponent(button.dataset.seat)}/release`, {
-      method: 'POST', operation: crypto.randomUUID(), payload: { reason: button.dataset.reason },
+      method: 'POST', operation: crypto.randomUUID(), payload: { reason, expectedUserActive: reason !== 'offboarding' },
     });
-    await update(l('released'));
+    if (!signal.aborted) await refreshSeats(l('released'));
   } catch (error) {
+    if (signal.aborted) return true;
     if (error.status === 401) throw error;
+    if (error.status === 403 || error.status === 404) return update(l('missing'));
+    if (error.status === 409) return await refreshSeats(l('retry'));
     notify(error.message);
   } finally {
     if (button.isConnected) button.disabled = false;

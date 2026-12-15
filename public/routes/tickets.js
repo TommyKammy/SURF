@@ -1,4 +1,4 @@
-import { api, dom, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, dom, errorMessage, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, submit, update } from '../core.js';
 import {
   createArticleSuggestionController, intakeSuggestionTerm, isComposingInput,
 } from '../article-suggestions.js';
@@ -2026,6 +2026,7 @@ export function submitForm(form, values, formData) {
         if (articleId && Number.isInteger(articleVersion)) payload = { ...payload, articleId, articleVersion };
       }
       const ticketId = state.current.id;
+      const expectedVersion = state.current.version + (payload.visibility === 'public' ? 1 : 0);
       const draftKey = replyDraftKey(ticketId);
       const nextStatus = staff() ? String(values.nextStatus ?? '') : '';
       let path='tickets/' + ticketId + '/replies';
@@ -2040,15 +2041,18 @@ export function submitForm(form, values, formData) {
           replyDrafts.delete(draftKey);
           cache.invalidateLists();
           if (!nextStatus || !data?.ticket) return update(t('投稿しました。'));
-          // The reply is already saved; the status change uses the version the
-          // reply returned, so a concurrent edit is refused instead of overwritten.
+          // Check both the version shown before posting and the original
+          // receipt. PATCH still protects the interval after this response.
+          if (data.replyVersion !== expectedVersion || data.ticket.version !== data.replyVersion) {
+            return update(t('返信は保存されています。チケットが更新されたため状態を変更していません。最新の会話と状態を確認してください。'));
+          }
           try {
             await api('tickets/' + encodeURIComponent(ticketId), {
               method: 'PATCH', payload: statusPayload(data.ticket, nextStatus), operation: crypto.randomUUID(),
             });
           } catch (error) {
             if (error.status === 401) return sessionExpired();
-            return update(t('投稿しました。状態は変更できませんでした。') + ' ' + error.message);
+            return update(t('投稿しました。状態は変更できませんでした。') + ' ' + errorMessage(error));
           }
           return update(t('投稿して状態を変更しました。'));
         });

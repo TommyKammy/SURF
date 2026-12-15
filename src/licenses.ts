@@ -409,25 +409,35 @@ export async function licenseAssign(ctx: Context, id: string) {
 
 export async function licenseRelease(ctx: Context, id: string, seat: string) {
   requireStaff(ctx);
-  const body = await jsonInput(ctx.request, ['reason', 'note']);
+  const body = await jsonInput(ctx.request, ['reason', 'note', 'expectedUserActive']);
   const reason = body.reason === undefined ? 'returned' : body.reason;
   if (!releaseReasons.includes(reason as typeof releaseReasons[number])) return invalid('解除の理由を選んでください。');
   const note = body.note === undefined || body.note === null ? '' : field(body.note, 'メモ', 200, 0);
-  const replay = await replayed(ctx, 'license.release', [id, seat, reason, note]);
+  // A UI-suggested reason depends on the holder's displayed status. Keep
+  // explicit releases and their existing idempotency keys compatible.
+  const expected = body.expectedUserActive;
+  if (expected !== undefined && typeof expected !== 'boolean') return invalid('利用者の有効状態を確認してください。');
+  const input = [id, seat, reason, note, ...(expected === undefined ? [] : [expected])];
+  const replay = await replayed(ctx, 'license.release', input);
   if (replay) return json(replay);
   const current = await licenseRow(ctx, id);
   if (!current) return missing();
   if (!current.can_manage) return forbidden();
-  const row = await statement(ctx, `SELECT released_at,user_id FROM saas_license_assignments WHERE id = ? AND license_id = ?`,
-    seat, id).first<{ released_at: string | null; user_id: string }>();
+  const row = await statement(ctx, `SELECT s.released_at,s.user_id,h.active FROM saas_license_assignments s
+    JOIN users h ON h.id = s.user_id WHERE s.id = ? AND s.license_id = ?`,
+  seat, id).first<{ released_at: string | null; user_id: string; active: number }>();
   if (!row) return missing();
   if (row.released_at) throw new HttpError(409, 'ALREADY_RELEASED', 'この席はすでに解除されています。');
+  if (expected !== undefined && Boolean(row.active) !== expected) {
+    throw new HttpError(409, 'HOLDER_CHANGED', '利用者の有効状態が変わりました。解除理由を再確認してください。');
+  }
   const result = await commit(ctx, {
-    action: 'license.release', target: id, input: [id, seat, reason, note],
+    action: 'license.release', target: id, input,
     gate: `SELECT 1 FROM saas_licenses l JOIN users u ON ${activeActor}
       JOIN saas_license_assignments s ON s.id = ? AND s.license_id = l.id AND s.released_at IS NULL
+      JOIN users h ON h.id = s.user_id AND h.active = ?
       WHERE l.id = ? AND ${staff} AND ${manageLicense}`,
-    gateArgs: [ctx.actor.id, seat, id],
+    gateArgs: [ctx.actor.id, seat, row.active, id],
     detail: "json_object('seatId',?,'userId',?,'reason',?,'license',?)",
     detailArgs: [seat, row.user_id, reason as string, current.name],
     write: (event, now) => [statement(ctx, `UPDATE saas_license_assignments SET released_at = ?,released_by = ?,
