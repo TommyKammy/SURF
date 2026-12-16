@@ -71,7 +71,7 @@ export async function start({
       ...(monitorDemo && outboundService ? { SURF_MONITOR_DEMO:'1' } : {}),
       ...(monitorDemo && outboundService && dialogComparison ? { SURF_DIALOG_COMPARISON:JSON.stringify(dialogComparison) } : {}),
       ...(qualityReport ? { SURF_QUALITY_REPORT: JSON.stringify(qualityReport) } : {}),
-      ...(company ? { SURF_COMPANY: JSON.stringify(company) } : persist ? { SURF_UNSCOPED_PERSISTENCE:'1' } : {}),
+      ...(company ? { SURF_COMPANY: JSON.stringify({...company,caseCursorSecret:randomBytes(32).toString('hex')}) } : persist ? { SURF_UNSCOPED_PERSISTENCE:'1' } : {}),
       ATTACHMENT_SIGNING_KEY: company ? randomBytes(32).toString('hex') : attachmentSigningKey,
       CHAT_SIGNING_SECRET: company ? randomBytes(32).toString('hex') : chatSecret,
       ...(assist?.enabled ? {
@@ -126,6 +126,11 @@ export async function start({
       await apply(db, new URL('./report-recovery.sql', import.meta.url), 'local-report-recovery-v1');
       await apply(db, new URL('./draflow.sql', import.meta.url), 'local-draflow-v1');
       await apply(db, new URL('./draflow-retries.sql', import.meta.url), 'local-draflow-retries-v1');
+      await apply(db, new URL('./external-cases.sql', import.meta.url), 'local-external-cases-v1');
+      await apply(db, new URL('./case-viewers.sql', import.meta.url), 'local-case-viewers-v1');
+      await apply(db, new URL('./incident-proposals.sql', import.meta.url), 'local-incident-proposals-v1');
+      await apply(db, new URL('./request-drafts.sql', import.meta.url), 'local-request-drafts-v1');
+      await apply(db, new URL('./request-read-holds.sql', import.meta.url), 'local-request-read-holds-v1');
       if (company.contractorDemo && company.mode==='demo' && company.managerAlternates.includes('alternate-manager')) {
         await applyMigration(db,'local-alternate-manager-v1',`
           INSERT INTO users(id,issuer,subject,name,role,department)
@@ -141,12 +146,18 @@ export async function start({
           INSERT INTO memberships(user_id,group_id) VALUES ('desk-peer','helpdesk');
         `);
       }
+      const groups = [...new Set(company.caseClients.flatMap(c=>c.grant.enabled ? c.grant.groups : []))];
+      if (groups.length && await db.prepare(`SELECT 1 FROM json_each(?) j
+        WHERE NOT EXISTS (SELECT 1 FROM support_groups g WHERE g.id=j.value AND g.active=1) LIMIT 1`)
+        .bind(JSON.stringify(groups)).first()) throw new Error('Unknown or inactive SURF case group');
       await db.batch([
         db.prepare("CREATE INDEX IF NOT EXISTS surf_intake_history ON operations(target_id) WHERE action='ticket.create'"),
         db.prepare(`CREATE TRIGGER IF NOT EXISTS surf_end_session AFTER UPDATE OF active,role ON users
           WHEN OLD.active <> NEW.active OR OLD.role <> NEW.role
           BEGIN DELETE FROM local_sessions WHERE user_id=NEW.id; END`),
         db.prepare('DELETE FROM local_sessions'),
+        db.prepare(`DELETE FROM surf_draft_payloads WHERE draft_id IN
+          (SELECT id FROM surf_request_drafts WHERE expires_at<=CAST(unixepoch('subsec')*1000 AS INTEGER))`),
         ...(company.mode==='demo' ? [db.prepare('UPDATE surf_catalog_owner_policy SET owners=? WHERE singleton=1')
           .bind(JSON.stringify(company.catalogOwners))] : []),
         ...(company.mode==='demo' ? [db.prepare(`INSERT INTO surf_routing_resets(request_id,version,reason,occurred_at)

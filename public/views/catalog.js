@@ -20,8 +20,9 @@ function stateChip(state) {
   return `<span class="operation-state${attention.test(status[state] ?? '') ? ' needs-attention' : ''}">${e(t(status[state]))}</span>`;
 }
 
-export function catalogPage(items) {
-  return header('サービスカタログ', '必要なサービスを選択して申請してください。', `<a class="button secondary" href="#requests">${e(t('申請状況を見る'))}</a>`) +
+export function catalogPage(items,drafts=false) {
+  const inbox=drafts ? `<button type="button" class="button secondary" data-action="request-drafts">${getLanguage()==='en'?'My drafts':'引き継いだ下書き'}</button>` : '';
+  return header('サービスカタログ', '必要なサービスを選択して申請してください。', inbox+`<a class="button secondary" href="#requests">${e(t('申請状況を見る'))}</a>`) +
     `<div class="service-cards">${items.map((item) => `<article class="card padded service-card">
       <div class="topic-icon">${icon(serviceGlyph(item.item_id))}</div>
       <h2><a href="#catalog?id=${e(item.item_id)}" data-open="${e(item.item_id)}">${e(item.title)}</a></h2>
@@ -172,6 +173,23 @@ function routingPanel(request) {
     </form>`}</section>`;
 }
 
+function readReviewPanel(review) {
+  if (!review) return '';
+  const en=getLanguage()==='en';
+  return `<section class="card padded"><h2>${en?'External access after transfer':'異動後の外部照会'}</h2>
+    <p>${en?'Current department':'現在の所属'} · ${e(review.department)}</p>
+    <p class="muted">${en?'Review access to this request for each client. Existing permissions still apply.':'この申請の照会を連携先ごとに判断します。既存の閲覧権限は引き続き適用されます。'}</p>
+    ${review.clients.map(c=>`<form class="form-stack" data-read-review>
+      <input type="hidden" name="revision" value="${e(review.revision)}">
+      <input type="hidden" name="client" value="${e(c.client)}">
+      <input type="hidden" name="decision" value="${c.approved?'revoke':'approve'}">
+      <strong>${e(c.source)} / ${e(c.client)}${c.viewer?' · '+e(c.viewer):''}</strong>
+      <div class="form-actions"><label><input type="checkbox" required> ${en?'I verified the recipient':'連携先を確認しました'}</label>
+      <button type="submit" class="button secondary">${c.approved ? (en?'Revoke access':'照会を停止') : (en?'Approve access':'照会を再承認')}</button></div>
+      ${errorSlot}</form>`).join('')}
+  </section>`;
+}
+
 function requestBody(request, history) {
   const { fields, answers, ticket, state } = request;
   const runtime = isRuntimeRequest(request);
@@ -184,6 +202,7 @@ function requestBody(request, history) {
     ${displayFields.map(({ label,key }) => `<dt>${e(label)}</dt><dd>${e(answerText(answers?.[key]) || '—')}</dd>`).join('')}</dl>`;
   return `<div class="detail-flow">
       ${routingPanel(request)}
+      ${readReviewPanel(request.readReview)}
       ${request.submitted_by ? `<p>申請者　${e(request.requester_name)}　代理提出者　${e(request.submitted_by)}</p>` : ''}
       ${request.mail ? '<p>模擬メールからの決裁です。申請内容を確認して判断を確定してください。</p>' : ''}
       <section class="card padded">

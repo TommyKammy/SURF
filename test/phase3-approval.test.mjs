@@ -418,3 +418,98 @@ test('upgrade reconstructs receipt revisions, blocks historical partial work and
   assert.deepEqual((await next.db.prepare('SELECT template_revision FROM ticket_tasks WHERE request_id=?').bind(pending).all())
     .results.map(row=>row.template_revision),[1,1]);
 });
+
+test('draft submission and ordinary self-service use the same route and consume the review only once',async t=>{
+  const {drafts,itemId,answers,input,path}=await import('./draft-helpers.mjs');
+  const s=await drafts(t);
+  const id=await s.create();
+  const body=await s.review(id);
+  const key=crypto.randomUUID();
+  const send=()=>s.human(id,'/submit',body,key);
+  assert.equal(await s.count('catalog_submissions'),0);
+  const results=await Promise.all([send(),send()].map(p=>p.then(ok)));
+  const rid=results[0].targetId;
+  assert.equal(results[1].targetId,rid);
+  assert.equal(results.filter(r=>!r.replay).length,1);
+  assert.equal((await s.human(id,'/submit',body)).status,409);
+  assert.equal(await s.count('catalog_submissions'),1);
+  assert.equal(await s.count('surf_draft_payloads'),0);
+  const audit=await s.db.prepare(`SELECT d.external_fields,o.actor_id,json_extract(o.detail,'$.draftId') draft
+    FROM surf_request_drafts d JOIN operations o ON d.decision_event=o.event_id WHERE d.request_id=?`).bind(rid).first();
+  assert.deepEqual(JSON.parse(audit.external_fields),['device','delivery']);
+  assert.equal(audit.actor_id,'requester');
+  assert.equal(audit.draft,id);
+  const normal=(await ok(await s.call('requests',s.user,{itemId,revision:1,answers}))).targetId;
+  const route=async target=>(await ok(await s.call('requests/'+target,s.user))).request.route.steps.map(step=>step.approver_id);
+  assert.deepEqual(await route(rid),await route(normal));
+  assert.deepEqual(await route(rid),['manager']);
+  const status=await s.read(id);
+  assert.equal(status.requestStatus,'awaiting_approval');
+  assert.equal(status.requestId,rid);
+  assert.ok(!status.fulfillmentStatus);
+  const decide=()=>s.call('requests/'+rid+'/decision',s.boss,approve);
+  const decision=await Promise.all([decide(),decide()]);
+  assert.equal(decision.filter(r=>r.ok).length,1);
+  await s.revise({title:'新しい申請'});
+  assert.equal((await ok(await send())).targetId,rid);
+  assert.equal((await ok(await s.machine(path,input))).id,id);
+  const final=await s.read(id);
+  assert.equal(final.requestStatus,'approved');
+  assert.equal(final.fulfillmentStatus,'open');
+  assert.doesNotMatch(JSON.stringify(final),/model-|000-1111|佐藤|manager|recipient|ticketId/);
+  assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='catalog.requested'",rid),1);
+  assert.equal(await s.count('catalog_request_steps','request_id=?',rid),1);
+  assert.equal(await s.count('tickets',"kind='request' AND parent_ticket_id IS NULL AND title LIKE '%PC貸与%'"),1);
+});
+
+test('Chrome checks draft corrections, approval and the released work ticket by role',{skip:!chromeAvailable},async t=>{
+  const {drafts}=await import('./draft-helpers.mjs');
+  const s=await drafts(t);
+  const id=await s.create();
+  let rid,ticket;
+  for (const persona of ['requester','manager','agent']) await browser(t,async({cdp,evaluate,until})=>{
+    await cdp.send('Page.navigate',{url:s.origin});
+    const click=async selector=>{
+      await until(`!!document.querySelector('${selector}')`);
+      await evaluate(`document.querySelector('${selector}').click()`);
+    };
+    await click(`[data-action="login"][data-id="${persona}"]`);
+    await until("!!location.hash && !document.querySelector('[data-action=login]')");
+    if (persona==='requester') {
+      await cdp.send('Emulation.setDeviceMetricsOverride',{width:375,height:850,deviceScaleFactor:1,mobile:false});
+      await evaluate("location.hash='#catalog'");
+      await click('[data-action=request-drafts]');
+      await click('[data-draft]');
+      await until("!!document.querySelector('#personal-draft [name=device]')");
+      assert.equal(await evaluate(`(()=>{
+        const f=document.querySelector('#personal-draft');
+        if(!f.elements.subject.readOnly || f.elements.device.value!=='model-A') return false;
+        f.elements.phone.value='000-1111';
+        f.elements.start.value='2029-01-03';
+        f.elements.device.value='model-B';
+        f.requestSubmit();
+        return true;
+      })()`),true);
+      await until("!!document.querySelector('[data-submit-draft]')");
+      assert.equal(await evaluate("document.querySelector('#personal-draft del').textContent"),'model-A');
+      assert.ok(await evaluate("document.querySelector('dialog[open]').scrollWidth<=document.querySelector('dialog[open]').clientWidth+1"));
+      assert.equal((await s.read(id)).status,'draft');
+      await click('[data-submit-draft]');
+      await until("location.hash.startsWith('#request/') && document.body.innerText.includes('model-B')");
+      rid=(await s.read(id)).requestId;
+      assert.ok(rid);
+    } else if (persona==='manager') {
+      await evaluate(`location.hash='#request/${rid}'`);
+      await until("!!document.querySelector('#catalog-decision')");
+      assert.ok(await evaluate("document.body.innerText.includes('model-B') && !document.body.innerText.includes('model-A')"));
+      await evaluate("document.querySelector('#approval-decision').value='approve';document.querySelector('#catalog-decision').requestSubmit()");
+      await until("!document.querySelector('#catalog-decision') && document.body.innerText.includes('承認済み')");
+      ticket=await s.db.prepare('SELECT ticket_id FROM catalog_requests WHERE id=?').bind(rid).first('ticket_id');
+      assert.ok(ticket);
+    } else {
+      await evaluate(`location.hash='#tickets?id=${ticket}'`);
+      await until("document.body.innerText.includes('model-B')");
+      assert.equal(await evaluate("document.body.innerText.includes('model-A') || !!document.querySelector('[data-action=request-drafts]')"),false);
+    }
+  });
+});

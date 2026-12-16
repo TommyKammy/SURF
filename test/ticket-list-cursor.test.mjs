@@ -109,6 +109,9 @@ test('updated list cursors are random, signed and bind viewer, session and filte
   const check = await body(await call('tickets/revision?' + path.split('?')[1], { cookie: agent }));
   assert.equal(check.revision, first.revision);
   assertNoSession(first.nextCursor);
+  // A valid UI session and continuation cannot activate company-only case reads.
+  const external = withCursor('external/incidents?limit=10', first.nextCursor);
+  assert.equal((await call(external, { cookie: agent })).status, 404);
 
   const second = await body(await call(withCursor(path, first.nextCursor), { cookie: agent }));
   assert.equal(second.tickets.length, 100);

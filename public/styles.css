@@ -1649,3 +1649,12 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .knowledge-links .assist-row { align-items: end; }
 .knowledge-links .assist-row :is(a,label,.reply-stale) { flex: 1 1 180px; min-width: 0; }
 .knowledge-links .impact-finding p { margin-top: var(--label-gap); }
+
+.proposal-desk :is(.proposal-meta, .row > span, .card, p) { min-width: 0; overflow-wrap: anywhere; }
+.proposal-desk .proposal-meta, .proposal-desk .row > span { display: grid; gap: 4px; }
+.proposal-desk .proposal-meta span, .proposal-desk small { color: var(--muted); font-size: .82rem; }
+.proposal-desk .proposal-description { white-space: pre-wrap; margin-block: var(--field-gap); }
+
+#personal-draft :is(li, label, .form-actions) { min-width: 0; overflow-wrap: anywhere; }
+#personal-draft .form-actions { flex-wrap: wrap; }
+#personal-draft :is(ul, del, li strong) { white-space: pre-wrap; }

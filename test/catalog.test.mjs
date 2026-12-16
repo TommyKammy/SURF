@@ -192,3 +192,22 @@ test('only admins can publish routing revisions and active approval owners stay 
   const updated = (await (await call('catalog/pc-loan',requester)).json()).item;
   assert.equal(updated.revision,item.revision+1);
 });
+
+test('external catalog limits published questions and requires the owner to fill conditional fields',async t=>{
+  const {drafts,itemId,path,answers,input}=await import('./draft-helpers.mjs');
+  const {ok}=await import('./company-helpers.mjs');
+  const s=await drafts(t);
+  const view=await ok(await s.machine('catalog-items/'+itemId));
+  assert.equal(view.revision,1);
+  assert.deepEqual(view.fields.map(f=>f.key),['device','start','delivery']);
+  assert.doesNotMatch(JSON.stringify(view),/workflow|manager|phone|subject|address|visibleWhen|contact/);
+  assert.equal((await s.machine('catalog-items/pc-loan')).status,404);
+  for (const answers of [{phone:'secret'},{delivery:'unknown'},{subject:'other'},{start:'bad'}])
+    assert.equal((await s.machine(path,{...input,answers})).status,400);
+  const id=await s.create({...input,answers:{delivery:'発送'}});
+  const detail=await ok(await s.human(id));
+  assert.ok(detail.missing.includes('受取先') && detail.missing.includes('連絡先'));
+  assert.equal((await s.human(id,'/review',{revision:1,answers:{...answers,delivery:'発送'}})).status,400);
+  assert.equal((await s.human(id,'/review',{revision:1,answers:{...answers,address:'hidden'}})).status,403);
+  assert.equal(await s.count('catalog_requests',"item_id='trial-laptop'"),0);
+});

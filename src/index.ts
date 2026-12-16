@@ -32,7 +32,12 @@ import { departmentCreate, departmentList, departmentRead, departmentUpdate, dir
 import { auditorGrantFor, auditorReadOnlyGate, governanceRoute } from './governance.js';
 import { choice, forbidden, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
-import { companyGate, externalSummary, restrictCompanyAccess, type Company } from './company.js';
+import { withReadReview, decideReadReview } from './request-read-holds.js';
+import { externalCases } from './external-cases.js';
+import { externalProposals, proposalDesk } from './incident-proposals.js';
+import { pairViewer } from './case-viewers.js';
+import { externalDrafts, personalDrafts } from './request-drafts.js';
+import { companyGate, draftPath, proposalPath, externalCasePath, externalSummary, restrictCompanyAccess, type Company } from './company.js';
 import { incidentOptions } from './incident-intake.js';
 import { chatEventRoute } from './integrations/chat.js';
 import { integrationAnonymousRoute, integrationRoute } from './integrations/router.js';
@@ -59,6 +64,12 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   const { method } = ctx.request;
   const path = url.pathname.slice('/api/v1/'.length).split('/');
   const [collection, id, action] = path;
+  if (collection==='case-viewers' && path.length===1 && method==='POST' && !url.search)
+    return pairViewer(ctx);
+  if (collection==='request-drafts' && ctx.company?.requestDrafts?.length && path.length<=3)
+    return personalDrafts(ctx,path,url);
+  if (collection==='incident-proposals' && path.length<=3 && ctx.company?.intake && ctx.company.proposals!=='off')
+    return proposalDesk(ctx,path);
   if(collection==='asset-review' && path.length<=2)return assetReview(ctx,url,id);
   if (path.length===2 && collection==='directory-sync' && id==='entra' && method==='POST') return entraSync(ctx);
   if (collection === 'policies') return policies(ctx, env.ATTACHMENTS, path, url,env.POLICY_EMBEDDINGS);
@@ -158,7 +169,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     if (collection === 'groups' && action === 'impact') return groupImpact(ctx, id);
   }
   if (id && uuid.test(id) && path.length === 2) {
-    if (collection === 'requests' && method === 'GET') return requestRead(ctx, id);
+    if (collection === 'requests' && method === 'GET') return withReadReview(ctx,id,await requestRead(ctx,id));
     if (collection === 'tickets' && method === 'GET') return ticketDetail(ctx, id, env);
     if (collection === 'tickets' && method === 'PATCH') return ticketUpdate(ctx, id);
     if (collection === 'articles' && method === 'GET') return articleRead(ctx, id, url);
@@ -173,6 +184,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     if (collection === 'tickets' && action === 'equipment') return moveEquipment(ctx,id);
     if (collection === 'tickets' && action === 'device-work') return runDevice(ctx,id);
     if (collection === 'tickets' && action === 'contract-work') return runContract(ctx,id);
+    if (collection === 'requests' && action === 'read-review' && !url.search) return decideReadReview(ctx,id);
     if (collection === 'requests' && action === 'route') return assignManager(ctx,id);
     if (collection === 'requests' && (action === 'decision' || action === 'resubmit' || action === 'cancel')) {
       return requestAction(ctx, id, action);
@@ -280,9 +292,28 @@ export default {
           await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_company'").first()) {
         return harden(json({code:'COMPANY_NOT_READY'},503));
       }
+      if (request.headers.has('x-surf-viewer') && !externalCasePath.test(url.pathname)) forbidden();
       if (url.pathname === '/api/v1/external/summary') {
         return harden(await externalSummary(db, company, request, correlation));
       }
+      const draft = draftPath.exec(url.pathname);
+      if (draft) {
+        if (!company?.requestDrafts?.length || !company.caseClients?.some(c=>c.grant.enabled)) missing();
+        return harden(await externalDrafts(db,company,request,correlation,draft[1],draft[2]));
+      }
+      const proposal = proposalPath.exec(url.pathname);
+      if (proposal) {
+        if (!company?.intake || company.proposals==='off' || !company.caseClients?.some(c=>c.grant.enabled)) missing();
+        return harden(await externalProposals(db,company,request,correlation,proposal[1]));
+      }
+      const casePath = externalCasePath.exec(url.pathname);
+      if (casePath) {
+        if (!company?.caseClients?.some(c=>c.grant.enabled)) missing();
+        return harden(await externalCases(db,company,request,correlation,casePath[1]==='incidents'?'incident':'request',casePath[2]));
+      }
+      // Even in demo mode a case credential cannot accompany a local login,
+      // a second identity in a cookie, or an interactive business operation.
+      if (/^Bearer\s+surf_ext_v1_/i.test(request.headers.get('authorization') ?? '')) forbidden();
       const name = company ? 'surf_session_' + company.id : 'surf_session';
       // A signed Slack / Teams mock event carries no cookie and no Origin; its
       // signature is checked before anything else is read.

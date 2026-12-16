@@ -1,3 +1,4 @@
+import { commitSubmission, type SubmissionContext } from './draft-submission.js';
 import {
   compileWorkflowState,
   digestJson,
@@ -523,11 +524,11 @@ export function bindsProxySubject(ctx:Context,item:string) {
 }
 
 async function submittedBy(ctx:Context,id:string) {
-  return statement(ctx,`SELECT o.actor_id,u.name FROM operations o JOIN users u ON u.id=o.actor_id
-    WHERE o.action='catalog.submit' AND o.target_id=?`,id).first<{actor_id:string;name:string}>();
+  return statement(ctx,`SELECT o.actor_id,u.name,json_extract(o.detail,'$.draftId') draftId FROM operations o JOIN users u ON u.id=o.actor_id
+    WHERE o.action='catalog.submit' AND o.target_id=?`,id).first<{actor_id:string;name:string;draftId:string|null}>();
 }
 
-export async function runtimeRequestCreate(ctx: Context, input?: Record<string, unknown>) {
+export async function runtimeRequestCreate(ctx: SubmissionContext, input?: Record<string, unknown>) {
   input ??= await jsonInput(ctx.request, ['itemId', 'revision', 'answers', 'onBehalfOf']);
   const item = field(input.itemId, '申請種別', 40);
   const revision = integer(input.revision, 1, 2_147_483_647);
@@ -614,7 +615,7 @@ export async function assignManager(ctx:Context,id:string) {
     {entry,approver,reason,input,restored:selected.restored});
 }
 
-async function startApproval(ctx:Context,row:RevisionRow,definition:ParsedDefinition,workflow:ApprovalWorkflow,
+async function startApproval(ctx:SubmissionContext,row:RevisionRow,definition:ParsedDefinition,workflow:ApprovalWorkflow,
   directory:Directory,route:ResolvedRoute,answers:Record<string,CatalogAnswer>,
   manual?:{entry:QueueEntry;approver:string;reason:string;input:unknown;restored:boolean},
   requester=manual?.entry.requester_id ?? ctx.actor.id) {
@@ -635,7 +636,7 @@ async function startApproval(ctx:Context,row:RevisionRow,definition:ParsedDefini
   const contentVersion=resume ? manual.entry.content_version+1 : 1;
   const manager=route.steps.find(s=>s.kind==='manager');
   const checkManager=manual && !manual.restored ? noManager : 'p.manager_id=?';
-  const result = await commit(ctx, {
+  const result = await commitSubmission(ctx, {
     action: manual?'catalog.route':'catalog.submit', target: id,
     input: manual?.input ?? submissionInput(ctx,item,revision,answers,requester),
     gate: `SELECT 1 FROM catalog_revisions v JOIN users u ON u.id=? AND u.active=1
@@ -871,7 +872,8 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
       updated_at: row.updated_at,
       requester_id: row.requester_id,
       requester_name: row.requester_name,
-      ...(proxy ? {submitted_by:proxy.name,bind_subject:bindsProxySubject(ctx,row.item_id)} : {}),
+      ...(proxy ? {submitted_by:proxy.name,bind_subject:bindsProxySubject(ctx,row.item_id)}
+        : submitted?.draftId ? {bind_subject:true} : {}),
       ...(mail ? {mail} : {}),
       answers,
       fields: legacyFieldsProjection(visibleFields),
@@ -966,6 +968,7 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
   let nextRouteJson = row.route_json!;
   let nextRouteDigest = row.route_digest!;
   let actor: DecisionActor | null = null;
+  let fixedSubject=false;
   let resubmitManager: string | null | undefined;
 
   if (action === 'decision') {
@@ -985,12 +988,14 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
     if (action === 'cancel' && !['manager', 'owner', 'returned'].includes(row.state)) conflict();
     if (action === 'resubmit' && row.state !== 'returned') conflict();
     if (action === 'resubmit') {
-      const normalized = normalizeCatalogSubmission(definition.fields, answersInput);
+      const submitted=await submittedBy(ctx,id);
+      fixedSubject=!!submitted?.draftId || (!!submitted && submitted.actor_id!==row.requester_id && bindsProxySubject(ctx,row.item_id));
+      const values=fixedSubject && answersInput && typeof answersInput==='object' && !Array.isArray(answersInput)
+        ? {...answersInput,subject:row.requester_name} : answersInput;
+      const normalized = normalizeCatalogSubmission(definition.fields, values);
       if (!normalized.ok) invalid(issueText(normalized.issues));
       answers = normalized.answers;
-      const submitted=await submittedBy(ctx,id);
-      if (bindsProxySubject(ctx,row.item_id) && submitted && submitted.actor_id!==row.requester_id)
-        answers.subject=row.requester_name;
+      if (fixedSubject && answers.subject!==row.requester_name) conflict();
       const directory = await loadDirectory(ctx);
       if (!['manager', 'owner', 'returned'].includes(row.state)) conflict();
       const workflow = await submissionWorkflow(ctx,row.item_id,answers,definition.workflow);
@@ -1069,13 +1074,13 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
       ${mail ? `AND EXISTS (SELECT 1 FROM surf_current_approval_mail m
         WHERE m.id=? AND m.target_id=r.id AND m.recipient_user_id=viewer.id)` : ''}
       AND (${effectiveApproverSql('r')} = viewer.id OR ${delegationSql(effectiveApproverSql('r'), 'viewer')})`
-    : `${gateBase} AND r.requester_id = viewer.id${resubmitManager===undefined ? '' :
+    : `${gateBase} AND r.requester_id = viewer.id${fixedSubject ? " AND viewer.name=?" : ""}${resubmitManager===undefined ? '' :
       resubmitManager===null ? ` AND EXISTS (SELECT 1 FROM users p WHERE p.id=viewer.id AND ${noManager})`
         : ' AND viewer.manager_id=?'}`;
   const gateArgs: Value[] = action === 'decision'
     ? [ctx.actor.id, id, version, row.content_version, row.workflow_state, row.step_index,...(mail ? [mail] : [])]
     : [ctx.actor.id, id, version, row.content_version, row.workflow_state,
-      ...(resubmitManager ? [resubmitManager] : [])];
+      ...(fixedSubject ? [row.requester_name] : []),...(resubmitManager ? [resubmitManager] : [])];
   const result = await commit(ctx, {
     action: 'catalog.' + action, target: id, input,
     gate, gateArgs,

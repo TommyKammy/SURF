@@ -1,7 +1,15 @@
+import { live, requireLive } from './external-intake.js';
+import type { ExternalClient } from './external-auth.js';
 import { forbidden, HttpError, json, missing, uuid } from './http.js';
 import type { Actor } from './identity.js';
 
+export interface DraftPolicy {
+  client:string; itemId:string; mode:'open'|'paused'; fields:string[];
+  recipients:{ref:string;userId:string;department:string}[];
+}
+
 export interface Company {
+  requestDrafts?:DraftPolicy[];
   id: string;
   mode: 'demo' | 'locked';
   run: string;
@@ -10,6 +18,7 @@ export interface Company {
   contractorDemo?: boolean;
   entraLinks?: Record<string,string>;
   intake: boolean;
+  proposals: 'off'|'open'|'paused';
   channelDemo?: boolean;
   priorities?: number[][];
   contacts?: Record<string,{email:string; owner:string}>;
@@ -18,6 +27,8 @@ export interface Company {
   catalogProxies?: Record<string,string[]>;
   catalogOwners?: Record<string,Record<string,string>>;
   proxies: Record<string, string[]>;
+  caseClients?: ExternalClient[];
+  caseCursorSecret?: string;
   clients: {
     id: string;
     perMinute: number;
@@ -33,6 +44,10 @@ export function ticketParticipant(scoped:boolean, user:string) {
     AND ${user} NOT IN (SELECT value FROM json_each(tp.approvers)))` : '1';
 }
 
+export const draftPath = /^\/api\/v1\/external\/(catalog-items|request-drafts)(?:\/([^/]+))?$/;
+export const proposalPath = /^\/api\/v1\/external\/incident-proposals(?:\/([^/]+))?$/;
+export const externalCasePath = /^\/api\/v1\/external\/(incidents|requests)(?:\/([^/]+))?$/;
+
 // Only the launcher's server-side binding selects a site. Neither a URL
 // parameter nor the browser's session determines which persistence is mounted.
 export async function companyGate(db: D1DatabaseSession, company: Company, path: string) {
@@ -40,7 +55,7 @@ export async function companyGate(db: D1DatabaseSession, company: Company, path:
     .bind(company.id, company.run).first()) {
     throw new HttpError(503, 'COMPANY_NOT_READY', '会社別の環境を確認できません。');
   }
-  if (path === '/api/v1/external/summary') return;
+  if (path === '/api/v1/external/summary' || externalCasePath.test(path) || proposalPath.test(path) || draftPath.test(path)) return;
   if (company.mode !== 'demo' || /^\/api\/v1\/integrations(?:\/|$)/.test(path)) missing();
 }
 
@@ -73,8 +88,15 @@ async function reportClient(company: Company, request: Request) {
   for (const client of company.clients) {
     for (const key of client.keys) {
       const expected = Uint8Array.from(key.digest.match(/../g)!, pair => parseInt(pair,16));
-      if (subtle.timingSafeEqual(hash, expected) && key.expiresAt > now) match = client;
+      if (subtle.timingSafeEqual(hash, expected) && key.expiresAt > now) match = {id:client.id,perMinute:client.perMinute,expiresAt:key.expiresAt};
     }
+  }
+  // Optional restrictions for the outbound summary job. A key still has
+  // to authenticate on its own. The headers can only narrow its scope.
+  const expectedCompany = request.headers.get('x-surf-report-company');
+  const expectedClient = request.headers.get('x-surf-report-client');
+  if (expectedCompany !== null || expectedClient !== null) {
+    if (expectedCompany !== company.id || expectedClient !== match?.id) return;
   }
   return match;
 }
@@ -106,11 +128,15 @@ export async function externalSummary(db: D1DatabaseSession, company: Company | 
   // Admission and its audit receipt are one conditional write. Retries use
   // new correlation IDs and count towards the same rolling quota.
   const receipt = await db.prepare(`INSERT INTO surf_report_reads(id,occurred_at,client_id)
-    SELECT ?,unixepoch(),? WHERE
+    SELECT ?,unixepoch(),? WHERE ${live} AND
       (SELECT count(*) FROM surf_report_reads WHERE client_id=? AND occurred_at > unixepoch()-60) < ?`)
-    .bind(correlation,client.id,client.id,client.perMinute).run();
-  if (receipt.meta.changes !== 1) throw new HttpError(429, 'REPORT_LIMIT', '呼出回数の上限に達しました。');
+    .bind(correlation,client.id,company.id,company.run,client.expiresAt,client.id,client.perMinute).run();
+  if (receipt.meta.changes !== 1) {
+    await requireLive(db,company,client.expiresAt);
+    throw new HttpError(429, 'REPORT_LIMIT', '呼出回数の上限に達しました。');
+  }
   const counts = await db.prepare(`SELECT status,count(*) AS count FROM tickets
     WHERE parent_ticket_id IS NULL AND merged_into_id IS NULL GROUP BY status ORDER BY status`).all();
+  await requireLive(db,company,client.expiresAt);
   return json({ schemaVersion:1, company:company.id, correlationId:correlation, counts:counts.results });
 }

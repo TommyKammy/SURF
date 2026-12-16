@@ -25,7 +25,7 @@ export async function render() {
       showDetail({ label:'サービスカタログ', id: detail.item.item_id, title: detail.item.title, body: view.catalogPanel(detail.item) });
     }
   }
-  return view.catalogPage(items);
+  return view.catalogPage(items,state.user?.request_drafts);
 }
 
 function runtimeForm(form) {
@@ -69,4 +69,11 @@ export function submitForm(form, values) {
     location.hash = '#request/' + result.targetId;
   });
   return true;
+}
+
+export async function action(action,button) {
+  if (action === 'request-drafts' && state.user?.request_drafts) {
+    const {openDrafts} = await import('./request-drafts.js');
+    if (button.isConnected && state.user?.request_drafts) openDrafts();
+  }
 }

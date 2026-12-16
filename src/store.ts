@@ -80,7 +80,7 @@ function operationId(ctx: Context) {
   return operation;
 }
 
-async function requestHash(action: string, input: unknown) {
+export async function requestHash(action: string, input: unknown) {
   const fingerprint = JSON.stringify([action, input]);
   const hashBytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(fingerprint));
   return Array.from(new Uint8Array(hashBytes), (byte) => byte.toString(16).padStart(2, '0')).join('');

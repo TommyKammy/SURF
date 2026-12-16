@@ -271,3 +271,32 @@ test('an unchanged draft cannot be published twice and revisions are append-only
   await assert.rejects(app.db.prepare('UPDATE automation_revisions SET rules = ? WHERE revision = 1').bind('[]').run());
   await assert.rejects(app.db.prepare('DELETE FROM automation_runs').run());
 });
+
+test('proposal acceptance uses the portal routing, assignment, priority and SLA exactly once',async t=>{
+  const {setup,example}=await import('./proposal-helpers.mjs');
+  const s=await setup(t);
+  const agent=await s.login('agent'),admin=await s.login('admin');
+  const id=await s.propose();
+  const stale=await s.review(id,agent);
+  const current=await json(await s.call('automation',admin));
+  const saved=await json(await s.call('automation/draft',admin,{version:current.draft.version,rules:[
+    rule('VPN', 'ticket.created',{keywords:['vpn']},{groupId:'helpdesk',assign:'fixed',assigneeId:'agent',priority:2}),
+  ]},'PUT'));
+  await json(await s.call('automation/publish',admin,{draftVersion:saved.draft.version}));
+  assert.equal((await s.decide(stale,agent)).status,409);
+  const reviewed=await s.review(id,agent);
+  const {externalRef,...input}=example;
+  const normal=await json(await s.call('tickets',agent,input));
+  const via=await json(await s.decide(reviewed,agent));
+  const profile=tid=>s.db.prepare(`SELECT t.priority,t.group_id,t.assignee_id,t.requester_id,t.kind,t.status,
+    i.state,s.priority sla,s.first_response_minutes,s.resolution_minutes FROM tickets t
+    JOIN surf_incidents i ON t.id=i.ticket_id JOIN ticket_sla s ON s.ticket_id=t.id WHERE t.id=?`).bind(tid).first();
+  const actual=await profile(via.targetId);
+  assert.deepEqual(actual,await profile(normal.targetId));
+  assert.equal(actual.assignee_id,'agent');
+  assert.equal(actual.priority,2);
+  assert.equal((await s.propose()),id);
+  assert.equal(await s.count('automation_runs','ticket_id=?',via.targetId),1);
+  assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",via.targetId),1);
+  assert.equal((await json(await s.machine('/'+id))).incidentId,via.targetId);
+});

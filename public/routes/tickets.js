@@ -1305,7 +1305,10 @@ async function renderListPage(params, signal, user) {
   const selected = detailVisible ? id : '';
   const filterContext = { role: activeUser.role, intake: activeUser.incident_intake, groups: navigation.groups, labels: navigation.labels, queue, groupId };
   viewCountQuery = { groupId: groupId || navigation.groups[0]?.id || '' };
-  return header('チケット', '受け付けた問い合わせと対応状況を確認できます。', newTicket()) +
+  const actions = activeUser.incident_proposals && !state.auditor?.granted
+    ? `<div class="form-actions"><button class="button secondary" data-action="incident-proposals">${locale().startsWith('en')?'Incident proposals':'起票候補'}</button>${newTicket()}</div>`
+    : newTicket();
+  return header('チケット', '受け付けた問い合わせと対応状況を確認できます。', actions) +
     view.ticketViews(params, { ...filterContext, groupId: groupId || navigation.groups[0]?.id || '' }) +
     `<section class="card">${view.ticketFilters(params, filterContext)}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor })}</div></section>`;
 }

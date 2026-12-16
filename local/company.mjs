@@ -1,10 +1,11 @@
+import { caseClientsFor, draftPolicies } from './case-client.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 
 export const marker = 'surf-organization-v1';
 const validId = /^[a-z][a-z0-9-]{1,31}$/;
 
-export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients,
-  intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree } = {}) {
+export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients, caseClients,
+  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree } = {}) {
   if (typeof id !== 'string' || !validId.test(id) || !['demo', 'locked'].includes(mode)) {
     throw new Error('Invalid SURF company or mode');
   }
@@ -104,7 +105,9 @@ export function companyOptions({ id, mode = 'locked', approvers = [], managerAlt
     }
     return { id:clientId, perMinute, keys };
   });
-  return { id, mode, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, run: randomUUID() };
+  if (!['off','open','paused'].includes(proposals) || (proposals!=='off' && !intake)) throw new Error('Invalid SURF_PROPOSAL_INTAKE');
+  const machineClients=caseClientsFor(id,caseClients);
+  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, run: randomUUID() };
 }
 
 export async function upgradeCompany(db) {

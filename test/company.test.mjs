@@ -5,6 +5,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { seal, unseal, recover, disposition, preserveAudit, verifyAuditCopy } from '../local/company-vault.mjs';
 import { join } from 'node:path';
 import { build } from 'esbuild';
+import { issueCaseClient } from '../local/case-client.mjs';
 import { start } from '../local/runtime.mjs';
 import { checkCompany, companyOptions } from '../local/company.mjs';
 import { fixture } from '../local/assist-fixture.mjs';
@@ -449,4 +450,39 @@ test('Chrome keeps user roles separate across ports and rechecks an open auditor
     await until("!document.querySelector('#main .audit-list') && !document.querySelector('#main').hasAttribute('aria-busy')");
     assert.equal(await evaluate("fetch('/api/v1/audit').then(r=>r.status)"),403);
   });
+});
+
+test('case audit data and the restored installation preserve scope without storing credentials',async t=>{
+  const dir=await temporary(t), source=dir+'/source',target=dir+'/restore';
+  const grant={company:'alpha',client:'desk',source:'monitor',mode:'machine',groups:['helpdesk'],
+    scopes:['incident.read'],coverage:'group',enabled:true,expiresAt:Date.now()+300000};
+  const settings={caseClients:[await issueCaseClient(grant,20,dir+'/demo.key')],intake:true};
+  const key=await readFile(dir+'/demo.key','utf8');
+  const s=await site(t,'alpha',settings,source);
+  const read=(url,ref='')=>fetch(url+'/api/v1/external/incidents'+ref,{headers:{authorization:'Bearer '+key}}).then(ok);
+  const user=await s.login('requester'), agent=await s.login('agent');
+  const {ticket}=await ok(await s.call('tickets',user,{title:'vault-private-sample',description:'vault-private-sample',
+    impact:2,urgency:2,intakeVersion:'1',topic:'network'}));
+  await ok(await s.call('tickets/'+ticket.id+'/accept',agent,{}));
+  const page=await read(s.origin);
+  assert.equal(page.items.length,1);
+  const empty=await read(s.origin,'?externalRef=sample-hidden');
+  assert.equal(empty.items.length,0);
+  await s.close();
+  const config={company:'alpha',key:randomBytes(32).toString('hex')};
+  await seal({...config,source,kind:'audit',output:dir+'/audit.enc'});
+  const {records}=await unseal({...config,kind:'audit',input:dir+'/audit.enc'});
+  assert.equal(records.caseAdmissions.length,2);
+  assert.equal(records.caseReads.length,2);
+  assert.deepEqual(records.caseReads.map(r=>r.returned).sort(),[0,1]);
+  assert.ok(records.caseReads.some(r=>r.correlation_id===page.correlationId&&r.result==='OK'));
+  assert.ok(!JSON.stringify(records).includes(key));
+  assert.doesNotMatch(JSON.stringify(records),/sample-hidden|vault-private-sample/);
+  await seal({...config,source,kind:'backup',output:dir+'/backup.enc'});
+  const {data}=await recover({...config,input:dir+'/backup.enc',target});
+  const app=await site(t,'alpha',{mode:'locked'},data);
+  assert.equal((await fetch(app.origin+'/api/v1/external/incidents',{headers:{authorization:'Bearer '+key}})).status,404);
+  await app.close();
+  const reenabled=await site(t,'alpha',{...settings,mode:'locked'},data);
+  assert.deepEqual((await read(reenabled.origin)).items,page.items);
 });

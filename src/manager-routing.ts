@@ -1,3 +1,4 @@
+import { commitSubmission, type SubmissionContext } from './draft-submission.js';
 import { notSubmitter } from './request-access.js';
 import { conflict, field, forbidden, integer, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
@@ -16,13 +17,14 @@ export interface QueueEntry {
   version:number; content_version:number; created_at:string; answers_json:string; state:'routing'|'cancelled'; updated_at:string; title:string; can_route:number;
 }
 
-export function submissionInput(ctx:Context, item:string, revision:number, answers:unknown, requester:string) {
-  return [item,revision,answers,...(requester===ctx.actor.id ? [] : [requester])];
+export function submissionInput(ctx:SubmissionContext, item:string, revision:number, answers:unknown, requester:string) {
+  return [item,revision,answers,...(requester===ctx.actor.id ? [] : [requester]),
+    ...(ctx.draft ? [ctx.draft.id,ctx.draft.reviewId] : [])];
 }
 
-export async function holdRequest(ctx:Context, item:string, revision:number, answers:unknown, requester:string) {
+export async function holdRequest(ctx:SubmissionContext, item:string, revision:number, answers:unknown, requester:string) {
   const id=crypto.randomUUID();
-  const result=await commit(ctx,{
+  const result=await commitSubmission(ctx,{
     action:'catalog.submit',target:id,input:submissionInput(ctx,item,revision,answers,requester),
     gate:`SELECT 1 FROM users p WHERE p.id=? AND p.active=1 AND ${noManager}
       ${requester!==ctx.actor.id ? "AND p.role='requester'" : ''}`,
@@ -62,6 +64,7 @@ export async function holdReturned(ctx:Context,id:string,version:number,answers:
 }
 
 const independentDesk=`${deskOperator} AND ${notSubmitter('q.id','u.id')}`;
+export const queueVisible=`(p.id=u.id OR u.role='admin' OR (q.state='routing' AND ${independentDesk}))`;
 const queueJoin=`FROM surf_manager_queue q JOIN users p ON p.id=q.requester_id
   JOIN catalog_revisions v ON v.item_id=q.item_id AND v.revision=q.catalog_revision
   JOIN users u ON ${activeActor}`;
@@ -85,7 +88,7 @@ export function queueEntry(ctx:Context,id:string) {
     p.name AS requester_name,v.title,q.answers_json,
     (q.state='routing' AND ${independentDesk} AND p.id<>u.id) AS can_route
     ${queueJoin} WHERE q.id=? AND q.state<>'routed'
-    AND (p.id=u.id OR u.role='admin' OR (q.state='routing' AND ${independentDesk}))`,ctx.actor.id,id).first<QueueEntry>();
+    AND ${queueVisible}`,ctx.actor.id,id).first<QueueEntry>();
 }
 
 // Try only explicitly authorized substitutes. If the directory has been

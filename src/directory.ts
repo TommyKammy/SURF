@@ -1,3 +1,4 @@
+import { viewerClients } from './case-viewers.js';
 import { ticketParticipant } from './company.js';
 import { catalogRevisionCarryStatement, prepareCatalogRevisionCarry } from './catalog-revision-carry.js';
 import { choice, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
@@ -220,8 +221,13 @@ export async function meRead(ctx: Context) {
   const { company } = ctx;
   const row = await userRecord(ctx, ctx.actor.id);
   if (!row) missing();
-  return json({ user: { ...mapUser(row), ...(company ? {
+  const clients=company ? viewerClients(company,ctx.actor.id).map(g=>g.client) : [];
+  return json({ user: { ...mapUser(row), ...(clients.length?{case_viewers:clients}:{}), ...(company ? {
     company:company.id, approval_only:company.approvers.includes(ctx.actor.id),
+    ...(ctx.actor.role==='requester' && company.requestDrafts?.some(p=>p.recipients.some(r=>
+      r.userId===ctx.actor.id && r.department===ctx.actor.department)) ? {request_drafts:true} : {}),
+    ...(company.intake && company.proposals!=='off' && ctx.actor.role!=='requester'
+      && !company.approvers.includes(ctx.actor.id) ? {incident_proposals:true} : {}),
     ...(company.intake ? { incident_intake:true } : {}),
   } : {}) } });
 }

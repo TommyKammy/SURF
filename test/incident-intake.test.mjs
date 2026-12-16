@@ -183,3 +183,40 @@ test('Chrome requester and agent use the linked portal fields without saving pro
     await until("document.querySelector('[data-intake-summary]')?.innerText.includes('代理起票')");
   });
 });
+
+test('Chrome shows the proposal queue only to staff and requires a separate explicit decision', {skip:!chromeAvailable},async t=>{
+  const {setup,example}=await import('./proposal-helpers.mjs');
+  const s=await setup(t);
+  const id=await s.propose({...example,title:'<VPN> & notice'});
+  const select=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  for (const role of ['requester','agent']) {
+    await browser(t,async({cdp,evaluate,until})=>{
+      const click=async selector=>{
+        await until(select(selector)+' !== null');
+        await evaluate(select(selector)+'.click()');
+      };
+      await cdp.send('Page.navigate',{url:s.origin});
+      await click('[data-action="login"][data-id="'+role+'"]');
+      await until(select('#main [data-action="new-ticket"]')+' !== null');
+      await evaluate("location.hash='#tickets'");
+      await until(select('[data-ticket-list]')+' !== null');
+      const queue='[data-action="incident-proposals"]';
+      if (role==='requester') {
+        assert.equal(await evaluate(select(queue)+' === null'),true);
+        return;
+      }
+      await click(queue);
+      await click('[data-proposal="'+id+'"]');
+      await until(select('.proposal-desk [name=title]')+' !== null');
+      assert.equal(await evaluate(select('.proposal-desk [name=title]')+'.value'),'<VPN> & notice');
+      await evaluate(select('.proposal-desk [name=title]')+'.value="Reviewed VPN"');
+      await click('.proposal-desk button[type=submit]');
+      await until(select('.proposal-desk [value=accept]')+' !== null');
+      assert.match(await evaluate("document.querySelector('#dialog').innerText"),/Reviewed VPN/);
+      assert.equal(await s.count('surf_case_links'),0);
+      await click('.proposal-desk [value=accept]');
+      await until("location.hash.startsWith('#tickets?id=') && !document.querySelector('#dialog').open");
+      assert.equal(await s.count('tickets',"title='Reviewed VPN' AND requester_id='agent'"),1);
+    });
+  }
+});

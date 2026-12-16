@@ -1,6 +1,6 @@
 import {
   accountName, allowsNavigation, api, applyLanguage, applyStaticText, channel, closeDetail, dom, loadAccounts,
-  loadAuditorStatus, openDialog, refreshChrome, rememberLocation, reset, setRenderer,
+  loadAuditorStatus, refreshChrome, rememberLocation, reset, setRenderer,
   setUnauthorizedHandler, showError, stableLocation, state,
 } from './core.js';
 import { escape as e, icon, loadLanguage, loadTranslations, t } from './ui.js';
@@ -235,9 +235,9 @@ async function render(focus = false) {
 
 async function openAccountMenu() {
   if (!state.user) return;
-  const [{ accountMenu }] = await Promise.all([import('./account-menu.js'), ensureAccounts(state.signal)]);
+  const [{ showAccountMenu }] = await Promise.all([import('./account-menu.js'), ensureAccounts(state.signal)]);
   if (!state.user || state.signal.aborted) return;
-  openDialog(t('アカウント'), accountMenu(accountChoices()));
+  showAccountMenu(accountChoices());
 }
 
 async function authenticate(id) {
@@ -315,6 +315,11 @@ document.addEventListener('click', async (event) => {
   if (action === 'close-detail') return closeActiveDetail(true);
   if (action === 'menu') return setMenu(!shell.classList.contains('menu-open'));
   if (action === 'palette' && !state.user?.approval_only) return keys('palette');
+  if (action === 'incident-proposals' && state.user?.incident_proposals) {
+    const {openProposalDesk} = await import('./routes/incident-proposals.js');
+    if (button.isConnected) openProposalDesk();
+    return;
+  }
   if (action === 'new-ticket') {
     await loadTranslations(['tickets']);
     if (!button.isConnected) return;

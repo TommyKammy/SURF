@@ -47,6 +47,19 @@ async function auditRecords(db) {
   for (const [name,sql] of Object.entries(queries)) {
     records[name] = (await db.prepare(sql).all()).results;
   }
+  if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_case_reads'").first()) {
+    records.caseAdmissions = (await db.prepare('SELECT * FROM surf_case_admissions').all()).results;
+    records.caseReads = (await db.prepare('SELECT * FROM surf_case_reads').all()).results;
+  }
+  if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_proposal_access'").first()) {
+    records.proposalAccess = (await db.prepare('SELECT * FROM surf_proposal_access').all()).results;
+    records.proposalReviews = (await db.prepare('SELECT * FROM surf_proposal_reviews').all()).results;
+  }
+  if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_draft_access'").first()) {
+    records.draftAccess = (await db.prepare('SELECT * FROM surf_draft_access').all()).results;
+    records.draftDecisions = (await db.prepare(`SELECT id,client_id,source,item_id,revision,external_fields,
+      initial_hash,created_at,expires_at,decision_event,review_id,submitted_revision,request_id FROM surf_request_drafts`).all()).results;
+  }
   return {policy,records};
 }
 

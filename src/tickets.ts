@@ -1295,13 +1295,20 @@ export function insertTicket(ctx: Context, event: string, now: string, ticket: {
   ticket.urgency, ticket.group, ticket.routingSource ?? 'request', now, now, ticket.kind, ...assignment.args, event);
 }
 
-export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: (task: () => Promise<void>) => void; providers: string[] }) {
+// Only supplied by the authenticated review handler. The operation gate,
+// ticket, effects and proposal decision share one commit.
+type ProposalDecision = {
+  id:string; reviewId:string; hash:string; body:Record<string,unknown>;
+  gate:string; args:Value[];
+};
+export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: (task: () => Promise<void>) => void; providers: string[] },
+  proposal?:ProposalDecision) {
   // The published rules are read while the body is parsed; a refused body
   // leaves the read unobserved, so its failure is not an unhandled rejection.
   const rules = automationFor(ctx.db, 'ticket.created');
   rules.catch(() => undefined);
-  const configured = web && ctx.company?.intake;
-  const body = await jsonInput(ctx.request, ['title','description','impact','urgency','kind',
+  const configured = (web || proposal) && ctx.company?.intake;
+  const body = proposal?.body ?? await jsonInput(ctx.request, ['title','description','impact','urgency','kind',
     ...(configured ? intakeFields : ['category','externalAssist','policyAssist','policyQuestion','policyAutoReply','autoEscalation','autoReply','dialogue','knowledgeAssist','shadowVersion','limitedVersion'])]);
   const intake = configured ? await readIntake(ctx,body) : null;
   const target = intake?.target;
@@ -1346,6 +1353,7 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
     inboundKey:intake?.event?.key,
     action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind,
       ...(intake ? [intake.snapshot, target?.id ?? null] : []),
+      ...(proposal ? [proposal.id,proposal.reviewId,proposal.hash] : []),
       ...(consent.length ? [consent] : []), ...(policyConsent ? [{policyConsent}] : []), ...(auto ? [{ auto }] : []), ...(reply ? [{ autoReply:reply }] : []),
       ...(direct ? [{policyAutoReply:true}] : []), ...(clarify ? [{clarify}] : []), ...(dialogue ? [{dialogue}] : []), ...(knowledgeConsent.length ? [{ knowledgeConsent }] : []), ...(shadow ? [{shadow}] : []), ...(limited ? [{limited}] : [])],
     gate: `SELECT 1 FROM users u WHERE ${activeActor}
@@ -1353,13 +1361,14 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
         ${target ? `AND (u.role='admin' OR (u.role='agent' AND EXISTS
           (SELECT 1 FROM memberships m WHERE m.user_id=u.id AND m.group_id=g.id)))` : ''})
       ${intake?.event?.gate ?? ''}
+      ${proposal ? 'AND '+proposal.gate : ''}
       ${target ? `AND EXISTS (SELECT 1 FROM users req WHERE req.id=? AND req.active=1 AND req.role='requester'
         AND req.department IS ?)` : ''}
       AND EXISTS (SELECT 1 FROM assist_modes m WHERE m.version=(SELECT max(version) FROM assist_modes)
         AND ((m.mode='shadow' AND m.version=?) OR (m.scopes IS NOT NULL AND m.version=?)
           OR (? IS NULL AND ((m.mode='normal' AND m.scopes IS NULL) OR ?=0))) AND (?=0 OR (m.mode='normal' AND m.scopes IS NULL)))
       ${direct ? `AND u.role='requester' AND ${policyEligible('u')} AND ${hasPolicyGrant}` : ''}`,
-    gateArgs: [ctx.actor.id,intake?.group ?? 'helpdesk',...(intake?.event?.args ?? []),...(target ? [target.id,target.department] : []),
+    gateArgs: [ctx.actor.id,intake?.group ?? 'helpdesk',...(intake?.event?.args ?? []),...(proposal?.args ?? []),...(target ? [target.id,target.department] : []),
       shadow,limited,shadow ?? limited,Number(!!(auto || reply)),Number(clarify || direct)],
     detail: intake ? '?' : `(SELECT json_object('status','open','group',COALESCE(r.group_id,'helpdesk'),
       'routingSource',CASE WHEN r.group_id IS NULL THEN 'request' ELSE 'category' END,'kind',?)
@@ -1368,6 +1377,7 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
         AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = r.group_id AND g.active = 1))`,
     detailArgs: intake ? [JSON.stringify({status:'open',group:intake.group,routingSource:'category',kind,
       intake:intake.snapshot, requesterId:target?.id ?? ctx.actor.id,
+      ...(proposal ? {proposalId:proposal.id,reviewId:proposal.reviewId,inputHash:proposal.hash} : {}),
       ...(matrix ? {impact,urgency,priorities:matrix,slaProfile:'incident-v1'} : {})})] : [kind, category],
     write: (event, now) => [insertTicket(ctx, event, now, {
       id, requester: target?.id ?? ctx.actor.id, title, description, category, impact:storedImpact, urgency:storedUrgency,
@@ -1376,6 +1386,8 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
       event, now, ticketId: id, trigger: 'ticket.created',
       facts: { category, kind, text: `${title}\n${description}`, department: target ? target.department : ctx.actor.department },
     }), ...(intake ? startIncident(ctx,event,id,now,impact,urgency) : []),
+    ...(proposal ? [statement(ctx,`UPDATE surf_incident_proposals SET state='created',version=version+1,
+      updated_at=?,decision_event=?,ticket_id=? WHERE id=? AND ${committed}`,now,event,id,proposal.id,event)] : []),
     ...(intake?.contact && intake.snapshot.department
       ? [queueGuidance(ctx,event,id,now,intake.snapshot.department)] : []),
     ...(web && !intake ? [assistIntake(ctx, event, id, now, consent, knowledgeConsent, policyConsent, clarify), routingIntake(ctx, event, auto, limited),

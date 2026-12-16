@@ -49,7 +49,7 @@ function conditionMatches(condition, answers) {
   return condition.operator === 'equals' ? equal : !equal;
 }
 
-function control(entry, value, id, hidden) {
+function control(entry, value, id, hidden, readOnly) {
   const name = escape(entry.key);
   const required = entry.required ? ' required' : '';
   const disabled = hidden ? ' disabled' : '';
@@ -73,7 +73,7 @@ function control(entry, value, id, hidden) {
       ${entry.min === undefined ? '' : `min="${escape(entry.min)}"`}
       ${entry.max === undefined ? '' : `max="${escape(entry.max)}"`} step="any"${required}${disabled}>`;
   } else {
-    input = `<input id="${id}" name="${name}" maxlength="${escape(entry.maxLength ?? 600)}" value="${escape(value)}"${required}${disabled}>`;
+    input = `<input id="${id}" name="${name}" maxlength="${escape(entry.maxLength ?? 600)}" value="${escape(value)}"${required}${disabled}${readOnly ? ' readonly' : ''}>`;
   }
   return `<div class="catalog-field workflow-runtime-field${hidden ? ' is-hidden' : ''}"
     data-field-key="${name}"${entry.visibleWhen ? ` data-visible-when="${escape(JSON.stringify(entry.visibleWhen))}"` : ''}>
@@ -88,13 +88,14 @@ function answerValue(entry, answers) {
   return '';
 }
 
-export function renderRuntimeFields(fields, answers = {}, prefix = 'workflow-runtime-field') {
+export function renderRuntimeFields(fields, answers = {}, prefix = 'workflow-runtime-field', fixedSubject = null) {
   const known = {};
   return fields.map((entry, index) => {
     const visible = conditionMatches(entry.visibleWhen, known);
-    const value = answerValue(entry, answers);
+    const bound = fixedSubject != null && entry.key === 'subject';
+    const value = bound ? fixedSubject : answerValue(entry, answers);
     if (visible && entry.key) known[entry.key] = value;
-    return control(entry, value, `${prefix}-${index}`, !visible);
+    return control(entry, value, `${prefix}-${index}`, !visible, bound);
   }).join('');
 }
 
@@ -114,7 +115,8 @@ export function renderRuntimeRequestForm({
       </select>
       <small class="muted">代理申請の進捗確認・修正・取消は選択した方が行います。</small>
     </div>` : ''}
-    ${renderRuntimeFields(fields, resubmit ? (request?.answers ?? answers) : answers)}
+    ${renderRuntimeFields(fields, resubmit ? (request?.answers ?? answers) : answers, undefined,
+      resubmit && request.bind_subject ? request.requester_name : null)}
     ${resubmit && request.bind_subject ? '<small class="muted">対象者には申請者の登録名を使用します。</small>' : ''}
     <p class="form-error" hidden></p>
     <div class="form-actions"><button class="button primary" type="submit">${escape(t(resubmit ? '修正して再申請' : '承認を依頼する'))}</button></div>

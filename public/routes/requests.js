@@ -1,5 +1,5 @@
 import { api, notify, openDialog, showDetail, showDetailError, state, submit, update } from '../core.js';
-import { t } from '../ui.js';
+import { getLanguage, t } from '../ui.js';
 import * as view from '../views/catalog.js';
 import { refreshRuntimeForm, runtimeRequestPayload } from '../workflow-runtime-ui.js';
 
@@ -71,6 +71,12 @@ export function action(name) {
 }
 
 export function submitForm(form, values) {
+  if (form.hasAttribute('data-read-review')) {
+    const en=getLanguage()==='en';
+    submit(form,'requests/' + state.current.id + '/read-review','POST',values,
+      ()=>update(en?'External access updated.':'外部照会の設定を更新しました。'));
+    return true;
+  }
   if (form.id === 'catalog-route') {
     submit(form,'requests/' + state.current.id + '/route','POST',{version:state.current.version,...values},()=>{
       if (location.hash==='#requests?mode=routing') return update(t('承認を依頼しました。'));
