@@ -165,3 +165,151 @@ test('an inbound follow-up can refer to a reply only in its own channel and comp
   assert.equal(pair.filter(x=>x.replay).length,1);
   assert.equal(await s.db.prepare('SELECT count(*) n FROM replies WHERE ticket_id=?').bind(targetId).first('n'),2);
 });
+
+test('Teams candidates only show own company incidents and an explicit continuation posts once',async t=>{
+  const s=await setup(t);
+  const {ticket}=await ok(await s.create(issue));
+  const other=await ok(await s.call('tickets',s.desk,{...issue,title:'別の依頼者'}));
+  const list=async()=> (await ok(await s.call('teams-cases',s.user))).cases;
+  const cases=await list();
+  assert.deepEqual(cases.map(c=>c.id),[ticket.id]);
+  assert.ok(!JSON.stringify(cases).includes(issue.description));
+  assert.equal((await s.call('teams-cases',s.desk)).status,403);
+  const input=reply('teams','continue','case:'+ticket.id+':'+ticket.version);
+  assert.equal((await s.respond({...input,inReplyTo:'case:'+other.ticket.id+':1'})).status,404);
+  assert.equal((await s.respond({...input,channel:'email'})).status,404);
+  assert.equal((await s.respond({...input,channelCompany:'beta'})).status,403);
+  const pair=await Promise.all([s.respond(input).then(ok),s.respond(input).then(ok)]);
+  assert.equal(pair.filter(r=>!r.replay).length,1);
+  assert.ok(pair.every(r=>r.targetId===ticket.id));
+  assert.equal((await s.respond({...input,body:'変更'})).status,409);
+  assert.equal((await s.respond({...input,messageId:'different'})).status,409);
+  assert.equal((await s.create(incoming('teams','continue'))).status,409);
+  const updated=await s.detail(ticket.id);
+  assert.equal(updated.channelThreads.refs.teams,'in:continue');
+  assert.equal(updated.incident_state,'replied');
+  assert.equal(updated.intake.channel,'portal');
+  assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),1);
+  assert.equal(await s.db.prepare('SELECT count(*) n FROM replies WHERE ticket_id=?').bind(ticket.id).first('n'),1);
+  await s.db.prepare("UPDATE delivery_destinations SET active=0 WHERE user_id='requester' AND channel='teams'").run();
+  assert.deepEqual(await list(),[]);
+  assert.equal((await s.respond(input)).status,403);
+  assert.equal((await s.detail(ticket.id)).channelThreads,undefined);
+});
+
+test('Teams case selection does not reopen resolved incidents or carry a reply across updates',async t=>{
+  const s=await setup(t);
+  const {ticket}=await ok(await s.create(issue));
+  const path='tickets/'+ticket.id;
+  const send=version=>s.respond(reply('teams','update','case:'+ticket.id+':'+version));
+  await ok(await s.call(path+'/accept',s.desk,{}));
+  assert.equal((await send(ticket.version)).status,409);
+  const current=await s.detail(ticket.id);
+  await ok(await s.call(path,s.desk,{status:'resolved',version:current.version,category:current.category,
+    groupId:current.group_id,assigneeId:current.assignee_id,tags:current.tags,impact:current.impact,urgency:current.urgency},'PATCH'));
+  const done=await s.detail(ticket.id);
+  assert.equal(done.status,'resolved');
+  assert.equal((await send(done.version)).status,409);
+  assert.equal((await s.detail(ticket.id)).status,'resolved');
+  assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),0);
+});
+
+test('Teams case ranking prefers an explicit number and never infers a match for another number',async()=>{
+  const {teamsMatches}=await import('../public/views/teams-cases.js');
+  const rows=[{number:2,title:'VPN 接続不可'},{number:10,title:'VPN 接続時のエラー'}];
+  assert.deepEqual(teamsMatches(rows,'ＶＰＮを再試行しました',''),rows);
+  assert.deepEqual(teamsMatches(rows,'再度試した','VPN 接続時のエラー'),[rows[1],rows[0]]);
+  assert.deepEqual(teamsMatches(rows,'ＩＮＣ－００１０の続き','VPN 接続不可'),[rows[1]]);
+  assert.deepEqual(teamsMatches(rows,'INC-0100のVPN不具合',''),[]);
+});
+
+test('Chrome links a Teams follow-up to one portal incident and returns delivered progress', {skip:!chromeAvailable},async t=>{
+  const s=await setup(t);
+  await ok(await s.call('notification-preferences',s.user,{preferences:[{kind:'public_reply',teams:true}]},'PATCH'));
+  const {ticket}=await ok(await s.create({...issue,title:'社外から VPN に接続できない'}));
+  const path='tickets/'+ticket.id;
+  const body='VPN は再起動後も接続できません。';
+  await browser(t,async({cdp,evaluate,until})=>{
+    const click=selector=>evaluate(`document.querySelector('${selector}').click()`);
+    const fill=(name,value)=>evaluate(`(()=>{
+      const input=document.querySelector('#create-ticket').elements.namedItem('${name}');
+      input.value=${JSON.stringify(value)};
+      for(const type of ['input','change']) input.dispatchEvent(new Event(type,{bubbles:true}));
+    })()`);
+    await cdp.send('Page.navigate',{url:s.origin});
+    await until("!!document.querySelector('[data-action=login][data-id=requester]')");
+    await click('[data-action=login][data-id=requester]');
+    await until("!!document.querySelector('#main [data-action=new-ticket]')");
+    await click('#main [data-action=new-ticket]');
+    await until("!!document.querySelector('#create-ticket [name=channel]')");
+    await fill('description',body);
+    const start=performance.now();
+    await fill('channel','teams');
+    await until("!!document.querySelector('[data-teams-review]')");
+    const candidates=Math.round(performance.now()-start);
+    await fill('description','INC-999999の進捗は？');
+    assert.equal(await evaluate("!!document.querySelector('[data-teams-review]')"),false);
+    await fill('description',body);
+    assert.match(await evaluate("document.querySelector('[data-teams-cases]').innerText"),/同じ問い合わせ.*VPN/s);
+    for(const width of [1280,375]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:850,deviceScaleFactor:1,mobile:false});
+      assert.ok(await evaluate("Array.from(document.querySelectorAll('[data-teams-cases],#create-ticket')).every(el=>el.scrollWidth<=el.clientWidth+1)"));
+    }
+    await click('[data-teams-review]');
+    assert.equal(await evaluate("document.querySelector('[data-teams-cases] .body-text').innerText"),body);
+    await fill('description','内容の修正');
+    assert.equal(await evaluate("!!document.querySelector('[data-teams-confirm]')"),false);
+    await fill('description',body);
+    await click('[data-teams-review]');
+    await fill('channel','email');
+    assert.equal(await evaluate("!!document.querySelector('[data-teams-confirm]')"),false);
+    await fill('channel','teams');
+    await until("!!document.querySelector('[data-teams-review]')");
+    await click('[data-teams-review]');
+    await ok(await s.call(path+'/accept',s.desk,{}));
+    await click('[data-teams-confirm]');
+    await until("document.querySelector('[data-teams-failure]')?.hidden===false");
+    assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),0);
+    await click('[data-teams-refresh]');
+    await until("!!document.querySelector('[data-teams-review]')");
+    await click('[data-teams-review]');
+    const send=performance.now();
+    await click('[data-teams-confirm]');
+    await until(`document.querySelector('[data-conversation-history]')?.innerText.includes(${JSON.stringify(body)})`);
+    t.diagnostic(JSON.stringify({candidates,send:Math.round(performance.now()-send)}));
+    assert.equal(await evaluate('location.hash'),'#ticket/'+ticket.id);
+    assert.match(await evaluate("document.querySelector('[data-reply-source]').innerText"),/Teams/);
+    const desk=await ok(await s.call(path,s.desk));
+    assert.equal(desk.replies[0].channel,'teams');
+    assert.equal(desk.ticket.channelThreads,undefined);
+    assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_incidents').first('n'),1);
+    assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),1);
+    assert.equal(await s.db.prepare('SELECT count(*) n FROM replies WHERE ticket_id=?').bind(ticket.id).first('n'),1);
+    assert.equal(await s.db.prepare('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?').bind(ticket.id).first('first_response_at'),null);
+    for(const [visibility,comment] of [['private','担当者メモ'],['public','VPN の接続先を再選択してください。']])
+      await ok(await s.call(path+'/replies',s.desk,{visibility,body:comment}));
+    await s.run();
+    const latest=await s.detail(ticket.id);
+    assert.match(latest.channelThreads.teamsNotice,/回答をご確認/);
+    assert.doesNotMatch(latest.channelThreads.teamsNotice,/担当者メモ|非公開テスト詳細/);
+    await cdp.send('Page.reload',{ignoreCache:true});
+    await until("!!document.querySelector('[data-teams-notice]')");
+    assert.match(await evaluate("document.querySelector('[data-teams-notice]').innerText"),/回答をご確認/);
+    assert.match(await evaluate("document.querySelector('[data-conversation-history]').innerText"),/接続先を再選択/);
+    assert.equal(await evaluate("document.body.innerText.includes('担当者メモ')"),false);
+  });
+  await browser(t,async({cdp,evaluate,until})=>{
+    await cdp.send('Page.navigate',{url:s.origin});
+    await until("!!document.querySelector('[data-action=login][data-id=agent]')");
+    await evaluate("document.querySelector('[data-action=login][data-id=agent]').click()");
+    await until("location.hash==='#home' && !document.querySelector('#account').hidden");
+    await evaluate(`location.hash='#ticket/${ticket.id}'`);
+    await until("!!document.querySelector('[data-reply-source]')");
+    const entry=await evaluate("document.querySelector('[data-reply-source]').closest('li').innerText");
+    assert.match(entry,/Teams/);
+    assert.ok(entry.includes(body));
+    assert.match(await evaluate("document.querySelector('[data-intake-summary]').innerText"),/ポータル/);
+    assert.equal(await evaluate("!!document.querySelector('[data-teams-notice]')"),false);
+    assert.match(await evaluate("document.querySelector('[data-conversation-history]').innerText"),/担当者メモ/);
+  });
+});

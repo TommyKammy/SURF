@@ -599,7 +599,10 @@ interface ReplyCursor {
   snapshot: number;
 }
 
-const replyColumns = `r.id, r.body, r.visibility, r.created_at, author.name AS author,
+const replyColumns = (ctx:Context) => `${ctx.company?.channelDemo ? `
+    (SELECT c.channel FROM surf_channel_messages c
+      WHERE c.event_id=r.id AND c.ticket_id=t.id AND c.user_id=r.author_id) AS inbound_channel,` : ''}
+    r.id, r.body, r.visibility, r.created_at, author.name AS author,
     (r.author_id='surf-assist') AS automated,
     EXISTS (SELECT 1 FROM draflow_notice_replies n WHERE n.reply_id=r.id) AS draflow_notice,
     CASE WHEN r.author_id='surf-assist' AND r.article_id IS NULL THEN (
@@ -653,9 +656,10 @@ interface ReplyRow extends Record<string, unknown> {
 
 function replyView(reply: ReplyRow) {
   const { citation_article_id, citation_version, citation_title, citation_visibility,
-    citation_visible, automated, draflow_notice, policy_source, ...rest } = reply;
+    citation_visible, automated, draflow_notice, policy_source, inbound_channel, ...rest } = reply;
   return {
     ...rest,
+    ...(inbound_channel ? {channel:inbound_channel} : {}),
     ...(automated || draflow_notice ? { auto_reply:true } : {}),
     ...(draflow_notice ? { auto_reply_source:'draflow' } : {}),
     ...(typeof policy_source==='string' ? {policySource:JSON.parse(policy_source)} : {}),
@@ -1113,7 +1117,7 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
       AND t.merged_into_id IS NULL AND ${staffTicket} THEN 1 ELSE 0 END AS can_accept
     ${ticketJoins} JOIN users requester ON requester.id = t.requester_id
     WHERE ${visibleTicket} AND t.id = ?`, ctx.actor.id, id);
-  const replies = statement(ctx, `SELECT ${replyColumns} ${replyJoins}
+  const replies = statement(ctx, `SELECT ${replyColumns(ctx)} ${replyJoins}
     WHERE r.ticket_id = ? AND ${visibleTicket} AND ${replyFilter(ctx)}
     ORDER BY r.created_at DESC, r.id DESC LIMIT 101`, ctx.actor.id, id);
   const snapshot = env ? statement(ctx, replySnapshot) : null;
@@ -1188,7 +1192,7 @@ export async function ticketReplyPage(ctx: Context, id: string, url: URL, env: E
           cursor.snapshot] as Value[],
       }
     : { sql: '', args: [] as Value[] };
-  const page = statement(ctx, `SELECT ${replyColumns} ${replyJoins}
+  const page = statement(ctx, `SELECT ${replyColumns(ctx)} ${replyJoins}
     WHERE r.ticket_id = ? AND ${visibleTicket} AND ${replyFilter(ctx)} ${bounds.sql}
     ORDER BY r.created_at DESC, r.id DESC LIMIT ${conversationPageSize + 1}`,
   ctx.actor.id, id, ...bounds.args);

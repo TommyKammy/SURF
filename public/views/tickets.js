@@ -2,7 +2,8 @@ import { badge, categories, escape as e, icon, kinds, levels, locale, number, op
 import { empty, errorSlot } from './common.js';
 import { attemptLabel, attemptPicker, staffHandoff } from './assist-handoff.js';
 import { guidancePanel } from './intake-advice.js';
-import { intakeSummary } from './incident-intake.js';
+import { teamsNotice } from './teams-cases.js';
+import { channelLabels, intakeSummary } from './incident-intake.js';
 import { completionNote, incidentChoices, incidentFilters, ticketBadge } from './incident-status.js';
 import { transferControls } from './ticket-transfer.js';
 import { ticketDraftKey } from '../tickets-cache.js';
@@ -443,6 +444,7 @@ export function conversationHistory(ticket, replies, truncated, user) {
   return `${staffHandoff(ticket,user) || dialoguePanel(ticket,user)}${policyQuestionPanel(ticket,user)}<div data-ticket-conversation-list>
       ${replies.length ? `<ol class="conversation">${[...replies].reverse().map((reply) => `<li class="${reply.visibility === 'private' ? 'note' : ''}">
         <div${reply.auto_reply ? ' class="assist-row"' : ''}><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('内部メモ'))}</span>` : ''}
+          ${reply.channel ? `<span class="ticket-label" data-reply-source>${e(channelLabels()[reply.channel])}</span>` : ''}
           ${reply.auto_reply ? `<span class="ticket-label" data-auto-reply>${e(t(reply.auto_reply_source === 'draflow' ? '自動案内' : '自動返信'))}</span>` : ''}
           <span class="muted">${time(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
       </li>`).join('')}</ol>` : pending ? `<p class="muted" role="status">${e(t('自動返信の対象か確認しています。'))}</p>` : ticket.assist_dialog || ticket.policy_question ? '' : empty(t('返信はまだありません。'))}
@@ -739,6 +741,7 @@ function ticketFlow(ticket, replies, truncated, user, context = {}) {
       ${actionBar(ticket, user)}
       <section class="card padded"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span>${user?.role === 'requester' ? '' : `<span>${e(ticket.group_name)}</span>`}</div>
         ${intakeSummary(ticket.intake,ticket.classification,ticket.guidance_delivered)}
+        ${teamsNotice(ticket)}
         ${completionNote(ticket,user?.incident_intake)}
         ${mergeNotice(ticket)}
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>

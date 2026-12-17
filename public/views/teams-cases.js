@@ -1,0 +1,133 @@
+import {escape as e, isEnglish, number, time} from '../ui.js';
+import {ticketBadge} from './incident-status.js';
+
+const text=(ja,en)=>isEnglish()?en:ja;
+const incidentNumbers=value=>new Set(Array.from(value.matchAll(/\binc[- ]?(\d+)(?!\d)/g),match=>Number(match[1])));
+const normalize=value=>value.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
+
+// Never infer the recipient or post on a match. An explicit incident number
+// takes precedence, including when that number isn't in the recent list.
+export function teamsMatches(cases,description,title) {
+  const input=normalize(description+' '+title);
+  const labels=incidentNumbers(input);
+  if (labels.size) return cases.filter(item=>labels.has(item.number));
+  const terms=new Set(input.match(/[a-z][a-z0-9._-]{2,}|[ァ-ヺー]{3,}|[一-龠]{2,}/gu));
+  return cases.map(item=>{
+    const name=normalize(item.title);
+    const exact=name && (normalize(title)===name || normalize(description)===name);
+    const score=exact ? 100 : name.length>=4 && input.includes(name) ? 50 :
+      [...terms].filter(term=>name.includes(term)).length;
+    return {item,score};
+  }).filter(row=>row.score).sort((a,b)=>b.score-a.score).map(row=>row.item);
+}
+
+export function teamsNotice(ticket) {
+  const notice=ticket.channelThreads?.teamsNotice;
+  if (!notice) return '';
+  const body=notice.replace('#tickets?id='+ticket.id,'').trim();
+  return `<p class="muted" data-teams-notice><strong>${text('Teams（模擬）へ配送済みの最新通知','Latest delivered Teams notice (demo)')}</strong>
+    ${e(body || number(ticket.number,ticket.kind))}</p>`;
+}
+
+export function bindTeamsCases(form,{load,open,send,current}) {
+  const fields=form.elements;
+  const panel=document.createElement('section');
+  panel.className='teams-cases';
+  panel.dataset.teamsCases='';
+  panel.hidden=true;
+  fields.channel.closest('label').after(panel);
+  const create=form.querySelector('button[type=submit]');
+  const enabled=()=>fields.channel.value==='teams' && fields.kind.value==='incident' && current();
+  const message=()=>fields.description.value.trim();
+  let generation=0, cases=[], review=null;
+  const button=(name,label,style='secondary')=>`<button type="button" class="button ${style}" data-teams-${name}>${label}</button>`;
+  const heading=item=>`<strong>${number(item.number)} · ${e(item.title)}</strong>
+    <div class="assist-row">${ticketBadge({...item,requester_view:true})}<small class="muted">${time(item.updated_at)}</small></div>`;
+
+  function render() {
+    review=null;
+    create.hidden=false;
+    if (!enabled() || !cases.length) return;
+    const matched=teamsMatches(cases,message(),fields.title.value);
+    if (!matched.length && incidentNumbers(normalize(message()+' '+fields.title.value)).size) {
+      panel.innerHTML=text('直近20件に指定の番号がありません。チケット一覧で確認してください。',
+        'No matching number among your last 20 tickets. Check the ticket list.')+button('refresh',text('更新','Refresh'));
+      return;
+    }
+    const entries=matched.length ? matched : cases;
+    const title=matched.length ? text('同じ問い合わせですか？','Is this the same issue?') :
+      text('最近の問い合わせ','Your recent tickets');
+    panel.innerHTML=`<div class="assist-row"><strong>${title}</strong>${button('refresh',text('更新','Refresh'))}</div>
+      <small class="muted">${text('進捗だけなら案件を開いてください。別件の場合は下のフォームから新規送信できます。',
+        'Open a ticket to check progress. For a different issue, submit the form below.')}</small>
+      ${entries.slice(0,3).map(item=>`<div data-case="${e(item.id)}">${heading(item)}
+        <div class="assist-row">${button('open',text('進捗・回答を見る','View progress and replies'))}
+        ${['open','pending'].includes(item.status) && message() ? button('review',text('詳細を追記する','Add details')) : ''}</div>
+      </div>`).join('')}`;
+  }
+
+  async function refresh() {
+    const request=++generation;
+    review=null;
+    cases=[];
+    create.hidden=false;
+    panel.hidden=!enabled();
+    panel.replaceChildren();
+    if (panel.hidden) return;
+    panel.textContent=text('問い合わせを確認中…','Checking tickets…');
+    try {
+      const result=await load();
+      if (request!==generation || !enabled()) return;
+      cases=result.cases;
+      if (cases.length) render();
+      else panel.hidden=true;
+    } catch {
+      if (request!==generation || !enabled()) return;
+      panel.innerHTML=text('進捗を取得できませんでした。','Could not load progress.')+button('refresh',text('再試行','Retry'));
+    }
+  }
+
+  panel.addEventListener('click',async event=>{
+    const target=event.target.closest('button');
+    if (!target || !enabled() || form.hasAttribute('aria-busy')) return;
+    if (target.hasAttribute('data-teams-refresh')) return refresh();
+    if (target.hasAttribute('data-teams-back')) return render();
+    if (target.hasAttribute('data-teams-confirm')) {
+      if (!review || review.body!==message()) return render();
+      form.inert=true;
+      try {
+        const sent=await send(review);
+        if (!sent && enabled()) {
+          panel.querySelector('[data-teams-failure]').hidden=false;
+          const error=form.querySelector('.form-error');
+          if (error) error.hidden=true;
+        }
+      } finally { form.inert=false; }
+      return;
+    }
+    const item=cases.find(row=>row.id===target.closest('[data-case]')?.dataset.case);
+    if (!item) return;
+    if (target.hasAttribute('data-teams-open')) return open(item.id);
+    if (!target.hasAttribute('data-teams-review') || !message()) return;
+    review={channel:'teams',channelCompany:form.dataset.company,body:message(),
+      messageId:form.dataset.messageId ??= crypto.randomUUID(),inReplyTo:`case:${item.id}:${item.version}`};
+    create.hidden=true;
+    panel.innerHTML=`${heading(item)}
+      <strong tabindex="-1">${text('この案件に次の内容だけを公開返信します。','Post only this text as a public reply to this ticket.')}</strong>
+      <div class="body-text">${e(review.body)}</div>
+      <div class="assist-row">${button('back',text('戻る','Back'))}${button('confirm',text('公開返信を送る','Send public reply'),'primary')}</div>
+      <div role="alert" data-teams-failure hidden>${text('送信を確認できません。再試行するか、案件を更新して進捗を確認してください。','Could not confirm delivery. Retry or refresh to check progress.')}
+       ${button('refresh',text('案件を更新','Refresh tickets'))}</div>`;
+    panel.querySelector('[tabindex]').focus();
+  });
+  // Enter in a different field must not create a new ticket during review.
+  form.addEventListener('submit',event=>{
+    if (review) { event.preventDefault(); event.stopPropagation(); }
+  });
+  form.addEventListener('change',event=>{
+    if (['channel','kind'].includes(event.target.name)) void refresh();
+  });
+  form.addEventListener('input',event=>{
+    if (['description','title'].includes(event.target.name) && !panel.hidden) render();
+  });
+}

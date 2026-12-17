@@ -9,6 +9,7 @@ import { header, newTicket } from '../views/common.js';
 import { articleLinks, articleEditor } from '../views/knowledge.js';
 import * as view from '../views/tickets.js';
 import { bindAdvice } from '../views/intake-advice.js';
+import { bindTeamsCases } from '../views/teams-cases.js';
 import { bindIntake, bindClassification } from '../views/incident-intake.js';
 
 let assetsUiPromise;
@@ -1192,6 +1193,34 @@ export async function openTicketDialog({ title = '' } = {}) {
     form.elements.namedItem('description')?.focus();
   }
   if (!staff()) bindAdvice(form,intake,draft);
+  if (intake?.remote && intake.channelCompany && !staff()) {
+    const {user,signal}=state;
+    const identity=authorizationKey(user);
+    const current=()=>!signal.aborted && form.isConnected && dom.dialog.open && authorizationKey(state.user)===identity;
+    const open=id=>{
+      if (!current()) return;
+      dom.dialog.close();
+      if (location.hash==='#ticket/'+id) return update('');
+      location.hash='#ticket/'+id;
+    };
+    bindTeamsCases(form,{
+      current,open,
+      async load() {
+        const data=await api('teams-cases',{signal}).catch(error=>{
+          if (error.status===401 && current()) sessionExpired();
+          throw error;
+        });
+        if (data.company!==user.company || data.user!==user.id || data.authz!==user.authz_version) throw new Error();
+        return data;
+      },
+      send:payload=>submit(form,'channel-replies','POST',payload,result=>{
+        if (!current()) return;
+        view.clearTicketDraft();
+        cache.invalidateLists();
+        return open(result.targetId);
+      }),
+    });
+  }
 }
 
 dom.dialog.addEventListener('close', clearSuggestions);

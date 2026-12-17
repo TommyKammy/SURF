@@ -12,7 +12,7 @@ function contactText(data) {
               `Handled by ${data.department}. Contact: ${data.contact}`);
 }
 
-const channelLabels=()=>({
+export const channelLabels=()=>({
   portal:text('ポータル','Portal'),teams:text('Teams（模擬）','Teams (demo)'),email:text('メール（模擬）','Email (demo)'),
   phone:text('電話','Phone'),chat:text('チャット','Chat'),visit:text('来訪','In person'),
 });

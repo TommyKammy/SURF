@@ -38,6 +38,7 @@ import { externalProposals, proposalDesk } from './incident-proposals.js';
 import { pairViewer } from './case-viewers.js';
 import { externalDrafts, personalDrafts } from './request-drafts.js';
 import { companyGate, draftPath, proposalPath, externalCasePath, externalSummary, restrictCompanyAccess, type Company } from './company.js';
+import { teamsCases } from './channel-demo.js';
 import { incidentOptions } from './incident-intake.js';
 import { chatEventRoute } from './integrations/chat.js';
 import { integrationAnonymousRoute, integrationRoute } from './integrations/router.js';
@@ -126,6 +127,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     if (collection === 'workflows' && ['GET','POST'].includes(method)) return workflows(ctx);
     if (collection === 'audit' && method === 'GET') return auditLog(ctx);
     if (collection === 'tickets' && method === 'GET') return ticketList(ctx, url);
+    if (collection === 'teams-cases' && method === 'GET') return teamsCases(ctx);
     if (collection === 'channel-replies' && method === 'POST') return channelReply(ctx);
     if (collection === 'tickets' && method === 'POST') return ticketCreate(ctx, { env, afterCreate, providers: assistProviders(env) });
     if (collection === 'articles' && method === 'GET') return articleList(ctx, url);

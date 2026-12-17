@@ -241,3 +241,46 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
   }
   console.log('SURF_WORKLOAD '+JSON.stringify(row));
 });
+
+// Continue one existing portal issue from the authenticated Teams simulator.
+// Preparation and the earlier staff response are outside this observation.
+for (const follow of [false,true]) test('workload Teams '+(follow?'reply':'progress'),async t=>{
+  const app=await site(t,'bench',{intake:true,channelDemo:true});
+  const user=await app.login('requester'), desk=await app.login('agent');
+  const {ticket}=await ok(await app.call('tickets',user,{
+    title:'社外から VPN に接続できない',description:'認証後に切断されます。',
+    topic:'network',impact:2,urgency:2,intakeVersion:'1',
+  }));
+  const path='tickets/'+ticket.id;
+  await ok(await app.call(path+'/accept',desk,{}));
+  const advice='接続先を選択し直してください。';
+  await ok(await app.call(path+'/replies',desk,{body:advice,visibility:'public'}));
+  const body=follow?'VPN の接続先を選び直しても切断されます。':'VPN の進捗を確認したいです。';
+  const requester=[],agent=[],waitMs={};
+  await visit(t,app,'requester',requester,async({click,fill,visible,evaluate,until})=>{
+    await click('open','#main [data-action=new-ticket]');
+    await fill('create-ticket','description',body);
+    const start=performance.now();
+    await fill('create-ticket','channel','teams');
+    const selector=follow?'[data-teams-review]':'[data-teams-open]';
+    await visible(selector);
+    waitMs.candidates=Math.round(performance.now()-start);
+    assert.equal(await evaluate(el('[data-case]')+'.dataset.case'),ticket.id);
+    if (follow) {
+      await click('review',selector);
+      assert.equal(await evaluate(el('[data-teams-cases] .body-text')+'.textContent'),body);
+    }
+    const end=follow ? await click('confirm','[data-teams-confirm]') : await click('progress',selector);
+    await until(`${el('[data-conversation-history]')}?.innerText.includes(${JSON.stringify(follow?body:advice)})`);
+    waitMs.detail=Math.round(performance.now()-end);
+    assert.equal(await evaluate('location.hash'),'#ticket/'+ticket.id);
+  });
+  const current=await ok(await app.call(path,desk));
+  assert.equal(current.ticket.intake.channel,'portal');
+  assert.equal(current.replies.length,follow?2:1);
+  if (follow) assert.ok(current.replies.some(r=>r.channel==='teams' && r.body===body && r.visibility==='public'));
+  assert.equal(await app.db.prepare('SELECT count(*) n FROM surf_incidents').first('n'),1);
+  assert.equal(await app.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),Number(follow));
+  console.log('SURF_WORKLOAD '+JSON.stringify({name:follow?'teams-reply':'teams-progress',requester,agent,
+    waitMs,status:current.ticket.status,manualCharacters:0,incidentState:current.ticket.incident_state}));
+});

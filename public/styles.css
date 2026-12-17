@@ -1325,6 +1325,16 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   display: flex; gap: var(--label-gap); padding: var(--field-gap) 0 0; font-size: .9rem;
 }
 [data-ticket-conversation]:has(.ticket-assist:not([hidden])) .empty .icon { display: none; }
+.teams-cases {
+  display: grid; gap: var(--label-gap); padding: var(--field-gap);
+  background: var(--ui-neutral); border-radius: var(--control-radius);
+  overflow-wrap: anywhere; font-size: .9rem; min-width: 0;
+}
+.teams-cases [data-case] {
+  display: grid; gap: var(--label-gap); border-top: 1px solid var(--ui-edge);
+  padding-top: var(--field-gap); min-width: 0;
+}
+.teams-cases .body-text { max-height: 12rem; overflow: auto; }
 .intake-advice {
   display: grid; gap: var(--label-gap); justify-items: start; min-width: 0;
   margin-top: calc(var(--panel-gap) * -.55); overflow-wrap: anywhere; font-size: .9rem;
