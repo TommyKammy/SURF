@@ -4,7 +4,7 @@ import { authenticateExternal } from './external-auth.js';
 import { caseQuery, externalReference, ingressKeys, permits, type Grant } from './external-contract.js';
 import { selection } from './external-cases.js';
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
-import { definitions, intakeRoute } from './incident-intake.js';
+import { definitions, intakeRoute, proxyRequester, proxyTargets } from './incident-intake.js';
 import { commit, committed, requestHash, statement, type Context, type Value } from './store.js';
 import { ticketCreate } from './tickets.js';
 
@@ -166,6 +166,10 @@ const staff = `u.active=1 AND ${ticketParticipant(true,'u.id')}
     WHERE a.user_id=u.id AND a.id=(SELECT id FROM governance_auditor_grants WHERE user_id=u.id ORDER BY granted_at DESC,id DESC LIMIT 1)
       AND a.granted_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now') AND a.expires_at>strftime('%Y-%m-%dT%H:%M:%fZ','now')
       AND NOT EXISTS (SELECT 1 FROM governance_auditor_revocations WHERE grant_id=a.id))`;
+const liveRequester = `EXISTS (SELECT 1 FROM users person WHERE person.id=? AND person.active=1
+  AND person.role='requester' AND person.version=? AND person.authz_version=?)`;
+const latestReview = `NOT EXISTS (SELECT 1 FROM surf_proposal_reviews newer
+  WHERE newer.proposal_id=r.proposal_id AND newer.actor_id=r.actor_id AND newer.rowid>r.rowid)`;
 const pending = `p.state='pending' AND p.expires_at>${clock}`;
 const automation = '(SELECT current_revision FROM automation_state WHERE id=1)';
 type Pending = {
@@ -201,11 +205,20 @@ export async function proposalDesk(ctx:Context,path:string[]) {
         ORDER BY p.updated_at DESC,p.id LIMIT 21 OFFSET ?`,actor.id,offset).all();
       return json({items:results.slice(0,20),more:results.length>20});
     }
-    const {results} = await statement(ctx,`SELECT p.id,p.source,p.version,p.external_ref externalRef,
-      p.created_at createdAt,p.expires_at expiresAt,g.name groupName,json_extract(b.body,'$.title') title
+    // Scope the window before grouping. Each reference still has its own
+    // review and expiry, including when a group spans more than one page.
+    const {results} = await statement(ctx,`WITH queue AS (
+      SELECT p.id,p.source,p.version,p.external_ref externalRef,p.group_id,
+        p.created_at createdAt,p.expires_at expiresAt,g.name groupName,json_extract(b.body,'$.title') title,
+        json_extract(b.body,'$.topic') topic,json_extract(b.body,'$.application') application
       FROM surf_incident_proposals p JOIN surf_proposal_payloads b ON b.proposal_id=p.id
       JOIN support_groups g ON g.id=p.group_id AND g.active=1 JOIN users u ON u.id=?
-      WHERE ${staff} AND ${pending} ORDER BY p.created_at,p.id LIMIT 21 OFFSET ?`,actor.id,offset).all();
+      WHERE ${staff} AND ${pending})
+      SELECT id,source,version,externalRef,createdAt,expiresAt,groupName,title,
+        first_value(id) OVER (similar ORDER BY createdAt,id) clusterId,
+        count(*) OVER similar similarCount
+      FROM queue WINDOW similar AS (PARTITION BY source,group_id,topic,application,lower(trim(title)))
+      ORDER BY min(createdAt) OVER similar,clusterId,createdAt,id LIMIT 21 OFFSET ?`,actor.id,offset).all();
     return json({items:results.slice(0,20),more:results.length>20,paused:company.proposals!=='open'});
   }
   const [,id,action] = path;
@@ -216,12 +229,15 @@ export async function proposalDesk(ctx:Context,path:string[]) {
     groupName:p.groupName,company:company.id,requester:actor.name,maxLevel:company.priorities?4:3};
   const {version:currentVersion,tree}=definitions(ctx);
   const changedTree=original.intakeVersion!==currentVersion;
-  if (request.method==='GET' && path.length===2) return json({...basic,body:original,
-    ...(changedTree ? {reclassify:{version:currentVersion,tree}} : {})});
+  if (request.method==='GET' && path.length===2) {
+    const targets=(await proxyTargets(ctx,'incident')).map(({id,name,department})=>({id,name,department}));
+    return json({...basic,body:original,targets,
+      ...(changedTree ? {reclassify:{version:currentVersion,tree}} : {})});
+  }
   if (request.method!=='POST' || !['review','accept','reject'].includes(action)) missing();
   const oldLevel=original.impact>basic.maxLevel || original.urgency>basic.maxLevel;
   const input = await jsonInput(request,action==='review'
-    ? ['version',...editable,...(changedTree?['intakeVersion','path']:[]),...(oldLevel?['rejectOnly']:[])]
+    ? ['version','onBehalfOf',...editable,...(changedTree?['intakeVersion','path']:[]),...(oldLevel?['rejectOnly']:[])]
     : ['version','reviewId']);
   if (integer(input.version,1,2147483647)!==p.version) conflict();
   // An out-of-range original can be reviewed for rejection without
@@ -244,18 +260,24 @@ export async function proposalDesk(ctx:Context,path:string[]) {
   }
   const data = await normalize(company,p.source,p.external_ref,values,rejectOnly);
   if (data.group!==p.group_id || (rejectOnly && data.hash!==p.input_hash)) conflict();
-  const where = `p.id=? AND p.version=? AND p.input_hash=? AND p.group_id=? AND ${pending} AND ${staff}
-    AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id=p.group_id AND g.active=1 AND g.version=?)
-    AND ${run} AND ${automation} IS ?`;
+  const where = `p.id=? AND p.version=? AND p.input_hash=? AND p.group_id=? AND ${pending} AND (${staff})
+    AND (EXISTS (SELECT 1 FROM support_groups g WHERE g.id=p.group_id AND g.active=1 AND g.version=?)
+    AND ${run} AND ${automation} IS ?)`;
   const args:Value[] = [id,p.version,p.input_hash,p.group_id,p.groupVersion,company.id,company.run,p.automationRevision];
   if (action==='review') {
+    // A verified requester belongs to this person's review, never to the
+    // external payload or to another reviewer's default selection.
+    const target=input.onBehalfOf===undefined ? null : await proxyRequester(ctx,input.onBehalfOf);
+    const proxy=target ? {id:target.id,version:target.version,authz:target.authz_version} : null;
     const changed = data.hash!==p.input_hash;
     const version = p.version+Number(changed);
     const result = await commit(ctx,{
-      action:'proposal.review',target:id,input:[id,p.version,data.hash],
-      gate:`SELECT 1 FROM users u,surf_incident_proposals p WHERE u.id=? AND ${where}`,
-      gateArgs:[actor.id,...args],
-      detail:'?',detailArgs:[JSON.stringify({version,inputHash:data.hash,changed})],
+      action:'proposal.review',target:id,input:[id,p.version,data.hash,...(proxy?[proxy]:[])],
+      gate:`SELECT 1 FROM users u,surf_incident_proposals p WHERE u.id=? AND ${where}
+        ${proxy ? 'AND '+liveRequester : ''}`,
+      gateArgs:[actor.id,...args,...(proxy?[proxy.id,proxy.version,proxy.authz]:[])],
+      detail:`json_set(?, '$.lastTicket', (SELECT coalesce(max(number),0) FROM tickets))`,
+      detailArgs:[JSON.stringify({version,inputHash:data.hash,changed,...(proxy?{proxy}:{})})],
       write:(event,now)=>[
         ...(changed ? [
           statement(ctx,`UPDATE surf_proposal_payloads SET body=? WHERE proposal_id=? AND ${committed}`,
@@ -273,29 +295,55 @@ export async function proposalDesk(ctx:Context,path:string[]) {
     });
     const review = await statement(ctx,`SELECT r.id reviewId,r.expires_at reviewUntil FROM surf_proposal_reviews r
       JOIN operations o ON o.event_id=r.id JOIN surf_incident_proposals p ON p.id=r.proposal_id JOIN users u ON u.id=r.actor_id
-      WHERE o.actor_id=? AND o.operation_id=? AND p.version=r.version AND r.authz=u.authz_version
+      WHERE o.actor_id=? AND o.operation_id=? AND ${latestReview} AND p.version=r.version AND r.authz=u.authz_version
         AND r.run=? AND r.expires_at>${clock} AND ${pending} AND ${activeGroup} AND ${staff}`,
       actor.id,result.operationId,company.run).first();
     if (!review) conflict();
-    const {results:related} = await statement(ctx,`SELECT t.id,t.number,t.title FROM tickets t JOIN users u ON u.id=?
+    const {results:related} = await statement(ctx,`SELECT t.id,t.number,t.title,
+        lower(trim(t.title))=lower(trim(?)) sameTitle,t.requester_id=? sameRequester
+      FROM tickets t JOIN users u ON u.id=?
       JOIN surf_incident_proposals p ON p.id=? AND p.group_id=t.group_id
       WHERE t.kind='incident' AND t.parent_ticket_id IS NULL AND t.merged_into_id IS NULL
         AND t.status IN ('open','pending') AND t.category=? AND ${staff} AND ${activeGroup}
-      ORDER BY t.updated_at DESC,t.id LIMIT 5`,actor.id,id,data.category).all();
-    return json({...basic,version,...review,...(rejectOnly?{rejectOnly:true}:{}),body:data.body,inputHash:data.hash,topicLabel:data.snapshot.label,
+      ORDER BY sameTitle DESC,sameRequester DESC,t.updated_at DESC,t.id LIMIT 5`,
+      data.body.title,target?.id ?? actor.id,actor.id,id,data.category).all();
+    return json({...basic,version,...review,
+      ...(target ? {requester:target.name,onBehalfOf:target.id,department:target.department} : {}),
+      ...(rejectOnly?{rejectOnly:true}:{}),body:data.body,inputHash:data.hash,topicLabel:data.snapshot.label,
       automationRevision:p.automationRevision,related,guidance:data.snapshot.contact ? data.snapshot.department : null});
   }
 
   if (typeof input.reviewId!=='string' || !uuid.test(input.reviewId) || data.hash!==p.input_hash) conflict();
   const gate = `EXISTS (SELECT 1 FROM surf_incident_proposals p JOIN surf_proposal_reviews r ON r.proposal_id=p.id
-    WHERE ${where} AND r.id=? AND r.version=p.version AND r.input_hash=p.input_hash
+    WHERE (${where}) AND (r.id=? AND r.version=p.version AND r.input_hash=p.input_hash
       AND r.actor_id=u.id AND r.authz=u.authz_version AND r.actor_version=u.version AND r.run=?
       AND r.expires_at>${clock} AND r.automation_revision IS ${automation} AND r.group_version=?
-      AND NOT EXISTS (SELECT 1 FROM surf_case_links l WHERE l.source=p.source AND l.external_ref=p.external_ref))`;
+      AND ${latestReview}
+      AND NOT EXISTS (SELECT 1 FROM surf_case_links l WHERE l.source=p.source AND l.external_ref=p.external_ref)))`;
   args.push(input.reviewId,company.run,p.groupVersion);
-  if (action==='accept') return ticketCreate(ctx,undefined,{
-    id,reviewId:input.reviewId,hash:data.hash,body:data.body,gate,args,
-  });
+  if (action==='accept') {
+    // Recover the selection only from the immutable review receipt. The
+    // normal intake path checks the proxy grant and routing again.
+    const receipt=await statement(ctx,`SELECT json_extract(o.detail,'$.proxy') proxy,
+        json_extract(o.detail,'$.lastTicket') lastTicket
+      FROM surf_proposal_reviews r JOIN operations o ON o.event_id=r.id
+      WHERE r.id=? AND r.actor_id=? AND r.proposal_id=? AND r.run=? AND ${latestReview}`,
+      input.reviewId,actor.id,id,company.run).first<{proxy:string|null;lastTicket:number|null}>();
+    if (!receipt || receipt.lastTicket===null) conflict();
+    const proxy=receipt.proxy ? JSON.parse(receipt.proxy) as {id:string;version:number;authz:number} : null;
+    // Another reviewer may have created a matching case from a different
+    // reference since the preview. Require a fresh preview, never auto-merge.
+    const unchanged=`NOT EXISTS (SELECT 1 FROM tickets newer WHERE newer.number>?
+      AND newer.group_id=? AND newer.category=? AND newer.requester_id=?
+      AND newer.kind='incident' AND newer.parent_ticket_id IS NULL AND newer.merged_into_id IS NULL
+      AND newer.status IN ('open','pending') AND lower(trim(newer.title))=lower(trim(?)))`;
+    return ticketCreate(ctx,undefined,{
+      id,reviewId:input.reviewId,hash:data.hash,body:{...data.body,...(proxy?{onBehalfOf:proxy.id}:{})},
+      gate:`(${gate} AND (${unchanged}${proxy?' AND '+liveRequester:''}))`,
+      args:[...args,receipt.lastTicket,p.group_id,data.category,proxy?.id ?? actor.id,data.body.title,
+        ...(proxy?[proxy.id,proxy.version,proxy.authz]:[])],
+    });
+  }
   const result = await commit(ctx,{
     action:'proposal.reject',target:id,input:[id,p.version,input.reviewId,data.hash],
     gate:`SELECT 1 FROM users u WHERE u.id=? AND ${gate}`,gateArgs:[actor.id,...args],

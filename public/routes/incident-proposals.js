@@ -9,7 +9,30 @@ const when = ms => time(new Date(ms).toISOString());
 const back = () => `<button type="button" class="button secondary" data-back>${label('一覧に戻る','Back to queue')}</button>`;
 const summary = p => `<div class="proposal-meta"><strong>${e(p.company)} · ${e(p.groupName)}</strong>
   <span>${e(p.source)} / ${e(p.externalRef)} · v${p.version}</span>
-  <span>${label('依頼者','Requester')} · ${e(p.requester)} (${label('自分','me')})</span></div>`;
+  ${p.targets?.length || p.rejectOnly ? '' : `<span>${label('依頼者','Requester')} · ${e(p.requester)}
+    ${p.onBehalfOf ? e([p.onBehalfOf,p.department].filter(Boolean).join(' · ')) : '('+label('自分','me')+')'}</span>`}</div>`;
+
+function pendingRows(items) {
+  const groups=new Map();
+  for (const p of items) {
+    if (!groups.has(p.clusterId)) groups.set(p.clusterId,[]);
+    groups.get(p.clusterId).push(p);
+  }
+  return [...groups.values()].map(rows=>{
+    const first=rows[0],total=first.similarCount;
+    const buttons=rows.map(p=>`<button type="button" class="row" data-proposal="${e(p.id)}">
+      ${icon('tickets')}<span><strong>${e(total>1?p.externalRef:p.title)}</strong>
+      ${total>1?'':`<small>${e(p.groupName)} · ${e(p.source)} / ${e(p.externalRef)}</small>`}
+      <small>${label('確認期限','Expires')} · ${when(p.expiresAt)}</small></span><span aria-hidden="true">›</span>
+    </button>`).join('');
+    if (total===1) return buttons;
+    return `<details open data-proposal-group>
+      <summary><strong>${e(first.title)}</strong> · ${label('同じ件名と区分が'+total+'件',total+' with the same title and issue type')}
+      <small>${e(first.groupName)} · ${e(first.source)} · ${label('外部参照ごとに確認','Review each reference separately')}
+      ${rows.length<total?label('（このページは'+rows.length+'件）','('+rows.length+' on this page)'):''}</small></summary>
+      ${buttons}</details>`;
+  }).join('');
+}
 
 export function openProposalDesk() {
   const { dialog,dialogContent } = dom;
@@ -46,10 +69,7 @@ export function openProposalDesk() {
           ${history?label('確認待ちに戻る','Back to pending'):label('処理履歴','Decision history')}</button></div>
         <p class="muted">${history?label('処理履歴 · 現在参照できる案件のみ開けます。','Decision history · Only accessible tickets can be opened.'):
           label('確認待ちの候補です。起票を確定すると担当割当・通知・SLAが始まります。','Pending review. Assignment, notifications and SLA start on creation.')}</p>
-        <div class="list">${history ? decisions || empty(label('処理履歴はありません','No decisions')) : items.map(p=>`<button type="button" class="row" data-proposal="${e(p.id)}">
-          ${icon('tickets')}<span><strong>${e(p.title)}</strong><small>${e(p.groupName)} · ${e(p.source)} / ${e(p.externalRef)}</small>
-          <small>${label('確認期限','Expires')} · ${when(p.expiresAt)}</small></span><span aria-hidden="true">›</span>
-        </button>`).join('') || empty(label('確認待ちの候補はありません','No pending proposals'))}</div>
+        <div class="list">${history ? decisions || empty(label('処理履歴はありません','No decisions')) : pendingRows(items) || empty(label('確認待ちの候補はありません','No pending proposals'))}</div>
         <div class="form-actions">
         ${page?`<button class="button secondary" type="button" data-page="-1">${label('前へ','Previous')}</button>`:''}
         <button class="button secondary" type="button" data-page="0">${label('更新','Refresh')}</button>
@@ -63,7 +83,7 @@ export function openProposalDesk() {
       for (const button of form.querySelectorAll('[data-page]')) button.onclick=()=>{ page+=Number(button.dataset.page);list(); };
     });
   }
-  function edit(p) {
+  function edit(p,selected) {
     const choices=p.maxLevel===4 ? {...levels,4:label('緊急','Urgent')} : levels;
     const needsLevel=p.body.impact>p.maxLevel || p.body.urgency>p.maxLevel;
     const levelField=(name,title)=>{
@@ -82,6 +102,14 @@ export function openProposalDesk() {
     }
     const previous=[p.body.classification,p.body.subcategory,p.body.item].filter(Boolean).join(' › ');
     const form=show(label('起票内容の確認','Review incident'),`${summary(p)}
+      ${p.targets?.length ? `<label>${label('確認した依頼者','Verified requester')}
+        <select name="onBehalfOf">
+          <option value="">${e(p.requester)} · ${label('自分','me')}</option>
+          ${p.targets.map(person=>`<option value="${e(person.id)}" ${selected===person.id?'selected':''}>${e([person.name,person.id,person.department].filter(Boolean).join(' · '))}</option>`).join('')}
+        </select>
+        <small class="muted">${label('本人を確認できた場合だけ代理起票してください。確定後はこの依頼者の通知設定を使います。',
+          'Only select another person after verifying their identity. Notification rules will apply to that requester.')}</small>
+      </label>` : ''}
       ${p.reclassify ? `<p role="status">${label('受付分類が変更されました。以前の分類','Classification changed. Previous selection')} · ${e(previous || label('未分類','None'))}</p>
         <label>${label('現在の分類','Current classification')}<select name="path" required>
           <option value="">${label('選択してください','Choose a classification')}</option>
@@ -103,6 +131,7 @@ export function openProposalDesk() {
     };
     form.addEventListener('submit',()=>{
       const data=Object.fromEntries(new FormData(form));
+      if (!data.onBehalfOf) delete data.onBehalfOf;
       if (p.reclassify) {
         data.intakeVersion=p.reclassify.version;
         data.path=paths[Number(data.path)];
@@ -117,15 +146,17 @@ export function openProposalDesk() {
       <section class="card padded"><h3>${e(b.title)}</h3><p class="proposal-description">${e(b.description)}</p>
         <p>${[isEnglish()?b.topic:p.topicLabel,b.application,b.classification,b.subcategory,b.item].filter(Boolean).map(e).join(' › ')}</p>
         <p class="muted">${label('影響度','Impact')} ${b.impact} · ${label('緊急度','Urgency')} ${b.urgency}</p></section>
-      <div><strong>${label('同じ窓口・カテゴリの未解決案件（直近5件）','Recent active tickets in this team and category')}</strong>
-        ${p.related.map(r=>`<p>${e(number(r.number))} · ${e(r.title)}</p>`).join('') || `<p class="muted">${label('該当なし','No matches')}</p>`}</div>
+      <div><strong>${label('同じ窓口・カテゴリの未解決案件（同じ件名を優先、最大5件）','Active tickets in this team and category (same title first, up to 5)')}</strong>
+        ${p.related.map(r=>`<p><a href="#ticket/${e(r.id)}" target="_blank" rel="noopener" data-related-incident>${e(number(r.number))} · ${e(r.title)}</a>
+          ${r.sameTitle?`<strong class="ticket-label">${label('同じ件名','Same title')}</strong>`:''}
+          ${r.sameRequester?`<strong class="ticket-label">${label('同じ依頼者','Same requester')}</strong>`:''}</p>`).join('') || `<p class="muted">${label('該当なし','No matches')}</p>`}</div>
       ${p.rejectOnly ? `<p>${label('保存済みの値のまま却下します。起票は行いません。','Reject the saved proposal without creating a ticket.')}</p>` : `<p>${label('起票後、依頼者・受付グループ・割当先を対象に通常の通知規則を適用します。','Normal notification rules apply to the requester, team and assignee.')}
         ${p.guidance?e(label(p.guidance+'の案内も送信されます。','Guidance for '+p.guidance+' is also queued.')):''}</p>`}
       <p class="muted">${label('この確認の有効期限','Review expires')} · ${when(p.reviewUntil)}</p>
       <div class="form-actions">${back()}<button type="button" class="button secondary" data-edit>${label('修正','Edit')}</button>
         <button class="button secondary" type="submit" value="reject">${label('却下','Reject')}</button>
-        ${p.rejectOnly ? '' : `<button class="button primary" type="submit" value="accept">${label('自分を依頼者として起票','Create as requester')}</button>`}</div>`);
-    form.querySelector('[data-edit]').onclick=()=>load(path+'/'+p.id,edit);
+        ${p.rejectOnly ? '' : `<button class="button primary" type="submit" value="accept">${p.onBehalfOf ? label('この依頼者で代理起票','Create on behalf of requester') : label('自分を依頼者として起票','Create as requester')}</button>`}</div>`);
+    form.querySelector('[data-edit]').onclick=()=>load(path+'/'+p.id,data=>edit(data,p.onBehalfOf));
     form.addEventListener('submit',ev=>{
       const action=ev.submitter?.value;
       if (!['accept','reject'].includes(action)) return;

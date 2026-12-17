@@ -115,16 +115,19 @@ export function intakeRoute(ctx: Profile, body: Record<string, unknown>) {
   return {category,group,contact,snapshot:{version,topic:id,label,en,application,path,department,contact:contact?.email,review}};
 }
 
+export async function proxyRequester(ctx:Context,value:unknown) {
+  const id=field(value,'依頼対象者',80);
+  if (!allowedTargets(ctx).includes(id)) forbidden();
+  const target=await statement(ctx,`SELECT id,name,department,version,authz_version FROM users
+    WHERE id=? AND active=1 AND role='requester'`,id)
+    .first<Pick<Target,'id'|'name'|'department'> & {version:number;authz_version:number}>();
+  if (!target) forbidden();
+  return target;
+}
+
 export async function readIntake(ctx: Context, body: Record<string, unknown>) {
   const route = intakeRoute(ctx,body);
-  let target: Target | null = null;
-  if (body.onBehalfOf !== undefined) {
-    const targetId = field(body.onBehalfOf,'依頼対象者',80);
-    if (!allowedTargets(ctx).includes(targetId)) forbidden();
-    target = await statement(ctx, `SELECT id,name,email,department FROM users
-      WHERE id=? AND active=1 AND role='requester'`,targetId).first<Target>();
-    if (!target) forbidden();
-  }
+  const target = body.onBehalfOf===undefined ? null : await proxyRequester(ctx,body.onBehalfOf);
   const {channel,event}=await intakeSource(ctx,body,!!target);
   const snapshot = { ...(ctx.company?.channelDemo ? {channel} : {}),...route.snapshot, proxy:!!target };
   return { ...route, target, snapshot, event };

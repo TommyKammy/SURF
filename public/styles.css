@@ -1690,6 +1690,11 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .proposal-desk :is(.proposal-meta, .row > span, .card, p) { min-width: 0; overflow-wrap: anywhere; }
 .proposal-desk .proposal-meta, .proposal-desk .row > span { display: grid; gap: 4px; }
 .proposal-desk .proposal-meta span, .proposal-desk small { color: var(--muted); font-size: .82rem; }
+.proposal-desk [data-proposal-group] { border-bottom: 1px solid var(--ui-line); }
+.proposal-desk [data-proposal-group] summary {
+  padding: var(--row-inset); background: var(--ui-neutral); cursor: pointer; overflow-wrap: anywhere;
+}
+.proposal-desk [data-proposal-group] summary small { display: block; margin-top: 4px; }
 .proposal-desk .proposal-description { white-space: pre-wrap; margin-block: var(--field-gap); }
 
 #personal-draft :is(li, label, .form-actions) { min-width: 0; overflow-wrap: anywhere; }

@@ -79,3 +79,15 @@ SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
 4.7-5で追加した `teams-progress` と `teams-reply` では、ポータルで起票し、担当者が引き受けて公開返信した同じ条件の未解決案件を使う。事前の対応は測定外。本人が新規チケットを開き、詳細を入力し、Teams（模擬）を選び、候補から進捗を表示するか、追記を確認して送る。`candidates` は受付元の選択から候補ボタンが使えるまで、`detail` は進捗表示または送信から元の会話に該当文面が現れるまでの経過ミリ秒。候補を読んで判断する時間、配送や追加調査は含まない。
 
 両経路とも案件は1件のまま。進捗表示では新しい受信記録がなく、追記では公開返信が1件だけ増え、担当者からもTeams経由と分かることを照合する。担当者の操作が0回なのは、この区間の画面操作に限る。追加経路だけ再測定するにはテストコマンドのファイル名の前に `--test-name-pattern='workload Teams'` を指定する。
+
+### 外部起票候補の確認を測定する
+
+4.7-6の[画面試験](../test/proposal-queue.test.mjs)は会社別の使い捨て環境で2件の合成通知を受け、権限のある担当者が1件目を代理起票し、2件目を既存案件と照合して却下する。本人確認は担当者が済ませたと仮定する。
+
+```sh
+npm run build
+SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  node --test --test-reporter=tap test/proposal-queue.test.mjs
+```
+
+`SURF_PROPOSAL` の `queue` は候補を開いてグループが現れるまで、`review` は保存して最終確認が出るまで、`create` は代理起票して詳細に受付時の分類が出るまでのミリ秒。ブラウザの操作と約5ミリ秒間隔の表示確認を含む。選択の保持を確かめるために代理起票の確認画面から一度修正へ戻り、再度保存してから確定する。2件目の判断や通知の模擬配送は計測外。実運用では別途、本人確認、案件の照合、起票後の連絡に要した時間、誤った紐付けと重複起票の件数を確認する。
