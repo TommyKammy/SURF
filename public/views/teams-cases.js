@@ -32,11 +32,26 @@ export function teamsNotice(ticket) {
 // A lost acknowledgement must replay both the inbound ID and the original
 // case version, even when reloading shows the version produced by that reply.
 // Persist no extra message text. A different case or edit is its own intent.
-async function pendingTeamsReply(userId,review) {
-  const {channelCompany,channel,caseId,body,version}=review;
+async function replyKey(channelCompany,userId,channel,caseId,body) {
   const bytes=new TextEncoder().encode(JSON.stringify([channelCompany,userId,channel,caseId,body]));
   const hash=await crypto.subtle.digest('SHA-256',bytes);
-  const key='surf.teams.pending.'+Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+  return 'surf.teams.pending.'+Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+}
+
+// Viewing a delivered message is another way to confirm a lost response.
+// Never retire a different attempt merely because the text is identical.
+export async function acknowledgeTeamsReply(user,caseId,reply) {
+  if (!reply.teamsReceipt || user?.role!=='requester' || !user.company) return;
+  try {
+    const key=await replyKey(user.company,user.id,'teams',caseId,reply.body);
+    const saved=localStorage.getItem(key);
+    if (saved && JSON.parse(saved).messageId===reply.teamsReceipt) localStorage.removeItem(key);
+  } catch { /* If storage is unavailable, retain the server replay protection. */ }
+}
+
+async function pendingTeamsReply(userId,review) {
+  const {channelCompany,channel,caseId,body,version}=review;
+  const key=await replyKey(channelCompany,userId,channel,caseId,body);
   const saved=localStorage.getItem(key);
   const record=saved || JSON.stringify({messageId:crypto.randomUUID(),version});
   const original=JSON.parse(record);
@@ -130,6 +145,7 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
         }
         if (!enabled() || selected!==review || selected.body!==message()) return;
         const sent=await send(attempt.payload,attempt.clear);
+        if (sent?.targetId===selected.caseId) attempt.clear();
         if (!sent && enabled() && selected===review) {
           panel.querySelector('[data-teams-failure]').hidden=false;
           const error=form.querySelector('.form-error');

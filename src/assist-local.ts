@@ -1,6 +1,6 @@
 import { caution, type Ticket } from './assist-common.js';
 import { articleDraft, type AssistAdvice } from './assist-provider.js';
-import { searchTerms, type AssistArticle } from './assist-search.js';
+import { issueTerms, searchTerms, type AssistArticle } from './assist-search.js';
 
 // A selected product is stronger evidence than a shared symptom. Require
 // its full name in the article title (e.g. Word must not match WordPress).
@@ -30,8 +30,9 @@ export function localAdvice(ticket: Ticket, articles: AssistArticle[], groupId: 
     draft: ja ? 'お問い合わせありがとうございます。担当者が内容を確認します。' : 'Thank you. A support agent will review your request.',
   };
   const draft = articleDraft(first.body);
-  const titleMatch = searchTerms(ticket.title + '\n' + ticket.description)
-    .some(term => first.title.normalize('NFKC').toLowerCase().includes(term));
+  const query=ticket.title + '\n' + ticket.description;
+  const terms=application ? issueTerms(query,application) : searchTerms(query);
+  const titleMatch = terms.some(term => first.title.normalize('NFKC').toLowerCase().includes(term));
   if (!draft || !titleMatch || next?.score === first.score) return {
     ...base, action: 'clarify',
     reason: ja ? '適用できる手順を一つに絞れません。対象や発生状況を確認してください。' : 'No clear procedure. Check the affected service or symptom.',

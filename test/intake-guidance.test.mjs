@@ -55,6 +55,28 @@ test('uncertain input asks once, security takes priority, and subjects omit arbi
   assert.equal(safe.question,'');
 });
 
+test('account problems keep their classification while disclosed values still trigger a warning',()=>{
+  for (const phrase of ['パスワードがわかりません','パスワードが分からない','認証コードが届きません',
+    '認証コードが届かない','暗証番号が通りません','パスワードを忘れました','パスワードがロックされました',
+    'パスワードは変更済みです','My password is expired','My passcode is not working']) {
+    for (const settings of [config,null]) {
+      const result=intakeAdvice(phrase,settings);
+      assert.equal(result.topic,'other',phrase);
+      assert.equal(result.category,'account',phrase);
+      assert.doesNotMatch(result.question,/削除/);
+    }
+  }
+  assert.equal(intakeAdvice('不正アクセスの疑い。パスワードが勝手に変更された',config).topic,'security');
+  assert.equal(intakeAdvice('不審な通知で認証コードが勝手に届く',config).topic,'security');
+  for (const phrase of ['パスワードはdummy','パスワードが1234','認証コードが１２３４５６','暗証番号：1234',
+    'password is dummy','password=expired','token: example','access_token=example','API_KEY = example','-----BEGIN PRIVATE KEY-----',
+    'パスワードがわかりません。認証コードは123456','My password is expired. Passcode is 123456']) {
+    const result=intakeAdvice(phrase,config,true);
+    assert.match(result.question,/Remove passwords/,phrase);
+    assert.equal(result.title,undefined);
+  }
+});
+
 async function portal(t,s,role,run) {
   await browser(t,async({cdp,evaluate,until})=>{
     const query=selector=>'document.querySelector('+JSON.stringify(selector)+')';

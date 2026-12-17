@@ -4,6 +4,7 @@ import { prepareQuestion } from './assist-policy-question.js';
 import { validLinks } from './article-policy-links.js';
 import { livePolicy, matchPolicy, policyAdvice, type PolicyCitation, type PolicyMatch } from './assist-regulations.js';
 import { localAdvice } from './assist-local.js';
+import { softwareTargets } from '../public/intake-guidance.js';
 import { metered } from './assist-usage.js';
 import { answered, replyAfterCreate } from './assist-auto-reply.js';
 import { acceptHandoff, handoff, routeIntake, type IntakeJob } from './assist-escalation.js';
@@ -27,12 +28,13 @@ type Run = {
 // Only company databases have intake receipts and their partial index.
 const structured = (ctx: Context) => ctx.company ? `EXISTS (SELECT 1 FROM operations o WHERE o.target_id=t.id
   AND o.action='ticket.create' AND json_extract(o.detail,'$.intake') IS NOT NULL)` : '0';
-const application = (ctx: Context) => ctx.company ? `(SELECT json_extract(o.detail,'$.intake.application')
+const application = (ctx: Context) => ctx.company ? `(SELECT CASE WHEN json_extract(o.detail,'$.intake.topic')='teams'
+  THEN 'Teams' ELSE json_extract(o.detail,'$.intake.application') END
   FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create' LIMIT 1)` : 'NULL';
-// Older portal drafts were ranked without the selected application.
-const portalModel = 'local-portal-v3';
-const currentModel = (ctx:Context) => ctx.company
-  ? `(s.model='${portalModel}' OR ${application(ctx)} IS NULL)` : '1';
+// Assigned drafts from earlier versions may have matched only the name.
+const staffModel = 'local-staff-v4';
+const currentModel = `(s.provider<>'local' OR s.model='${staffModel}' OR s.article_id IS NULL
+  OR t.assignee_id IS NULL OR t.category<>'software')`;
 const assigned = `t.assignee_id IS NOT NULL AND t.priority IN (3,4) AND t.group_id<>'security'
   AND (SELECT mode='normal' AND scopes IS NULL FROM assist_modes ORDER BY version DESC LIMIT 1)`;
 // A refresh gets a different event ID, but the assignment still scopes it.
@@ -51,7 +53,7 @@ export function assignedIntake(ctx: Context, event: string, id: string, now: str
         AND json_extract(o.detail,'$.intake.topic')<>'security'
         AND json_extract(o.detail,'$.intake.department') IS NULL
         AND coalesce(json_extract(o.detail,'$.intake.review'),'')<>'pending')`,
-    event, portalModel, now, id, event);
+    event, staffModel, now, id, event);
 }
 
 // A standard Web claim gets its own local run. The creation receipt is
@@ -71,7 +73,7 @@ export function claimedIntake(ctx: Context, event: string, id: string, now: stri
       AND NOT EXISTS (SELECT 1 FROM ticket_assist_runs prior WHERE prior.ticket_id=t.id
         AND prior.policy_question IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM assist_reply_jobs j WHERE j.run_id=s.id AND j.outcome='policy_impact')`,
-    event, models.local, now, id, event);
+    event, staffModel, now, id, event);
 }
 
 export async function assistAfterAssignment(ctx: Context, operationId: string) {
@@ -122,7 +124,7 @@ const usable = `((s.ticket_version=t.version AND (${readableEvidence}))
 
 export const assistApproval = (ctx: Context) => `SELECT 1 FROM ticket_assist_runs s JOIN tickets t ON t.id=s.ticket_id
   JOIN users u ON ` + activeActor + ` WHERE t.id=? AND s.id=? AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id) AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id) AND s.state='ready' AND ` + latest + ` AND `
-  + staffTicket + ` AND ` + eligible + ` AND ` + canUse(ctx) + ` AND ` + currentModel(ctx) + ` AND ` + usable;
+  + staffTicket + ` AND ` + eligible + ` AND ` + canUse(ctx) + ` AND ` + currentModel + ` AND ` + usable;
 export function reviewStatement(ctx: Context, event: string, run: string, feedback: string, body?: string) {
   return statement(ctx, `INSERT INTO ticket_assist_reviews(event_id,run_id,feedback)
     SELECT ?,id,CASE WHEN ? IS NOT NULL AND draft<>? THEN 'edited' ELSE ? END
@@ -143,7 +145,7 @@ async function groupOptions(db: Db, ticket: Ticket) {
     .bind(ticket.group_id, ticket.group_id, hint, ticket.group_id).all<Group>()).results;
 }
 
-async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provider, embeddings:Fetcher|undefined,
+async function runAssist(db: Db, ticket: Ticket | (IntakeJob & {direct:number}), runId: string, provider: Provider, embeddings:Fetcher|undefined,
   manual?: { ctx: Context; key?: string; policy?:PolicyCitation; articleId?:string|null; articleVersion?:number|null }) {
   const complete = async (state: 'failed'|'stale') => {
     await db.prepare(`UPDATE ticket_assist_runs SET state=?,finished_at=?
@@ -151,10 +153,17 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
   };
   try {
     const blocked = Boolean(caution(ticket));
+    const query=ticket.title+'\n'+ticket.description;
+    // Support ordinary Web drafts as well as structured claims. Do not
+    // change the evidence/approval path for automated actions or providers.
+    const automatic='reply_provider' in ticket && (ticket.reply_provider || ticket.provider || ticket.direct || ticket.shadow);
+    const targets=provider==='local' && !automatic && !ticket.structured && ticket.category==='software'
+      ? softwareTargets(query) : new Set<string>();
+    if (targets.size===1) ticket={...ticket,application:[...targets][0]};
     const [{articles:found,sourceConflict,onlyContradictions,publication,policyStamp}, groups, policy] = await Promise.all([
-      blocked ? {articles:[],sourceConflict:false,onlyContradictions:false,publication:null,policyStamp:null}
-        : draftEvidence(db, ticket.requester_id, [ticket.application,ticket.title,ticket.description].filter(Boolean).join('\n'),
-          'reply_provider' in ticket && !!ticket.reply_provider),
+      blocked || targets.size>1 ? {articles:[],sourceConflict:false,onlyContradictions:false,publication:null,policyStamp:null}
+        : draftEvidence(db, ticket.requester_id, query,
+          'reply_provider' in ticket && !!ticket.reply_provider,ticket.application),
       ticket.structured ? [] : groupOptions(db, ticket),
       provider==='local' && !ticket.structured && !blocked && !('shadow' in ticket && ticket.shadow)
         ? matchPolicy(db,ticket,embeddings) : manual?.policy ?? null,
@@ -285,7 +294,7 @@ async function read(ctx: Context, id: string, env: Env) {
     JOIN users u ON ` + activeActor + ` WHERE t.id=? AND ` + staffTicket, ctx.actor.id, id).first<Ticket>();
   if (!ticket) return missing();
   if (!ticket.eligible) return null;
-  const run = await statement(ctx, `SELECT s.*, (${currentModel(ctx)} AND ` + usable + `) AS usable,
+  const run = await statement(ctx, `SELECT s.*, (${currentModel} AND ` + usable + `) AS usable,
     g.name AS team, v.title AS article, t.assignee_id=u.id AS mine,
     (SELECT j.state FROM assist_routing_jobs j WHERE j.run_id=s.id) AS routing,
     coalesce((SELECT j.state FROM assist_reply_jobs j WHERE j.run_id=s.id),
@@ -358,7 +367,7 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
   if (!data || data.response.status === 'pending' || data.response.routingNote === 'transferred' || data.response.routingNote === 'pending') return conflict();
   const { run, ticket, response } = data;
   const external = provider !== 'local';
-  const model = ticket.structured && !external ? portalModel : models[provider];
+  const model = ticket.assignee_id && !external ? staffModel : models[provider];
   if (external && !response.availableProviders.includes(provider)) return forbidden();
   const policy=external ? response.suggestion?.policy : undefined;
   if (policyRunId!==(policy ? run.id : null)) return conflict();

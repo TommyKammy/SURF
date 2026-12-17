@@ -26,7 +26,24 @@ const topics = [
   ['mobile','device',/スマホ|スマートフォン|携帯電話|\b(?:iphone|ipad|android|smartphone)\b/],
 ];
 const security = /不正アクセス|フィッシング|不審|身に覚え|盗難|紛失|情報漏[え洩]|マルウェア|ウイルス感染|\b(?:phishing|malware|suspicious|stolen|data breach|unauthorized access)\b/;
-const secret = /(?:パスワード|認証コード|暗証番号|password|passcode|token|secret|api[ _-]?key)\s*(?:[:=]|は|が|\bis\b)|-----begin .*private key/;
+// A grammatical subject alone is not a disclosed value. Keep the warning
+// for explicit assignments and unknown values, even after a normal sentence.
+const ordinaryProblems = [
+  /^(?:[わ分]か(?:りません|らない)|忘れました|違う|違います|正しくない|変更済み)(?![a-z0-9_])/,
+  /^(?:届か|来|送られ|受け取れ|入力でき|使え|通ら|変更でき)(?:ない|なく)(?![a-z0-9_])/,
+  /^(?:届き|来|送られ|受け取れ|入力でき|使え|通り|変更でき)ません(?![a-z0-9_])/,
+  /^(?:(?:勝手に)?(?:変更され|届く|届きまし)|(?:有効)?期限(?:切れ|が切れ)|(?:ロック|無効|失効)(?:され|して|です))(?![a-z0-9_])/,
+  /^(?:expired|locked|incorrect|invalid|not (?:working|arriving|accepted|valid))\b/,
+];
+function containsSecret(text) {
+  if (/-----begin .*private key/.test(text)) return true;
+  const assignments=/(?:パスワード|認証コード|暗証番号|password|passcode|token|secret|api[ _-]?key)\s*([:=]|は|が|\bis\b)\s*/g;
+  for (const match of text.matchAll(assignments)) {
+    const value=text.slice(match.index+match[0].length);
+    if (value && (/[=:]/.test(match[1]) || !ordinaryProblems.some(pattern=>pattern.test(value)))) return true;
+  }
+  return false;
+}
 const subjects = {
   network:['ネットワーク','Network'], teams:['Teams','Teams'], mail:['メール','Email'],
   pc:['PC・周辺機器','Computer or peripheral'], mobile:['モバイル端末','Mobile device'],
@@ -76,7 +93,7 @@ export function intakeAdvice(description, config, en=false) {
   const text = fold(description.trim());
   const local = (ja,english) => en ? english : ja;
   if (text.length < 3) return null;
-  if (secret.test(text)) return {question:local('パスワードや認証コードは削除してから送信してください。',
+  if (containsSecret(text)) return {question:local('パスワードや認証コードは削除してから送信してください。',
     'Remove passwords and verification codes before sending.')};
   const risk = security.test(text) || /\b(?:lost|missing) (?:my |the |a )?(?:laptop|phone|device|badge)\b/.test(text);
   const registered = config?.applications.map(a=>a.name) || [];
@@ -86,7 +103,7 @@ export function intakeAdvice(description, config, en=false) {
   if (apps.length || (!matches.length && /アプリ|ソフトウェア|\b(?:app|application|software)\b/.test(text))) {
     matches.push(['app','software']);
   }
-  if (!matches.length && /アカウント|パスワード|ログイン|\b(?:account|password|login|sign in)\b/.test(text)) {
+  if (!matches.length && /アカウント|パスワード|認証コード|暗証番号|ログイン|\b(?:account|password|passcode|login|sign in)\b/.test(text)) {
     matches.push(['other','account']);
   }
   if (!risk && (new Set(apps.map(fold)).size > 1 || matches.length > 1)) {

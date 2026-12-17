@@ -600,6 +600,11 @@ interface ReplyCursor {
 }
 
 const replyColumns = (ctx:Context) => `${ctx.company?.channelDemo ? `
+    CASE WHEN u.role='requester' AND u.id=t.requester_id AND r.author_id=u.id AND r.visibility='public'
+      THEN (SELECT c.message_id FROM surf_channel_messages c
+        JOIN surf_destinations d ON d.user_id=c.user_id AND d.channel=c.channel AND d.active=1
+        WHERE c.event_id=r.id AND c.ticket_id=t.id AND c.user_id=u.id AND c.channel='teams'
+          AND c.reply_to LIKE 'case:%') END AS teams_receipt,
     (SELECT c.channel FROM surf_channel_messages c
       WHERE c.event_id=r.id AND c.ticket_id=t.id AND c.user_id=r.author_id) AS inbound_channel,` : ''}
     r.id, r.body, r.visibility, r.created_at, author.name AS author,
@@ -656,10 +661,11 @@ interface ReplyRow extends Record<string, unknown> {
 
 function replyView(reply: ReplyRow) {
   const { citation_article_id, citation_version, citation_title, citation_visibility,
-    citation_visible, automated, draflow_notice, policy_source, inbound_channel, ...rest } = reply;
+    citation_visible, automated, draflow_notice, policy_source, inbound_channel, teams_receipt, ...rest } = reply;
   return {
     ...rest,
     ...(inbound_channel ? {channel:inbound_channel} : {}),
+    ...(teams_receipt ? {teamsReceipt:teams_receipt} : {}),
     ...(automated || draflow_notice ? { auto_reply:true } : {}),
     ...(draflow_notice ? { auto_reply_source:'draflow' } : {}),
     ...(typeof policy_source==='string' ? {policySource:JSON.parse(policy_source)} : {}),

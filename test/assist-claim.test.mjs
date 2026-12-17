@@ -125,3 +125,18 @@ test('Chrome shows one staff-only clarification for weak evidence without prefil
   });
   assert.equal((await ok(await s.call(path,s.owner))).replies.length,0);
 });
+
+test('standard Web claim requires the symptom of the named software',async t=>{
+  const s=await setup(t);
+  const publish=(title,body)=>s.call('articles',s.admin,{title,body,category:'IT',publication:'publish',visibility:'company'}).then(ok);
+  const check=async()=>{
+    const path=await s.create({title:'Teams が起動しない',description:'起動してもすぐ落ちます。'});
+    await s.read(path);
+    await ok(await s.accept(path));
+    return (await s.read(path)).suggestion;
+  };
+  await publish('Teams の接続エラー対処','Teams のネットワーク設定を確認してください。');
+  assert.equal((await check()).action,'clarify');
+  await publish('Teams の起動エラー','アプリを更新してください。');
+  assert.equal((await check()).article?.title,'Teams の起動エラー');
+});

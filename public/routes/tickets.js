@@ -9,7 +9,7 @@ import { header, newTicket } from '../views/common.js';
 import { articleLinks, articleEditor } from '../views/knowledge.js';
 import * as view from '../views/tickets.js';
 import { bindAdvice } from '../views/intake-advice.js';
-import { bindTeamsCases } from '../views/teams-cases.js';
+import { acknowledgeTeamsReply, bindTeamsCases } from '../views/teams-cases.js';
 import { bindIntake, bindClassification } from '../views/incident-intake.js';
 
 let assetsUiPromise;
@@ -57,6 +57,7 @@ let viewCountQuery = null;
 // only in this tab's memory.
 const replyDrafts = new Map();
 const replyDraftKey = (id) => JSON.stringify([authorizationKey(state.user), id]);
+let teamsReplayKey = null;
 let conversationData = null;
 let conversationTimeline = null;
 let timelineGeneration = 0;
@@ -162,6 +163,9 @@ async function detailContext(params, signal) {
 }
 
 function rememberConversation(ticket, replies, conversationPage, user) {
+  for (const reply of replies || []) {
+    if (reply.teamsReceipt) void acknowledgeTeamsReply(user,ticket.id,reply);
+  }
   conversationData = {
     ticketId: ticket.id,
     replies: Array.isArray(replies) ? replies.slice(0, 100) : [],
@@ -1216,8 +1220,9 @@ export async function openTicketDialog({ title = '' } = {}) {
       send:(payload,clear)=>submit(form,'channel-replies','POST',payload,result=>{
         if (!current() || !result?.targetId) return;
         view.clearTicketDraft();
-        clear();
         cache.invalidateLists();
+        // Navigation clears toasts. Show the result on the destination page.
+        teamsReplayKey = result.replay ? replyDraftKey(result.targetId) : null;
         return open(result.targetId);
       },error=>{
         // A rejected version needs a new review. Network/response errors
@@ -1251,6 +1256,8 @@ async function ticketAction(button, run, message) {
 }
 
 async function renderTicketPage(params, pathId, signal, user) {
+  const replayKey = teamsReplayKey;
+  teamsReplayKey = null;
   const data = await api('tickets/' + encodeURIComponent(pathId ?? ''), { signal });
   if (signal.aborted) return null;
   const current = data.viewer ? adoptViewer(data.viewer) : await verifyUser(signal);
@@ -1258,6 +1265,9 @@ async function renderTicketPage(params, pathId, signal, user) {
   state.current = data.ticket;
   cache.patchTicket(data.ticket);
   rememberConversation(data.ticket, data.replies, data.conversationPage, current);
+  if (replayKey === replyDraftKey(data.ticket.id)) notify(getLanguage()==='en'
+    ? 'Your earlier reply was already posted. No new reply was added.'
+    : '前回の返信は登録済みです。今回は新しい返信を追加していません。');
   const active = () => !signal.aborted && state.page === 'ticket' && state.pathId === pathId;
   scheduleExtras(data.ticket, params, '#main', signal, active);
   return view.ticketView(data.ticket, data.replies, data.truncated, current, {

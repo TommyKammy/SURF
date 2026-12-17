@@ -66,6 +66,9 @@ export function summarize(input) {
   const observed=count(c=>c.reopened14d!==null);
   const reopened=count(c=>c.reopened14d===true);
   const pending=count(c=>['unconfirmed','handedOff','open'].includes(c.outcome));
+  // A resolved case with no final observation may still be in rework.
+  // Keep it separate from open contacts without guessing which it is.
+  const awaitingFollowup=resolved-observed;
   const ratesReady=n>0 && !pending && observed===resolved && operating!==null;
   const untouched=count(c=>c.outcome==='selfResolved' && c.reopened14d===false
     && c.actions.staff===0 && roles.every(k=>c.seconds[k]===0));
@@ -74,12 +77,12 @@ export function summarize(input) {
     outcomes:Object.fromEntries(outcomes.map(k=>[k,count(c=>c.outcome===k)])),
     assistance:Object.fromEntries(assist.map(k=>[k,count(c=>c.assist===k)])),
     seconds,sharedSeconds,actions:sums('actions',['staff','requester']),
-    operatingMinutesPer100:per100(operating),
-    includingSetupMinutesPer100:per100(total([operating,sharedSeconds.setup])),
-    requesterMinutesPer100:per100(seconds.requester),
-    pending,missingWorkTime:operating===null,provisional:!ratesReady,
+    operatingMinutesPer100:ratesReady ? per100(operating) : null,
+    includingSetupMinutesPer100:ratesReady ? per100(total([operating,sharedSeconds.setup])) : null,
+    requesterMinutesPer100:ratesReady ? per100(seconds.requester) : null,
+    pending,awaitingFollowup,missingWorkTime:operating===null,provisional:!ratesReady,
     quality:{resolved,observed,reopened,
-      reopenPercent:observed && observed===resolved ? round(100*reopened/observed) : null,
+      reopenPercent:ratesReady ? round(100*reopened/observed) : null,
       noStaffResolutionPercent:ratesReady && cases.every(c=>c.actions.staff!==null) ? round(100*untouched/n) : null},
   };
 }

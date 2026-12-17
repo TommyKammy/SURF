@@ -22,7 +22,11 @@ test('unanswered and handed-off contacts stay in the denominator without becomin
     x.cases.push({...x.cases[1],number:x.cases.length+1,outcome,reopened14d:null});
   }
   const r=summarize(x);
-  assert.equal(r.operatingMinutesPer100,100);
+  assert.equal(r.contacts,5);
+  assert.equal(r.operatingMinutesPer100,null);
+  assert.equal(r.includingSetupMinutesPer100,null);
+  assert.equal(r.requesterMinutesPer100,null);
+  assert.equal(r.quality.reopenPercent,null);
   assert.equal(r.assistance.autoReply,4);
   assert.equal(r.pending,3);
   assert.equal(r.provisional,true);
@@ -30,12 +34,35 @@ test('unanswered and handed-off contacts stay in the denominator without becomin
   assert.equal(r.quality.noStaffResolutionPercent,null);
 });
 
+test('eight unconfirmed contacts cannot dilute a completed cohort of two',()=>{
+  const x=structuredClone(data);
+  for(let i=0;i<8;i++) x.cases.push({...x.cases[1],number:i+3,outcome:'unconfirmed',reopened14d:null,
+    seconds:{...x.cases[1].seconds,requester:0}});
+  const r=summarize(x);
+  assert.equal(r.contacts,10);
+  assert.deepEqual(r.seconds,summarize(data).seconds);
+  assert.equal(r.operatingMinutesPer100,null);
+  assert.equal(r.pending,8);
+  assert.equal(r.awaitingFollowup,0);
+  assert.equal(r.quality.observed,2);
+  for(const c of x.cases.slice(2)) c.outcome='selfResolved';
+  assert.equal(summarize(x).awaitingFollowup,8);
+  assert.equal(summarize(x).operatingMinutesPer100,null);
+  for(const c of x.cases.slice(2)) c.reopened14d=false;
+  assert.equal(summarize(x).operatingMinutesPer100,50);
+  assert.equal(summarize(x).provisional,false);
+});
+
 test('missing time, empty cohorts and short follow-up periods do not produce false savings',()=>{
   const x=structuredClone(data);
   assert.equal(summarize({...x,cases:[]}).operatingMinutesPer100,null);
   x.cases[1].reopened14d=null;
+  assert.equal(summarize(x).awaitingFollowup,1);
+  assert.equal(summarize(x).operatingMinutesPer100,null);
+  assert.equal(summarize(x).includingSetupMinutesPer100,null);
   assert.equal(summarize(x).quality.reopenPercent,null);
   assert.equal(summarize(x).quality.noStaffResolutionPercent,null);
+  x.cases[1].reopened14d=false;
   x.cases[0].seconds.requester=null;
   x.sharedSeconds.setup=null;
   assert.equal(summarize(x).operatingMinutesPer100,250);
@@ -43,6 +70,7 @@ test('missing time, empty cohorts and short follow-up periods do not produce fal
   assert.equal(summarize(x).requesterMinutesPer100,null);
   x.sharedSeconds.oversight=null;
   assert.equal(summarize(x).operatingMinutesPer100,null);
+  assert.equal(summarize(x).quality.reopenPercent,null);
   x.sharedSeconds.oversight=0;
   x.cases[1].seconds.firstLine=null;
   assert.equal(summarize(x).operatingMinutesPer100,null);

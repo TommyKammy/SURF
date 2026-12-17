@@ -44,11 +44,15 @@ node --test test/workload.test.mjs
 |`operatingMinutesPer100`|（一次＋二次＋承認＋再処理＋記事保守＋監視の秒数）×100÷受付件数÷60|
 |`includingSetupMinutesPer100`|上記に初期導入の秒数も含めた場合|
 |`requesterMinutesPer100`|依頼者の実作業分数を100件に換算。負担の移動を確認する|
-|`pending` と `provisional`|未完了件数と暫定判定。0件、未完了あり、14日追跡不足、運用工数の欠測は暫定。運用工数に欠測があれば主指標は `null`|
+|`pending`|未確認、有人引き継ぎ中、その他の未解決の合計件数|
+|`awaitingFollowup`|初回解決後の14日追跡が未確定の件数。再対応中を含む。`quality.resolved` から `quality.observed` を引いた値で、`pending` と重複しない|
+|`provisional`|受付0件、`pending` または `awaitingFollowup` が1件以上、運用工数に欠測がある場合は `true`|
 |`quality.reopenPercent`|初回解決後14日以内の再開件数÷初回解決件数×100。未追跡や分母0なら `null`|
 |`quality.noStaffResolutionPercent`|本人が解決を確定し、個別の担当・承認・再対応時間と職員操作が0で、14日以内の再開もない件数÷受付件数×100。暫定時や職員操作数に欠測があれば `null`|
 
-例の2件は直接作業240秒、共通作業60秒。主指標250分、初期導入込み350分、依頼者100分となる。これは計算例であり、SURFの削減実績には使わない。
+Phase 4.7-8 から、`provisional` が `true` の間は100件換算の3項目と品質の両割合をすべて `null` とする。集計を取り込む際は `null` を0に置換せず、確定比較の対象から外す。途中経過は `seconds`、`sharedSeconds` の実測秒数、`pending`、`awaitingFollowup` と `quality` の件数で確認する。未確定の合計は `pending + awaitingFollowup`。初期導入や依頼者の時間だけが欠測なら、該当する換算値だけが `null` になる。
+
+例の2件は直接作業240秒、共通作業60秒。主指標250分、初期導入込み350分、依頼者100分となる。ここに担当者作業0秒の結果未確認8件を加えると、受付は10件、未確認は8件で、主指標は確定まで `null` となる。これは計算例であり、SURFの削減実績には使わない。
 
 ## 4　Chromeで同じ経路を再測定する
 

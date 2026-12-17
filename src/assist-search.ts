@@ -31,8 +31,7 @@ const symptoms = new Set([
   'connect', 'connection', 'error', 'issue', 'problem', 'start', 'use', 'work', 'working',
 ]);
 
-export function searchTerms(text: string, includePhrase = true) {
-  const normalized = text.normalize('NFKC').trim().toLowerCase();
+function tokens(normalized:string) {
   const terms = new Set<string>();
   const pattern = /[a-z0-9][a-z0-9.+#_-]*|[ァ-ヶー]{2,}|[一-龯々]{2,}/g;
   for (const match of normalized.matchAll(pattern)) {
@@ -40,6 +39,12 @@ export function searchTerms(text: string, includePhrase = true) {
     if (term.length >= 2 && term.length <= 40 && !common.has(term)) terms.add(term);
     if (terms.size >= 8) break;
   }
+  return terms;
+}
+
+export function searchTerms(text: string, includePhrase = true) {
+  const normalized = text.normalize('NFKC').trim().toLowerCase();
+  const terms = tokens(normalized);
   // A printer error should not match every article mentioning an error.
   if ([...terms].some((term) => !symptoms.has(term))) {
     for (const term of terms) if (symptoms.has(term)) terms.delete(term);
@@ -49,14 +54,33 @@ export function searchTerms(text: string, includePhrase = true) {
   return [...terms];
 }
 
+// The product is a constraint, not a vote for every article mentioning it.
+// Keep concrete symptoms such as 起動 and 接続 even when a product is named.
+const generic = new Set(['エラー','不具合','発生','問題','失敗','利用','アプリ','問い合わせ',
+  'error','issue','problem','use','work','working','failed','failure','app','application']);
+export function issueTerms(query:string, application:string) {
+  const product=tokens(application.normalize('NFKC').toLowerCase());
+  return [...tokens(query.normalize('NFKC').toLowerCase())]
+    .filter(term=>!product.has(term) && !generic.has(term));
+}
+
+// SQLite GLOB is bound as data. Quote its metacharacters and require the
+// same ASCII word boundaries as the client (Word is not WordPress).
+function productPattern(application:string) {
+  const name=application.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+  const left=/^[a-z0-9_]/.test(name) ? '[^a-z0-9_]' : '';
+  const right=/[a-z0-9_]$/.test(name) ? '[^a-z0-9_]' : '';
+  return '*'+left+name.replace(/[*?\[]/g,c=>'['+c+']')+right+'*';
+}
+
 // A requester may themselves be staff. Their role must never expand the
 // evidence shared with a model to include support-only or other teams' KB.
 export const assistVisibility = `(v.visibility = 'company'
   OR (v.visibility = 'department' AND v.department = u.department))`;
 
 type RankedRow<M> = M extends 'assist' ? SearchRow & { links:string; broken:number } : SearchRow;
-export async function rankedArticles<M extends 'manual' | 'chat' | 'assist'>(db: Db, userId: string, query: string, mode: M) {
-  const terms = searchTerms(query);
+export async function rankedArticles<M extends 'manual' | 'chat' | 'assist'>(db: Db, userId: string, query: string, mode: M, application?:string|null) {
+  const terms = application ? issueTerms(query,application) : searchTerms(query);
   if (!terms.length) return [];
   const access = mode === 'assist' ? assistVisibility : visibleArticle;
   const body = mode === 'assist' ? 'substr(v.body,1,1200)' : 'v.body';
@@ -64,6 +88,7 @@ export async function rankedArticles<M extends 'manual' | 'chat' | 'assist'>(db:
   // the limit so a matching title can beat an arbitrary number of body hits.
   const score = terms.map((_, i) => {
     const term = '?' + (i + 1);
+    if (application) return `4 * (instr(lower(v.title),${term}) > 0)`;
     return `4 * (instr(lower(v.title),${term}) > 0) + (instr(lower(${body}),${term}) > 0)`
       + (mode === 'chat' ? ` + (instr(lower(v.category),${term}) > 0)` : '');
   }).join(' + ');
@@ -74,18 +99,19 @@ export async function rankedArticles<M extends 'manual' | 'chat' | 'assist'>(db:
     JOIN article_versions v ON v.article_id = a.id AND v.version = a.published_version
     JOIN users u ON ${activeActor}
     WHERE ${access} AND score > 0
+      ${application ? "AND (' ' || lower(v.title) || ' ') GLOB ?" : ''}
     ORDER BY score DESC,${mode === 'chat' ? 'v.created_at DESC,' : ''}a.id
-    LIMIT ${mode === 'manual' ? 5 : 3}`).bind(...terms, userId).all<RankedRow<M>>()).results;
+    LIMIT ${mode === 'manual' ? 5 : 3}`).bind(...terms,userId,...(application?[productPattern(application)]:[])).all<RankedRow<M>>()).results;
 }
 
 // Never expose link metadata to providers. A conflict must not promote a
 // lower-ranked match into an automatic answer.
 export const samePublication = '(SELECT stamp FROM assist_publication)=?';
 
-export async function draftEvidence(db: D1DatabaseSession, requesterId: string, query: string, persist=false) {
+export async function draftEvidence(db: D1DatabaseSession, requesterId: string, query: string, persist=false, application?:string|null) {
   const publication = await db.prepare('SELECT stamp FROM assist_publication').first<string>('stamp');
   if (!publication) throw Error('Missing publication generation');
-  const rows = await rankedArticles(db, requesterId, query, 'assist');
+  const rows = await rankedArticles(db, requesterId, query, 'assist', application);
   const company = rows.filter(row=>row.visibility==='company');
   const check = rows.length ? await checkReplies(db,company.map(a=>a.id),persist,true) : null;
   const conflicts = check?.blocked ?? new Map<string,string>();
