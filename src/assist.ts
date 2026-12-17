@@ -32,8 +32,8 @@ const structured = (ctx: Context) => ctx.company ? `EXISTS (SELECT 1 FROM operat
 const application = (ctx: Context) => ctx.company ? `(SELECT CASE WHEN json_extract(o.detail,'$.intake.topic')='teams'
   THEN 'Teams' ELSE json_extract(o.detail,'$.intake.application') END
   FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create' LIMIT 1)` : 'NULL';
-// Assigned drafts from earlier versions may have matched only the name.
-const staffModel = 'local-staff-v4';
+// Older assigned drafts could mistake a vendor or alias for a symptom.
+const staffModel = 'local-staff-v5';
 const currentModel = `(s.provider<>'local' OR s.model='${staffModel}' OR s.article_id IS NULL
   OR t.assignee_id IS NULL OR t.category<>'software')`;
 const assigned = `t.assignee_id IS NOT NULL AND t.priority IN (3,4) AND t.group_id<>'security'

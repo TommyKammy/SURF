@@ -17,6 +17,8 @@ export function attemptPicker() {
 
 export const attemptLabel = id => attempts()[id] || '';
 
+// exchangeFields supplies at most one code point beyond this excerpt.
+const excerptLimit=240;
 function reportedRecovery(message) {
   // Mixed or uncertain reports stay on the diagnostic path.
   if (/未解決|未復旧|ません|ない|なかった|せず|再発|再度|また|まだ|しかし|けれど|ですが|たが|不調|[?？]|\b(?:not|never|no longer|unresolved|still|but|however|recurred|isn['’]t|wasn['’]t|didn['’]t|hasn['’]t)\b/i.test(message)) return false;
@@ -33,6 +35,10 @@ function nextCheck(ticket, follow, dialog) {
     return copy('権限や本人確認の手続きが必要か、担当者が判断してください。','Have staff check whether approval or identity verification is required.');
   }
   if (exchange?.lastSpeaker==='staff') return copy('担当者の直近の返信と、対応状況を確認してください。','Check the latest staff response and the current status.');
+  if (exchange?.requesterReply && Array.from(exchange.requesterReply).length>excerptLimit) {
+    return copy('追記の一部を省略しています。会話で全文を読み、現在の症状を確認してください。',
+      'This update is shortened. Read the full message in the conversation and check the current symptoms.');
+  }
   if (exchange?.requesterReply && reportedRecovery(exchange.requesterReply)) {
     return copy('直近の追記で復旧したかを確認し、対応を終了できるか判断してください。','Check the latest update for recovery before deciding whether to resolve the case.');
   }
@@ -54,7 +60,7 @@ function nextCheck(ticket, follow, dialog) {
 
 function excerpt(value) {
   const chars=Array.from(value);
-  return e(chars.slice(0,240).join('')+(chars.length>240?'…':''));
+  return e(chars.slice(0,excerptLimit).join('')+(chars.length>excerptLimit?'…':''));
 }
 
 // The persisted outcome describes what happened after the automatic reply.

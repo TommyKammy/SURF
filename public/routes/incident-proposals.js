@@ -152,14 +152,18 @@ export function openProposalDesk() {
   }
   function confirm(p) {
     const b=p.body;
+    const more=p.moreRelated;
+    const listFilter=more && new URLSearchParams({kind:'incident',groupId:more.groupId,category:more.category});
     const form=show(p.rejectOnly ? label('却下の確認','Confirm rejection') : label('起票の最終確認','Confirm incident'),`${summary(p)}
       <section class="card padded"><h3>${e(b.title)}</h3><p class="proposal-description">${e(b.description)}</p>
         <p>${[isEnglish()?b.topic:p.topicLabel,b.application,b.classification,b.subcategory,b.item].filter(Boolean).map(e).join(' › ')}</p>
         <p class="muted">${label('影響度','Impact')} ${b.impact} · ${label('緊急度','Urgency')} ${b.urgency}</p></section>
-      <div><strong>${label('同じ窓口・カテゴリの未解決案件（同じ件名を優先、最大5件）','Active tickets in this team and category (same title first, up to 5)')}</strong>
+      <div><strong>${label('同じ窓口・カテゴリの未解決案件（同じ件名の新着を優先、最大5件）','Active tickets in this team and category (newest same-title tickets first, up to 5)')}</strong>
         ${p.related.map(r=>`<p><a href="#ticket/${e(r.id)}" target="_blank" rel="noopener" data-related-incident>${e(number(r.number))} · ${e(r.title)}</a>
           ${r.sameTitle?`<strong class="ticket-label">${label('同じ件名','Same title')}</strong>`:''}
-          ${r.sameRequester?`<strong class="ticket-label">${label('同じ依頼者','Same requester')}</strong>`:''}</p>`).join('') || `<p class="muted">${label('該当なし','No matches')}</p>`}</div>
+          ${r.sameRequester?`<strong class="ticket-label">${label('同じ依頼者','Same requester')}</strong>`:''}</p>`).join('') || `<p class="muted">${label('該当なし','No matches')}</p>`}
+        ${more ? `<p data-related-overflow>${label('ほかに未解決案件が'+more.remaining+'件あります。',more.remaining+' more active ticket(s). ')}
+          <a href="#tickets?${e(listFilter.toString())}" target="_blank" rel="noopener">${label('同じ窓口・カテゴリの一覧を開く','Open team and category list')}</a></p>` : ''}</div>
       ${p.rejectOnly ? `<p>${label('保存済みの値のまま却下します。起票は行いません。','Reject the saved proposal without creating a ticket.')}</p>` : `<p>${label('起票後、依頼者・受付グループ・割当先を対象に通常の通知規則を適用します。','Normal notification rules apply to the requester, team and assignee.')}
         ${p.guidance?e(label(p.guidance+'の案内も送信されます。','Guidance for '+p.guidance+' is also queued.')):''}</p>`}
       <p class="muted">${label('この確認の有効期限','Review expires')} · ${when(p.reviewUntil)}</p>

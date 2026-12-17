@@ -424,12 +424,14 @@ test('Teams prioritizes active work, shows definitive refusals and retains an un
       await click('[data-teams-confirm]');
       if(code===503) break;
       await until('!!'+el('[data-teams-rejected]'));
+      assert.ok(await evaluate(el('#create-ticket button[type=submit]')+'.disabled'));
       assert.equal(await evaluate('!!'+el('[data-teams-confirm]')),false);
       assert.equal(await evaluate(pending),0);
       assert.equal(await evaluate(el('#create-ticket .form-error')+'.innerText'),'REJECTED-'+code);
       await click('[data-teams-refresh]');
     }
     await until(el('[data-teams-failure]')+'?.hidden===false');
+    assert.ok(await evaluate(el('#create-ticket button[type=submit]')+'.disabled'));
     assert.equal(await evaluate(pending),1);
     await evaluate('window.refuse=0');
     await click('[data-teams-confirm]');

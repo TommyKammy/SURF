@@ -74,20 +74,26 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
   const create=form.querySelector('button[type=submit]');
   const enabled=()=>fields.channel.value==='teams' && fields.kind.value==='incident' && current();
   const message=()=>fields.description.value.trim();
-  let generation=0, cases=[], review=null;
+  let generation=0, cases=[], review=null, replying=false;
   const button=(name,label,style='secondary')=>`<button type="button" class="button ${style}" data-teams-${name}>${label}</button>`;
+  const newTicket=()=>replying ? button('new',text('別件として新規入力に戻る','Return to new ticket form')) : '';
+  // Discarding a stale preview does not change the user's intent to reply.
+  function replyMode(active) {
+    replying=active;
+    create.hidden=active;
+    create.disabled=active;
+  }
   const heading=item=>`<strong>${number(item.number)} · ${e(item.title)}</strong>
     <div class="assist-row">${ticketBadge({...item,requester_view:true})}<small class="muted">${time(item.updated_at)}</small></div>`;
 
   const canReply=item=>['open','pending'].includes(item.status) && !['resolved','closed'].includes(item.incident_state);
   function render() {
     review=null;
-    create.hidden=false;
     if (!enabled() || !cases.length) return;
     const matched=teamsMatches(cases,message(),fields.title.value);
     if (!matched.length && incidentNumbers(normalize(message()+' '+fields.title.value)).size) {
       panel.innerHTML=text('直近20件に指定の番号がありません。チケット一覧で確認してください。',
-        'No matching number among your last 20 tickets. Check the ticket list.')+button('refresh',text('更新','Refresh'));
+        'No matching number among your last 20 tickets. Check the ticket list.')+button('refresh',text('更新','Refresh'))+newTicket();
       return;
     }
     const entries=matched.length ? matched : [...cases];
@@ -95,8 +101,8 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
     const title=matched.length ? text('同じ問い合わせですか？','Is this the same issue?') :
       text('最近の問い合わせ','Your recent tickets');
     panel.innerHTML=`<div class="assist-row"><strong>${title}</strong>${button('refresh',text('更新','Refresh'))}</div>
-      <small class="muted">${text('進捗だけなら案件を開いてください。別件の場合は下のフォームから新規送信できます。',
-        'Open a ticket to check progress. For a different issue, submit the form below.')}</small>
+      ${newTicket() || `<small class="muted">${text('進捗だけなら案件を開いてください。別件の場合は下のフォームから新規送信できます。',
+        'Open a ticket to check progress. For a different issue, submit the form below.')}</small>`}
       ${entries.slice(0,3).map(item=>`<div data-case="${e(item.id)}">${heading(item)}
         <div class="assist-row">${button('open',text('進捗・回答を見る','View progress and replies'))}
         ${canReply(item) && message() ? button('review',text('詳細を追記する','Add details')) : ''}</div>
@@ -107,29 +113,30 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
     const request=++generation;
     review=null;
     cases=[];
-    create.hidden=false;
     panel.hidden=!enabled();
     panel.replaceChildren();
-    if (panel.hidden) return;
+    if (panel.hidden) return replyMode(false);
     panel.textContent=text('問い合わせを確認中…','Checking tickets…');
     try {
       const result=await load();
       if (request!==generation || !enabled()) return;
       cases=result.cases;
       if (cases.length) render();
+      else if (replying) panel.innerHTML=text('最近の問い合わせはありません。','No recent tickets.')+newTicket();
       else panel.hidden=true;
     } catch {
       if (request!==generation || !enabled()) return;
-      panel.innerHTML=text('進捗を取得できませんでした。','Could not load progress.')+button('refresh',text('再試行','Retry'));
+      panel.innerHTML=text('進捗を取得できませんでした。','Could not load progress.')+button('refresh',text('再試行','Retry'))+newTicket();
     }
   }
 
   panel.addEventListener('click',async event=>{
     const target=event.target.closest('button');
     if (!target || !enabled() || form.inert || form.hasAttribute('aria-busy')) return;
-    if (target.hasAttribute('data-teams-refresh')) {
+    if (target.hasAttribute('data-teams-refresh') || target.hasAttribute('data-teams-new')) {
       const error=form.querySelector('.form-error');
       if (error && panel.querySelector('[data-teams-rejected]')) error.hidden=true;
+      if (target.hasAttribute('data-teams-new')) replyMode(false);
       return refresh();
     }
     if (target.hasAttribute('data-teams-back')) return render();
@@ -161,19 +168,24 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
         if (!sent && enabled() && selected===review) {
           if (rejected) {
             review=null;
+            cases=[];
             const notice=rejected===409
               ? text('案件が更新または解決されたため送信を中止しました。最新の状態を確認してください。',
                 'The ticket changed or was resolved. Check the latest status before sending.')
               : text('送信できませんでした。入力内容と案件を確認してください。','Reply rejected. Check the message and ticket.');
             panel.innerHTML=`<div role="alert" data-teams-rejected>${notice}</div>`+
-              button('refresh',text('案件を更新','Refresh tickets'));
+              button('refresh',text('案件を更新','Refresh tickets'))+newTicket();
             return;
           }
           panel.querySelector('[data-teams-failure]').hidden=false;
           const error=form.querySelector('.form-error');
           if (error) error.hidden=true;
         }
-      } finally { form.inert=false; }
+      } finally {
+        // submit() re-enables all form buttons when the request settles.
+        create.disabled=replying;
+        form.inert=false;
+      }
       return;
     }
     const item=cases.find(row=>row.id===target.closest('[data-case]')?.dataset.case);
@@ -181,7 +193,7 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
     if (target.hasAttribute('data-teams-open')) return open(item.id);
     if (!target.hasAttribute('data-teams-review') || !canReply(item) || !message()) return;
     review={channel:'teams',channelCompany:form.dataset.company,body:message(),caseId:item.id,version:item.version};
-    create.hidden=true;
+    replyMode(true);
     panel.innerHTML=`${heading(item)}
       <strong tabindex="-1">${text('この案件に次の内容だけを公開返信します。','Post only this text as a public reply to this ticket.')}</strong>
       <div class="body-text">${e(review.body)}</div>
@@ -190,9 +202,9 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
        ${button('refresh',text('案件を更新','Refresh tickets'))}</div>`;
     panel.querySelector('[tabindex]').focus();
   });
-  // Enter in a different field must not create a new ticket during review.
+  // Implicit submission must also stay blocked during edits and retries.
   form.addEventListener('submit',event=>{
-    if (review) { event.preventDefault(); event.stopPropagation(); }
+    if (replying) { event.preventDefault(); event.stopPropagation(); }
   });
   form.addEventListener('change',event=>{
     if (['channel','kind'].includes(event.target.name)) void refresh();

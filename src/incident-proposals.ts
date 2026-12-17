@@ -300,15 +300,25 @@ export async function proposalDesk(ctx:Context,path:string[]) {
         AND r.run=? AND r.expires_at>${clock} AND ${pending} AND ${activeGroup} AND ${staff}`,
       actor.id,result.operationId,company.run).first();
     if (!review) conflict();
-    const {results:related} = await statement(ctx,`SELECT t.id,t.number,t.title,
+    // Match the acceptance watermark (ticket number). Recent same-title
+    // arrivals must remain visible even if another requester filed them.
+    const {results:matches} = await statement(ctx,`WITH matches AS (
+      SELECT t.id,t.number,t.title,t.updated_at,
         lower(trim(t.title))=lower(trim(?)) sameTitle,t.requester_id=? sameRequester
       FROM tickets t JOIN users u ON u.id=?
       JOIN surf_incident_proposals p ON p.id=? AND p.group_id=t.group_id
       WHERE t.kind='incident' AND t.parent_ticket_id IS NULL AND t.merged_into_id IS NULL
         AND t.status IN ('open','pending') AND t.category=? AND ${staff} AND ${activeGroup}
-      ORDER BY sameTitle DESC,sameRequester DESC,t.updated_at DESC,t.id LIMIT 5`,
+    )
+      SELECT id,number,title,sameTitle,sameRequester,count(*) OVER () AS total FROM matches
+      ORDER BY sameTitle DESC,CASE WHEN sameTitle THEN number END DESC,
+        sameRequester DESC,updated_at DESC,id LIMIT 5`,
       data.body.title,target?.id ?? actor.id,actor.id,id,data.category).all();
+    const related=matches.map(({total,...item})=>item);
     return json({...basic,version,...review,
+      ...(matches.length && Number(matches[0].total)>related.length ? {
+        moreRelated:{remaining:Number(matches[0].total)-related.length,groupId:p.group_id,category:data.category}
+      } : {}),
       ...(target ? {requester:target.name,onBehalfOf:target.id,department:target.department} : {}),
       ...(rejectOnly?{rejectOnly:true}:{}),body:data.body,inputHash:data.hash,topicLabel:data.snapshot.label,
       automationRevision:p.automationRevision,related,guidance:data.snapshot.contact ? data.snapshot.department : null});

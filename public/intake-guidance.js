@@ -30,10 +30,11 @@ const security = /不正アクセス|フィッシング|不審|身に覚え|盗�
 // for explicit assignments and unknown values, even after a normal sentence.
 const ordinaryProblems = [
   /^(?:[わ分]か(?:りません|らない)|忘れました|違う|違います|正しくない|変更済み)(?![a-z0-9_])/,
-  /^(?:届か|来|送られ|受け取れ|入力でき|使え|通ら|変更でき)(?:ない|なく)(?![a-z0-9_])/,
-  /^(?:届き|来|送られ|受け取れ|入力でき|使え|通り|変更でき)ません(?![a-z0-9_])/,
-  /^(?:(?:勝手に)?(?:変更され|届く|届きまし)|(?:有効)?期限(?:切れ|が切れ)|(?:ロック|無効|失効)(?:され|して|です))(?![a-z0-9_])/,
-  /^(?:expired|locked|incorrect|invalid|not (?:working|arriving|accepted|valid))\b/,
+  /^(?:届か|通ら)(?:ない|なく)(?![a-z0-9_])/,
+  /^(?:届き|通り)ません(?![a-z0-9_])/,
+  /^(?:来|送られ|送信され|受け取れ|入力でき|使え|変更でき|リセットでき)(?:ない|なく|ません)(?![a-z0-9_])/,
+  /^(?:(?:勝手に)?(?:(?:変更|リセット)され|届く|届きまし)|(?:有効)?期限(?:切れ|が切れ)|(?:ロック|無効|失効)(?:され|して|です))(?![a-z0-9_])/,
+  /^(?:expired|locked|incorrect|invalid|(?:not|no longer) (?:working|arriving|accepted|valid))\b/,
 ];
 function containsSecret(text) {
   if (/-----begin .*private key/.test(text)) return true;
@@ -81,7 +82,7 @@ function mentionedApplications(description, text, registered) {
 
 // Standard intake has no structured target. Use the same product names,
 // boundaries and explicitly named apps when preparing a staff question.
-const aliases = {エクセル:'Excel',ワード:'Word',パワーポイント:'PowerPoint',チームズ:'Teams',
+export const aliases = {エクセル:'Excel',ワード:'Word',パワーポイント:'PowerPoint',チームズ:'Teams',
   アウトルック:'Outlook',スラック:'Slack',クローム:'Chrome',ズーム:'Zoom'};
 export function softwareTargets(description,registered=[]) {
   const text=fold(description);

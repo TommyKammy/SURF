@@ -1,6 +1,7 @@
 import { checkLinkedText, checkReplies } from './policy-reply.js';
 import { validLinks } from './article-policy-links.js';
 import { activeActor, visibleArticle } from './store.js';
+import { aliases } from '../public/intake-guidance.js';
 
 type Db = D1Database | D1DatabaseSession;
 
@@ -57,9 +58,16 @@ export function searchTerms(text: string, includePhrase = true) {
 // The product is a constraint, not a vote for every article mentioning it.
 // Keep concrete symptoms such as 起動 and 接続 even when a product is named.
 const generic = new Set(['エラー','不具合','発生','問題','失敗','利用','アプリ','問い合わせ',
+  'microsoft','ms','マイクロソフト','google','グーグル','apple','アップル','adobe','アドビ',
   'error','issue','problem','use','work','working','failed','failure','app','application']);
 export function issueTerms(query:string, application:string) {
   const product=tokens(application.normalize('NFKC').toLowerCase());
+  // A localized name next to the brand is still the same product.
+  for (const [alias,name] of Object.entries(aliases)) {
+    const key=name.toLowerCase();
+    if (product.has(key)) product.add(alias);
+    if (product.has(alias)) product.add(key);
+  }
   return [...tokens(query.normalize('NFKC').toLowerCase())]
     .filter(term=>!product.has(term) && !generic.has(term));
 }
