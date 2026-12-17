@@ -4,6 +4,7 @@ import { prepareQuestion } from './assist-policy-question.js';
 import { validLinks } from './article-policy-links.js';
 import { livePolicy, matchPolicy, policyAdvice, type PolicyCitation, type PolicyMatch } from './assist-regulations.js';
 import { localAdvice } from './assist-local.js';
+import { applicationNames } from './incident-intake.js';
 import { softwareTargets } from '../public/intake-guidance.js';
 import { metered } from './assist-usage.js';
 import { answered, replyAfterCreate } from './assist-auto-reply.js';
@@ -38,21 +39,32 @@ const currentModel = `(s.provider<>'local' OR s.model='${staffModel}' OR s.artic
 const assigned = `t.assignee_id IS NOT NULL AND t.priority IN (3,4) AND t.group_id<>'security'
   AND (SELECT mode='normal' AND scopes IS NULL FROM assist_modes ORDER BY version DESC LIMIT 1)`;
 // A refresh gets a different event ID, but the assignment still scopes it.
-const canUse = (ctx: Context) => `((NOT ${structured(ctx)}
+const canUse = (ctx: Context) => `((t.assignee_id IS NULL AND NOT ${structured(ctx)}
   AND NOT EXISTS (SELECT 1 FROM ticket_assist_runs prior JOIN operations claim ON claim.event_id=prior.id
     WHERE prior.ticket_id=t.id AND claim.action='ticket.accept'))
   OR (${assigned} AND t.assignee_id=u.id))`;
+
+const personalPortal = `EXISTS (SELECT 1 FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create'
+  AND json_extract(o.detail,'$.intake.proxy')=0 AND json_extract(o.detail,'$.proposalId') IS NULL
+  AND coalesce(json_extract(o.detail,'$.intake.channel'),'portal')='portal'
+  AND json_extract(o.detail,'$.intake.topic')<>'security'
+  AND json_extract(o.detail,'$.intake.department') IS NULL
+  AND coalesce(json_extract(o.detail,'$.intake.review'),'')<>'pending')`;
+
+// A paused or urgent claim may have no run. Recheck the same portal rules
+// on explicit first use, including ownership and the absence of a rival run.
+const initialPortal = `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
+  WHERE t.id=? AND t.assignee_id=u.id AND ${staffTicket} AND ${assigned}
+    AND ${eligible} AND ${personalPortal}
+    AND NOT EXISTS (SELECT 1 FROM ticket_assist_runs prior WHERE prior.ticket_id=t.id)
+    AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id)
+    AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id)`;
 
 export function assignedIntake(ctx: Context, event: string, id: string, now: string) {
   return statement(ctx, `INSERT INTO ticket_assist_runs(id,ticket_id,ticket_version,provider,model,consent,created_at,mode_version,intake_category)
     SELECT ?,t.id,t.version,'local',?,'[]',?,(SELECT max(version) FROM assist_modes),t.category
     FROM tickets t WHERE t.id=? AND ${committed} AND ${eligible} AND ${assigned}
-      AND EXISTS (SELECT 1 FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create'
-        AND json_extract(o.detail,'$.intake.proxy')=0 AND json_extract(o.detail,'$.proposalId') IS NULL
-        AND coalesce(json_extract(o.detail,'$.intake.channel'),'portal')='portal'
-        AND json_extract(o.detail,'$.intake.topic')<>'security'
-        AND json_extract(o.detail,'$.intake.department') IS NULL
-        AND coalesce(json_extract(o.detail,'$.intake.review'),'')<>'pending')`,
+      AND ${personalPortal}`,
     event, staffModel, now, id, event);
 }
 
@@ -158,7 +170,7 @@ async function runAssist(db: Db, ticket: Ticket | (IntakeJob & {direct:number}),
     // change the evidence/approval path for automated actions or providers.
     const automatic='reply_provider' in ticket && (ticket.reply_provider || ticket.provider || ticket.direct || ticket.shadow);
     const targets=provider==='local' && !automatic && !ticket.structured && ticket.category==='software'
-      ? softwareTargets(query) : new Set<string>();
+      ? softwareTargets(query,applicationNames) : new Set<string>();
     if (targets.size===1) ticket={...ticket,application:[...targets][0]};
     const [{articles:found,sourceConflict,onlyContradictions,publication,policyStamp}, groups, policy] = await Promise.all([
       blocked || targets.size>1 ? {articles:[],sourceConflict:false,onlyContradictions:false,publication:null,policyStamp:null}
@@ -326,7 +338,8 @@ async function read(ctx: Context, id: string, env: Env) {
     group: run.group_id ? { id: run.group_id, name: run.team } : null,
     ...(run.mine && ticket.version===run.ticket_version && ticket.priority>=3 && !caution(ticket)
       && run.provider==='local' && !evidence && !run.source_blocked && (run.article_id || run.decision==='clarify')
-      ? { preparationVersion:run.ticket_version } : {}),
+      ? { preparationVersion:run.ticket_version,
+        ...(ticket.category==='software' ? {targetCount:softwareTargets(ticket.title+'\n'+ticket.description,applicationNames).size} : {}) } : {}),
     feedback: run.feedback, createdAt: run.created_at,
   } : null;
   const routingNote = [run.routing,run.posting].some(state => state === 'running' || state === 'pending')
@@ -340,7 +353,12 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
   if (ctx.actor.role === 'requester') return forbidden();
   const feedback = path.length === 4 && path[3] === 'feedback';
   if (ctx.request.method === 'POST' && path.length === 4 && path[3] === 'accept') return acceptHandoff(ctx, id);
-  const current = async () => json(await handoff(ctx,id) ?? await answered(ctx,id) ?? (await read(ctx, id, env))?.response ?? ineligible);
+  const current = async () => {
+    const existing = await handoff(ctx,id) ?? await answered(ctx,id) ?? (await read(ctx,id,env))?.response;
+    if (existing) return json(existing);
+    const available = ctx.company?.intake && await statement(ctx,initialPortal,ctx.actor.id,id).first();
+    return json(available ? {...ineligible,status:'available',model:staffModel} : ineligible);
+  };
   if (ctx.request.method === 'GET' && path.length === 3) return current();
   if (ctx.request.method !== 'POST' || (!feedback && path.length !== 3)) return missing();
   if (feedback) {
@@ -364,6 +382,15 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
   const input = [id, provider,...(policyRunId ? [policyRunId] : [])];
   if (await replayed(ctx, action, input)) return current();
   const data = await read(ctx, id, env);
+  if (!data && ctx.company?.intake && provider==='local' && policyRunId===null) {
+    const result=await commit(ctx,{
+      action,target:id,input,gate:initialPortal,gateArgs:[ctx.actor.id,id],
+      detail:"json_object('provider','local','model',?,'effort',NULL)",detailArgs:[staffModel],
+      write:(event,now)=>[assignedIntake(ctx,event,id,now)],
+    });
+    if (!result.replay) await assistAfterAssignment(ctx,result.operationId);
+    return current();
+  }
   if (!data || data.response.status === 'pending' || data.response.routingNote === 'transferred' || data.response.routingNote === 'pending') return conflict();
   const { run, ticket, response } = data;
   const external = provider !== 'local';

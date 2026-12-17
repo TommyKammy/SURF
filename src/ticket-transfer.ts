@@ -1,6 +1,6 @@
 import { field, forbidden, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
 import { activeActor, commit, committed, rows, staffTicket, staffTicketAs, statement, type Context } from './store.js';
-import { assignedIntake, assistAfterAssignment } from './assist.js';
+import { assignedIntake, claimedIntake, assistAfterAssignment } from './assist.js';
 import { replyStatements } from './ticket-reply-write.js';
 
 const source = `FROM tickets t JOIN users u ON ${activeActor}
@@ -53,7 +53,7 @@ export async function handover(ctx:Context,id:string) {
         status=${move ? "'open'" : 'status'},updated_at=?,version=version+1
         WHERE id=? AND ${committed}`,group,assignee,now,id,event),
       ...(note ? replyStatements(ctx,event,now,id,note,'private') : []),
-      ...(assignee && !note ? [assignedIntake(ctx,event,id,now)] : []),
+      ...(assignee && !note ? [assignedIntake(ctx,event,id,now),claimedIntake(ctx,event,id,now)] : []),
     ],
   });
   if (assignee && !note && !result.replay) await assistAfterAssignment(ctx,result.operationId);

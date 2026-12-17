@@ -335,13 +335,13 @@ export async function proposalDesk(ctx:Context,path:string[]) {
     // Another reviewer may have created a matching case from a different
     // reference since the preview. Require a fresh preview, never auto-merge.
     const unchanged=`NOT EXISTS (SELECT 1 FROM tickets newer WHERE newer.number>?
-      AND newer.group_id=? AND newer.category=? AND newer.requester_id=?
+      AND newer.group_id=? AND newer.category=?
       AND newer.kind='incident' AND newer.parent_ticket_id IS NULL AND newer.merged_into_id IS NULL
       AND newer.status IN ('open','pending') AND lower(trim(newer.title))=lower(trim(?)))`;
     return ticketCreate(ctx,undefined,{
       id,reviewId:input.reviewId,hash:data.hash,body:{...data.body,...(proxy?{onBehalfOf:proxy.id}:{})},
       gate:`(${gate} AND (${unchanged}${proxy?' AND '+liveRequester:''}))`,
-      args:[...args,receipt.lastTicket,p.group_id,data.category,proxy?.id ?? actor.id,data.body.title,
+      args:[...args,receipt.lastTicket,p.group_id,data.category,data.body.title,
         ...(proxy?[proxy.id,proxy.version,proxy.authz]:[])],
     });
   }

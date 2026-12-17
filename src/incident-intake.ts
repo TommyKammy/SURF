@@ -50,6 +50,7 @@ const appRules = [
   { names:['SmartHR','GLOPLA LMS','e-Pay','SECOM'], department:'人事' },
   { names:['Biznet','Amazon'], department:'購買' },
 ];
+export const applicationNames = appRules.flatMap(rule=>rule.names);
 const applications = appRules.flatMap(rule => rule.names.map(name => ({name, department:rule.department, review:rule.review})));
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g,'');
 

@@ -27,10 +27,12 @@ function pendingRows(items) {
       <small>${label('確認期限','Expires')} · ${when(p.expiresAt)}</small></span><span aria-hidden="true">›</span>
     </button>`).join('');
     if (total===1) return buttons;
+    const earliest=rows.reduce((a,b)=>b.expiresAt<a.expiresAt?b:a);
     const collapsed=groups.size>1 && rows.length>3;
     return `<details ${collapsed?'':'open'} data-proposal-group>
       <summary><strong>${e(first.title)}</strong> · ${label('同じ件名と区分が'+total+'件',total+' with the same title and issue type')}
       ${collapsed?`<small>${label('ページ内の最大影響度','Highest impact on page')} ${Math.max(...rows.map(r=>r.impact))} · ${label('最大緊急度','Highest urgency')} ${Math.max(...rows.map(r=>r.urgency))}</small>`:''}
+      <small>${label('ページ内の最短確認期限','Earliest expiry on page')} · ${when(earliest.expiresAt)}</small>
       <small>${e(first.groupName)} · ${e(first.source)} · ${label('外部参照ごとに確認','Review each reference separately')}
       ${rows.length<total?label('（このページは'+rows.length+'件）','('+rows.length+' on this page)'):''}</small></summary>
       ${buttons}</details>`;

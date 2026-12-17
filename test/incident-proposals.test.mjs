@@ -289,3 +289,24 @@ test('a concurrent ticket for the same person and title requires a fresh preview
   assert.equal(await s.count('surf_case_links'),1);
   assert.equal(await s.count('tickets',"title=?",example.title),1);
 });
+
+test('proxy list limit and review lifetime remain bounded by the proposal expiry',async t=>{
+  const {companyOptions}=await import('../local/company.mjs');
+  const options=n=>companyOptions({id:'alpha',mode:'demo',intake:true,
+    proxies:{agent:Array.from({length:n},(_,i)=>'user-'+i)}});
+  assert.equal(options(50).proxies.agent.length,50);
+  assert.throws(()=>options(51),/Invalid SURF intake settings/);
+  const s=await setup(t,{proxies:{agent:['requester']}});
+  const agent=await s.login('agent');
+  const id=await s.propose();
+  const review=()=>s.review(id,agent,{onBehalfOf:'requester'});
+  const start=Date.now();
+  const first=await review();
+  assert.ok(first.reviewUntil>=start+299000 && first.reviewUntil<=Date.now()+301000);
+  const deadline=Date.now()+60000;
+  await s.db.prepare('UPDATE surf_incident_proposals SET expires_at=? WHERE id=?').bind(deadline,id).run();
+  const second=await review();
+  assert.equal(second.reviewUntil,deadline);
+  assert.equal((await s.decide(first,agent)).status,409);
+  await ok(await s.decide(second,agent));
+});

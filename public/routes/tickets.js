@@ -1217,18 +1217,14 @@ export async function openTicketDialog({ title = '' } = {}) {
         if (data.company!==user.company || data.user!==user.id || data.authz!==user.authz_version) throw new Error();
         return data;
       },
-      send:(payload,clear)=>submit(form,'channel-replies','POST',payload,result=>{
+      send:(payload,failed)=>submit(form,'channel-replies','POST',payload,result=>{
         if (!current() || !result?.targetId) return;
         view.clearTicketDraft();
         cache.invalidateLists();
         // Navigation clears toasts. Show the result on the destination page.
         teamsReplayKey = result.replay ? replyDraftKey(result.targetId) : null;
         return open(result.targetId);
-      },error=>{
-        // A rejected version needs a new review. Network/response errors
-        // leave the original inbound key intact for a safe retry.
-        if (error.status===409) clear();
-      }),
+      },failed),
     });
   }
 }
@@ -1673,6 +1669,14 @@ export async function action(name, button) {
       history.replaceState(null,'','#tickets');
       return update(t('担当グループが変更されました。'));
     });
+    return true;
+  }
+  if (name==='assist-add-progress') {
+    const input=document.querySelector('#reply textarea[name="body"]');
+    if (input) {
+      input.focus();
+      notify(getLanguage()==='en'?'Omit passwords and confidential details from your reply.':'パスワードや機密情報を除いて返信してください。');
+    }
     return true;
   }
   if (['assist-outcome', 'assist-outcome-cancel', 'assist-outcome-submit'].includes(name)) {

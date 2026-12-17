@@ -1,7 +1,7 @@
 // Loaded only in the staff ticket pane. The browser talks to SURF, never
 // directly to a model. Inserting a draft never posts it or changes ownership.
 import { api, notify, sessionExpired, state } from './core.js';
-import { categories, escape as e, icon, t, time } from './ui.js';
+import { categories, escape as e, icon, isEnglish, t, time } from './ui.js';
 import { softwareTargets } from './intake-guidance.js';
 
 const providers = { openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
@@ -34,13 +34,13 @@ function handoffPanel(item) {
       : `<small class="muted">${e(t('確認待ち'))}</small>`}`;
 }
 
-// Use the already-authorized ticket on screen. Keep excerpts and prompts
-// out of the public draft, feedback records and provider requests.
+// Excerpts remain private. Only an edited question can be inserted.
 function preparation(item, ticket) {
-  if (!item.preparationVersion || item.preparationVersion !== ticket?.version) return '';
+  if (!item.preparationVersion || item.preparationVersion !== ticket?.version || ticket.assist_dialog || ticket.assist_followup) return '';
   const text = ticket.title + '\n' + ticket.description;
-  const sentences = ticket.description.split(/(?<=[。！？])|\n+|(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
-  const symptom = /エラー|できません|失敗|出ます|表示され|error|failed|cannot|\b[A-Z]{2,}\d{3,}\b/i;
+  const sentences = ticket.description.split(/(?<=[。！？])|\n+|(?<=[.!?])\s+/).map(s => s.trim())
+    .filter(s=>s && !/^(?:お疲れ様です|お世話になっております|こんにちは|hello|hi)[。！？.!]?$/i.test(s));
+  const symptom = /真っ白|開けない|固まり|エラー|できません|失敗|出ます|表示され|error|failed|cannot|\b[A-Z]{2,}\d{3,}\b/i;
   const attempt = /試し|実行し|未実施|していません|tried|ran |not yet/i;
   const fact = sentences.find(s => symptom.test(s)) || sentences[0] || ticket.title;
   const tried = sentences.find(s => s !== fact && attempt.test(s));
@@ -55,19 +55,20 @@ function preparation(item, ticket) {
   const target = application || match || t(categories[ticket.category]);
   let question = '';
   if (!item.draft && item.action === 'clarify') {
-    const targets = softwareTargets(text);
-    if (ticket.category === 'software' && !application && targets.size>1) {
+    const targetCount = item.targetCount ?? softwareTargets(text).size;
+    const needsError = /エラー|error/i.test(text) && !/\b[A-Z]{2,}[-_]?\d{3,}\b|(?:エラー|error)\s*[:：]?\s*\d{3,}|(?:エラー|error)\s*[:：]?\s*[「“"]|[」”"](?:という|の)?エラー/i.test(text);
+    if (ticket.category === 'software' && !application && targetCount>1) {
       question = '複数のアプリが挙がっています。どれで問題が起きていますか？';
-    } else if (ticket.category === 'software' && !application && !targets.size && !/\b[A-Z][a-z]+[A-Z]|アプリ名|アプリは|using \w+/u.test(text)) {
+    } else if (needsError) {
+      question = '表示されたエラーの文言や番号を、機密情報を除いて教えてください。';
+    } else if (ticket.category === 'software' && !application && !targetCount && !/\b[A-Z][a-z]+[A-Z]|アプリ名|アプリは|勤怠システム|using \w+/u.test(text)) {
       question = 'どのアプリで起きていますか？';
-    } else if (!/操作|実行|クリック|手順|試し|click|tried|when I|ran /i.test(text)) {
+    } else if (!/操作|実行|クリック|手順|試し|開く|開い|開け|押す|押し|起動|保存|ログイン|click|tried|when I|ran |open|save|sign in|launch/i.test(text)) {
       question = '問題が起きる直前に、どの操作をしましたか？';
     } else if (!symptom.test(text)) {
       question = '操作した後、画面はどうなりましたか？';
     } else if (!/毎回|必ず|ときどき|時々|毎度|every time|always|sometimes|only once/i.test(text)) {
       question = '同じ操作をするたびに起きますか？';
-    } else if (/エラー|error/i.test(text) && !/\b[A-Z]{2,}[-_]?\d{3,}\b|「.+」|“.+”|".+"/i.test(text)) {
-      question = '表示されたエラーの文言や番号を、機密情報を除いて教えてください。';
     } else if (!/正常に.{0,10}(?:ました|ていた)|まで(?:は)?使え|最後に使|last worked|used to work|worked (?:yesterday|until)/i.test(text)) {
       question = '最後に正常に使えたのはいつですか？';
     }
@@ -75,7 +76,11 @@ function preparation(item, ticket) {
   return `<div class="assist-internal" data-assist-preparation>
     <div class="assist-row">${icon('lock')} <strong>${e(t(application ? '対象アプリ' : match ? '記事との共通語' : 'カテゴリ'))}</strong> ${e(target)}</div>
     <p><strong>${e(t('依頼者の説明（抜粋）'))}</strong> ${e(compact.length > 150 ? compact.slice(0, 150).join('') + '…' : excerpt)}</p>
-    ${question ? `<p data-assist-question><strong>${e(t('次に聞くこと'))}</strong> ${e(t(question))}</p>` : ''}
+    ${question ? `<p data-assist-question><strong>${e(t('次に聞くこと'))}</strong> ${e(t(question))}</p>
+    <details><summary>${isEnglish()?'Edit question for reply':'質問を編集して返信に使う'}</summary>
+      <textarea data-edit-question aria-label="${e(t('次に聞くこと'))}" maxlength="8000">${e(t(question))}</textarea>
+      <button type="button" class="button secondary" data-insert-question>${e(t('返信欄に挿入'))}</button>
+    </details>` : ''}
   </div>`;
 }
 
@@ -118,6 +123,8 @@ function panel(data, done) {
   const { status, availableProviders = [] } = data;
   if (status === 'transferred') return handoffPanel(data.handoff);
   if (status === 'ineligible') return '';
+  if (status === 'available') return `<button type="button" data-assist-provider="local" class="button secondary">
+    ${isEnglish()?'Prepare a local suggestion':'ローカルで回答案を作成'}</button>`;
   if (status === 'pending' || data.routingNote === 'pending') {
     const label = state.current?.auto_reply_pending ? '自動返信の対象か確認しています。'
       : data.routingNote === 'pending' ? '担当グループを確認しています。' : '一次対応案を準備しています。';
@@ -233,6 +240,16 @@ export function mountAssist(host, ticketId, signal, isCurrent, ticketChanged) {
     const { assistProvider: provider, assistFeedback: feedback } = button.dataset;
     if (button.hasAttribute('data-assist-read')) return void load();
     if (button.hasAttribute('data-assist-accept') && data?.handoff?.canAccept) return void load({}, 0, true);
+    if (button.hasAttribute('data-insert-question')) {
+      const field=host.querySelector('[data-edit-question]');
+      if (!field || data?.suggestion?.preparationVersion!==state.current.version) return;
+      const draft=field.value.trim();
+      if (!draft || draft===field.defaultValue.trim()) {
+        field.focus();
+        return notify(isEnglish()?'Edit the question for this case first.':'案件に合わせて質問を編集してください。');
+      }
+      return insertDraft(form,{...data.suggestion,draft});
+    }
     if (button.hasAttribute('data-assist-insert')) return insertDraft(form, data.suggestion);
     if (feedback && data.suggestion) return void load({ suggestionId: data.suggestion.id, feedback });
     if (!provider) return;

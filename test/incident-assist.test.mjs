@@ -167,3 +167,33 @@ test('a failed search keeps the claim and retries once on the current ticket ver
     ['failed','ready'].map(state=>({state,ticket_version:accepted.version})));
   assert.equal(await s.db.prepare('SELECT count(*) AS n FROM replies WHERE ticket_id=?').bind(a.id).first('n'),0);
 });
+
+test('the same owner can start local assistance after a pause or reprioritization',async t=>{
+  const s=await setup(t);
+  const mode=(version,value)=>s.db.prepare("INSERT INTO assist_modes(version,mode,created_at) VALUES(?,?,?)")
+    .bind(version,value,new Date().toISOString()).run();
+  await mode(2,'paused');
+  const paused=await s.accept(await s.create());
+  const proxy=await s.accept(await s.create({onBehalfOf:'requester'},s.agent));
+  const generate=(a,user=s.agent)=>s.action(a,'assist',user,{provider:'local'});
+  assert.equal((await generate(paused)).status,409);
+  await mode(3,'normal');
+  assert.equal((await generate(proxy)).status,409);
+  const urgent=await s.accept(await s.create({impact:3,urgency:2}));
+  assert.equal(urgent.priority,2);
+  assert.equal((await generate(urgent)).status,409);
+  await ok(await s.call('tickets/'+urgent.id,s.admin,{version:urgent.version,status:'working',category:urgent.category,
+    groupId:'helpdesk',assigneeId:'agent',impact:2,urgency:1,tags:''},'PATCH'));
+  assert.equal((await ok(await s.call('tickets/'+urgent.id,s.agent))).ticket.priority,3);
+  for(const a of [paused,urgent]){
+    assert.equal((await s.read(a)).status,'available');
+    assert.equal((await s.read(a,s.admin)).status,'ineligible');
+    assert.equal((await generate(a,s.peer)).status,409);
+    const results=await Promise.all([generate(a),generate(a)]);
+    assert.equal(results.filter(r=>r.ok).length,1);
+    const run=await s.read(a);
+    assert.equal(run.suggestion.article.id,article.id);
+    assert.deepEqual(run.availableProviders,[]);
+    assert.equal(await s.db.prepare('SELECT count(*) n FROM ticket_assist_runs WHERE ticket_id=?').bind(a.id).first('n'),1);
+  }
+});

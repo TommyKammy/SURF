@@ -17,17 +17,23 @@ export function attemptPicker() {
 
 export const attemptLabel = id => attempts()[id] || '';
 
+function reportedRecovery(message) {
+  // Mixed or uncertain reports stay on the diagnostic path.
+  if (/未解決|未復旧|ません|ない|なかった|せず|再発|再度|また|まだ|しかし|けれど|ですが|たが|不調|[?？]|\b(?:not|never|no longer|unresolved|still|but|however|recurred|isn['’]t|wasn['’]t|didn['’]t|hasn['’]t)\b/i.test(message)) return false;
+  return /(?:復旧|(?:自己)?解決)(?:しました|した|できました|済み)|直りました|\b(?:resolved|working again|fixed)\b/i.test(message);
+}
+
 function nextCheck(ticket, follow, dialog) {
   const exchange = follow?.exchange ?? dialog?.exchange;
   if (ticket.priority <= 2 || ticket.outage_id) return copy('影響範囲と初動を担当者が確認してください。','Review the impact and immediate response with staff.');
-  if (dialog?.reason==='restricted') return copy('保護のため保存されなかった入力があります。機密情報を聞き直さず、担当者が確認してください。','Sensitive input was withheld. Review with staff without asking for confidential details.');
+  if (dialog?.reason==='restricted') return copy('保存済みの情報から担当者が対応方法を確認してください。','Review the available information with staff.');
   if (ticket.category==='account' ||
       /権限|本人確認|不正|紛失|漏えい|phishing|privilege|access request|permission/i.test(
         [ticket.title,ticket.description,exchange?.requesterReply].join(' '))) {
     return copy('権限や本人確認の手続きが必要か、担当者が判断してください。','Have staff check whether approval or identity verification is required.');
   }
   if (exchange?.lastSpeaker==='staff') return copy('担当者の直近の返信と、対応状況を確認してください。','Check the latest staff response and the current status.');
-  if (exchange?.requesterReply && /復旧|自己解決|直りました|解決しました|resolved|working again|fixed/i.test(exchange.requesterReply)) {
+  if (exchange?.requesterReply && reportedRecovery(exchange.requesterReply)) {
     return copy('直近の追記で復旧したかを確認し、対応を終了できるか判断してください。','Check the latest update for recovery before deciding whether to resolve the case.');
   }
   if (dialog?.exchange?.requesterReply) return copy('直近の追記と対話の回答を確認し、不足している点だけを聞いてください。','Review the latest update and dialogue. Ask only about remaining gaps.');
@@ -63,7 +69,9 @@ export function staffHandoff(ticket, user) {
   const status = follow?.reopened ? t('解決申告後に再オープン')
     : follow?.outcome==='resolved' ? t('自動返信で解決')
     : follow?.outcome==='unresolved' || dialog?.reason==='requested' ? copy('有人対応を希望','Human help requested')
-    : exchange?.requesterReply ? copy('追記あり・結果未申告','Update received · No outcome selected')
+    : !follow && exchange?.requesterReply ? (dialog.reason==='tried'
+      ? copy('手順に関する申告・追記あり','Progress and update received') : copy('対話から引き継ぎ・追記あり','Dialogue handoff with update'))
+    : follow && exchange?.requesterReply ? copy('追記あり・結果未申告','Update received · No outcome selected')
     : follow?.exchange ? copy('結果の申告なし','No outcome reported')
     : dialog.reason==='tried' ? copy('手順に関する申告あり','Progress reported')
     : copy('自動案内を終了','Automated guidance ended');
@@ -80,12 +88,14 @@ export function staffHandoff(ticket, user) {
     <div class="assist-row"><h3>${copy('一次対応の引き継ぎ','First-line handoff')}</h3>
       <strong data-brief-status>${e(status)}</strong>
       ${follow?.respondedAt ? `<small>${time(follow.respondedAt)}</small>` : ''}</div>
+    ${dialog?.reason==='restricted' ? `<p data-brief-restricted>${copy('保護のため保存されなかった入力があります。機密情報を聞き直さないでください。','Sensitive input was withheld. Do not ask for confidential information.')}</p>` : ''}
     <dl>
       ${row(copy('相談内容','Issue'),e(ticket.title))}
       ${turns}
       ${row(copy('案内済み','Prior guidance'),guidance+revision)}
       ${row(copy('本人の申告','Reported progress'),e(progress))}
-      ${row(exchange?.requesterReply ? copy('直近の追記','Latest requester update')
+      ${row(exchange?.requesterReply && follow?.attempt==='blocked' ? copy('手順が止まった後の追記','Update after a blocked step')
+        : exchange?.requesterReply ? copy('直近の追記','Latest requester update')
         : openIssue ? copy('未解決の相談（原文）','Unresolved issue (original)') : copy('依頼時の状況','Original report'),excerpt(issue || ''))}
       ${row(copy('現在の担当','Current owner'),e(ticket.group_name)+' · '+e(ticket.assignee || t('未割当')))}
       ${terminal ? '' : row(copy('対応期限','Deadlines'),`<div data-brief-deadlines>${copy('期限を確認中','Checking deadlines')}</div>`)}

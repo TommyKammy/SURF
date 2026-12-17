@@ -17,7 +17,7 @@ function mentions(text, name) {
 const services = {
   network:['VPN','Wi-Fi','DNS'], mail:['Outlook'], mobile:['iPhone','iPad','Android'], pc:['PC'],
 };
-const products = ['Excel','Word','PowerPoint','Edge','Chrome','Firefox','Zoom','TypeScript','OneDrive','SharePoint'];
+const products = ['Excel','Word','PowerPoint','Edge','Chrome','Firefox','Zoom','TypeScript','OneDrive','SharePoint','Slack'];
 const topics = [
   ['network','network',/ネットワーク|無線lan|有線lan|インターネット|\b(?:vpn|wi-?fi|dns|network|internet)\b/],
   ['teams','software',/\bteams\b|チームズ/],
@@ -81,12 +81,16 @@ function mentionedApplications(description, text, registered) {
 
 // Standard intake has no structured target. Use the same product names,
 // boundaries and explicitly named apps when preparing a staff question.
-export function softwareTargets(description) {
+const aliases = {エクセル:'Excel',ワード:'Word',パワーポイント:'PowerPoint',チームズ:'Teams',
+  アウトルック:'Outlook',スラック:'Slack',クローム:'Chrome',ズーム:'Zoom'};
+export function softwareTargets(description,registered=[]) {
   const text=fold(description);
-  const {apps}=mentionedApplications(description,text,[]);
+  const {apps}=mentionedApplications(description,text,registered);
   const services=['Teams','Outlook'].filter(name=>mentions(text,name));
-  if (text.includes('チームズ')) services.push('Teams');
-  return new Set([...apps,...services].map(fold));
+  for (const [alias,name] of Object.entries(aliases)) {
+    if (alias==='ワード' ? /(?<![ァ-ヶー])ワード(?![ァ-ヶー])/.test(text) : text.includes(alias)) services.push(name);
+  }
+  return new Set([...apps,...services].map(name=>fold(Object.hasOwn(aliases,name) ? aliases[name] : name)));
 }
 
 export function intakeAdvice(description, config, en=false) {
@@ -100,7 +104,9 @@ export function intakeAdvice(description, config, en=false) {
   const {apps,known}=mentionedApplications(description,text,registered);
   const application = apps[0];
   const matches = topics.filter(([, , pattern])=>pattern.test(text));
-  if (apps.length || (!matches.length && /アプリ|ソフトウェア|\b(?:app|application|software)\b/.test(text))) {
+  const sameService = apps.length===1 && matches.length===1 &&
+    matches[0][2].test(fold(application));
+  if (!sameService && (apps.length || (!matches.length && /アプリ|ソフトウェア|\b(?:app|application|software)\b/.test(text)))) {
     matches.push(['app','software']);
   }
   if (!matches.length && /アカウント|パスワード|認証コード|暗証番号|ログイン|\b(?:account|password|passcode|login|sign in)\b/.test(text)) {

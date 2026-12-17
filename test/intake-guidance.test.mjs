@@ -170,3 +170,17 @@ test('Chrome applies a complete portal path and leaves assignment to the server'
     assert.equal(await evaluate("!!document.querySelector('[data-intake-advice]')"),false);
   });
 });
+
+test('a named service and its intake topic identify one issue',()=>{
+  for (const applications of [[],[{name:'Teams'},{name:'Outlook'},{name:'社内VPN'}]]) {
+    const options={...config,applications};
+    for(const [description,topic] of [['アプリ「Teams」が起動しない','teams'],['アプリ「Outlook」が開かない','mail'],
+      ['Teamsの会議に参加できません','teams'],['社内VPNで接続できない','network']]) {
+      const result=intakeAdvice(description,options);
+      assert.equal(result.topic,topic);
+      assert.equal(result.application,undefined);
+    }
+    assert.equal(intakeAdvice('Teams と Outlook が起動しません',options).ambiguous,true);
+    assert.equal(intakeAdvice('Teams と Excel が起動しません',options).ambiguous,true);
+  }
+});

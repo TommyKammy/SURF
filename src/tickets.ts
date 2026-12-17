@@ -18,7 +18,7 @@ import { replyIntake } from './assist-reply-policy.js';
 import { routingIntake } from './assist-policy.js';
 import { providers } from './assist-common.js';
 import { permitted, policySend } from './assist-regulations.js';
-import { assignedIntake, assistAfterAssignment, assistAfterCreate, assistApproval, assistIntake, reviewStatement } from './assist.js';
+import { assignedIntake, claimedIntake, assistAfterAssignment, assistAfterCreate, assistApproval, assistIntake, reviewStatement } from './assist.js';
 import { automationFor, automationStatements } from './automation.js';
 import { catalogAssignment, equipmentGate, taskResolutionBlock, taskResolutionGate, ticketTaskDetail } from './fulfillment.js';
 import { templateReadable, templateUseStatement } from './reply-templates.js';
@@ -1445,7 +1445,8 @@ export async function ticketUpdate(ctx: Context, id: string) {
   // starts a fresh acceptance, including for users who manage both teams.
   const moving = requested && current.ticket.group_id !== group;
   const assignee = moving ? null : requestedAssignee;
-  const assigned = current.ticket.intake && assignee && current.ticket.assignee_id !== assignee;
+  const assigned = assignee && current.ticket.assignee_id !== assignee;
+  const prepare = current.ticket.intake ? assignedIntake : claimedIntake;
   const incident = moving ? incidentStatus('open') :
     requested?.state === 'open' && assignee && !current.ticket.assignee_id ? incidentStatus('working') : requested;
   const status = incident?.status ?? choice(body.status, statuses);
@@ -1512,7 +1513,7 @@ export async function ticketUpdate(ctx: Context, id: string) {
       JSON.stringify(classification),id,event)] : []),
     ...automationStatements(ctx, automation, {
       event, now, ticketId: id, trigger: 'ticket.updated', facts: { category },
-    }), ...(assigned ? [assignedIntake(ctx,event,id,now)] : [])],
+    }), ...(assigned ? [prepare(ctx,event,id,now)] : [])],
   });
   if (assigned && !result.replay) await assistAfterAssignment(ctx,result.operationId);
   return json(result);

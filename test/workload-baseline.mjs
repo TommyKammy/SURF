@@ -9,6 +9,8 @@ import { fixture } from '../local/assist-fixture.mjs';
 const [article] = fixture.articles;
 const cases = [
   { name:'standard', intake:false },
+  { name:'edited', edit:true },
+  { name:'handoff-resolved', auto:true, outcome:'unresolved', attempt:'blocked', finish:true },
   { name:'structured', intake:true },
   { name:'confirmed', auto:true, outcome:'resolved' },
   { name:'silent', auto:true },
@@ -83,10 +85,13 @@ async function visit(t, app, role, actions, run) {
 }
 
 for (const scenario of cases) test('workload '+scenario.name, async t=>{
-  const {name,intake=false,auto,plain,outcome,guided,attempt}=scenario;
+  const {name,intake=false,auto,plain,outcome,guided,attempt,finish,edit}=scenario;
   const app=await setup(t,intake);
   const requester=[], agent=[], waitMs={};
   const row={name,requester,agent,waitMs};
+  const progress='2番目の手順で TS2307 が表示されました。';
+  const resolution='依存関係を復元しました。ビルドの成功を確認しました。';
+  const extra='\n実行後にビルド結果をご確認ください。';
   let id;
   await visit(t,app,'requester',requester,async ({click,fill,until,evaluate,visible})=>{
     await click('open','#main [data-action=new-ticket]');
@@ -140,6 +145,13 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
         }
         await click('confirm','[data-action=assist-outcome-submit]');
         await until("!!document.querySelector('[data-assist-response]')");
+        if (finish) {
+          await click('report-step','[data-action=assist-add-progress]');
+          assert.equal(await evaluate("document.activeElement===document.querySelector('#reply [name=body]')"),true);
+          await fill('reply','body',progress);
+          await click('send','#reply .reply-send button');
+          await until(`${el('[data-conversation-history]')}?.innerText.includes(${JSON.stringify(progress)})`);
+        }
       }
       assert.equal(await evaluate('!!'+el('[data-assist-brief]')),false);
     }
@@ -156,7 +168,7 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
   }
 
   const assistedByPerson=!auto || plain;
-  if (!assistedByPerson) await visit(t,app,'agent',agent,async({click,until,evaluate,visible})=>{
+  if (!assistedByPerson) await visit(t,app,'agent',agent,async({click,fill,until,evaluate,visible})=>{
     const start=performance.now();
     await evaluate("location.hash="+JSON.stringify('#ticket/'+id));
     await visible('[data-brief-status]');
@@ -169,7 +181,11 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
     if (attempt) {
       const before=await evaluate(el('[data-assist-brief]')+'.innerText');
       assert.match(before,/途中で進めなくなった/);
-      assert.match(before,/どの手順で止まり/);
+      if(finish) {
+        assert.match(before,/手順が止まった後の追記/);
+        assert.ok(before.includes(progress));
+        assert.doesNotMatch(before,/どの手順で止まり/);
+      } else assert.match(before,/どの手順で止まり/);
       assert.match(before,/未割当/);
       const accepted=await click('accept','[data-action=accept-ticket]');
       await until("!document.querySelector('[data-action=accept-ticket]') && !!document.querySelector('[data-brief-deadlines] .deadline-item')");
@@ -178,7 +194,12 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
       assert.doesNotMatch(after,/未割当/);
       assert.match(after,/途中で進めなくなった/);
       assert.equal(await evaluate(el('#reply [name=body]')+'.value'),'');
-      assert.equal(await app.db.prepare('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?').bind(id).first('first_response_at'),null);
+      const firstResponse=()=>app.db.prepare('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?').bind(id).first('first_response_at');
+      assert.equal(await firstResponse(),null);
+      if (finish) {
+        await resolveInBrowser({fill,click,until},resolution);
+        assert.ok(await firstResponse());
+      }
     }
   });
   if (assistedByPerson) await visit(t,app,'agent',agent,async({click,fill,until,evaluate,visible})=>{
@@ -204,6 +225,7 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
     const fields=await evaluate(`[document.querySelector('#reply [name=body]').value,
       document.querySelector('#reply [name=citation]').value]`);
     assert.deepEqual(fields,[article.body,article.id+':1']);
+    if (edit) await fill('reply','body',article.body+extra);
     assert.equal(await app.db.prepare('SELECT count(*) AS n FROM replies WHERE ticket_id=?').bind(id).first('n'),0);
     await fill('reply','nextStatus','resolved');
     const sent=await click('send','#reply .reply-send button');
@@ -212,20 +234,22 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
   });
   const replies=await app.db.prepare(`SELECT author_id,body,article_id,article_version FROM replies
     WHERE ticket_id=? AND visibility='public'`).bind(id).all();
-  assert.equal(replies.results.length,outcome==='unresolved'?2:1);
+  assert.equal(replies.results.length,finish?4:outcome==='unresolved'?2:1);
+  if (finish) assert.equal(replies.results.find(r=>r.author_id==='agent').body,resolution);
   if (outcome==='unresolved') {
     assert.ok(replies.results.some(r=>r.author_id==='requester'));
     const decision=await app.db.prepare('SELECT handling FROM assist_reply_outcomes WHERE ticket_id=?').bind(id).first();
     assert.equal(decision.handling,'helpdesk');
   }
-  const reply=replies.results.find(r=>r.author_id!=='requester');
+  const reply=replies.results.find(r=>r.author_id===(assistedByPerson?'agent':'surf-assist'));
   assert.equal(reply.author_id,assistedByPerson?'agent':'surf-assist');
   assert.equal(reply.article_id,article.id);
   assert.equal(reply.article_version,1);
-  assert.equal(reply.body.trim(),article.body.trim());
+  assert.equal(reply.body.trim(),(article.body+(edit?extra:'')).trim());
   row.status=(await ticket()).status;
-  assert.equal(row.status,!assistedByPerson && outcome!=='resolved'?'open':'resolved');
-  row.manualCharacters=agent.includes('body')?Array.from(reply.body).length:0;
+  assert.equal(row.status,!finish && !assistedByPerson && outcome!=='resolved'?'open':'resolved');
+  row.segmentOnly=row.status==='open';
+  row.manualCharacters=Array.from(finish?resolution:edit?extra:'').length;
   if (guided) {
     assert.deepEqual(requester,['open','description','apply','impact','urgency','submit']);
     const ticket=await app.db.prepare('SELECT title,description FROM tickets WHERE id=?').bind(id).first();
@@ -234,17 +258,18 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
   }
   if (assistedByPerson) {
     assert.equal(row.before,!intake);
-    assert.deepEqual(agent,['accept','insert','nextStatus','send']);
+    assert.deepEqual(agent,['accept','insert',...(edit?['body']:[]),'nextStatus','send']);
     const review=await app.db.prepare(`SELECT r.feedback FROM ticket_assist_reviews r JOIN ticket_assist_runs s
       ON s.id=r.run_id WHERE s.ticket_id=?`).bind(id).first();
-    assert.equal(review?.feedback,'used');
+    assert.equal(review?.feedback,edit?'edited':'used');
   }
   console.log('SURF_WORKLOAD '+JSON.stringify(row));
 });
 
 // Continue one existing portal issue from the authenticated Teams simulator.
 // Preparation and the earlier staff response are outside this observation.
-for (const follow of [false,true]) test('workload Teams '+(follow?'reply':'progress'),async t=>{
+for (const name of ['teams-progress','teams-reply','teams-resolved']) test('workload '+name,async t=>{
+  const follow=name!=='teams-progress';
   const app=await site(t,'bench',{intake:true,channelDemo:true});
   const user=await app.login('requester'), desk=await app.login('agent');
   const {ticket}=await ok(await app.call('tickets',user,{
@@ -281,6 +306,87 @@ for (const follow of [false,true]) test('workload Teams '+(follow?'reply':'progr
   if (follow) assert.ok(current.replies.some(r=>r.channel==='teams' && r.body===body && r.visibility==='public'));
   assert.equal(await app.db.prepare('SELECT count(*) n FROM surf_incidents').first('n'),1);
   assert.equal(await app.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),Number(follow));
-  console.log('SURF_WORKLOAD '+JSON.stringify({name:follow?'teams-reply':'teams-progress',requester,agent,
-    waitMs,status:current.ticket.status,manualCharacters:0,incidentState:current.ticket.incident_state}));
+  const finish=name==='teams-resolved';
+  const resolution='接続設定を修正し、接続の安定を確認しました。';
+  if(finish) await visit(t,app,'agent',agent,async ui=>{
+    await ui.evaluate("location.hash="+JSON.stringify('#ticket/'+ticket.id));
+    await ui.visible('[data-reply-source]');
+    assert.ok((await ui.evaluate(el('[data-conversation-history]')+'.innerText')).includes(body));
+    await resolveInBrowser(ui,resolution);
+  });
+  const final=finish ? await ok(await app.call(path,desk)) : current;
+  if(finish) {
+    assert.equal(final.ticket.status,'resolved');
+    assert.equal(final.replies.length,3);
+    assert.ok(final.replies.some(r=>r.body===resolution && r.visibility==='public'));
+  }
+  console.log('SURF_WORKLOAD '+JSON.stringify({name,requester,agent,segmentOnly:!finish,
+    waitMs,status:final.ticket.status,manualCharacters:finish?Array.from(resolution).length:0,incidentState:final.ticket.incident_state}));
+});
+
+async function resolveInBrowser({fill,click,until},body) {
+  await fill('reply','body',body);
+  await fill('reply','nextStatus','resolved');
+  await click('send','#reply .reply-send button');
+  await until(`!document.querySelector('[data-action=resolve-ticket]') && ${el('[data-conversation-history]')}?.innerText.includes(${JSON.stringify(body)})`);
+}
+
+// Correct the proposed title, ask a missing question and finish the exchange.
+// Record only added characters, not the suggested text that was reused.
+test('workload clarification and human resolution',async t=>{
+  const app=await setup(t,false);
+  const requester=[],agent=[];
+  const description='お疲れ様です。\nFirefox でファイルを開くとエラーが出ます。';
+  const title='Firefox で共有ファイルが開けません';
+  const prefix='共有ファイルについて、';
+  const update='エラー番号は404です。';
+  const resolution='共有リンクの参照先を修正し、ファイルが開くことを確認しました。';
+  let id,question;
+  await visit(t,app,'requester',requester,async({click,fill,visible,until,evaluate})=>{
+    await click('open','#main [data-action=new-ticket]');
+    await fill('create-ticket','description',description);
+    await click('apply','[data-apply-advice]');
+    await fill('create-ticket','title',title);
+    await fill('create-ticket','impact','1');
+    await fill('create-ticket','urgency','1');
+    await click('submit','#create-ticket button[type=submit]');
+    await until("location.hash.startsWith('#ticket/') && !!document.querySelector('[data-ticket-conversation]')");
+    id=await evaluate("location.hash.split('/')[1].split('?')[0]");
+  });
+  const open=ui=>ui.evaluate("location.hash="+JSON.stringify('#ticket/'+id));
+  const has=body=>`${el('[data-conversation-history]')}?.innerText.includes(${JSON.stringify(body)})`;
+  await visit(t,app,'agent',agent,async ui=>{
+    await open(ui);
+    await ui.click('accept','[data-action=accept-ticket]');
+    await ui.visible('[data-assist-question]');
+    assert.match(await ui.evaluate(el('[data-assist-question]')+'.innerText'),/エラーの文言や番号/);
+    await ui.click('edit-question','[data-assist-preparation] summary');
+    const field=el('[data-edit-question]');
+    question=prefix+await ui.evaluate(field+'.value');
+    await ui.evaluate(field+'.value='+JSON.stringify(question));
+    agent.push('edit');
+    await ui.click('insert','[data-insert-question]');
+    assert.equal(await ui.evaluate(el('#reply [name=body]')+'.value'),question);
+    assert.equal(await app.db.prepare('SELECT count(*) n FROM replies WHERE ticket_id=?').bind(id).first('n'),0);
+    await ui.click('send','#reply .reply-send button');
+    await ui.until(has(question));
+  });
+  await visit(t,app,'requester',requester,async ui=>{
+    await open(ui);
+    await ui.until(has(question));
+    await ui.fill('reply','body',update);
+    await ui.click('send','#reply .reply-send button');
+    await ui.until(has(update));
+  });
+  await visit(t,app,'agent',agent,async ui=>{
+    await open(ui);
+    await ui.until(has(update));
+    await resolveInBrowser(ui,resolution);
+  });
+  const {ticket,replies}=await ok(await app.call('tickets/'+id,await app.login('requester')));
+  assert.equal(ticket.status,'resolved');
+  assert.equal(ticket.title,title);
+  assert.deepEqual(replies.map(r=>r.body).sort(),[question,update,resolution].sort());
+  console.log('SURF_WORKLOAD '+JSON.stringify({name:'clarify-resolved',segmentOnly:false,requester,agent,
+    status:ticket.status,manualCharacters:Array.from(prefix+resolution).length}));
 });

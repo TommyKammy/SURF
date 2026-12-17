@@ -115,6 +115,10 @@ test('a distinct urgent alert stays visible and a peer decision cannot strand an
     const urgent=el('[data-proposal="'+ids[1]+'"]');
     await until('!!'+urgent+'?.getClientRects().length');
     assert.match(await evaluate(urgent+'.innerText'),/拠点通信停止.*緊急度 3/s);
+    const summary=el('[data-proposal-group]:not([open]) summary');
+    assert.match(await evaluate(summary+'.innerText'),/最短確認期限/);
+    const earliest=Math.min(...items.filter(p=>p.title===example.title).map(p=>p.expiresAt));
+    assert.equal(await evaluate(summary+".querySelector('time').dateTime"),new Date(earliest).toISOString());
     await click('[data-page="1"]');
     await until('!!'+el('[data-proposal="'+ids[20]+'"]'));
     await ok(await s.decide(await s.review(ids[20],admin),admin,'reject'));
@@ -137,6 +141,8 @@ test('a direct dialogue handoff shows public recovery, never infers completion f
   await api('requester',path+'/replies',{visibility:'public',body:'再起動で復旧しました。'});
   await api('admin',path+'/replies',{visibility:'private',body:'内部調査メモ'});
   const html=await brief();
+  assert.doesNotMatch(html,/結果未申告/);
+  assert.equal((await api('admin',path+'/assist')).suggestion, null);
   assert.match(html,/直近の追記.*再起動で復旧しました。.*終了できるか/s);
   assert.doesNotMatch(html,/まだ起動できません|内部調査メモ/);
   const {ticket}=await api('requester',path);
@@ -153,13 +159,23 @@ test('staff ask about missing error details or disambiguate multiple application
     for(const [description,expected] of [
       ['Ｆｉｒｅｆｏｘ で保存できません。今朝から毎回、保存をクリックするとエラーが出ます。昨日までは正常に使えました。',/エラーの文言や番号/],
       ['Firefox と Chrome を起動するとエラーが出ます。',/複数のアプリ/],
+      ['エクセルが開けない。',/同じ操作/],
+      ['SAP が固まります。',/直前に/],
+      ['Slack にログインできません。',/エラーの文言|同じ操作/],
+      ['ファイルを開くとエラーが出ます。',/エラーの文言や番号/],
+      ['お疲れ様です。\n画面が真っ白です。',/どのアプリ/],
     ]){
-      const title=intakeAdvice(description,null).title || '保存エラー';
+      const title=intakeAdvice(description,null).title || 'ソフトウェアの相談';
       const {targetId}=await ok(await s.call('tickets',owner,{title,description,kind:'incident',category:'software',impact:1,urgency:1}));
       await evaluate("location.hash="+JSON.stringify('#ticket/'+targetId));
       await click('[data-action=accept-ticket]');
       await until('!!'+el('[data-assist-question]'));
       assert.match(await evaluate(el('[data-assist-question]')+'.innerText'),expected);
+      if(description.includes('真っ白')) {
+        const details=await evaluate(el('[data-assist-preparation]')+'.innerText');
+        assert.match(details,/真っ白/);
+        assert.doesNotMatch(details,/お疲れ様/);
+      }
       assert.equal(await evaluate(el('#reply [name=body]')+'.value'),'');
     }
   });
@@ -326,3 +342,126 @@ for (const recovery of ['history','closed dialog']) {
     });
   });
 }
+
+test('negative and mixed recovery statements never prompt closure, and restricted input stays visible',()=>{
+  const brief=(requesterReply,patch={})=>staffHandoff({status:'open',category:'software',priority:4,can_manage:true,
+    description:'操作',title:'エラー',group_name:'IT',assist_dialog:{state:'human',reason:'tried',turns:[],
+    exchange:{lastSpeaker:'requester',requesterReply}},...patch},{role:'agent'});
+  for(const text of ['まだ復旧していません','復旧しませんでした','復旧していない','未復旧','復旧せず',
+    '復旧しましたが再発しました','Not fixed','Still not resolved','not working again','unresolved','Fixed but failed again']){
+    const html=brief(text);
+    assert.doesNotMatch(html,/終了できるか|結果未申告/);
+    assert.match(html,/手順に関する申告・追記あり/);
+  }
+  for(const text of ['再起動で復旧しました','Resolved, thanks','Fixed']) assert.match(brief(text),/終了できるか/);
+  for (const patch of [{priority:2},{outage_id:'incident'}]) {
+    const html=brief('',{...patch,assist_dialog:{state:'human',reason:'restricted',turns:[]}});
+    assert.match(html,/機密情報を聞き直さない/);
+    assert.match(html,/影響範囲と初動/);
+  }
+});
+
+test('a matching case created by another reviewer requires a new preview, never an automatic merge',async t=>{
+  const s=await setup(t);
+  const [a,b]=await Promise.all(['agent','admin'].map(s.login));
+  const first=await s.review(await s.propose(example),a);
+  const second=await s.review(await s.propose({...example,externalRef:'ref-b'}),b);
+  assert.equal([...first.related,...second.related].some(r=>r.sameTitle),false);
+  const responses=await Promise.all([s.decide(first,a),s.decide(second,b)]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[201,409]);
+  const loser=responses.findIndex(r=>r.status===409);
+  const actor=[a,b][loser];
+  const refreshed=await s.review([first,second][loser].id,actor);
+  assert.equal(refreshed.related[0].sameTitle,1);
+  assert.equal(refreshed.related[0].sameRequester,0);
+  assert.equal(await s.count('surf_incident_proposals',"state='created'"),1);
+  await ok(await s.decide(refreshed,actor,'reject'));
+});
+
+test('Teams prioritizes active work, shows definitive refusals and retains an uncertain attempt',chrome,async t=>{
+  const s=await site(t,'alpha',{intake:true,channelDemo:true});
+  const [owner,agent]=await Promise.all(['requester','agent'].map(s.login));
+  const {ticket}=await ok(await s.call('tickets',owner,{title:'VPN の相談',description:'接続できない',
+    topic:'network',intakeVersion:'1',impact:2,urgency:2}));
+  await visit(t,s,'requester',async({click,until,evaluate,el})=>{
+    await click('#main [data-action=new-ticket]');
+    await until('!!'+el('#create-ticket [name=channel]'));
+    await evaluate(`(()=>{
+      const original=window.fetch;
+      window.requests=[];
+      window.fetch=async(...args)=>{
+        if (String(args[0]).endsWith('/teams-cases')) {
+          const data=await (await original(...args)).json();
+          const current=data.cases.find(c=>c.id===${JSON.stringify(ticket.id)});
+          data.cases=[1,2,3].map(number=>({...current,number,id:'done-'+number,title:'終了済み',
+            status:number===1?'open':'resolved',incident_state:'resolved'})).concat(current);
+          return Response.json(data);
+        }
+        if(String(args[0]).endsWith('/channel-replies')) {
+          window.requests.push(JSON.parse(args[1].body));
+          if (window.refuse) return Response.json({message:'REJECTED-'+window.refuse},{status:window.refuse});
+        }
+        return original(...args);
+      };
+      const fields=document.querySelector('#create-ticket').elements;
+      fields.channel.value='teams';
+      fields.channel.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await until('!!'+el('[data-case]'));
+    assert.equal(await evaluate(el('[data-case]')+'.dataset.case'),ticket.id);
+    assert.ok(await evaluate('!!'+el('[data-teams-open]')));
+    await evaluate(`(()=>{
+      const field=document.querySelector('#create-ticket').elements.description;
+      field.value='その後も同じです';
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    })()`);
+    await until('!!'+el('[data-teams-review]'));
+    assert.equal(await evaluate("document.querySelectorAll('[data-teams-review]').length"),1);
+    const pending="Object.keys(localStorage).filter(k=>k.startsWith('surf.teams.pending.')).length";
+    for (const code of [400,403,404,503]){
+      await evaluate('window.refuse='+code);
+      await click('[data-teams-review]');
+      await click('[data-teams-confirm]');
+      if(code===503) break;
+      await until('!!'+el('[data-teams-rejected]'));
+      assert.equal(await evaluate('!!'+el('[data-teams-confirm]')),false);
+      assert.equal(await evaluate(pending),0);
+      assert.equal(await evaluate(el('#create-ticket .form-error')+'.innerText'),'REJECTED-'+code);
+      await click('[data-teams-refresh]');
+    }
+    await until(el('[data-teams-failure]')+'?.hidden===false');
+    assert.equal(await evaluate(pending),1);
+    await evaluate('window.refuse=0');
+    await click('[data-teams-confirm]');
+    await until('!!'+el('[data-reply-source]'));
+    const attempts=await evaluate('window.requests');
+    assert.deepEqual(attempts[3],attempts[4]);
+    assert.equal(new Set(attempts.map(a=>a.messageId)).size,4);
+  });
+  const path='tickets/'+ticket.id;
+  await ok(await s.call(path+'/accept',agent,{}));
+  assert.equal((await ok(await s.call(path+'/assist',agent))).status,'ineligible');
+  assert.equal((await ok(await s.call(path,owner))).replies.length,1);
+});
+
+test('the portal owner can prepare a first private suggestion from the UI after assistance resumes',chrome,async t=>{
+  const s=await site(t,'alpha',{intake:true});
+  const [user,agent]=await Promise.all(['requester','agent'].map(s.login));
+  const mode=(v,value)=>s.db.prepare("INSERT INTO assist_modes(version,mode,created_at) VALUES(?,?,?)")
+    .bind(v,value,new Date().toISOString()).run();
+  const {ticket}=await ok(await s.call('tickets',user,{title:'Firefox のエラー',description:'ファイルを開くとエラーが出ます。',
+    topic:'app',application:'Firefox',intakeVersion:'1',impact:1,urgency:1}));
+  await mode(2,'paused');
+  const path='tickets/'+ticket.id;
+  await ok(await s.call(path+'/accept',agent,{}));
+  await mode(3,'normal');
+  await visit(t,s,'agent',async({click,until,evaluate,el})=>{
+    await evaluate("location.hash="+JSON.stringify('#ticket/'+ticket.id));
+    await click('[data-assist-provider=local]');
+    await until('!!'+el('[data-assist-question]'));
+    assert.match(await evaluate(el('[data-assist-question]')+'.innerText'),/文言や番号/);
+    assert.equal(await evaluate(el('#reply [name=body]')+'.value'),'');
+    assert.equal(await evaluate("document.querySelectorAll('[data-assist-provider]').length"),0);
+  });
+  assert.equal((await ok(await s.call(path,user))).replies.length,0);
+});

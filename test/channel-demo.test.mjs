@@ -268,7 +268,10 @@ test('Chrome links a Teams follow-up to one portal incident and returns delivere
     await click('[data-teams-review]');
     await ok(await s.call(path+'/accept',s.desk,{}));
     await click('[data-teams-confirm]');
-    await until("document.querySelector('[data-teams-failure]')?.hidden===false");
+    await until("!!document.querySelector('[data-teams-rejected]')");
+    assert.match(await evaluate("document.querySelector('[data-teams-rejected]').innerText"),/更新または解決/);
+    assert.equal(await evaluate("!!document.querySelector('[data-teams-confirm]')"),false);
+    assert.equal(await evaluate("Object.keys(localStorage).some(k=>k.startsWith('surf.teams.pending.'))"),false);
     assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),0);
     await click('[data-teams-refresh]');
     await until("!!document.querySelector('[data-teams-review]')");

@@ -104,3 +104,22 @@ test('command line reads a local measurement sheet and outputs aggregate values 
   assert.deepEqual(result,summarize(data));
   assert.ok(!('cases' in result));
 });
+
+test('review time stays in overhead and direct human handoffs do not count as auto replies',()=>{
+  const x=structuredClone(data);
+  x.channel='external';
+  x.sharedSeconds.oversight+=60;
+  const totals=summarize(x);
+  assert.equal(totals.contacts,2);
+  assert.equal(totals.operatingMinutesPer100,300);
+  assert.throws(()=>summarize({...x,cases:[{...x.cases[0],outcome:'rejected',reopened14d:null}]}));
+  for (const assist of ['dialogue','department']) {
+    const c={...x.cases[0],outcome:'handedOff',assist,reopened14d:null};
+    const report=summarize({...data,cases:[c]});
+    assert.equal(report.outcomes.handedOff,1);
+    assert.equal(report.assistance.autoReply,0);
+    assert.equal(report.assistance[assist],1);
+    assert.equal(report.operatingMinutesPer100,null);
+    assert.throws(()=>summarize({...data,cases:[{...c,outcome:'selfResolved'}]}));
+  }
+});

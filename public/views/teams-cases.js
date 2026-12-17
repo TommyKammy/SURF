@@ -79,6 +79,7 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
   const heading=item=>`<strong>${number(item.number)} · ${e(item.title)}</strong>
     <div class="assist-row">${ticketBadge({...item,requester_view:true})}<small class="muted">${time(item.updated_at)}</small></div>`;
 
+  const canReply=item=>['open','pending'].includes(item.status) && !['resolved','closed'].includes(item.incident_state);
   function render() {
     review=null;
     create.hidden=false;
@@ -89,7 +90,8 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
         'No matching number among your last 20 tickets. Check the ticket list.')+button('refresh',text('更新','Refresh'));
       return;
     }
-    const entries=matched.length ? matched : cases;
+    const entries=matched.length ? matched : [...cases];
+    entries.sort((a,b)=>Number(canReply(b))-Number(canReply(a)));
     const title=matched.length ? text('同じ問い合わせですか？','Is this the same issue?') :
       text('最近の問い合わせ','Your recent tickets');
     panel.innerHTML=`<div class="assist-row"><strong>${title}</strong>${button('refresh',text('更新','Refresh'))}</div>
@@ -97,7 +99,7 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
         'Open a ticket to check progress. For a different issue, submit the form below.')}</small>
       ${entries.slice(0,3).map(item=>`<div data-case="${e(item.id)}">${heading(item)}
         <div class="assist-row">${button('open',text('進捗・回答を見る','View progress and replies'))}
-        ${['open','pending'].includes(item.status) && message() ? button('review',text('詳細を追記する','Add details')) : ''}</div>
+        ${canReply(item) && message() ? button('review',text('詳細を追記する','Add details')) : ''}</div>
       </div>`).join('')}`;
   }
 
@@ -125,7 +127,11 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
   panel.addEventListener('click',async event=>{
     const target=event.target.closest('button');
     if (!target || !enabled() || form.inert || form.hasAttribute('aria-busy')) return;
-    if (target.hasAttribute('data-teams-refresh')) return refresh();
+    if (target.hasAttribute('data-teams-refresh')) {
+      const error=form.querySelector('.form-error');
+      if (error && panel.querySelector('[data-teams-rejected]')) error.hidden=true;
+      return refresh();
+    }
     if (target.hasAttribute('data-teams-back')) return render();
     if (target.hasAttribute('data-teams-confirm')) {
       if (!review || review.body!==message()) return render();
@@ -144,9 +150,25 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
           return;
         }
         if (!enabled() || selected!==review || selected.body!==message()) return;
-        const sent=await send(attempt.payload,attempt.clear);
+        let rejected;
+        const sent=await send(attempt.payload,error=>{
+          if ([400,403,404,409].includes(error.status)) {
+            rejected=error.status;
+            attempt.clear();
+          }
+        });
         if (sent?.targetId===selected.caseId) attempt.clear();
         if (!sent && enabled() && selected===review) {
+          if (rejected) {
+            review=null;
+            const notice=rejected===409
+              ? text('案件が更新または解決されたため送信を中止しました。最新の状態を確認してください。',
+                'The ticket changed or was resolved. Check the latest status before sending.')
+              : text('送信できませんでした。入力内容と案件を確認してください。','Reply rejected. Check the message and ticket.');
+            panel.innerHTML=`<div role="alert" data-teams-rejected>${notice}</div>`+
+              button('refresh',text('案件を更新','Refresh tickets'));
+            return;
+          }
           panel.querySelector('[data-teams-failure]').hidden=false;
           const error=form.querySelector('.form-error');
           if (error) error.hidden=true;
@@ -157,7 +179,7 @@ export function bindTeamsCases(form,{load,open,send,current,userId}) {
     const item=cases.find(row=>row.id===target.closest('[data-case]')?.dataset.case);
     if (!item) return;
     if (target.hasAttribute('data-teams-open')) return open(item.id);
-    if (!target.hasAttribute('data-teams-review') || !message()) return;
+    if (!target.hasAttribute('data-teams-review') || !canReply(item) || !message()) return;
     review={channel:'teams',channelCompany:form.dataset.company,body:message(),caseId:item.id,version:item.version};
     create.hidden=true;
     panel.innerHTML=`${heading(item)}

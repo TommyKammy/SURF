@@ -1,4 +1,4 @@
-import { badge, categories, escape as e, icon, kinds, levels, locale, number, options, statuses, t, time, transitions } from '../ui.js';
+import { badge, categories, escape as e, icon, isEnglish, kinds, levels, locale, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
 import { attemptLabel, attemptPicker, staffHandoff } from './assist-handoff.js';
 import { guidancePanel } from './intake-advice.js';
@@ -398,6 +398,8 @@ function assistFollowup(ticket, user) {
       <strong>${e(t(label))}</strong>
       ${owner && follow.attempt ? `<span>${e(attemptLabel(follow.attempt))}</span>` : ''}
       <small class="muted">${time(follow.respondedAt)}</small>
+      ${owner && follow.outcome==='unresolved' && follow.attempt==='blocked' && !isMerged(ticket) && ['open','pending'].includes(ticket.status)
+        ? `<button type="button" class="button secondary" data-action="assist-add-progress">${isEnglish()?'Add the step and screen message (optional)':'止まった手順と表示内容を追記（任意）'}</button>` : ''}
     </div>`;
   }
   if (!owner || follow.canRespond !== true || !follow.replyId || isMerged(ticket) || ['resolved', 'closed'].includes(ticket.status)) return '';

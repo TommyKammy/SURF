@@ -121,7 +121,11 @@ test('Chrome shows one staff-only clarification for weak evidence without prefil
     assert.equal(await evaluate("document.querySelectorAll('[data-assist-question]').length"),1);
     assert.match(await evaluate("document.querySelector('[data-assist-question]').innerText"),/どのアプリ/);
     assert.equal(await evaluate("!!document.querySelector('[data-assist-preparation] b,[data-assist-insert]')"),false);
+    await evaluate("document.querySelector('[data-assist-preparation] summary').click()");
+    await evaluate("document.querySelector('[data-insert-question]').click()");
     assert.equal(await evaluate("document.querySelector('#reply [name=body]').value"),'');
+    await evaluate("document.querySelector('[data-edit-question]').value='どちらの画面ですか？'; document.querySelector('#reply [name=body]').value='作成中'; document.querySelector('[data-insert-question]').click()");
+    assert.equal(await evaluate("document.querySelector('#reply [name=body]').value"),'作成中');
   });
   assert.equal((await ok(await s.call(path,s.owner))).replies.length,0);
 });
@@ -139,4 +143,52 @@ test('standard Web claim requires the symptom of the named software',async t=>{
   assert.equal((await check()).action,'clarify');
   await publish('Teams の起動エラー','アプリを更新してください。');
   assert.equal((await check()).article?.title,'Teams の起動エラー');
+});
+
+test('direct assignment and reassignment refresh a standard Web draft only for its current owner',async t=>{
+  const s=await setup(t);
+  await s.publish(1,article.body);
+  const path=await s.create();
+  await s.db.batch([
+    s.db.prepare("INSERT INTO users(id,issuer,subject,name,role,department) VALUES ('desk-peer','urn:surf:local','desk-peer','副担当','agent','IT')"),
+    s.db.prepare("INSERT INTO memberships(user_id,group_id) VALUES ('desk-peer','helpdesk')"),
+  ]);
+  const peer=await s.login('desk-peer');
+  const initial=await s.read(path);
+  const assign=async assigneeId=>{
+    const {ticket}=await ok(await s.call(path,s.admin));
+    await ok(await s.call(path,s.admin,{version:ticket.version,status:'open',category:'software',
+      groupId:ticket.group_id,assigneeId,impact:1,urgency:1,tags:''},'PATCH'));
+    return (await ok(await s.call(path,s.admin))).ticket;
+  };
+  const first=await assign('agent');
+  const a=(await s.read(path)).suggestion;
+  assert.equal(a.preparationVersion,first.version);
+  assert.notEqual(a.id,initial.suggestion.id);
+  const second=await assign('desk-peer');
+  const b=(await s.read(path,peer)).suggestion;
+  assert.equal(b.preparationVersion,second.version);
+  assert.notEqual(b.id,a.id);
+  for (const actor of [s.agent,s.admin]){
+    assert.equal((await s.read(path,actor)).status,'ineligible');
+    assert.equal((await s.call(path+'/assist',actor,{provider:'local'})).status,409);
+    assert.equal((await s.call(path+'/replies',actor,reply(b))).status,409);
+  }
+  assert.equal((await s.call(path+'/replies',s.agent,reply(a))).status,409);
+  await ok(await s.call(path+'/replies',peer,reply(b)));
+});
+
+test('a claim without a new run cannot grant a non-owner access after resuming',async t=>{
+  const s=await setup(t);
+  await s.publish(1,article.body);
+  const path=await s.create();
+  const initial=(await s.read(path)).suggestion;
+  for (const [v,mode] of [[2,'paused'],[3,'normal']]){
+    await s.db.prepare('INSERT INTO assist_modes(version,mode,created_at) VALUES(?,?,?)').bind(v,mode,new Date().toISOString()).run();
+    if (v===2) await ok(await s.accept(path));
+    assert.equal((await s.read(path,s.admin)).status,'ineligible');
+    assert.equal((await s.call(path+'/assist',s.admin,{provider:'local'})).status,409);
+    assert.equal((await s.call(path+'/replies',s.admin,reply(initial))).status,409);
+  }
+  assert.equal((await ok(await s.call(path+'/assist',s.agent,{provider:'local'}))).suggestion.article.id,article.id);
 });

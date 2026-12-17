@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 
 const roles = ['firstLine','secondLine','approval','rework'];
 const outcomes = ['selfResolved','staffResolved','unconfirmed','handedOff','open'];
-const assist = ['none','suggestion','autoReply','withheld'];
+const assist = ['none','suggestion','autoReply','withheld','dialogue','department'];
 const check = (valid, field) => {
   if (!valid) throw new Error(`測定票の ${field} を確認してください。`);
 };
@@ -32,7 +32,7 @@ export function summarize(input) {
   const {source,variant,channel,sharedSeconds,cases}=input;
   check(['exercise','field'].includes(source),'source');
   check(['current','search','assistant'].includes(variant),'variant');
-  check(['standard','structured','mail','chat','catalog'].includes(channel),'channel');
+  check(['standard','structured','mail','chat','catalog','external'].includes(channel),'channel');
   fields(sharedSeconds,['knowledge','oversight','setup'],'sharedSeconds');
   for (const [k,v] of Object.entries(sharedSeconds)) measure(v,'sharedSeconds.'+k);
   check(Array.isArray(cases),'cases');
@@ -44,7 +44,8 @@ export function summarize(input) {
     ids.add(c.number);
     check(assist.includes(c.assist),row+'.assist');
     check(outcomes.includes(c.outcome),row+'.outcome');
-    if (['selfResolved','unconfirmed','handedOff'].includes(c.outcome)) {
+    if (c.outcome==='handedOff') check(['autoReply','dialogue','department'].includes(c.assist),row+'.assist');
+    if (['selfResolved','unconfirmed'].includes(c.outcome)) {
       check(c.assist==='autoReply',row+'.assist');
     }
     const resolved=['selfResolved','staffResolved'].includes(c.outcome);
