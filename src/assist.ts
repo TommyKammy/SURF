@@ -27,6 +27,12 @@ type Run = {
 // Only company databases have intake receipts and their partial index.
 const structured = (ctx: Context) => ctx.company ? `EXISTS (SELECT 1 FROM operations o WHERE o.target_id=t.id
   AND o.action='ticket.create' AND json_extract(o.detail,'$.intake') IS NOT NULL)` : '0';
+const application = (ctx: Context) => ctx.company ? `(SELECT json_extract(o.detail,'$.intake.application')
+  FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create' LIMIT 1)` : 'NULL';
+// Older portal drafts were ranked without the selected application.
+const portalModel = 'local-portal-v3';
+const currentModel = (ctx:Context) => ctx.company
+  ? `(s.model='${portalModel}' OR ${application(ctx)} IS NULL)` : '1';
 const assigned = `t.assignee_id IS NOT NULL AND t.priority IN (3,4) AND t.group_id<>'security'
   AND (SELECT mode='normal' AND scopes IS NULL FROM assist_modes ORDER BY version DESC LIMIT 1)`;
 // A refresh gets a different event ID, but the assignment still scopes it.
@@ -45,7 +51,7 @@ export function assignedIntake(ctx: Context, event: string, id: string, now: str
         AND json_extract(o.detail,'$.intake.topic')<>'security'
         AND json_extract(o.detail,'$.intake.department') IS NULL
         AND coalesce(json_extract(o.detail,'$.intake.review'),'')<>'pending')`,
-    event, models.local, now, id, event);
+    event, portalModel, now, id, event);
 }
 
 // A standard Web claim gets its own local run. The creation receipt is
@@ -73,7 +79,8 @@ export async function assistAfterAssignment(ctx: Context, operationId: string) {
   // search must never roll back an accepted ticket or start another job.
   try {
     const ticket = await statement(ctx, `SELECT t.id,t.requester_id,t.group_id,t.title,t.description,t.kind,
-      t.priority,t.version,t.category,t.assignee_id,s.id AS run,${structured(ctx)} AS structured FROM operations o
+      t.priority,t.version,t.category,t.assignee_id,s.id AS run,${structured(ctx)} AS structured,
+      ${application(ctx)} AS application FROM operations o
       JOIN ticket_assist_runs s ON s.id=o.event_id JOIN tickets t ON t.id=s.ticket_id
       WHERE o.actor_id=? AND o.operation_id=? AND s.state='pending' AND s.provider='local'
         AND s.ticket_version=t.version AND ${latest} AND ${eligible} AND ${assigned}`,
@@ -115,7 +122,7 @@ const usable = `((s.ticket_version=t.version AND (${readableEvidence}))
 
 export const assistApproval = (ctx: Context) => `SELECT 1 FROM ticket_assist_runs s JOIN tickets t ON t.id=s.ticket_id
   JOIN users u ON ` + activeActor + ` WHERE t.id=? AND s.id=? AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id) AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id) AND s.state='ready' AND ` + latest + ` AND `
-  + staffTicket + ` AND ` + eligible + ` AND ` + canUse(ctx) + ` AND ` + usable;
+  + staffTicket + ` AND ` + eligible + ` AND ` + canUse(ctx) + ` AND ` + currentModel(ctx) + ` AND ` + usable;
 export function reviewStatement(ctx: Context, event: string, run: string, feedback: string, body?: string) {
   return statement(ctx, `INSERT INTO ticket_assist_reviews(event_id,run_id,feedback)
     SELECT ?,id,CASE WHEN ? IS NOT NULL AND draft<>? THEN 'edited' ELSE ? END
@@ -146,7 +153,7 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
     const blocked = Boolean(caution(ticket));
     const [{articles:found,sourceConflict,onlyContradictions,publication,policyStamp}, groups, policy] = await Promise.all([
       blocked ? {articles:[],sourceConflict:false,onlyContradictions:false,publication:null,policyStamp:null}
-        : draftEvidence(db, ticket.requester_id, ticket.title + '\n' + ticket.description,
+        : draftEvidence(db, ticket.requester_id, [ticket.application,ticket.title,ticket.description].filter(Boolean).join('\n'),
           'reply_provider' in ticket && !!ticket.reply_provider),
       ticket.structured ? [] : groupOptions(db, ticket),
       provider==='local' && !ticket.structured && !blocked && !('shadow' in ticket && ticket.shadow)
@@ -273,12 +280,12 @@ export async function assistAfterCreate(db: Db, id: string, env: Env) {
 }
 
 async function read(ctx: Context, id: string, env: Env) {
-  const ticket = await statement(ctx, `SELECT t.id,t.requester_id,t.group_id,t.title,t.description,t.kind,
+  const ticket = await statement(ctx, `SELECT t.id,t.requester_id,t.group_id,t.title,t.description,t.kind,${application(ctx)} AS application,
     t.priority,t.version,t.category,t.assignee_id,${structured(ctx)} AS structured,(` + eligible + ` AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id) AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id)) AS eligible FROM tickets t
     JOIN users u ON ` + activeActor + ` WHERE t.id=? AND ` + staffTicket, ctx.actor.id, id).first<Ticket>();
   if (!ticket) return missing();
   if (!ticket.eligible) return null;
-  const run = await statement(ctx, `SELECT s.*, (` + usable + `) AS usable,
+  const run = await statement(ctx, `SELECT s.*, (${currentModel(ctx)} AND ` + usable + `) AS usable,
     g.name AS team, v.title AS article, t.assignee_id=u.id AS mine,
     (SELECT j.state FROM assist_routing_jobs j WHERE j.run_id=s.id) AS routing,
     coalesce((SELECT j.state FROM assist_reply_jobs j WHERE j.run_id=s.id),
@@ -351,6 +358,7 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
   if (!data || data.response.status === 'pending' || data.response.routingNote === 'transferred' || data.response.routingNote === 'pending') return conflict();
   const { run, ticket, response } = data;
   const external = provider !== 'local';
+  const model = ticket.structured && !external ? portalModel : models[provider];
   if (external && !response.availableProviders.includes(provider)) return forbidden();
   const policy=external ? response.suggestion?.policy : undefined;
   if (policyRunId!==(policy ? run.id : null)) return conflict();
@@ -368,9 +376,9 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
       ` AND ${canUse(ctx)} AND ` + eligible + (policy ? ` AND s.state='ready' AND s.policy_consent=1 AND ${usable}` : '') + (external ? ` AND EXISTS(SELECT 1 FROM json_each(s.consent) WHERE value=?)
         AND ` + withinBudget : ''),
     gateArgs: [ctx.actor.id, id, ticket.version, run.id, ...(external ? [provider] : [])],
-    detail: "json_object('provider',?,'model',?,'effort',?)", detailArgs: [provider, models[provider], effort],
+    detail: "json_object('provider',?,'model',?,'effort',?)", detailArgs: [provider, model, effort],
     write: (event, now) => [statement(ctx, `INSERT INTO ticket_assist_runs(id,ticket_id,ticket_version,provider,model,effort,consent,policy_consent,policy_ref,created_at)
-      SELECT ?,?,?,?,?,?,?,?,?,? WHERE ` + committed, event, id, ticket.version, provider, models[provider], effort,
+      SELECT ?,?,?,?,?,?,?,?,?,? WHERE ` + committed, event, id, ticket.version, provider, model, effort,
       run.consent, run.policy_consent, policy ? run.policy_ref : null, now, event)],
   });
   if (!result.replay) {

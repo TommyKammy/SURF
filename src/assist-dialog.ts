@@ -1,5 +1,5 @@
 import { replyAfterCreate, restrictedReply, supported } from './assist-auto-reply.js';
-import { caution, dialogueWindow, dialogueScope, untouched } from './assist-common.js';
+import { caution, dialogueWindow, dialogueScope, exchangeFields, untouched } from './assist-common.js';
 import { routeIntake, type IntakeJob } from './assist-escalation.js';
 import { localAdvice } from './assist-local.js';
 import { restrictedText } from './assist-reply-policy.js';
@@ -27,6 +27,7 @@ export const dialogueColumn = `(SELECT json_object(
     'state',${dialogueState},
     'question',d.question,'step',d.step,'reason',d.reason,'startedAt',d.started_at,
     'provider',j.provider,'articleVersion',j.article_version,
+    'exchange',json(CASE WHEN j.state<>'answered' AND (${staffTicket}) THEN json_object(${exchangeFields(false)}) END),
     'turns',json((SELECT json_group_array(json_object('question',question,'answer',answer,'tried',tried))
       FROM (SELECT question,answer,tried FROM assist_dialog_turns WHERE ticket_id=d.ticket_id ORDER BY step))))
   FROM assist_reply_jobs j ${links}

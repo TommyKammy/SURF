@@ -1204,7 +1204,7 @@ export async function openTicketDialog({ title = '' } = {}) {
       location.hash='#ticket/'+id;
     };
     bindTeamsCases(form,{
-      current,open,
+      current,open,userId:user.id,
       async load() {
         const data=await api('teams-cases',{signal}).catch(error=>{
           if (error.status===401 && current()) sessionExpired();
@@ -1213,11 +1213,16 @@ export async function openTicketDialog({ title = '' } = {}) {
         if (data.company!==user.company || data.user!==user.id || data.authz!==user.authz_version) throw new Error();
         return data;
       },
-      send:payload=>submit(form,'channel-replies','POST',payload,result=>{
-        if (!current()) return;
+      send:(payload,clear)=>submit(form,'channel-replies','POST',payload,result=>{
+        if (!current() || !result?.targetId) return;
         view.clearTicketDraft();
+        clear();
         cache.invalidateLists();
         return open(result.targetId);
+      },error=>{
+        // A rejected version needs a new review. Network/response errors
+        // leave the original inbound key intact for a safe retry.
+        if (error.status===409) clear();
       }),
     });
   }

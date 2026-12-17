@@ -1144,8 +1144,11 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
   else delete ticketRecord.auto_reply_pending;
   if (typeof ticketRecord.policy_question === 'string') ticketRecord.policy_question = JSON.parse(ticketRecord.policy_question);
   else delete ticketRecord.policy_question;
-  if (typeof ticketRecord.assist_dialog === 'string') ticketRecord.assist_dialog = JSON.parse(ticketRecord.assist_dialog);
-  else delete ticketRecord.assist_dialog;
+  if (typeof ticketRecord.assist_dialog === 'string') {
+    const dialog=JSON.parse(ticketRecord.assist_dialog);
+    if (!ticketRecord.can_manage || dialog.state!=='human' || !dialog.exchange?.lastSpeaker) delete dialog.exchange;
+    ticketRecord.assist_dialog=dialog;
+  } else delete ticketRecord.assist_dialog;
   if (typeof ticketRecord.assist_followup === 'string') {
     const followup = JSON.parse(ticketRecord.assist_followup);
     if(followup.policy) {

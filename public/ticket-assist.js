@@ -2,6 +2,7 @@
 // directly to a model. Inserting a draft never posts it or changes ownership.
 import { api, notify, sessionExpired, state } from './core.js';
 import { categories, escape as e, icon, t, time } from './ui.js';
+import { softwareTargets } from './intake-guidance.js';
 
 const providers = { openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const actions = { answer: '回答案', clarify: '追加の確認', escalate: '有人対応を推奨' };
@@ -54,7 +55,10 @@ function preparation(item, ticket) {
   const target = application || match || t(categories[ticket.category]);
   let question = '';
   if (!item.draft && item.action === 'clarify') {
-    if (ticket.category === 'software' && !application && !/\b[A-Z][a-z]+[A-Z]|\b(Excel|Outlook|Teams|Word|PowerPoint|Chrome|Safari|Zoom|Edge)\b|アプリ名|アプリは|using \w+/u.test(text)) {
+    const targets = softwareTargets(text);
+    if (ticket.category === 'software' && !application && targets.size>1) {
+      question = '複数のアプリが挙がっています。どれで問題が起きていますか？';
+    } else if (ticket.category === 'software' && !application && !targets.size && !/\b[A-Z][a-z]+[A-Z]|アプリ名|アプリは|using \w+/u.test(text)) {
       question = 'どのアプリで起きていますか？';
     } else if (!/操作|実行|クリック|手順|試し|click|tried|when I|ran /i.test(text)) {
       question = '問題が起きる直前に、どの操作をしましたか？';
@@ -62,7 +66,9 @@ function preparation(item, ticket) {
       question = '操作した後、画面はどうなりましたか？';
     } else if (!/毎回|必ず|ときどき|時々|毎度|every time|always|sometimes|only once/i.test(text)) {
       question = '同じ操作をするたびに起きますか？';
-    } else {
+    } else if (/エラー|error/i.test(text) && !/\b[A-Z]{2,}[-_]?\d{3,}\b|「.+」|“.+”|".+"/i.test(text)) {
+      question = '表示されたエラーの文言や番号を、機密情報を除いて教えてください。';
+    } else if (!/正常に.{0,10}(?:ました|ていた)|まで(?:は)?使え|最後に使|last worked|used to work|worked (?:yesterday|until)/i.test(text)) {
       question = '最後に正常に使えたのはいつですか？';
     }
   }

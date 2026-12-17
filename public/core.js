@@ -347,7 +347,7 @@ export function routeHash(page, params) {
 
 const submissions = new WeakMap();
 
-export async function submit(form, path, method, payload, done) {
+export async function submit(form, path, method, payload, done, failed) {
   const signal = state.signal;
   const fingerprint = JSON.stringify([method,path,payload]);
   // Keep uncertain submissions across edits until this form succeeds.
@@ -368,6 +368,7 @@ export async function submit(form, path, method, payload, done) {
     submissions.delete(form);
     return data;
   } catch (error) {
+    failed?.(error);
     if (!signal.aborted && error.status === 401) return unauthorized();
     if (!signal.aborted && form.isConnected) showError(form,error);
   } finally {

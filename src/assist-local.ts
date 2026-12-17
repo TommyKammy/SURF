@@ -2,9 +2,26 @@ import { caution, type Ticket } from './assist-common.js';
 import { articleDraft, type AssistAdvice } from './assist-provider.js';
 import { searchTerms, type AssistArticle } from './assist-search.js';
 
+// A selected product is stronger evidence than a shared symptom. Require
+// its full name in the article title (e.g. Word must not match WordPress).
+function targetsApplication(title: string, application: string) {
+  const normalize = (s:string) => s.normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+  const name = normalize(application);
+  const text = normalize(title);
+  const word = /[a-z0-9_]/;
+  if (!name) return false;
+  for (let i=text.indexOf(name); i>=0; i=text.indexOf(name,i+1)) {
+    if (word.test(name[0]) && word.test(text[i-1] || '')) continue;
+    if (word.test(name.at(-1)!) && word.test(text[i+name.length] || '')) continue;
+    return true;
+  }
+  return false;
+}
+
 export function localAdvice(ticket: Ticket, articles: AssistArticle[], groupId: string | null): AssistAdvice {
   const ja = /[ぁ-んァ-ヶ一-龯]/.test(ticket.title + ticket.description);
-  const [first, next] = articles;
+  const {application} = ticket;
+  const [first, next] = application ? articles.filter(a=>targetsApplication(a.title,application)) : articles;
   const risk = caution(ticket);
   const base = { groupId, articleId: null };
   if (risk || !first) return {
@@ -14,7 +31,7 @@ export function localAdvice(ticket: Ticket, articles: AssistArticle[], groupId: 
   };
   const draft = articleDraft(first.body);
   const titleMatch = searchTerms(ticket.title + '\n' + ticket.description)
-    .some(term => first.title.toLowerCase().includes(term));
+    .some(term => first.title.normalize('NFKC').toLowerCase().includes(term));
   if (!draft || !titleMatch || next?.score === first.score) return {
     ...base, action: 'clarify',
     reason: ja ? '適用できる手順を一つに絞れません。対象や発生状況を確認してください。' : 'No clear procedure. Check the affected service or symptom.',

@@ -7,6 +7,7 @@ export type Group = { id: string; name: string };
 export type Ticket = {
   id: string; version: number; requester_id: string; group_id: string; category: string;
   title: string; description: string; kind: string; priority: number; eligible: number; structured?: number; assignee_id?: string | null;
+  application?: string | null;
 };
 export const providers = ['openai','opencode-go'] as const;
 export const models = { local: 'local-extractive-v2', ...defaultModels };
@@ -22,6 +23,20 @@ export const eligible = `t.status='open' AND t.merged_into_id IS NULL AND t.pare
   AND NOT EXISTS (SELECT 1 FROM outage_tickets ot WHERE ot.ticket_id=t.id)
   AND NOT EXISTS (SELECT 1 FROM replies r WHERE r.ticket_id=t.id)`;
 export const latest = `s.rowid=(SELECT max(last.rowid) FROM ticket_assist_runs last WHERE last.ticket_id=t.id)`;
+
+// A direct handoff has no automatic reply or outcome receipt to skip.
+// Read the latest public update even if the conversation has been paginated.
+export function exchangeFields(afterAnswer:boolean) {
+  const filter = afterAnswer ? 'AND r.rowid>sent.rowid AND r.id IS NOT f.event_id' : '';
+  const conversation = `FROM replies r WHERE r.ticket_id=t.id AND r.visibility='public' ${filter}
+    AND r.author_id<>'surf-assist'
+    AND NOT EXISTS (SELECT 1 FROM draflow_notice_replies n WHERE n.reply_id=r.id)`;
+  return `'requesterReply',(SELECT substr(r.body,1,241) ${conversation}
+      AND r.author_id=t.requester_id ORDER BY r.rowid DESC LIMIT 1),
+    'lastSpeaker',(SELECT CASE WHEN r.author_id=t.requester_id THEN 'requester' ELSE 'staff' END
+      ${conversation} ORDER BY r.rowid DESC LIMIT 1)`;
+}
+
 export function protectedReason(ticket: Ticket) {
   const text = (ticket.title + ' ' + ticket.description).normalize('NFKC');
   const ja = /[ぁ-んァ-ヶ一-龯]/.test(text);

@@ -210,15 +210,16 @@ export async function proposalDesk(ctx:Context,path:string[]) {
     const {results} = await statement(ctx,`WITH queue AS (
       SELECT p.id,p.source,p.version,p.external_ref externalRef,p.group_id,
         p.created_at createdAt,p.expires_at expiresAt,g.name groupName,json_extract(b.body,'$.title') title,
-        json_extract(b.body,'$.topic') topic,json_extract(b.body,'$.application') application
+        json_extract(b.body,'$.topic') topic,json_extract(b.body,'$.application') application,
+        json_extract(b.body,'$.impact') impact,json_extract(b.body,'$.urgency') urgency
       FROM surf_incident_proposals p JOIN surf_proposal_payloads b ON b.proposal_id=p.id
       JOIN support_groups g ON g.id=p.group_id AND g.active=1 JOIN users u ON u.id=?
       WHERE ${staff} AND ${pending})
-      SELECT id,source,version,externalRef,createdAt,expiresAt,groupName,title,
+      SELECT id,source,version,externalRef,createdAt,expiresAt,groupName,title,impact,urgency,
         first_value(id) OVER (similar ORDER BY createdAt,id) clusterId,
         count(*) OVER similar similarCount
       FROM queue WINDOW similar AS (PARTITION BY source,group_id,topic,application,lower(trim(title)))
-      ORDER BY min(createdAt) OVER similar,clusterId,createdAt,id LIMIT 21 OFFSET ?`,actor.id,offset).all();
+      ORDER BY createdAt,id LIMIT 21 OFFSET ?`,actor.id,offset).all();
     return json({items:results.slice(0,20),more:results.length>20,paused:company.proposals!=='open'});
   }
   const [,id,action] = path;

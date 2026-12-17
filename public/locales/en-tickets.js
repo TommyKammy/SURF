@@ -392,6 +392,8 @@ export default {
   '最後に正常に使えたのはいつですか？': 'When did it last work as expected?',
   '次に聞くこと': 'Ask next',
   'どのアプリで起きていますか？': 'Which application is affected?',
+  '複数のアプリが挙がっています。どれで問題が起きていますか？': 'You mentioned several applications. Which one is affected?',
+  '表示されたエラーの文言や番号を、機密情報を除いて教えてください。': 'What error message or code appeared? Please omit confidential information.',
   '問題が起きる直前に、どの操作をしましたか？': 'What did you do immediately before the issue occurred?',
   '操作した後、画面はどうなりましたか？': 'What appeared on the screen after that step?',
   '同じ操作をするたびに起きますか？': 'Does this happen every time you repeat that step?',

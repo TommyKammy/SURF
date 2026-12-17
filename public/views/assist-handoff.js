@@ -18,7 +18,7 @@ export function attemptPicker() {
 export const attemptLabel = id => attempts()[id] || '';
 
 function nextCheck(ticket, follow, dialog) {
-  const exchange = follow?.exchange;
+  const exchange = follow?.exchange ?? dialog?.exchange;
   if (ticket.priority <= 2 || ticket.outage_id) return copy('影響範囲と初動を担当者が確認してください。','Review the impact and immediate response with staff.');
   if (dialog?.reason==='restricted') return copy('保護のため保存されなかった入力があります。機密情報を聞き直さず、担当者が確認してください。','Sensitive input was withheld. Review with staff without asking for confidential details.');
   if (ticket.category==='account' ||
@@ -27,12 +27,19 @@ function nextCheck(ticket, follow, dialog) {
     return copy('権限や本人確認の手続きが必要か、担当者が判断してください。','Have staff check whether approval or identity verification is required.');
   }
   if (exchange?.lastSpeaker==='staff') return copy('担当者の直近の返信と、対応状況を確認してください。','Check the latest staff response and the current status.');
+  if (exchange?.requesterReply && /復旧|自己解決|直りました|解決しました|resolved|working again|fixed/i.test(exchange.requesterReply)) {
+    return copy('直近の追記で復旧したかを確認し、対応を終了できるか判断してください。','Check the latest update for recovery before deciding whether to resolve the case.');
+  }
+  if (dialog?.exchange?.requesterReply) return copy('直近の追記と対話の回答を確認し、不足している点だけを聞いてください。','Review the latest update and dialogue. Ask only about remaining gaps.');
   if (exchange?.requesterReply) return copy('追記にある症状と案内済みの内容を照合し、未確認の点だけを聞いてください。','Compare the update with prior guidance. Ask only about remaining gaps.');
   if (follow?.reopened) return copy('再開の理由と、前回の解決後に変わった点を確認してください。','Check why the case reopened and what changed since resolution.');
   if (follow?.attempt==='not_started') return copy('手順を始める前に必要な準備や支援を確認してください。','Check what help is needed to start.');
   if (follow?.attempt==='blocked') return copy('どの手順で止まり、何が表示されたか確認してください。','Check the step that failed and what appeared on screen.');
-  if (follow?.attempt==='completed' || dialog?.turns.some(turn=>turn.tried)) {
+  if (follow?.attempt==='completed') {
     return copy('実施済みの手順を繰り返さず、残っている症状と別の原因を調べてください。','Review remaining symptoms and other causes without repeating completed steps.');
+  }
+  if (dialog?.turns.some(turn=>turn.tried)) {
+    return copy('同じ質問を繰り返さず、どこまで進めたかと必要な支援を確認してください。','Check progress and what help is needed without repeating questions already answered.');
   }
   if (follow?.outcome==='unresolved') return copy('案内のどこまで進めたか、結果を確認してください。','Check how far the requester got and what happened.');
   if (follow) return copy('結果は未確認です。初回応答の期限を確認し、解決とみなさないでください。','Check the response deadline. No outcome has been confirmed.');
@@ -49,16 +56,16 @@ function excerpt(value) {
 export function staffHandoff(ticket, user) {
   if (!ticket.can_manage || !['admin','agent'].includes(user?.role) || ticket.merged) return '';
   const follow=ticket.assist_followup;
-  const exchange=follow?.exchange;
   const dialog=ticket.assist_dialog;
+  const exchange=follow?.exchange ?? dialog?.exchange;
   if (!exchange && dialog?.state!=='human') return '';
   const terminal=['closed','resolved'].includes(ticket.status);
   const status = follow?.reopened ? t('解決申告後に再オープン')
     : follow?.outcome==='resolved' ? t('自動返信で解決')
     : follow?.outcome==='unresolved' || dialog?.reason==='requested' ? copy('有人対応を希望','Human help requested')
     : exchange?.requesterReply ? copy('追記あり・結果未申告','Update received · No outcome selected')
-    : exchange ? copy('結果の申告なし','No outcome reported')
-    : dialog.reason==='tried' ? copy('手順の実施報告あり','Steps reported')
+    : follow?.exchange ? copy('結果の申告なし','No outcome reported')
+    : dialog.reason==='tried' ? copy('手順に関する申告あり','Progress reported')
     : copy('自動案内を終了','Automated guidance ended');
   const row=(label,value)=>value ? `<dt>${e(label)}</dt><dd>${value}</dd>` : '';
   const turns=(dialog?.turns || []).map(turn=>

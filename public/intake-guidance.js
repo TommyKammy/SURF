@@ -48,14 +48,7 @@ function detailPath(tree, text) {
   return paths.length === 1 ? paths[0] : [];
 }
 
-export function intakeAdvice(description, config, en=false) {
-  const text = fold(description.trim());
-  const local = (ja,english) => en ? english : ja;
-  if (text.length < 3) return null;
-  if (secret.test(text)) return {question:local('パスワードや認証コードは削除してから送信してください。',
-    'Remove passwords and verification codes before sending.')};
-  const risk = security.test(text) || /\b(?:lost|missing) (?:my |the |a )?(?:laptop|phone|device|badge)\b/.test(text);
-  const registered = config?.applications.map(a=>a.name) || [];
+function mentionedApplications(description, text, registered) {
   const apps = [...registered, ...products].filter(name => mentions(text,name) ||
     (name.includes(' ') && mentions(text,name.replaceAll(' ',''))));
   // An unlisted name needs an explicit app label. Never promote a random
@@ -66,6 +59,28 @@ export function intakeAdvice(description, config, en=false) {
     const name = value.trim();
     if (name && !apps.some(item=>fold(item).replaceAll(' ','')===fold(name).replaceAll(' ',''))) apps.push(name);
   }
+  return {apps,known};
+}
+
+// Standard intake has no structured target. Use the same product names,
+// boundaries and explicitly named apps when preparing a staff question.
+export function softwareTargets(description) {
+  const text=fold(description);
+  const {apps}=mentionedApplications(description,text,[]);
+  const services=['Teams','Outlook'].filter(name=>mentions(text,name));
+  if (text.includes('チームズ')) services.push('Teams');
+  return new Set([...apps,...services].map(fold));
+}
+
+export function intakeAdvice(description, config, en=false) {
+  const text = fold(description.trim());
+  const local = (ja,english) => en ? english : ja;
+  if (text.length < 3) return null;
+  if (secret.test(text)) return {question:local('パスワードや認証コードは削除してから送信してください。',
+    'Remove passwords and verification codes before sending.')};
+  const risk = security.test(text) || /\b(?:lost|missing) (?:my |the |a )?(?:laptop|phone|device|badge)\b/.test(text);
+  const registered = config?.applications.map(a=>a.name) || [];
+  const {apps,known}=mentionedApplications(description,text,registered);
   const application = apps[0];
   const matches = topics.filter(([, , pattern])=>pattern.test(text));
   if (apps.length || (!matches.length && /アプリ|ソフトウェア|\b(?:app|application|software)\b/.test(text))) {

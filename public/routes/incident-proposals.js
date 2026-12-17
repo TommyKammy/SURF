@@ -23,11 +23,14 @@ function pendingRows(items) {
     const buttons=rows.map(p=>`<button type="button" class="row" data-proposal="${e(p.id)}">
       ${icon('tickets')}<span><strong>${e(total>1?p.externalRef:p.title)}</strong>
       ${total>1?'':`<small>${e(p.groupName)} · ${e(p.source)} / ${e(p.externalRef)}</small>`}
+      <small>${label('影響度','Impact')} ${e(p.impact)} · ${label('緊急度','Urgency')} ${e(p.urgency)}</small>
       <small>${label('確認期限','Expires')} · ${when(p.expiresAt)}</small></span><span aria-hidden="true">›</span>
     </button>`).join('');
     if (total===1) return buttons;
-    return `<details open data-proposal-group>
+    const collapsed=groups.size>1 && rows.length>3;
+    return `<details ${collapsed?'':'open'} data-proposal-group>
       <summary><strong>${e(first.title)}</strong> · ${label('同じ件名と区分が'+total+'件',total+' with the same title and issue type')}
+      ${collapsed?`<small>${label('ページ内の最大影響度','Highest impact on page')} ${Math.max(...rows.map(r=>r.impact))} · ${label('最大緊急度','Highest urgency')} ${Math.max(...rows.map(r=>r.urgency))}</small>`:''}
       <small>${e(first.groupName)} · ${e(first.source)} · ${label('外部参照ごとに確認','Review each reference separately')}
       ${rows.length<total?label('（このページは'+rows.length+'件）','('+rows.length+' on this page)'):''}</small></summary>
       ${buttons}</details>`;
@@ -59,6 +62,11 @@ export function openProposalDesk() {
   }
   function list() {
     load(path+'?offset='+page*20+(history?'&history=1':''),({items,more,paused})=>{
+      // A decision here or on another desk can remove the entire page.
+      if (page>0 && !items.length) {
+        page=0;
+        return list();
+      }
       const states={created:label('起票済み','Created'),expired:label('期限切れ','Expired'),rejected:label('却下','Rejected')};
       const decisions=items.map(p=>`<div class="row">${icon('tickets')}<span><strong>${states[p.status]}</strong>
         <small>${e(p.source)} / ${e(p.externalRef)}</small></span>

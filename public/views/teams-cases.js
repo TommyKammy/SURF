@@ -29,7 +29,27 @@ export function teamsNotice(ticket) {
     ${e(body || number(ticket.number,ticket.kind))}</p>`;
 }
 
-export function bindTeamsCases(form,{load,open,send,current}) {
+// A lost acknowledgement must replay both the inbound ID and the original
+// case version, even when reloading shows the version produced by that reply.
+// Persist no extra message text. A different case or edit is its own intent.
+async function pendingTeamsReply(userId,review) {
+  const {channelCompany,channel,caseId,body,version}=review;
+  const bytes=new TextEncoder().encode(JSON.stringify([channelCompany,userId,channel,caseId,body]));
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  const key='surf.teams.pending.'+Array.from(new Uint8Array(hash),n=>n.toString(16).padStart(2,'0')).join('');
+  const saved=localStorage.getItem(key);
+  const record=saved || JSON.stringify({messageId:crypto.randomUUID(),version});
+  const original=JSON.parse(record);
+  if (!saved) localStorage.setItem(key,record);
+  return {
+    payload:{channelCompany,channel,body,messageId:original.messageId,inReplyTo:`case:${caseId}:${original.version}`},
+    clear() {
+      if (localStorage.getItem(key)===record) localStorage.removeItem(key);
+    },
+  };
+}
+
+export function bindTeamsCases(form,{load,open,send,current,userId}) {
   const fields=form.elements;
   const panel=document.createElement('section');
   panel.className='teams-cases';
@@ -89,15 +109,28 @@ export function bindTeamsCases(form,{load,open,send,current}) {
 
   panel.addEventListener('click',async event=>{
     const target=event.target.closest('button');
-    if (!target || !enabled() || form.hasAttribute('aria-busy')) return;
+    if (!target || !enabled() || form.inert || form.hasAttribute('aria-busy')) return;
     if (target.hasAttribute('data-teams-refresh')) return refresh();
     if (target.hasAttribute('data-teams-back')) return render();
     if (target.hasAttribute('data-teams-confirm')) {
       if (!review || review.body!==message()) return render();
       form.inert=true;
       try {
-        const sent=await send(review);
-        if (!sent && enabled()) {
+        const selected=review;
+        let attempt;
+        try { attempt=await pendingTeamsReply(userId,selected); }
+        catch {
+          const failure=panel.querySelector('[data-teams-failure]');
+          if (failure) {
+            failure.hidden=false;
+            failure.textContent=text('再送情報を保存できないため送信を中止しました。案件を開いて返信してください。',
+              'Could not save retry information. Open the ticket to reply instead.');
+          }
+          return;
+        }
+        if (!enabled() || selected!==review || selected.body!==message()) return;
+        const sent=await send(attempt.payload,attempt.clear);
+        if (!sent && enabled() && selected===review) {
           panel.querySelector('[data-teams-failure]').hidden=false;
           const error=form.querySelector('.form-error');
           if (error) error.hidden=true;
@@ -109,8 +142,7 @@ export function bindTeamsCases(form,{load,open,send,current}) {
     if (!item) return;
     if (target.hasAttribute('data-teams-open')) return open(item.id);
     if (!target.hasAttribute('data-teams-review') || !message()) return;
-    review={channel:'teams',channelCompany:form.dataset.company,body:message(),
-      messageId:form.dataset.messageId ??= crypto.randomUUID(),inReplyTo:`case:${item.id}:${item.version}`};
+    review={channel:'teams',channelCompany:form.dataset.company,body:message(),caseId:item.id,version:item.version};
     create.hidden=true;
     panel.innerHTML=`${heading(item)}
       <strong tabindex="-1">${text('この案件に次の内容だけを公開返信します。','Post only this text as a public reply to this ticket.')}</strong>

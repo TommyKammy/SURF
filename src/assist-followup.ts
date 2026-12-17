@@ -3,7 +3,7 @@ import { completionGate } from './incident-closure.js';
 import { draftEvidence, samePublication } from './assist-search.js';
 import { localAdvice } from './assist-local.js';
 import { supported } from './assist-auto-reply.js';
-import type { Ticket } from './assist-common.js';
+import { exchangeFields, type Ticket } from './assist-common.js';
 import { currentGrant, stillUncontested } from './policy-auto-reply.js';
 import { matches, receiving } from './assist-escalation.js';
 import { choice, field, forbidden, integer, invalid, jsonInput, missing } from './http.js';
@@ -75,15 +75,7 @@ export async function followupEvidence(ctx:Context,id:string,reply:string,policy
 // even when the automatic reply has fallen off the latest page.
 const exchange = `SELECT json_object(
     'guidance',substr(sent.body,1,241),'articleVersion',sent.article_version,
-    'requesterReply',(SELECT substr(r.body,1,241) FROM replies r
-      WHERE r.ticket_id=t.id AND r.visibility='public' AND r.author_id=t.requester_id
-        AND r.rowid>sent.rowid AND r.id IS NOT f.event_id ORDER BY r.rowid DESC LIMIT 1),
-    'lastSpeaker',(SELECT CASE WHEN r.author_id=t.requester_id THEN 'requester' ELSE 'staff' END
-      FROM replies r
-      WHERE r.ticket_id=t.id AND r.rowid>sent.rowid AND r.visibility='public'
-        AND r.author_id<>'surf-assist' AND r.id IS NOT f.event_id
-        AND NOT EXISTS (SELECT 1 FROM draflow_notice_replies n WHERE n.reply_id=r.id)
-      ORDER BY r.rowid DESC LIMIT 1))
+    ${exchangeFields(true)})
     FROM replies sent WHERE sent.id=j.reply_id AND sent.ticket_id=t.id
       AND sent.visibility='public' AND sent.author_id='surf-assist'`;
 
