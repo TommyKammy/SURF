@@ -237,6 +237,8 @@ test('after self-resolution a staff courtesy reply cannot turn the waiver into a
   const { ticket: reopened } = await ok('requester', item.path + '/resolution', { action: 'reopen', version: closed.version });
   assert.equal(reopened.status, 'open');
   assert.equal(reopened.assist_followup.canRespond, false);
+  assert.equal(reopened.assist_followup.reopened,true);
+  assert.equal((await ok('agent',item.path)).ticket.assist_followup.reopened,true);
   assert.ok((await ok('agent', item.path + '/sla')).sla.firstResponse.completedAt);
 });
 
@@ -351,6 +353,11 @@ test('ordinary replies, private staff notes and edits cancel the prompt without 
     }
     const { ticket } = await ok('requester', item.path);
     assert.ok(!ticket.assist_followup?.canRespond, change);
+    assert.equal(ticket.assist_followup.exchange,undefined);
+    const {exchange,outcome}= (await ok('agent',item.path)).ticket.assist_followup;
+    assert.equal(outcome,null);
+    assert.equal(exchange.requesterReply,change==='requester'?'解決しませんでした。':null);
+    assert.equal(exchange.lastSpeaker,['requester','agent'].includes(change) ? change==='agent'?'staff':'requester' : null);
     const stale = { ...item.input, version: ticket.version, outcome: 'unresolved' };
     assert.equal((await api('requester', item.url, stale)).status, 409, change);
     const row = await state(item.id);
@@ -408,4 +415,44 @@ test('a repeated operation cannot create another reply or transfer, or be reused
   const saved = await state(item.id);
   assert.equal(saved.moved, 1);
   assert.equal(saved.recorded, 1);
+});
+
+test('optional progress is scoped to the exact outcome and survives handoff, retries and a long thread',async()=>{
+  await routing();
+  const item=await answered();
+  const key=crypto.randomUUID();
+  const input={...item.input,outcome:'unresolved',attempt:'blocked'};
+  const send=(patch={})=>api('requester',item.url,{...input,...patch},key);
+  for (const patch of [{outcome:'resolved'},{attempt:'custom text'},{attempt:null}]) {
+    assert.equal((await send(patch)).status,400);
+  }
+  assert.equal((await send()).ok,true);
+  assert.equal((await send()).ok,true);
+  assert.equal((await send({attempt:'completed'})).status,409);
+  const owner=await ok('requester',item.path);
+  assert.equal(owner.ticket.assist_followup.attempt,'blocked');
+  assert.equal(owner.ticket.assist_followup.exchange,undefined);
+  assert.equal(owner.replies.length,2);
+  assert.equal(owner.replies.find(r=>!r.auto_reply).body,'解決しなかったため、担当者の対応を希望します。');
+  assert.equal((await api('agent',item.path)).status,404);
+  const staff=async()=>(await ok('platform-agent',item.path)).ticket.assist_followup;
+  const follow=await staff();
+  assert.equal(follow.attempt,'blocked');
+  assert.equal(follow.exchange.articleVersion,1);
+  assert.equal(follow.exchange.guidance,article.body);
+  assert.equal(follow.exchange.requesterReply,null);
+  assert.equal(follow.exchange.lastSpeaker,null);
+  await ok('requester',item.path+'/replies',{body:'2番目の手順で停止します。',visibility:'public'});
+  await app.db.batch(Array.from({length:101},()=>app.db.prepare(`INSERT INTO replies
+    (id,ticket_id,author_id,visibility,body,created_at) VALUES (?,?,'platform-agent','private','private only',?)`)
+    .bind(crypto.randomUUID(),item.id,new Date().toISOString())));
+  const page=await ok('platform-agent',item.path);
+  assert.equal(page.truncated,true);
+  const exchange=page.ticket.assist_followup.exchange;
+  assert.equal(exchange.guidance,article.body);
+  assert.equal(exchange.requesterReply,'2番目の手順で停止します。');
+  assert.equal(exchange.lastSpeaker,'requester');
+  assert.doesNotMatch(JSON.stringify(exchange),/private only/);
+  await ok('platform-agent',item.path+'/replies',{body:'確認中です。',visibility:'public'});
+  assert.equal((await staff()).exchange.lastSpeaker,'staff');
 });

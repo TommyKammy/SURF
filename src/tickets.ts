@@ -1147,8 +1147,11 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
     if(followup.policy) {
       followup.policy=true;
       followup.canResolve=Boolean(followup.canResolve);
-      followup.reopened=Boolean(followup.reopened);
     }
+    if (followup.policy || followup.reopened) followup.reopened=Boolean(followup.reopened);
+    else delete followup.reopened;
+    if (!followup.attempt) delete followup.attempt;
+    if (!ticketRecord.can_manage || !followup.exchange) delete followup.exchange;
     if (followup.canRespond && !await followupEvidence(ctx,id,followup.replyId,!!followup.policy)) {
       followup.canResolve=false;
     }

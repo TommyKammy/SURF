@@ -56,7 +56,6 @@ let viewCountQuery = null;
 // only in this tab's memory.
 const replyDrafts = new Map();
 const replyDraftKey = (id) => JSON.stringify([authorizationKey(state.user), id]);
-let lastSla = null;
 let conversationData = null;
 let conversationTimeline = null;
 let timelineGeneration = 0;
@@ -412,6 +411,14 @@ function assignmentChanged(ticketId, accessLost) {
   void update(t(accessLost ? 'チケットの閲覧権限が変わりました。' : '担当グループが変更されました。'));
 }
 
+function showHandoffDeadlines(root) {
+  const slot = root.querySelector('[data-brief-deadlines]');
+  if (!slot) return;
+  const deadlines = root.querySelector('[data-ticket-deadlines]');
+  if (deadlines?.childElementCount) slot.replaceChildren(...Array.from(deadlines.children, item => item.cloneNode(true)));
+  else slot.textContent = locale().startsWith('en') ? 'Deadline unavailable' : '期限を取得できません';
+}
+
 function refreshAutoReply(root, ticket, signal, isCurrent) {
   const history = root.querySelector('[data-conversation-history]');
   const assist = root.querySelector('[data-ticket-assist]');
@@ -450,6 +457,7 @@ function refreshAutoReply(root, ticket, signal, isCurrent) {
       const timeline = conversationTimeline || toggle?.disabled;
       if (timeline) destroyConversationTimeline();
       history.innerHTML = view.conversationHistory(data.ticket, data.replies, data.truncated, state.user);
+      showHandoffDeadlines(root);
       assist?.remove();
       if (timeline) void toggleConversationTimeline(toggle);
       if (data.replies.some(reply => reply.auto_reply)) notify(t('自動返信が届きました。'));
@@ -467,8 +475,9 @@ function refreshAutoReply(root, ticket, signal, isCurrent) {
 
 async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   let extras = '';
+  let sla;
   try {
-    extras = await ticketExtras(ticket, signal);
+    ({html:extras, sla} = await ticketExtras(ticket, signal));
   } catch (error) {
     if (isAbort(error)) return;
     if (error.status === 401) {
@@ -483,7 +492,8 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   const host = root.querySelector('[data-ticket-extras]');
   if (host) host.innerHTML = extras;
   const deadlines = root.querySelector('[data-ticket-deadlines]');
-  if (deadlines && lastSla?.ticketId === ticket.id) deadlines.innerHTML = view.ticketDeadlines(lastSla.sla);
+  if (deadlines) deadlines.innerHTML = sla ? view.ticketDeadlines(sla) : '';
+  showHandoffDeadlines(root);
   bindCitationContext(root, params, signal, isCurrent);
   const assist = root.querySelector('[data-ticket-assist], [data-ticket-handoff]');
   if (assist) void import('../ticket-assist.js').then(({ mountAssist }) => {
@@ -886,13 +896,12 @@ async function ticketExtras(ticket, signal) {
     suggestion,
   ]);
   const merged = await mergeRecords;
-  if (signal.aborted) return '';
+  if (signal.aborted) return {};
   for (const result of [sla, alerts, linked, suggestions, merged]) {
     if (result instanceof Error && result.status === 401) throw result;
   }
   let html = '';
   if (!failed(sla)) {
-    lastSla = { ticketId: ticket.id, sla: sla.sla };
     const ui = await slaUi();
     const alertList = failed(alerts) ? [] : (alerts.alerts ?? []);
     html += ui.slaPanel(sla.sla, alertList, state.user, ticket.guidance_delivered);
@@ -908,7 +917,7 @@ async function ticketExtras(ticket, signal) {
     html += `<section class="card padded" data-ticket-delivery aria-label="${e(t('支援提案と作業実行'))}"></section>`;
     html += `<section class="card padded" data-ticket-automation hidden></section>`;
   }
-  return html;
+  return { html, sla:failed(sla) ? null : sla.sla };
 }
 
 function mountWhenVisible(host, signal, isCurrent, run) {
@@ -1553,6 +1562,16 @@ async function respondToAssist(action, button) {
     if (previous?.payload.outcome !== outcome) outcomeAttempts.set(panel, { payload, operation: crypto.randomUUID() });
     question.hidden = true;
     review.innerHTML = view.assistConfirmation(outcome);
+    const progress = review.querySelector('[data-assist-attempt]');
+    if (progress) {
+      const attempt = outcomeAttempts.get(panel);
+      progress.value = attempt.payload.attempt || '';
+      progress.addEventListener('change', () => {
+        const request = { ...payload };
+        if (progress.value) request.attempt = progress.value;
+        outcomeAttempts.set(panel, {payload:request, operation:crypto.randomUUID()});
+      });
+    }
     review.hidden = false;
     review.querySelector('h3').focus();
     return true;
@@ -1572,7 +1591,7 @@ async function respondToAssist(action, button) {
     return update(t(message));
   };
   const errorSlot = review.querySelector('.form-error');
-  const controls = [...review.querySelectorAll('button'), form.querySelector('.reply-send button')];
+  const controls = [...review.querySelectorAll('button,select'), form.querySelector('.reply-send button')];
   errorSlot.hidden = true;
   controls.forEach(control => { control.disabled = true; });
   panel.setAttribute('aria-busy', 'true');

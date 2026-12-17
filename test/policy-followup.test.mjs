@@ -66,9 +66,16 @@ test('unresolved transfers once locally, is delivered and can be accepted withou
   await configure(api,{provider:'openai'});
   const row=await open(api);
   const key=crypto.randomUUID();
-  const submit=()=>api('requester',endpoint(row),{...input(row,'unresolved'),language:'en'},'POST',key);
+  const submit=()=>api('requester',endpoint(row),{...input(row,'unresolved'),language:'en',attempt:'completed'},'POST',key);
   const result=await submit();
   assert.equal(result.ticket.assist_followup.handling,'transferred');
+  assert.equal(result.ticket.assist_followup.attempt,'completed');
+  assert.equal(result.ticket.assist_followup.exchange,undefined);
+  const brief=(await api('platform-agent',row.path)).ticket.assist_followup;
+  assert.equal(brief.attempt,'completed');
+  assert.equal(brief.exchange.articleVersion,null);
+  assert.ok(brief.exchange.guidance.length);
+  assert.equal(brief.exchange.requesterReply,null);
   assert.equal(result.ticket.group_id,'platform');
   assert.equal((await submit()).replies.length,2);
   assert.ok(result.replies.some(r=>r.body.includes('help from a person')&&!r.auto_reply));

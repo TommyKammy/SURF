@@ -26,7 +26,8 @@ test('only the owner can choose a follow-up, while the recorded result is visibl
     assert.doesNotMatch(render(patch), /data-assist-followup/);
   }
   assert.match(assistConfirmation('unresolved'), /解決しなかったため、担当者の対応を希望します。/);
-  assert.doesNotMatch(assistConfirmation('resolved'), /data-assist-public-text/);
+  assert.doesNotMatch(assistConfirmation('resolved'), /data-assist-public-text|data-assist-attempt/);
+  assert.match(assistConfirmation('unresolved'), /data-assist-attempt/);
   for (const [outcome, handling, label] of [
     ['unresolved', 'helpdesk', /ヘルプデスクで受付済み/],
     ['unresolved', 'transferred', /担当グループに引き継ぎ済み/],
@@ -169,6 +170,11 @@ test('follow-up confirmation preserves drafts on cancel, replay, transfer and a 
     await evaluate(`document.documentElement.dataset.theme='dark'`);
     const second = await openTicket();
     await click('[data-outcome="unresolved"]');
+    await evaluate(`(() => {
+      const input=document.querySelector('[data-assist-attempt]');
+      input.value='completed';
+      input.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
     const preview = await evaluate(`document.querySelector('[data-assist-public-text]').textContent`);
     assert.equal(preview, 'The issue is still unresolved. I would like help from a person.');
     await evaluate(`document.querySelector('${submit}').click(); document.querySelector('#reply').requestSubmit()`);
@@ -182,10 +188,18 @@ test('follow-up confirmation preserves drafts on cancel, replay, transfer and a 
     await wait(`location.search==='?transferred=1' && !!document.querySelector('[data-assist-response]')`);
     assert.equal(await evaluate(`!!document.querySelector('[data-ticket-handoff], [data-assist-followup]')`), false);
     assert.match(await evaluate(`document.querySelector('[data-assist-response]').innerText`), /担当グループに引き継ぎ済み/);
+    assert.match(await evaluate(`document.querySelector('[data-assist-response]').innerText`), /最後まで試した/);
+    assert.equal(await evaluate(`!!document.querySelector('[data-assist-brief]')`),false);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'platform-agent'})}).then(r=>r.status)`);
     await cdp.send('Page.navigate', { url: `${origin}/?staff=1#tickets?id=${second}` });
     await wait(`!!document.querySelector('[data-ticket-handoff] [data-assist-accept]')`);
+    await wait(`!!document.querySelector('[data-brief-deadlines] .deadline-item')`);
+    const brief=await evaluate(`document.querySelector('[data-assist-brief]').innerText`);
+    assert.match(brief,/最後まで試した/);
+    assert.match(brief,/繰り返さず/);
+    assert.match(brief,/初回応答/);
+    assert.doesNotMatch(brief,/Unsent notes/);
     assert.match(await evaluate(`document.querySelector('[data-ticket-handoff]').innerText`), /自動返信では解決せず[\s\S]*依頼者の希望に基づく/);
     assert.match(await evaluate(`document.querySelector('.conversation').innerText`), /The issue is still unresolved/);
     assert.equal(await evaluate(`!!document.querySelector('[data-assist-response]') && !${panel}`), true);
@@ -196,4 +210,30 @@ test('follow-up confirmation preserves drafts on cancel, replay, transfer and a 
     await app?.mf.dispose();
     await rm(profile, { recursive: true, force: true });
   }
+});
+
+test('staff brief preserves clarification history, respects restricted input and separates follow-up states',async()=>{
+  const {staffHandoff}=await import('../public/views/assist-handoff.js');
+  const user={role:'agent'};
+  const ticket={can_manage:true,group_name:'Support',title:'Trouble',status:'open',priority:4};
+  const turns=[{question:'service',answer:'App <X>',tried:'Restart'}];
+  const dialog={state:'human',reason:'tried',turns};
+  const show=(patch)=>staffHandoff({...ticket,...patch},user);
+  const history=show({assist_dialog:dialog});
+  assert.match(history,/App &lt;X&gt;/);
+  assert.match(history,/Restart/);
+  assert.match(history,/繰り返さず/);
+  assert.match(show({assist_dialog:{...dialog,reason:'restricted',turns:[]}}),/保存されなかった/);
+  assert.equal(show({assist_dialog:dialog,can_manage:false}),'');
+  assert.equal(show({assist_dialog:dialog,merged:true}),'');
+  assert.equal(staffHandoff({...ticket,assist_dialog:dialog},{role:'requester'}),'');
+  const exchange={guidance:'Original steps',articleVersion:4};
+  const view=(result,patch)=>show({assist_followup:{exchange,...result},...patch});
+  assert.match(view({}),/結果の申告なし/);
+  assert.match(view({outcome:'resolved',reopened:true}),/再オープン.*再開の理由/s);
+  assert.match(view({outcome:'unresolved',attempt:'not_started'}),/まだ試していない.*始める前/s);
+  assert.match(view({outcome:'unresolved',attempt:'blocked'},{priority:1}),/影響範囲と初動/);
+  assert.match(view({outcome:'unresolved'},{title:'権限の付与'}),/本人確認/);
+  assert.match(view({exchange:{...exchange,requesterReply:'追加情報',lastSpeaker:'requester'}}),/結果未申告.*追加情報/s);
+  assert.doesNotMatch(view({outcome:'resolved'},{status:'resolved'}),/data-brief-next|data-brief-deadlines/);
 });

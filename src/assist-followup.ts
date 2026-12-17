@@ -6,8 +6,8 @@ import { supported } from './assist-auto-reply.js';
 import type { Ticket } from './assist-common.js';
 import { currentGrant, stillUncontested } from './policy-auto-reply.js';
 import { matches, receiving } from './assist-escalation.js';
-import { choice, field, forbidden, integer, jsonInput, missing } from './http.js';
-import { activeActor, commit, committed, replayed, statement, type Context } from './store.js';
+import { choice, field, forbidden, integer, invalid, jsonInput, missing } from './http.js';
+import { activeActor, commit, committed, replayed, staffTicket, statement, type Context } from './store.js';
 
 // Both the detail page and the atomic write check the original automatic
 // reply. Even a private note (which doesn't bump the ticket version) wins.
@@ -69,13 +69,34 @@ export async function followupEvidence(ctx:Context,id:string,reply:string,policy
     ? row.publication : null;
 }
 
+// Summarize only the actual public exchange. The outcome receipt doubles
+// as the fixed requester reply ID, not a free-form report of attempted steps.
+// Read through the same ticket authorization and snapshot as the conversation,
+// even when the automatic reply has fallen off the latest page.
+const exchange = `SELECT json_object(
+    'guidance',substr(sent.body,1,241),'articleVersion',sent.article_version,
+    'requesterReply',(SELECT substr(r.body,1,241) FROM replies r
+      WHERE r.ticket_id=t.id AND r.visibility='public' AND r.author_id=t.requester_id
+        AND r.rowid>sent.rowid AND r.id IS NOT f.event_id ORDER BY r.rowid DESC LIMIT 1),
+    'lastSpeaker',(SELECT CASE WHEN r.author_id=t.requester_id THEN 'requester' ELSE 'staff' END
+      FROM replies r
+      WHERE r.ticket_id=t.id AND r.rowid>sent.rowid AND r.visibility='public'
+        AND r.author_id<>'surf-assist' AND r.id IS NOT f.event_id
+        AND NOT EXISTS (SELECT 1 FROM draflow_notice_replies n WHERE n.reply_id=r.id)
+      ORDER BY r.rowid DESC LIMIT 1))
+    FROM replies sent WHERE sent.id=j.reply_id AND sent.ticket_id=t.id
+      AND sent.visibility='public' AND sent.author_id='surf-assist'`;
+
 function followup(source:Source) {
   return `(SELECT json_object('replyId',j.reply_id,'outcome',f.outcome,
-    'handling',f.handling,'respondedAt',f.responded_at,'canRespond',CASE WHEN ${respondable} THEN 1 ELSE 0 END
-    ${source===policies ? `, 'policy',1,'canResolve',${liveClause},
-      'reopened',EXISTS(SELECT 1 FROM ticket_sla_events e WHERE e.ticket_id=t.id
-        AND f.outcome='resolved' AND e.kind='reopened' AND e.occurred_at>=f.responded_at)` : ''})
+    'handling',f.handling,'respondedAt',f.responded_at,'canRespond',CASE WHEN ${respondable} THEN 1 ELSE 0 END,
+    'attempt',json_extract(receipt.detail,'$.attempt'),
+    'exchange',json(CASE WHEN ${staffTicket} THEN (${exchange}) END),
+    'reopened',EXISTS(SELECT 1 FROM ticket_sla_events e WHERE e.ticket_id=t.id
+        AND f.outcome='resolved' AND e.kind='reopened' AND e.occurred_at>=f.responded_at)
+    ${source===policies ? `, 'policy',1,'canResolve',${liveClause}` : ''})
     FROM ${source.jobs} j LEFT JOIN ${source.outcomes} f ON f.ticket_id=j.ticket_id
+    LEFT JOIN operations receipt ON receipt.event_id=f.event_id AND receipt.target_id=t.id
     WHERE j.ticket_id=t.id AND j.state='answered')`;
 }
 
@@ -111,13 +132,15 @@ function transfer(ctx:Context, id:string, target:string, event:string, now:strin
 
 export async function recordOutcome(ctx:Context, id:string) {
   if (ctx.actor.role !== 'requester') return forbidden();
-  const body = await jsonInput(ctx.request, ['version','replyId','outcome','language']);
+  const body = await jsonInput(ctx.request, ['version','replyId','outcome','language','attempt']);
   const version = integer(body.version, 1, 2147483646);
   const replyId = field(body.replyId, '返信ID', 80);
   const outcome = choice(body.outcome, ['resolved','unresolved'] as const);
   const language = body.language === undefined ? null : choice(body.language, ['ja','en'] as const);
   const action = 'ticket.assist.outcome';
-  const input = [id, version, replyId, outcome, language];
+  const attempt = body.attempt === undefined ? null : choice(body.attempt, ['not_started','blocked','completed'] as const);
+  if (attempt && outcome!=='unresolved') return invalid('未解決の場合だけ実施状況を選択できます。');
+  const input = [id, version, replyId, outcome, language, ...(attempt ? [attempt] : [])];
   const prior = await replayed(ctx, action, input);
   if (prior) return prior;
 
@@ -148,8 +171,8 @@ export async function recordOutcome(ctx:Context, id:string) {
       WHERE t.id=? AND t.version=? AND j.reply_id=? AND (${resolved ? samePublication+' AND ('+source.live+')' : '1'}) AND (${respondable})
         ${resolved ? completionGate(ctx) : ''}`,
     gateArgs:[ctx.actor.id, id, version, replyId,...(resolved?[publication]:[])],
-    detail:source===policies ? "json_object('replyId',?,'outcome',?,'source','policy')"
-      : "json_object('replyId',?,'outcome',?)", detailArgs:[replyId, outcome],
+    detail:'?', detailArgs:[JSON.stringify({replyId,outcome,
+      ...(source===policies ? {source:'policy'} : {}), ...(attempt ? {attempt} : {})})],
     write:(event, now) => [
       ...(routes.length === 1 && publication ? transfer(ctx, id, routes[0].groupId, event, now, reason,source,publication) : []),
       statement(ctx, `INSERT INTO ${source.outcomes}(ticket_id,reply_id,event_id,outcome,handling,responded_at)

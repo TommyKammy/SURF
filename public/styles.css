@@ -1366,6 +1366,17 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .assist-dialogue {
   margin-top: var(--panel-gap); padding: var(--row-inset); background: var(--ui-neutral); border-radius: var(--control-radius); font-size: .9rem;
 }
+.assist-brief dl {
+  display: grid; grid-template-columns: minmax(6em, max-content) minmax(0, 1fr);
+  gap: var(--label-gap) var(--field-gap); margin: 0; font-size: .9rem;
+}
+.assist-brief dt { color: var(--ui-muted); }
+.assist-brief dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assist-brief [data-brief-deadlines] { display: flex; flex-wrap: wrap; gap: var(--action-gap); }
+@media (max-width: 560px) {
+  .assist-brief dl { grid-template-columns: minmax(0, 1fr); }
+  .assist-brief dt:not(:first-child) { margin-top: var(--label-gap); }
+}
 .assist-dialogue h3 { font-size: .94rem; }
 .assist-followup { padding-bottom: var(--panel-gap); border-bottom: 1px solid var(--ui-line); }
 .assist-followup > div { display: grid; gap: var(--field-gap); }

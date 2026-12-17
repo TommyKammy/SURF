@@ -16,6 +16,7 @@ const cases = [
   { name:'plain-title', auto:true, plain:true },
   { name:'guided-standard', guided:true },
   { name:'guided-structured', intake:true, guided:true },
+  { name:'handoff-blocked', auto:true, outcome:'unresolved', attempt:'blocked' },
 ];
 
 async function setup(t, intake) {
@@ -82,7 +83,7 @@ async function visit(t, app, role, actions, run) {
 }
 
 for (const scenario of cases) test('workload '+scenario.name, async t=>{
-  const {name,intake=false,auto,plain,outcome,guided}=scenario;
+  const {name,intake=false,auto,plain,outcome,guided,attempt}=scenario;
   const app=await setup(t,intake);
   const requester=[], agent=[], waitMs={};
   const row={name,requester,agent,waitMs};
@@ -128,9 +129,19 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
       waitMs.toOffer=Math.round(performance.now()-sent);
       if (outcome) {
         await click(outcome,`[data-outcome=${outcome}]`);
+        if (attempt) {
+          await visible('[data-assist-attempt]');
+          await evaluate(`(() => {
+            const progress=document.querySelector('[data-assist-attempt]');
+            progress.value=${JSON.stringify(attempt)};
+            progress.dispatchEvent(new Event('change',{bubbles:true}));
+          })()`);
+          requester.push('attempt');
+        }
         await click('confirm','[data-action=assist-outcome-submit]');
         await until("!!document.querySelector('[data-assist-response]')");
       }
+      assert.equal(await evaluate('!!'+el('[data-assist-brief]')),false);
     }
   });
   const ticket=()=>app.db.prepare('SELECT category,priority,status,group_id FROM tickets WHERE id=?').bind(id).first();
@@ -144,7 +155,33 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
     row.autoResult=job.outcome;
   }
 
-  if (!auto || plain) await visit(t,app,'agent',agent,async({click,fill,until,evaluate,visible})=>{
+  const assistedByPerson=!auto || plain;
+  if (!assistedByPerson) await visit(t,app,'agent',agent,async({click,until,evaluate,visible})=>{
+    const start=performance.now();
+    await evaluate("location.hash="+JSON.stringify('#ticket/'+id));
+    await visible('[data-brief-status]');
+    if (outcome!=='resolved') await visible('[data-brief-deadlines] .deadline-item');
+    waitMs.brief=Math.round(performance.now()-start);
+    const status=await evaluate(el('[data-brief-status]')+'.innerText');
+    assert.equal(status,outcome==='resolved'?'自動返信で解決':outcome==='unresolved'?'有人対応を希望':'結果の申告なし');
+    assert.match(await evaluate(el('[data-assist-brief]')+'.innerText'),/npm ci/);
+    assert.equal(await evaluate('!!'+el('[data-brief-next]')),outcome!=='resolved');
+    if (attempt) {
+      const before=await evaluate(el('[data-assist-brief]')+'.innerText');
+      assert.match(before,/途中で進めなくなった/);
+      assert.match(before,/どの手順で止まり/);
+      assert.match(before,/未割当/);
+      const accepted=await click('accept','[data-action=accept-ticket]');
+      await until("!document.querySelector('[data-action=accept-ticket]') && !!document.querySelector('[data-brief-deadlines] .deadline-item')");
+      waitMs.accept=Math.round(performance.now()-accepted);
+      const after=await evaluate(el('[data-assist-brief]')+'.innerText');
+      assert.doesNotMatch(after,/未割当/);
+      assert.match(after,/途中で進めなくなった/);
+      assert.equal(await evaluate(el('#reply [name=body]')+'.value'),'');
+      assert.equal(await app.db.prepare('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?').bind(id).first('first_response_at'),null);
+    }
+  });
+  if (assistedByPerson) await visit(t,app,'agent',agent,async({click,fill,until,evaluate,visible})=>{
     // Open the same deep link in each run. Inbox navigation is outside the timer.
     await evaluate("location.hash="+JSON.stringify('#ticket/'+id));
     await visible('[data-action=accept-ticket]');
@@ -175,19 +212,19 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
   });
   const replies=await app.db.prepare(`SELECT author_id,body,article_id,article_version FROM replies
     WHERE ticket_id=? AND visibility='public'`).bind(id).all();
-  assert.equal(replies.results.length,name==='handoff'?2:1);
-  if (name==='handoff') {
+  assert.equal(replies.results.length,outcome==='unresolved'?2:1);
+  if (outcome==='unresolved') {
     assert.ok(replies.results.some(r=>r.author_id==='requester'));
     const decision=await app.db.prepare('SELECT handling FROM assist_reply_outcomes WHERE ticket_id=?').bind(id).first();
     assert.equal(decision.handling,'helpdesk');
   }
   const reply=replies.results.find(r=>r.author_id!=='requester');
-  assert.equal(reply.author_id,agent.length?'agent':'surf-assist');
+  assert.equal(reply.author_id,assistedByPerson?'agent':'surf-assist');
   assert.equal(reply.article_id,article.id);
   assert.equal(reply.article_version,1);
   assert.equal(reply.body.trim(),article.body.trim());
   row.status=(await ticket()).status;
-  assert.equal(row.status,['silent','handoff'].includes(name)?'open':'resolved');
+  assert.equal(row.status,!assistedByPerson && outcome!=='resolved'?'open':'resolved');
   row.manualCharacters=agent.includes('body')?Array.from(reply.body).length:0;
   if (guided) {
     assert.deepEqual(requester,['open','description','apply','impact','urgency','submit']);
@@ -195,7 +232,7 @@ for (const scenario of cases) test('workload '+scenario.name, async t=>{
     assert.equal(ticket.description,fixture.description);
     assert.match(ticket.title,/TypeScript.*TS2307/);
   }
-  if (agent.length) {
+  if (assistedByPerson) {
     assert.equal(row.before,!intake);
     assert.deepEqual(agent,['accept','insert','nextStatus','send']);
     const review=await app.db.prepare(`SELECT r.feedback FROM ticket_assist_reviews r JOIN ticket_assist_runs s

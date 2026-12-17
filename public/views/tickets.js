@@ -1,5 +1,6 @@
 import { badge, categories, escape as e, icon, kinds, levels, locale, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
+import { attemptLabel, attemptPicker, staffHandoff } from './assist-handoff.js';
 import { guidancePanel } from './intake-advice.js';
 import { intakeSummary } from './incident-intake.js';
 import { completionNote, incidentChoices, incidentFilters, ticketBadge } from './incident-status.js';
@@ -388,12 +389,13 @@ function assistFollowup(ticket, user) {
   const staff = ['agent', 'admin'].includes(user?.role) && ticket.can_manage;
   if (!follow || (!owner && !staff)) return '';
   if (follow.outcome) {
-    const label = follow.outcome === 'resolved' ? (follow.policy && follow.reopened ? '解決申告後に再オープン' : '自動返信で解決')
+    const label = follow.outcome === 'resolved' ? (follow.reopened ? '解決申告後に再オープン' : '自動返信で解決')
       : follow.handling === 'transferred' ? '未解決・担当グループに引き継ぎ済み'
         : '未解決・ヘルプデスクで受付済み';
     return `<div class="assist-row" data-assist-response>
       <span class="muted">${e(t('依頼者の回答'))}</span>
       <strong>${e(t(label))}</strong>
+      ${owner && follow.attempt ? `<span>${e(attemptLabel(follow.attempt))}</span>` : ''}
       <small class="muted">${time(follow.respondedAt)}</small>
     </div>`;
   }
@@ -421,7 +423,8 @@ export function assistConfirmation(outcome) {
   return `<h3 tabindex="-1">${e(t(resolved ? 'チケットを解決済みにしますか？' : '担当者に対応を依頼しますか？'))}</h3>
     ${resolved ? `<p>${e(t('自動返信で解決したことを記録します。チケットはクローズせず、再開できます。'))}</p>` :
       `<p>${e(t('次の文をあなたの名前で公開返信します。チケットは開いたまま、必要に応じて担当グループに引き継ぎます。'))}</p>
-       <p class="assist-preview" data-assist-public-text>${e(t('解決しなかったため、担当者の対応を希望します。'))}</p>`}
+       <p class="assist-preview" data-assist-public-text>${e(t('解決しなかったため、担当者の対応を希望します。'))}</p>
+       ${attemptPicker()}`}
     <p class="muted">${e(t('入力中の返信は下書きのまま残ります。外部AIへの送信はありません。'))}</p>
     ${errorSlot}
     <div class="assist-row">
@@ -437,7 +440,7 @@ export function conversationHistory(ticket, replies, truncated, user) {
   const pending = requester && ticket.auto_reply_pending;
   const followup = assistFollowup(ticket, user);
   const invite = !followup && requester && replies[0]?.auto_reply && replies[0].auto_reply_source !== 'draflow' && ticket.status !== 'closed' && !isMerged(ticket);
-  return `${dialoguePanel(ticket,user)}${policyQuestionPanel(ticket,user)}<div data-ticket-conversation-list>
+  return `${staffHandoff(ticket,user) || dialoguePanel(ticket,user)}${policyQuestionPanel(ticket,user)}<div data-ticket-conversation-list>
       ${replies.length ? `<ol class="conversation">${[...replies].reverse().map((reply) => `<li class="${reply.visibility === 'private' ? 'note' : ''}">
         <div${reply.auto_reply ? ' class="assist-row"' : ''}><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('内部メモ'))}</span>` : ''}
           ${reply.auto_reply ? `<span class="ticket-label" data-auto-reply>${e(t(reply.auto_reply_source === 'draflow' ? '自動案内' : '自動返信'))}</span>` : ''}
