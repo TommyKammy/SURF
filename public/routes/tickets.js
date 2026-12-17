@@ -8,6 +8,7 @@ import { expandTemplate } from '../reply-template-vars.js';
 import { header, newTicket } from '../views/common.js';
 import { articleLinks, articleEditor } from '../views/knowledge.js';
 import * as view from '../views/tickets.js';
+import { bindAdvice } from '../views/intake-advice.js';
 import { bindIntake, bindClassification } from '../views/incident-intake.js';
 
 let assetsUiPromise;
@@ -1131,10 +1132,11 @@ export async function openTicketDialog({ title = '' } = {}) {
     }
     if (signal.aborted || !state.user || authorizationKey(user) !== authorizationKey(state.user) || !intake) return;
   }
-  openDialog(t('新規チケット'), view.newTicketForm(intake));
+  openDialog(t('新規チケット'), view.newTicketForm(intake, !staff()));
   const form = dom.dialog.querySelector('#create-ticket');
   if (!form) return;
-  if (intake) bindIntake(form,intake,view.readTicketDraft(),view.saveTicketDraft);
+  const draft = view.readTicketDraft();
+  if (intake) bindIntake(form,intake,draft,view.saveTicketDraft);
   // The delegated route handler loads asynchronously. Save the last edit
   // before closing the dialog can detach the form.
   form.addEventListener('input', () => view.saveTicketDraft(form));
@@ -1180,6 +1182,7 @@ export async function openTicketDialog({ title = '' } = {}) {
     updateSuggestions(form);
     form.elements.namedItem('description')?.focus();
   }
+  if (!staff()) bindAdvice(form,intake,draft);
 }
 
 dom.dialog.addEventListener('close', clearSuggestions);

@@ -1325,6 +1325,22 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   display: flex; gap: var(--label-gap); padding: var(--field-gap) 0 0; font-size: .9rem;
 }
 [data-ticket-conversation]:has(.ticket-assist:not([hidden])) .empty .icon { display: none; }
+.intake-advice {
+  display: grid; gap: var(--label-gap); justify-items: start; min-width: 0;
+  margin-top: calc(var(--panel-gap) * -.55); overflow-wrap: anywhere; font-size: .9rem;
+}
+.intake-advice:has(button:not([hidden])) {
+  padding: var(--field-gap); border-radius: var(--control-radius); background: var(--ui-neutral);
+}
+.intake-advice [data-advice-preview] > div {
+  display: grid; grid-template-columns: 6.5em minmax(0,1fr); gap: var(--label-gap);
+}
+@media (min-width: 640px) {
+  .intake-advice:has(button:not([hidden])) {
+    grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: var(--field-gap);
+  }
+}
+.intake-advice [data-advice-question]:not(:empty) { margin-top: var(--label-gap); }
 .ticket-assist {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--field-gap);
   margin-top: var(--panel-gap); padding-block: var(--row-inset);

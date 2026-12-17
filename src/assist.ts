@@ -22,8 +22,69 @@ type Run = {
   article_id: string | null; article_version: number | null;
   policy_ref:string|null; policy_consent:number; source_blocked:number; evidence:string;
 };
-// The Web entry point alone queues a recommendation, after all creation
-// rules. Neither the bot nor the requester acquires staff credentials.
+// A structured portal request has no consent for external processing or
+// automatic actions. Pin a private local run to the post-assignment version.
+// Only company databases have intake receipts and their partial index.
+const structured = (ctx: Context) => ctx.company ? `EXISTS (SELECT 1 FROM operations o WHERE o.target_id=t.id
+  AND o.action='ticket.create' AND json_extract(o.detail,'$.intake') IS NOT NULL)` : '0';
+const assigned = `t.assignee_id IS NOT NULL AND t.priority IN (3,4) AND t.group_id<>'security'
+  AND (SELECT mode='normal' AND scopes IS NULL FROM assist_modes ORDER BY version DESC LIMIT 1)`;
+// A refresh gets a different event ID, but the assignment still scopes it.
+const canUse = (ctx: Context) => `((NOT ${structured(ctx)}
+  AND NOT EXISTS (SELECT 1 FROM ticket_assist_runs prior JOIN operations claim ON claim.event_id=prior.id
+    WHERE prior.ticket_id=t.id AND claim.action='ticket.accept'))
+  OR (${assigned} AND t.assignee_id=u.id))`;
+
+export function assignedIntake(ctx: Context, event: string, id: string, now: string) {
+  return statement(ctx, `INSERT INTO ticket_assist_runs(id,ticket_id,ticket_version,provider,model,consent,created_at,mode_version,intake_category)
+    SELECT ?,t.id,t.version,'local',?,'[]',?,(SELECT max(version) FROM assist_modes),t.category
+    FROM tickets t WHERE t.id=? AND ${committed} AND ${eligible} AND ${assigned}
+      AND EXISTS (SELECT 1 FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create'
+        AND json_extract(o.detail,'$.intake.proxy')=0 AND json_extract(o.detail,'$.proposalId') IS NULL
+        AND coalesce(json_extract(o.detail,'$.intake.channel'),'portal')='portal'
+        AND json_extract(o.detail,'$.intake.topic')<>'security'
+        AND json_extract(o.detail,'$.intake.department') IS NULL
+        AND coalesce(json_extract(o.detail,'$.intake.review'),'')<>'pending')`,
+    event, models.local, now, id, event);
+}
+
+// A standard Web claim gets its own local run. The creation receipt is
+// proof of opt-in scope, not permission to replay an automatic action.
+export function claimedIntake(ctx: Context, event: string, id: string, now: string) {
+  return statement(ctx, `INSERT INTO ticket_assist_runs(id,ticket_id,ticket_version,provider,model,
+      consent,knowledge_consent,policy_consent,created_at,mode_version,intake_category)
+    SELECT ?,t.id,t.version,'local',?,s.consent,s.knowledge_consent,s.policy_consent,?,
+      (SELECT max(version) FROM assist_modes),t.category
+    FROM tickets t JOIN ticket_assist_runs s ON s.ticket_id=t.id
+    JOIN operations o ON o.event_id=s.id AND o.action='ticket.create'
+    WHERE t.id=? AND ${committed} AND ${eligible} AND ${assigned}
+      AND json_extract(o.detail,'$.intake') IS NULL
+      AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id)
+      AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id)
+      AND NOT EXISTS (SELECT 1 FROM assist_escalations WHERE ticket_id=t.id)
+      AND NOT EXISTS (SELECT 1 FROM ticket_assist_runs prior WHERE prior.ticket_id=t.id
+        AND prior.policy_question IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM assist_reply_jobs j WHERE j.run_id=s.id AND j.outcome='policy_impact')`,
+    event, models.local, now, id, event);
+}
+
+export async function assistAfterAssignment(ctx: Context, operationId: string) {
+  // Only finish this operation's reservation. Losing a race or a failed
+  // search must never roll back an accepted ticket or start another job.
+  try {
+    const ticket = await statement(ctx, `SELECT t.id,t.requester_id,t.group_id,t.title,t.description,t.kind,
+      t.priority,t.version,t.category,t.assignee_id,s.id AS run,${structured(ctx)} AS structured FROM operations o
+      JOIN ticket_assist_runs s ON s.id=o.event_id JOIN tickets t ON t.id=s.ticket_id
+      WHERE o.actor_id=? AND o.operation_id=? AND s.state='pending' AND s.provider='local'
+        AND s.ticket_version=t.version AND ${latest} AND ${eligible} AND ${assigned}`,
+      ctx.actor.id, operationId).first<Ticket & {run:string}>();
+    if (ticket) await runAssist(ctx.db, ticket, ticket.run, 'local', undefined,
+      ticket.assignee_id===ctx.actor.id ? {ctx} : undefined);
+  } catch {
+    // A pending run times out in read() and can be retried by the assignee.
+  }
+}
+
 export function assistIntake(ctx: Context, event: string, id: string, now: string, consent: string[], knowledgeConsent: string[], policyConsent:boolean, clarify:boolean) {
   return statement(ctx, `INSERT INTO ticket_assist_runs(id,ticket_id,ticket_version,provider,model,consent,knowledge_consent,policy_consent,policy_question,created_at,mode_version,intake_category)
     SELECT ?,t.id,t.version,'local',?,?,?,?,?,?,(SELECT max(version) FROM assist_modes),t.category FROM tickets t WHERE t.id=? AND ` + committed,
@@ -52,9 +113,9 @@ const usable = `((s.ticket_version=t.version AND (${readableEvidence}))
     AND NOT EXISTS (SELECT 1 FROM assist_reply_jobs j WHERE j.run_id=s.id AND j.outcome='policy_impact')
     AND (${currentSources} AND ${livePolicy})))`;
 
-export const assistApproval = `SELECT 1 FROM ticket_assist_runs s JOIN tickets t ON t.id=s.ticket_id
+export const assistApproval = (ctx: Context) => `SELECT 1 FROM ticket_assist_runs s JOIN tickets t ON t.id=s.ticket_id
   JOIN users u ON ` + activeActor + ` WHERE t.id=? AND s.id=? AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id) AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id) AND s.state='ready' AND ` + latest + ` AND `
-  + staffTicket + ` AND ` + eligible + ` AND ` + usable;
+  + staffTicket + ` AND ` + eligible + ` AND ` + canUse(ctx) + ` AND ` + usable;
 export function reviewStatement(ctx: Context, event: string, run: string, feedback: string, body?: string) {
   return statement(ctx, `INSERT INTO ticket_assist_reviews(event_id,run_id,feedback)
     SELECT ?,id,CASE WHEN ? IS NOT NULL AND draft<>? THEN 'edited' ELSE ? END
@@ -87,8 +148,8 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
       blocked ? {articles:[],sourceConflict:false,onlyContradictions:false,publication:null,policyStamp:null}
         : draftEvidence(db, ticket.requester_id, ticket.title + '\n' + ticket.description,
           'reply_provider' in ticket && !!ticket.reply_provider),
-      groupOptions(db, ticket),
-      provider==='local' && !blocked && !('shadow' in ticket && ticket.shadow)
+      ticket.structured ? [] : groupOptions(db, ticket),
+      provider==='local' && !ticket.structured && !blocked && !('shadow' in ticket && ticket.shadow)
         ? matchPolicy(db,ticket,embeddings) : manual?.policy ?? null,
     ]);
     let articles = found;
@@ -144,6 +205,10 @@ async function runAssist(db: Db, ticket: Ticket, runId: string, provider: Provid
           usage=>providerAdvice(provider, manual!.key!, models[provider], input, fetch, usage));
     }
     const cited = articles.find(a => a.id === advice.articleId);
+    if ((ticket.structured || (ticket.assignee_id && ticket.priority>=3)) && !cited && !policy && provider==='local') {
+      advice.draft = '';
+      if (!blocked && !sourceConflict) advice.action = 'clarify';
+    }
     const evidence = provider === 'local' ? (cited ? [cited] : []) : articles;
     const question=provider==='local' && 'clarify' in ticket && ticket.clarify && !policy && !blocked && !found.length && !sourceConflict
       ? await prepareQuestion(db,ticket) : null;
@@ -173,6 +238,7 @@ export async function assistAfterCreate(db: Db, id: string, env: Env) {
       EXISTS(SELECT 1 FROM policy_auto_jobs pj WHERE pj.run_id=s.id AND pj.state='pending') AS direct,
       p.routes,p.provider,jr.dialogue,jr.provider AS reply_provider,pr.articles AS approvals FROM tickets t
       JOIN ticket_assist_runs s ON s.ticket_id=t.id
+      JOIN operations o ON o.event_id=s.id AND o.action='ticket.create'
       JOIN assist_modes m ON m.version=s.mode_version
       LEFT JOIN assist_routing_jobs j ON j.run_id=s.id
       LEFT JOIN assist_routing_policies p ON p.version=j.policy_version
@@ -208,12 +274,12 @@ export async function assistAfterCreate(db: Db, id: string, env: Env) {
 
 async function read(ctx: Context, id: string, env: Env) {
   const ticket = await statement(ctx, `SELECT t.id,t.requester_id,t.group_id,t.title,t.description,t.kind,
-    t.priority,t.version,t.category,(` + eligible + ` AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id) AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id)) AS eligible FROM tickets t
+    t.priority,t.version,t.category,t.assignee_id,${structured(ctx)} AS structured,(` + eligible + ` AND NOT EXISTS (SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id) AND NOT EXISTS (SELECT 1 FROM assist_dialogs WHERE ticket_id=t.id)) AS eligible FROM tickets t
     JOIN users u ON ` + activeActor + ` WHERE t.id=? AND ` + staffTicket, ctx.actor.id, id).first<Ticket>();
   if (!ticket) return missing();
   if (!ticket.eligible) return null;
   const run = await statement(ctx, `SELECT s.*, (` + usable + `) AS usable,
-    g.name AS team, v.title AS article,
+    g.name AS team, v.title AS article, t.assignee_id=u.id AS mine,
     (SELECT j.state FROM assist_routing_jobs j WHERE j.run_id=s.id) AS routing,
     coalesce((SELECT j.state FROM assist_reply_jobs j WHERE j.run_id=s.id),
       (SELECT j.state FROM policy_auto_jobs j WHERE j.run_id=s.id AND j.state='pending')) AS posting,
@@ -222,8 +288,8 @@ async function read(ctx: Context, id: string, env: Env) {
     FROM ticket_assist_runs s JOIN tickets t ON t.id=s.ticket_id JOIN users u ON ` + activeActor + `
     LEFT JOIN support_groups g ON g.id=s.group_id
     LEFT JOIN article_versions v ON v.article_id=s.article_id AND v.version=s.article_version
-    WHERE t.id=? AND ` + staffTicket + ` AND ` + eligible + ` ORDER BY s.rowid DESC LIMIT 1`,
-    ctx.actor.id, id).first<Run & {routing:string|null; posting:string|null; replyOutcome:string|null; usable:number; team:string; article:string; feedback:string|null}>();
+    WHERE t.id=? AND ${latest} AND ${canUse(ctx)} AND ` + staffTicket + ` AND ` + eligible,
+    ctx.actor.id, id).first<Run & {mine:number; routing:string|null; posting:string|null; replyOutcome:string|null; usable:number; team:string; article:string; feedback:string|null}>();
   if (!run) return null;
   const status = !run.usable ? 'stale'
     : run.state === 'pending' && Date.parse(run.created_at) < Date.now()-60000 ? 'failed' : run.state;
@@ -242,6 +308,9 @@ async function read(ctx: Context, id: string, env: Env) {
     ...(policy ? {policy} : {}), ...(bundle ? {policies:bundle.sources} : {}), id: run.id, action: run.decision, draft: run.draft, reason: run.reason,
     article: run.article_id ? { id: run.article_id, version: run.article_version, title: run.article } : null,
     group: run.group_id ? { id: run.group_id, name: run.team } : null,
+    ...(run.mine && ticket.version===run.ticket_version && ticket.priority>=3 && !caution(ticket)
+      && run.provider==='local' && !evidence && !run.source_blocked && (run.article_id || run.decision==='clarify')
+      ? { preparationVersion:run.ticket_version } : {}),
     feedback: run.feedback, createdAt: run.created_at,
   } : null;
   const routingNote = [run.routing,run.posting].some(state => state === 'running' || state === 'pending')
@@ -266,7 +335,7 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
     const action = 'assist.feedback';
     if (await replayed(ctx, action, input)) return current();
     await commit(ctx, {
-      action, input, target: id, gate: assistApproval, gateArgs: [ctx.actor.id, id, runId],
+      action, input, target: id, gate: assistApproval(ctx), gateArgs: [ctx.actor.id, id, runId],
       detail: "json_object('suggestionId',?,'feedback',?)", detailArgs: [runId, rating],
       write: event => [reviewStatement(ctx, event, runId, rating)],
     });
@@ -296,7 +365,7 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
     action, target: id, input,
     gate: `SELECT 1 FROM tickets t JOIN ticket_assist_runs s ON s.ticket_id=t.id JOIN users u ON `
       + activeActor + ` WHERE t.id=? AND t.version=? AND s.id=? AND ` + latest + ` AND ` + staffTicket +
-      ` AND ` + eligible + (policy ? ` AND s.state='ready' AND s.policy_consent=1 AND ${usable}` : '') + (external ? ` AND EXISTS(SELECT 1 FROM json_each(s.consent) WHERE value=?)
+      ` AND ${canUse(ctx)} AND ` + eligible + (policy ? ` AND s.state='ready' AND s.policy_consent=1 AND ${usable}` : '') + (external ? ` AND EXISTS(SELECT 1 FROM json_each(s.consent) WHERE value=?)
         AND ` + withinBudget : ''),
     gateArgs: [ctx.actor.id, id, ticket.version, run.id, ...(external ? [provider] : [])],
     detail: "json_object('provider',?,'model',?,'effort',?)", detailArgs: [provider, models[provider], effort],

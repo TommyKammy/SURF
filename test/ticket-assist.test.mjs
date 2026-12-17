@@ -163,6 +163,26 @@ test('failure is retryable locally and concurrent staff activity suppresses late
   assert.deepEqual(last,{state:'stale',draft:null});
 });
 
+test('claim supersedes an in-flight external review without spending another call or losing consent',async()=>{
+  const path=await create({externalAssist:['openai'],title:'VPN simulate-slow'});
+  const original=(await ready(path)).suggestion;
+  const pending=ok('agent',path+'/assist',openai);
+  for(let i=0;i<50;i++){
+    if((await ok('agent',path+'/assist')).status==='pending') break;
+    await wait(10);
+  }
+  const {ticket}=await ok('agent',path+'/accept',{});
+  const next=await ready(path);
+  assert.equal(next.provider,'local');
+  assert.equal(next.suggestion.preparationVersion,ticket.version);
+  assert.deepEqual(next.availableProviders,['openai']);
+  assert.equal((await pending).suggestion.id,next.suggestion.id);
+  assert.equal((await api('agent',path+'/replies',reply(original))).status,409);
+  assert.deepEqual(await one(`SELECT count(*) n,max(state) state,max(draft) draft FROM ticket_assist_runs
+    WHERE ticket_id=? AND provider<>'local'`,ticket.id),{n:1,state:'stale',draft:null});
+  assert.deepEqual(await one('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?',ticket.id),{first_response_at:null});
+});
+
 test('changing teams makes the previous private suggestion unavailable to both teams',async()=>{
   const path=await create();
   const s=(await ready(path)).suggestion;

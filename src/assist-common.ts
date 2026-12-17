@@ -6,7 +6,7 @@ export type Db = D1DatabaseSession;
 export type Group = { id: string; name: string };
 export type Ticket = {
   id: string; version: number; requester_id: string; group_id: string; category: string;
-  title: string; description: string; kind: string; priority: number; eligible: number;
+  title: string; description: string; kind: string; priority: number; eligible: number; structured?: number; assignee_id?: string | null;
 };
 export const providers = ['openai','opencode-go'] as const;
 export const models = { local: 'local-extractive-v2', ...defaultModels };

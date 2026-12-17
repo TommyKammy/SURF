@@ -1,7 +1,7 @@
 // Loaded only in the staff ticket pane. The browser talks to SURF, never
 // directly to a model. Inserting a draft never posts it or changes ownership.
 import { api, notify, sessionExpired, state } from './core.js';
-import { escape as e, icon, t, time } from './ui.js';
+import { categories, escape as e, icon, t, time } from './ui.js';
 
 const providers = { openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const actions = { answer: '回答案', clarify: '追加の確認', escalate: '有人対応を推奨' };
@@ -33,6 +33,46 @@ function handoffPanel(item) {
       : `<small class="muted">${e(t('確認待ち'))}</small>`}`;
 }
 
+// Use the already-authorized ticket on screen. Keep excerpts and prompts
+// out of the public draft, feedback records and provider requests.
+function preparation(item, ticket) {
+  if (!item.preparationVersion || item.preparationVersion !== ticket?.version) return '';
+  const text = ticket.title + '\n' + ticket.description;
+  const sentences = ticket.description.split(/(?<=[。！？])|\n+|(?<=[.!?])\s+/).map(s => s.trim()).filter(Boolean);
+  const symptom = /エラー|できません|失敗|出ます|表示され|error|failed|cannot|\b[A-Z]{2,}\d{3,}\b/i;
+  const attempt = /試し|実行し|未実施|していません|tried|ran |not yet/i;
+  const fact = sentences.find(s => symptom.test(s)) || sentences[0] || ticket.title;
+  const tried = sentences.find(s => s !== fact && attempt.test(s));
+  const excerpt = [fact, tried].filter(Boolean).join(' ');
+  const compact = Array.from(excerpt);
+  // An exact term shared with a cited title is a clue, not an inferred
+  // application. Only a structured application is labelled as confirmed.
+  const words = new Set(text.normalize('NFKC').toLowerCase().match(/[a-z][a-z0-9.+#_-]*|[ァ-ヶー]{2,}/g));
+  const match = item.article?.title.normalize('NFKC').match(/[a-zA-Z][a-zA-Z0-9.+#_-]*|[ァ-ヶー]{2,}/g)
+    ?.find(word => word.length >= 3 && words.has(word.toLowerCase()) && !/^(the|and|for|how|error|エラー)$/i.test(word));
+  const application = ticket.intake?.application;
+  const target = application || match || t(categories[ticket.category]);
+  let question = '';
+  if (!item.draft && item.action === 'clarify') {
+    if (ticket.category === 'software' && !application && !/\b[A-Z][a-z]+[A-Z]|\b(Excel|Outlook|Teams|Word|PowerPoint|Chrome|Safari|Zoom|Edge)\b|アプリ名|アプリは|using \w+/u.test(text)) {
+      question = 'どのアプリで起きていますか？';
+    } else if (!/操作|実行|クリック|手順|試し|click|tried|when I|ran /i.test(text)) {
+      question = '問題が起きる直前に、どの操作をしましたか？';
+    } else if (!symptom.test(text)) {
+      question = '操作した後、画面はどうなりましたか？';
+    } else if (!/毎回|必ず|ときどき|時々|毎度|every time|always|sometimes|only once/i.test(text)) {
+      question = '同じ操作をするたびに起きますか？';
+    } else {
+      question = '最後に正常に使えたのはいつですか？';
+    }
+  }
+  return `<div class="assist-internal" data-assist-preparation>
+    <div class="assist-row">${icon('lock')} <strong>${e(t(application ? '対象アプリ' : match ? '記事との共通語' : 'カテゴリ'))}</strong> ${e(target)}</div>
+    <p><strong>${e(t('依頼者の説明（抜粋）'))}</strong> ${e(compact.length > 150 ? compact.slice(0, 150).join('') + '…' : excerpt)}</p>
+    ${question ? `<p data-assist-question><strong>${e(t('次に聞くこと'))}</strong> ${e(t(question))}</p>` : ''}
+  </div>`;
+}
+
 function review(data) {
   const { suggestion: item } = data;
   const { article, group, policy } = item;
@@ -41,6 +81,7 @@ function review(data) {
   const source = item.policies ? t(held?'規程の確認が必要です':'複数条文の照合')
     : policy && data.provider==='local' ? t(policy.semantic?'意味検索による規程候補':'社内規程の原文照合') : sourceLabel(data);
   return `<header class="assist-row"><h3>${e(t(actions[item.action]))}</h3><small class="muted">${e(source)}</small></header>
+    ${preparation(item, state.current)}
     ${item.draft ? `<p class="assist-text">${e(item.draft)}</p>` : ''}
     ${article ? `<a class="assist-link" href="#knowledge?id=${e(encodeURIComponent(article.id))}&version=${e(article.version)}">
       ${icon('book')} ${e(article.title)} v${e(article.version)}</a>` : ''}

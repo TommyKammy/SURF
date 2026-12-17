@@ -1,5 +1,6 @@
 import { badge, categories, escape as e, icon, kinds, levels, locale, number, options, statuses, t, time, transitions } from '../ui.js';
 import { empty, errorSlot } from './common.js';
+import { guidancePanel } from './intake-advice.js';
 import { intakeSummary } from './incident-intake.js';
 import { completionNote, incidentChoices, incidentFilters, ticketBadge } from './incident-status.js';
 import { transferControls } from './ticket-transfer.js';
@@ -200,16 +201,18 @@ function effort(impact = 1, urgency = 1, matrix) {
   return `<div class="form-grid">${field('影響度', select('impact', choices, impact))}${field('緊急度', select('urgency', choices, urgency))}</div>`;
 }
 
-export function newTicketForm(intake = null) {
+export function newTicketForm(intake = null, guided = false) {
   const draft = readTicketDraft();
   const values = intake?.priorities ? ['1','2','3','4'] : ['1','2','3'];
   const impact = values.includes(String(draft.impact)) ? String(draft.impact) : '2';
   const urgency = values.includes(String(draft.urgency)) ? String(draft.urgency) : '2';
+  const description = field('詳細', `<textarea name="description" rows="5" required maxlength="8000" placeholder="${e(t('発生時刻、影響範囲、試したことを入力してください'))}">${e(draft.description)}</textarea>`);
   return `<form id="create-ticket" class="form-stack">
+    ${guided ? description + guidancePanel() : ''}
     ${intake ? `<div class="form-stack" data-intake><input type="hidden" name="intakeVersion" value="${e(intake.version)}"></div>` : ''}
     ${field('受付種別', select('kind', kinds, draft.kind ?? 'incident'))}
     ${field('件名', `<input name="title" required maxlength="140" value="${e(draft.title)}" placeholder="${e(t('例：社内 VPN に接続できない'))}">`)}
-    ${field('詳細', `<textarea name="description" rows="5" required maxlength="8000" placeholder="${e(t('発生時刻、影響範囲、試したことを入力してください'))}">${e(draft.description)}</textarea>`)}
+    ${guided ? '' : description}
     <div id="suggestions" class="suggestions" aria-live="polite" hidden></div>
     ${intake ? '' : field('カテゴリ', select('category', categories, draft.category ?? 'other'))}${effort(impact, urgency, intake?.priorities)}
     ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>

@@ -1,0 +1,24 @@
+{
+  "source": "exercise",
+  "variant": "current",
+  "channel": "standard",
+  "sharedSeconds": { "knowledge": 30, "oversight": 30, "setup": 120 },
+  "cases": [
+    {
+      "number": 1,
+      "assist": "suggestion",
+      "outcome": "staffResolved",
+      "seconds": { "firstLine": 120, "secondLine": 45, "approval": 15, "rework": 60, "requester": 90 },
+      "actions": { "staff": 10, "requester": 7 },
+      "reopened14d": true
+    },
+    {
+      "number": 2,
+      "assist": "autoReply",
+      "outcome": "selfResolved",
+      "seconds": { "firstLine": 0, "secondLine": 0, "approval": 0, "rework": 0, "requester": 30 },
+      "actions": { "staff": 0, "requester": 10 },
+      "reopened14d": false
+    }
+  ]
+}

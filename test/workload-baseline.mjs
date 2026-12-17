@@ -1,0 +1,206 @@
+// Optional measurement, with temporary D1 databases and Chrome profiles.
+// Counts intentional actions on a fixed path, never estimates human time.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { performance } from 'node:perf_hooks';
+import { browser, site, ok } from './company-helpers.mjs';
+import { fixture } from '../local/assist-fixture.mjs';
+
+const [article] = fixture.articles;
+const cases = [
+  { name:'standard', intake:false },
+  { name:'structured', intake:true },
+  { name:'confirmed', auto:true, outcome:'resolved' },
+  { name:'silent', auto:true },
+  { name:'handoff', auto:true, outcome:'unresolved' },
+  { name:'plain-title', auto:true, plain:true },
+  { name:'guided-standard', guided:true },
+  { name:'guided-structured', intake:true, guided:true },
+];
+
+async function setup(t, intake) {
+  const app = await site(t,'bench',{intake});
+  await app.db.batch([
+    app.db.prepare('INSERT INTO articles(id,current_version,published_version) VALUES (?,1,1)').bind(article.id),
+    app.db.prepare(`INSERT INTO article_versions(article_id,version,title,category,body,visibility,author_id,created_at)
+      VALUES (?,1,?,'IT',?,'company','admin',?)`).bind(article.id,article.title,article.body,new Date().toISOString()),
+  ]);
+  const admin = await app.login('admin');
+  const path = 'assist/auto-reply';
+  const {version} = await ok(await app.call(path,admin));
+  await ok(await app.call(path,admin,{version,provider:'local',articles:[
+    {id:article.id,version:article.version,keyword:'TypeScript'},
+  ]},'PUT'));
+  return app;
+}
+
+const el = selector => `document.querySelector(${JSON.stringify(selector)})`;
+
+async function visit(t, app, role, actions, run) {
+  await browser(t,async ({cdp,evaluate,until:untilLogin})=>{
+    async function until(expression) {
+      const done=await evaluate(`new Promise(resolve=>{
+        const start=performance.now();
+        function check() {
+          if (${expression}) resolve(true);
+          else if (performance.now()-start>8000) resolve(false);
+          else setTimeout(check,5);
+        }
+        check();
+      })`);
+      assert.ok(done,expression);
+    }
+    await cdp.send('Page.navigate',{url:app.origin});
+    await untilLogin('!!'+el('[data-action=login]'));
+    const login=el(`[data-action=login][data-id=${role}]`);
+    await until('!!'+login);
+    await evaluate(login+'.click()');
+    await until("location.hash==='#home' && !document.querySelector('#account').hidden");
+    const visible = selector=>until(`!!${el(selector)}?.getClientRects().length && !${el(selector)}.disabled`);
+    async function click(name,selector) {
+      await visible(selector);
+      const start=performance.now();
+      await evaluate(el(selector)+'.click()');
+      actions.push(name);
+      return start;
+    }
+    async function fill(form,name,value) {
+      const selector=`#${form} [name="${name}"]`;
+      await visible(selector);
+      const changed=await evaluate(`(() => {
+        const e=${el(selector)};
+        if (e.value===${JSON.stringify(value)}) return false;
+        e.value=${JSON.stringify(value)};
+        for(const type of ['input','change']) e.dispatchEvent(new Event(type,{bubbles:true}));
+        return e.value===${JSON.stringify(value)};
+      })()`);
+      assert.ok(changed,`Expected a change to ${name}`);
+      actions.push(name);
+    }
+    await run({click,fill,until,evaluate,visible});
+  });
+}
+
+for (const scenario of cases) test('workload '+scenario.name, async t=>{
+  const {name,intake=false,auto,plain,outcome,guided}=scenario;
+  const app=await setup(t,intake);
+  const requester=[], agent=[], waitMs={};
+  const row={name,requester,agent,waitMs};
+  let id;
+  await visit(t,app,'requester',requester,async ({click,fill,until,evaluate,visible})=>{
+    await click('open','#main [data-action=new-ticket]');
+    const enter=(field,value)=>fill('create-ticket',field,value);
+    if (intake) assert.equal(await evaluate("!!document.querySelector('#create-ticket [name=autoReply]')"),false);
+    else await visible('#create-ticket [name=autoReply]');
+    if (guided) {
+      const start=performance.now();
+      await enter('description',fixture.description);
+      await visible('[data-apply-advice]');
+      waitMs.suggest=Math.round(performance.now()-start);
+      assert.equal(await evaluate(el('#create-ticket [name=title]')+'.value'),'');
+      assert.match(await evaluate(el('[data-advice-preview]')+'.innerText'),/TypeScript.*TS2307/);
+      await click('apply','[data-apply-advice]');
+      const values=await evaluate(`Object.fromEntries(new FormData(document.querySelector('#create-ticket')))`);
+      assert.match(values.title,/TypeScript.*TS2307/);
+      assert.equal(values.description,fixture.description);
+      assert.deepEqual([values.impact,values.urgency],['2','2']);
+      if (intake) assert.deepEqual([values.topic,values.application,values.otherApp],['app','__other__','TypeScript']);
+      else assert.equal(values.category,'software');
+      assert.ok(!values.autoReply && !values.externalAssist);
+    } else {
+      if (intake) {
+        await enter('topic','app');
+        await enter('application','__other__');
+        await enter('otherApp','TypeScript');
+      } else await enter('category','software');
+      await enter('title',plain?'初めてのビルドでエラーが出ます':fixture.title);
+      await enter('description',fixture.description);
+    }
+    await enter('impact','1');
+    await enter('urgency','1');
+    if (auto) await click('opt-in','#create-ticket [name=autoReply]');
+    const sent=await click('submit','#create-ticket button[type=submit]');
+    await until("location.hash.startsWith('#ticket/') && !!document.querySelector('[data-ticket-conversation]')");
+    waitMs.create=Math.round(performance.now()-sent);
+    id=await evaluate("location.hash.split('/')[1].split('?')[0]");
+    if (auto && !plain) {
+      await visible('[data-outcome=resolved]');
+      waitMs.toOffer=Math.round(performance.now()-sent);
+      if (outcome) {
+        await click(outcome,`[data-outcome=${outcome}]`);
+        await click('confirm','[data-action=assist-outcome-submit]');
+        await until("!!document.querySelector('[data-assist-response]')");
+      }
+    }
+  });
+  const ticket=()=>app.db.prepare('SELECT category,priority,status,group_id FROM tickets WHERE id=?').bind(id).first();
+  const initial=await ticket();
+  assert.equal(initial.category,'software');
+  assert.equal(initial.priority,4);
+  assert.equal(initial.group_id,'helpdesk');
+  if (auto) {
+    const job=await app.db.prepare('SELECT state,outcome FROM assist_reply_jobs WHERE ticket_id=?').bind(id).first();
+    assert.equal(job.outcome,plain?'insufficient_evidence':'approved');
+    row.autoResult=job.outcome;
+  }
+
+  if (!auto || plain) await visit(t,app,'agent',agent,async({click,fill,until,evaluate,visible})=>{
+    // Open the same deep link in each run. Inbox navigation is outside the timer.
+    await evaluate("location.hash="+JSON.stringify('#ticket/'+id));
+    await visible('[data-action=accept-ticket]');
+    const insert='[data-assist-insert]';
+    const ready=count=>until(`performance.getEntriesByType('resource').filter(r=>r.name.endsWith('/tickets/${id}/assist')).length>=${count}
+      && !document.querySelector('[data-ticket-assist][aria-busy=true]')`);
+    await ready(1);
+    row.before=await evaluate('!!'+el(insert));
+    const accepted=await click('accept','[data-action=accept-ticket]');
+    await until("!document.querySelector('[data-action=accept-ticket]') && !!document.querySelector('#reply')");
+    await ready(2);
+    waitMs.accept=Math.round(performance.now()-accepted);
+    row.after=await evaluate('!!'+el(insert));
+    const brief=await evaluate(el('[data-assist-preparation]')+'?.innerText');
+    assert.match(brief,/TypeScript/);
+    assert.match(brief,/TS2307/);
+    assert.equal(await evaluate('!!'+el('[data-assist-question]')),false);
+    assert.equal(row.after,true);
+    await click('insert',insert);
+    const fields=await evaluate(`[document.querySelector('#reply [name=body]').value,
+      document.querySelector('#reply [name=citation]').value]`);
+    assert.deepEqual(fields,[article.body,article.id+':1']);
+    assert.equal(await app.db.prepare('SELECT count(*) AS n FROM replies WHERE ticket_id=?').bind(id).first('n'),0);
+    await fill('reply','nextStatus','resolved');
+    const sent=await click('send','#reply .reply-send button');
+    await until("!document.querySelector('[data-action=resolve-ticket]') && !!document.querySelector('.conversation .body-text')");
+    waitMs.send=Math.round(performance.now()-sent);
+  });
+  const replies=await app.db.prepare(`SELECT author_id,body,article_id,article_version FROM replies
+    WHERE ticket_id=? AND visibility='public'`).bind(id).all();
+  assert.equal(replies.results.length,name==='handoff'?2:1);
+  if (name==='handoff') {
+    assert.ok(replies.results.some(r=>r.author_id==='requester'));
+    const decision=await app.db.prepare('SELECT handling FROM assist_reply_outcomes WHERE ticket_id=?').bind(id).first();
+    assert.equal(decision.handling,'helpdesk');
+  }
+  const reply=replies.results.find(r=>r.author_id!=='requester');
+  assert.equal(reply.author_id,agent.length?'agent':'surf-assist');
+  assert.equal(reply.article_id,article.id);
+  assert.equal(reply.article_version,1);
+  assert.equal(reply.body.trim(),article.body.trim());
+  row.status=(await ticket()).status;
+  assert.equal(row.status,['silent','handoff'].includes(name)?'open':'resolved');
+  row.manualCharacters=agent.includes('body')?Array.from(reply.body).length:0;
+  if (guided) {
+    assert.deepEqual(requester,['open','description','apply','impact','urgency','submit']);
+    const ticket=await app.db.prepare('SELECT title,description FROM tickets WHERE id=?').bind(id).first();
+    assert.equal(ticket.description,fixture.description);
+    assert.match(ticket.title,/TypeScript.*TS2307/);
+  }
+  if (agent.length) {
+    assert.equal(row.before,!intake);
+    assert.deepEqual(agent,['accept','insert','nextStatus','send']);
+    const review=await app.db.prepare(`SELECT r.feedback FROM ticket_assist_reviews r JOIN ticket_assist_runs s
+      ON s.id=r.run_id WHERE s.ticket_id=?`).bind(id).first();
+    assert.equal(review?.feedback,'used');
+  }
+  console.log('SURF_WORKLOAD '+JSON.stringify(row));
+});

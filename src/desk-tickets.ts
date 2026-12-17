@@ -1,6 +1,7 @@
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, staffTicket, staffTicketAs, statement,
   visibleTicket, type Context } from './store.js';
+import { assignedIntake, assistAfterAssignment, claimedIntake } from './assist.js';
 import { viewTicket } from './tickets.js';
 import { completionGate } from './incident-closure.js';
 
@@ -55,8 +56,10 @@ export async function ticketAccept(ctx: Context, id: string) {
     detailArgs: [ctx.actor.id],
     write: (event, now) => [statement(ctx, `UPDATE tickets SET assignee_id = ?, updated_at = ?,
       version = version + 1 WHERE id = ? AND ${committed}`,
-    ctx.actor.id, now, id, event)],
+    ctx.actor.id, now, id, event),
+    current.ticket.intake ? assignedIntake(ctx,event,id,now) : claimedIntake(ctx,event,id,now)],
   });
+  if (!result.replay) await assistAfterAssignment(ctx,result.operationId);
   return json({ ...result, ...await viewTicket(ctx, id) });
 }
 

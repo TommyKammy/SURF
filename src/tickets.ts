@@ -18,7 +18,7 @@ import { replyIntake } from './assist-reply-policy.js';
 import { routingIntake } from './assist-policy.js';
 import { providers } from './assist-common.js';
 import { permitted, policySend } from './assist-regulations.js';
-import { assistAfterCreate, assistApproval, assistIntake, reviewStatement } from './assist.js';
+import { assignedIntake, assistAfterAssignment, assistAfterCreate, assistApproval, assistIntake, reviewStatement } from './assist.js';
 import { automationFor, automationStatements } from './automation.js';
 import { catalogAssignment, equipmentGate, taskResolutionBlock, taskResolutionGate, ticketTaskDetail } from './fulfillment.js';
 import { templateReadable, templateUseStatement } from './reply-templates.js';
@@ -1390,6 +1390,7 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
       updated_at=?,decision_event=?,ticket_id=? WHERE id=? AND ${committed}`,now,event,id,proposal.id,event)] : []),
     ...(intake?.contact && intake.snapshot.department
       ? [queueGuidance(ctx,event,id,now,intake.snapshot.department)] : []),
+    ...(web && intake ? [assignedIntake(ctx,event,id,now)] : []),
     ...(web && !intake ? [assistIntake(ctx, event, id, now, consent, knowledgeConsent, policyConsent, clarify), routingIntake(ctx, event, auto, limited),
       ...(direct ? [policyReplyIntake(ctx,event)] : []),
       ...(reply ? [replyIntake(ctx, event, reply, dialogue)] : [])] : [])],
@@ -1397,7 +1398,11 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
   if (web && !intake && !result.replay) {
     web.afterCreate(() => assistAfterCreate(ctx.db, result.targetId, web.env));
   }
-  return json({ ...result, ...await viewTicket(ctx, result.targetId) }, result.replay ? 200 : 201);
+  const view = await viewTicket(ctx, result.targetId);
+  if (web && intake && view.ticket.assignee_id && !result.replay) {
+    web.afterCreate(() => assistAfterAssignment(ctx,result.operationId));
+  }
+  return json({ ...result, ...view }, result.replay ? 200 : 201);
 }
 
 export async function ticketUpdate(ctx: Context, id: string) {
@@ -1424,6 +1429,7 @@ export async function ticketUpdate(ctx: Context, id: string) {
   // starts a fresh acceptance, including for users who manage both teams.
   const moving = requested && current.ticket.group_id !== group;
   const assignee = moving ? null : requestedAssignee;
+  const assigned = current.ticket.intake && assignee && current.ticket.assignee_id !== assignee;
   const incident = moving ? incidentStatus('open') :
     requested?.state === 'open' && assignee && !current.ticket.assignee_id ? incidentStatus('working') : requested;
   const status = incident?.status ?? choice(body.status, statuses);
@@ -1490,8 +1496,9 @@ export async function ticketUpdate(ctx: Context, id: string) {
       JSON.stringify(classification),id,event)] : []),
     ...automationStatements(ctx, automation, {
       event, now, ticketId: id, trigger: 'ticket.updated', facts: { category },
-    })],
+    }), ...(assigned ? [assignedIntake(ctx,event,id,now)] : [])],
   });
+  if (assigned && !result.replay) await assistAfterAssignment(ctx,result.operationId);
   return json(result);
 }
 
@@ -1560,7 +1567,7 @@ export async function replyCreate(ctx: Context, id: string,
   const assistId = body.assistId === undefined ? null : field(body.assistId, '提案', 80);
   const input = [id, message, visibility, citationId, citationVersion, ...(templateId ? [templateId] : []),
     ...(assistId ? [{ assistId }] : []),...(source ? [source.channel,source.replyTo] : [])];
-  const approval = assistApproval + ' AND s.article_id IS ? AND s.article_version IS ?' + policySend;
+  const approval = assistApproval(ctx) + ' AND s.article_id IS ? AND s.article_version IS ?' + policySend;
   const approvalArgs = [ctx.actor.id, id, assistId, citationId, citationVersion, message.replace(/\r\n?/g,'\n')];
   if (assistId) {
     if (!current.ticket.can_manage || visibility !== 'public') return forbidden();
