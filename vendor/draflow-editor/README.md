@@ -1,9 +1,9 @@
 # Draflow editor bundle
 
 `public/vendor/draflow-editor.js` is the official Draflow workflow editor,
-built unchanged from upstream commit
-[`fe7a0184328546b2abe9289397d76e196dcf5480`](https://github.com/TommyKammy/Draflow/tree/fe7a0184328546b2abe9289397d76e196dcf5480)
-(tree `79d685753a328138370ae481c778e2a2578b9628`).
+built from the unmodified [v0.1.0 Developer Preview](https://github.com/TommyKammy/Draflow/releases/tag/v0.1.0) source at
+[`028e57c57e24d353c4fbacc8ab1ecc95be6c8997`](https://github.com/TommyKammy/Draflow/tree/028e57c57e24d353c4fbacc8ab1ecc95be6c8997)
+(tree `f8ba93039a038402371c3f2b70228e2378034eca`).
 
 The bundle is a single minified browser ESM with exactly one runtime export:
 
@@ -31,10 +31,10 @@ resolve through the upstream `draflow-source` export condition:
 | Path | `public/vendor/draflow-editor.js` |
 | Format | Browser ESM, minified, ES2023 target |
 | Export | `createWorkflowEditor` (named, function) |
-| SHA-256 | `c47d32799944426bf7e7738736e15277f4cc59be155881e8a2c8a6f9d1c73ad9` |
-| Raw bytes | `242841` |
-| Gzip bytes | `77488` (zlib level 9) |
-| Gzip SHA-256 | `c72db6db7d631f78ec01a75d5f613701b80a37b05bba279ecaeedc8a85081875` |
+| SHA-256 | `cb2c683b9a77959994125d4abaf71c6d12b812f558cc84f93a75e0600816ffdf` |
+| Raw bytes | `254683` |
+| Gzip bytes | `81308` (zlib level 9) |
+| Gzip SHA-256 | `c7b57ac76310b1eac386bff0941d740b4b02ae1fd4900d38dec126b428dfa8fb` |
 | License | MIT, see `vendor/draflow-editor/LICENSE` |
 
 The artifact has no external/module imports, no CDN request, no Worker or

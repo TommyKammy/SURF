@@ -4,6 +4,11 @@
   "description": "Framework-free document model, commands and serialization for the Nobita editor.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TommyKammy/Nobita.git",
+    "directory": "packages/core"
+  },
   "sideEffects": false,
   "exports": {
     ".": {
@@ -19,6 +24,7 @@
   },
   "files": [
     "dist",
+    "!dist/.tsbuildinfo",
     "src"
   ],
   "scripts": {

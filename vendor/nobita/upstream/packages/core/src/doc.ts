@@ -462,41 +462,15 @@ export function removeBlocks(doc: Doc, ids: ReadonlySet<string>): { doc: Doc; fo
   if (ids.size === 0) {
     return { doc, focusBlockId: doc.blocks[0]?.id ?? '' };
   }
-  const flat = flattenBlocks(doc.blocks);
-  const topIds = new Set(selectedTopLevelBlocks(doc.blocks, ids).map(b => b.id));
-  if (topIds.size === 0) {
-    return { doc, focusBlockId: doc.blocks[0]?.id ?? '' };
-  }
-  const nextBlocks = filterOutBlocks(doc.blocks, topIds);
+  const nextBlocks = filterOutBlocks(doc.blocks, ids);
+  if (nextBlocks === doc.blocks) return { doc, focusBlockId: doc.blocks[0]?.id ?? '' };
   if (nextBlocks.length === 0) {
     const fallback = createBlock('paragraph');
     return { doc: { ...doc, blocks: [fallback] }, focusBlockId: fallback.id };
   }
-  const remainingFlat = flattenBlocks(nextBlocks);
-  const remainingIds = new Set(remainingFlat.map(b => b.id));
-  const firstRemovedIdx = flat.findIndex(b => !remainingIds.has(b.id));
-  let focusBlockId = '';
-  if (firstRemovedIdx >= 0) {
-    for (let i = firstRemovedIdx - 1; i >= 0; i -= 1) {
-      const candidate = flat[i];
-      if (candidate && remainingIds.has(candidate.id)) {
-        focusBlockId = candidate.id;
-        break;
-      }
-    }
-    if (!focusBlockId) {
-      for (let i = firstRemovedIdx + 1; i < flat.length; i += 1) {
-        const candidate = flat[i];
-        if (candidate && remainingIds.has(candidate.id)) {
-          focusBlockId = candidate.id;
-          break;
-        }
-      }
-    }
-  }
-  if (!focusBlockId) {
-    focusBlockId = remainingFlat[0]!.id;
-  }
+  // Before the first removal every block (including its ancestors) survives.
+  const flat = flattenBlocks(doc.blocks);
+  const focusBlockId = flat[flat.findIndex(b => ids.has(b.id)) - 1]?.id ?? nextBlocks[0]!.id;
   return { doc: { ...doc, blocks: nextBlocks }, focusBlockId };
 }
 

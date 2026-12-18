@@ -1,3 +1,4 @@
+import { placements } from './order.js';
 import { textTransferFor } from './block-merge.js';
 import type {
   Block,
@@ -124,24 +125,41 @@ export function diffDocs(previous: Doc, next: Doc): DocPatch[] {
   type Entry = { block: Block; parentId: string | null; index: number };
   const old = new Map<string, Entry>(),
     current = new Map<string, Entry>();
+  const lists = new Map<string | null, Block[]>();
   function scan(a: Block[], b: Block[], parentId: string | null) {
     if (a === b) return;
     a.forEach((block, index) => old.set(block.id, { block, parentId, index }));
     b.forEach((block, index) =>
       current.set(block.id, { block, parentId, index })
     );
-    const left = new Map(a.map((block) => [block.id, block]));
-    const right = new Map(b.map((block) => [block.id, block]));
-    for (const id of new Set([...left.keys(), ...right.keys()])) {
-      const before = left.get(id)?.children,
-        after = right.get(id)?.children;
-      if (before?.length || after?.length) scan(before ?? [], after ?? [], id);
+    if (b.length) lists.set(parentId, b);
+    // A reparented subtree is visited once per side with the opposite list
+    // empty. Only pair siblings encountered together in this invocation.
+    const paired = a.length > 0 && b.length > 0;
+    for (const block of a) {
+      if (!block.children.length) continue;
+      const other = paired ? current.get(block.id) : undefined;
+      scan(block.children, other?.parentId === parentId ? other.block.children : [], block.id);
+    }
+    for (const block of b) {
+      if (!block.children.length) continue;
+      const other = paired ? old.get(block.id) : undefined;
+      if (other?.parentId !== parentId || !other.block.children.length)
+        scan([], block.children, block.id);
     }
   }
   scan(previous.blocks, next.blocks, null);
   for (const id of old.keys())
     if (!current.has(id)) patches.push({ type: 'deleteBlock', blockId: id });
-  const last = new Map<string | null, number>();
+  // Both sides of a cross-parent move are now indexed, including descendants.
+  const moved = new Set<string>();
+  for (const [parentId, blocks] of lists) {
+    const order = blocks.map(({ id }) => {
+      const prev = old.get(id);
+      return prev?.parentId === parentId ? prev.index : -1;
+    });
+    for (const i of placements(order)) moved.add(blocks[i]!.id);
+  }
   for (const [blockId, { block, parentId, index }] of current) {
     const prev = old.get(blockId);
     if (!prev) {
@@ -157,9 +175,8 @@ export function diffDocs(previous: Doc, next: Doc): DocPatch[] {
       });
       continue;
     }
-    if (prev.parentId !== parentId || prev.index < (last.get(parentId) ?? -1))
+    if (moved.has(blockId))
       patches.push({ type: 'moveBlock', blockId, parentId, index });
-    else last.set(parentId, prev.index);
     const before = prev.block;
     if (before === block) continue;
     if (before.text !== block.text)

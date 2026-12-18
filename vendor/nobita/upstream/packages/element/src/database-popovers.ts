@@ -1,4 +1,5 @@
-import type { Translate } from './dictionary.js';
+import type { DatabaseView } from './database-view.js';
+import { imeKey } from './dom.js';
 import {
   clearDatabaseColumnCells,
   DatabaseEvalContext,
@@ -13,14 +14,12 @@ import {
   databaseFilterGroup,
   databaseSorts,
   databaseStatValue,
-  databaseViewColumnStates,
   groupedDatabaseRows,
 } from '@nobita/core';
 import type {
   DatabaseCell,
   DatabaseColumn,
   DatabaseColumnType,
-  DatabaseData,
   DatabaseFile,
   DatabaseFilter,
   DatabaseFilterGroup,
@@ -28,7 +27,6 @@ import type {
   DatabaseRow,
   DatabaseStatType,
   DatabaseView as DatabaseViewConfig,
-  DatabaseViewColumn,
 } from '@nobita/core';
 import { openAnchoredPopover, type FloatingAnchor } from './floating.js';
 import type { IconName } from './icons.js';
@@ -45,55 +43,16 @@ import {
   selectEl,
   isComputedColumn,
 } from './database-dom.js';
-import type { DatabaseHost, DatabaseImageUploader } from './database-view.js';
 
-export interface DatabasePopoversContext {
-  mediaUrl: import('./bridge.js').BlockHost['mediaUrl'];
-  readonly t: Translate;
-  rootElement: HTMLElement;
-  host: Pick<DatabaseHost, 'databaseId' | 'pageId' | 'resolveDatabase' | 'databaseTargets'>;
-  getEventsSignal(): AbortSignal;
-  getReadonly(): boolean;
-  getUploadImage(): DatabaseImageUploader | undefined;
-  getData(): DatabaseData;
-  activeView(): DatabaseViewConfig & { id: string; name: string };
-  views(): (DatabaseViewConfig & { id: string; name: string })[];
-  columnStates(view?: DatabaseViewConfig): ReturnType<typeof databaseViewColumnStates>;
-  viewColumns(view?: DatabaseViewConfig): DatabaseViewColumn[];
-  titleColumn(view?: DatabaseViewConfig): DatabaseColumn | undefined;
-  groupsFor(view: DatabaseViewConfig): ReturnType<typeof groupedDatabaseRows>;
-  commit(data: DatabaseData, options?: { mergeKey?: string }): void;
-  updateActiveView(patch: Partial<DatabaseViewConfig>): void;
-  patchViewColumn(
-    columnId: string,
-    patch: Partial<DatabaseViewColumn>,
-    options?: { move?: -1 | 1 }
-  ): void;
-  setFilterTree(filter: DatabaseFilterGroup): void;
-  setGroupProperty(key: string, patch: { hide?: boolean; collapsed?: boolean }): void;
-  commitCell(rowId: string, columnId: string, cell: DatabaseCell, mergeKey?: string): void;
-  addView(type: 'table' | 'board'): void;
-  moveView(direction: 1 | -1): void;
-  moveGroup(key: string, direction: 1 | -1): void;
-  moveColumn(columnId: string, direction: 1 | -1): void;
-  duplicateColumn(columnId: string): void;
-  deleteColumn(columnId: string): void;
-  insertColumn(anchorId: string, after: boolean): void;
-  commitColumnFields(
-    columnId: string,
-    name: string,
-    type: DatabaseColumnType,
-    optionsText: string,
-    extra?: (columns: DatabaseColumn[]) => DatabaseColumn[]
-  ): void;
-  addColumnOfType(type: DatabaseColumnType, openSettings?: boolean): void;
-  addFilterForColumn(columnId: string): void;
-  defaultGroupColumn(): string | undefined;
-  insertRow(anchorId: string | null, after: boolean): void;
-  duplicateRow(rowId: string): void;
-  deleteRow(rowId: string): void;
-  openDetailPanel(rowId: string): void;
-}
+type DatabasePopoversContext = Pick<DatabaseView,
+  | 'host' | 't' | 'element' | 'readonly'
+  | 'data' | 'query' | 'getEventsSignal' | 'openDetailPanel'
+  | 'rowMoves' | 'commitCell' | 'updateActiveView' | 'patchViewColumn'
+  | 'setFilterTree' | 'setGroupProperty' | 'addView' | 'moveView'
+  | 'moveGroup' | 'moveColumn' | 'duplicateColumn' | 'deleteColumn'
+  | 'insertColumn' | 'commitColumnFields' | 'addColumnOfType' | 'addFilterForColumn'
+  | 'defaultGroupColumn' | 'insertRow' | 'duplicateRow' | 'deleteRow'
+>;
 
 /** Manages floating popovers for views, queries, columns, rows, and cell pickers. */
 export class DatabasePopoversController {
@@ -107,13 +66,16 @@ export class DatabasePopoversController {
   showPopover(anchor: HTMLElement | FloatingAnchor, content: HTMLElement): void {
     this.closePopover();
     const { element, cleanup } = openAnchoredPopover({
-      host: this.#ctx.rootElement,
+      host: this.#ctx.element,
       anchor,
       content,
       className: 'nb-db-popover',
-      onDismiss: () => this.closePopover(),
+      onDismiss: event => {
+        this.closePopover();
+        if (event && anchor instanceof HTMLElement) anchor.focus({ preventScroll: true });
+      },
       place: { align: 'start', side: 'below', gap: 6, margin: 10 },
-      dismiss: { pointerTarget: document, scroll: true, dismissOnInsideScroll: true },
+      dismiss: { pointerTarget: document, scroll: true, dismissOnInsideScroll: false },
     });
     this.#popoverCleanup = () => {
       cleanup();
@@ -131,6 +93,15 @@ export class DatabasePopoversController {
     this.closePopover();
   }
 
+  #menuAction(actions: HTMLElement, text: string, action: () => void, danger = false) {
+    const button = btn(danger ? 'danger' : undefined, { text });
+    button.addEventListener('click', () => {
+      this.closePopover();
+      action();
+    });
+    actions.append(button);
+  }
+
   #openMenuPopover(
     anchor: HTMLElement | FloatingAnchor,
     title: string,
@@ -140,27 +111,32 @@ export class DatabasePopoversController {
     content.append(popTitle(this.#ctx.t(title)));
     const actions = el('div', 'nb-db-pop-actions');
     for (const item of items) {
-      const button = btn(item.danger ? 'danger' : undefined, { text: this.#ctx.t(item.label) });
-      button.addEventListener('click', () => {
-        this.closePopover();
-        item.action();
-      });
-      actions.append(button);
+      this.#menuAction(actions, this.#ctx.t(item.label), item.action, item.danger);
     }
     content.append(actions);
     this.showPopover(anchor, content);
     return actions;
   }
 
-  #cellContext(
-    columnId: string,
-    rowId: string
-  ): { data: DatabaseData; column: DatabaseColumn; row: DatabaseRow } | null {
-    if (this.#ctx.getReadonly()) return null;
-    const data = this.#ctx.getData();
+  #action(label: string, action: () => void, options?: AddEventListenerOptions): HTMLButtonElement {
+    const button = btn(undefined, { text: this.#ctx.t(label) });
+    button.addEventListener('click', action, options);
+    return button;
+  }
+
+  #cellContext(columnId: string, rowId: string) {
+    if (this.#ctx.readonly) return null;
+    const data = this.#ctx.data;
     const column = data.columns.find(item => item.id === columnId);
     const row = data.rows.find(item => item.id === rowId);
-    return column && row ? { data, column, row } : null;
+    if (!column || !row) return null;
+    const content = el('div');
+    content.append(popTitle(column.name));
+    const save = (cell: DatabaseCell) => {
+      this.#ctx.commitCell(rowId, columnId, cell, `db:${rowId}:${columnId}`);
+      this.closePopover();
+    };
+    return { column, cell: row.cells[columnId], content, save };
   }
 
   openAddViewMenu(anchor: HTMLElement): void {
@@ -175,10 +151,10 @@ export class DatabasePopoversController {
   }
 
   openViewMenu(anchor: HTMLElement): void {
-    if (this.#ctx.getReadonly()) return;
-    const data = this.#ctx.getData();
+    if (this.#ctx.readonly) return;
+    const data = this.#ctx.data;
     const signal = this.#ctx.getEventsSignal();
-    const view = this.#ctx.activeView();
+    const view = this.#ctx.query.activeView;
     const content = el('div', 'nb-db-view-menu');
     content.append(popTitle(this.#ctx.t('View settings')));
     const name = el('input', 'nb-db-view-name');
@@ -248,19 +224,14 @@ export class DatabasePopoversController {
     }
 
     const actions = el('div', 'nb-db-pop-actions');
-    const add = (text: string, action: () => void, danger = false): void => {
-      const button = btn(danger ? 'danger' : undefined, { text });
-      button.addEventListener('click', () => {
-        this.closePopover();
-        action();
-      });
-      actions.append(button);
-    };
-    const propertyCount = this.#ctx.columnStates(view).filter(item => !item.hide).length;
+    const add = (text: string, action: () => void, danger = false) =>
+      this.#menuAction(actions, text, action, danger);
+    const sortCount = databaseSorts(view).length;
+    const propertyCount = this.#ctx.query.columnStates(view).filter(item => !item.hide).length;
     add(this.#ctx.t('Properties ({count} shown)', propertyCount), () => this.openViewProperties(anchor));
     add(this.#ctx.t('Filter'), () => this.openFilterPopover(anchor));
     add(
-      `${this.#ctx.t('Sort')}${databaseSorts(view).length > 0 ? ` (${databaseSorts(view).length})` : ''}`,
+      `${this.#ctx.t('Sort')}${sortCount > 0 ? ` (${sortCount})` : ''}`,
       () => this.openSortPopover(anchor)
     );
     add(
@@ -269,9 +240,9 @@ export class DatabasePopoversController {
     );
     add(this.#ctx.t('Rename view'), () => this.openRenameView(anchor));
     add(this.#ctx.t('Duplicate view'), () => {
-      const views = this.#ctx.views();
+      const views = this.#ctx.query.views;
       if (views.length >= 100) return;
-      const active = this.#ctx.activeView();
+      const active = this.#ctx.query.activeView;
       const index = views.findIndex(item => item.id === active.id);
       const copy = {
         ...(JSON.parse(JSON.stringify(active)) as typeof active),
@@ -281,9 +252,9 @@ export class DatabasePopoversController {
       const next = [...views];
       next.splice(index + 1, 0, copy);
       const { view: _legacyView, sort: _legacySort, ...rest } = data;
-      this.#ctx.commit({ ...rest, views: next, activeViewId: copy.id });
+      this.#ctx.host.commit({ ...rest, views: next, activeViewId: copy.id });
     });
-    const views = this.#ctx.views();
+    const views = this.#ctx.query.views;
     const index = views.findIndex(item => item.id === view.id);
     if (index > 0) add(this.#ctx.t('Move view left'), () => this.#ctx.moveView(-1));
     if (index >= 0 && index < views.length - 1) {
@@ -291,11 +262,11 @@ export class DatabasePopoversController {
     }
     if (views.length > 1) {
       add(this.#ctx.t('Delete view'), () => {
-        const active = this.#ctx.activeView();
-        const remaining = this.#ctx.views().filter(item => item.id !== active.id);
-        const { view: _legacyView, sort: _legacySort, ...rest } = this.#ctx.getData();
+        const active = this.#ctx.query.activeView;
+        const remaining = this.#ctx.query.views.filter(item => item.id !== active.id);
+        const { view: _legacyView, sort: _legacySort, ...rest } = this.#ctx.data;
         const nextActive = remaining[0]?.id;
-        this.#ctx.commit({
+        this.#ctx.host.commit({
           ...rest,
           views: remaining,
           ...(nextActive ? { activeViewId: nextActive } : {}),
@@ -354,24 +325,22 @@ export class DatabasePopoversController {
 
   openViewProperties(anchor: HTMLElement): void {
     const signal = this.#ctx.getEventsSignal();
-    const view = this.#ctx.activeView();
+    const view = this.#ctx.query.activeView;
     const content = el('div', 'nb-db-view-properties');
     content.append(popTitle(this.#ctx.t('Properties')));
-    const states = this.#ctx.columnStates(view);
+    const states = this.#ctx.query.columnStates(view);
     const bulk = el('div', 'nb-db-properties-bulk');
-    const showAll = btn(undefined, { text: this.#ctx.t('Show all') });
-    showAll.addEventListener('click', () => {
+    const showAll = this.#action('Show all', () => {
       this.closePopover();
       this.#ctx.updateActiveView({
-        columns: this.#ctx.viewColumns(view).map(column => ({ ...column, hide: false })),
+        columns: this.#ctx.query.viewColumns(view).map(column => ({ ...column, hide: false })),
         hiddenColumns: [],
       });
     }, { signal });
-    const hideAll = btn(undefined, { text: this.#ctx.t('Hide all') });
-    hideAll.addEventListener('click', () => {
+    const hideAll = this.#action('Hide all', () => {
       this.closePopover();
-      const titleId = this.#ctx.titleColumn(view)?.id;
-      const columns = this.#ctx.viewColumns(view).map(column => ({
+      const titleId = this.#ctx.query.titleColumn(view)?.id;
+      const columns = this.#ctx.query.viewColumns(view).map(column => ({
         ...column,
         hide: column.id !== titleId,
       }));
@@ -412,21 +381,21 @@ export class DatabasePopoversController {
   }
 
   openRenameView(anchor: HTMLElement): void {
-    const view = this.#ctx.activeView();
+    const view = this.#ctx.query.activeView;
     const content = el('div');
     const field = el('label', 'nb-db-field');
     const input = el('input');
     input.value = view.name;
     field.append(el('span', undefined, this.#ctx.t('Name')), input);
     const actions = el('div', 'nb-db-pop-actions');
-    const apply = btn(undefined, { text: this.#ctx.t('Done') });
-    apply.addEventListener('click', () => {
+    const apply = this.#action('Done', () => {
       const name = input.value.trim();
       if (name) this.#ctx.updateActiveView({ name });
       this.closePopover();
     });
     actions.append(apply);
     input.addEventListener('keydown', event => {
+      if (imeKey(event)) return;
       if (event.key !== 'Enter') return;
       event.preventDefault();
       apply.click();
@@ -438,8 +407,8 @@ export class DatabasePopoversController {
   }
 
   openSortPopover(anchor: HTMLElement): void {
-    const data = this.#ctx.getData();
-    const view = this.#ctx.activeView();
+    const data = this.#ctx.data;
+    const view = this.#ctx.query.activeView;
     const draft = (view.sorts ?? (view.sort ? [view.sort] : [])).map(sort => ({ ...sort }));
     const content = el('div', 'nb-db-sort-popover');
     const list = el('div', 'nb-db-filter-list');
@@ -478,20 +447,17 @@ export class DatabasePopoversController {
       });
     };
     const footer = el('div', 'nb-db-pop-actions');
-    const add = btn(undefined, { text: this.#ctx.t('+ Add sort') });
-    add.addEventListener('click', () => {
+    const add = this.#action('+ Add sort', () => {
       const first = data.columns[0];
       if (!first) return;
       draft.push({ columnId: first.id, direction: 'asc' });
       render();
     });
-    const clear = btn(undefined, { text: this.#ctx.t('Clear') });
-    clear.addEventListener('click', () => {
+    const clear = this.#action('Clear', () => {
       draft.length = 0;
       render();
     });
-    const apply = btn(undefined, { text: this.#ctx.t('Apply') });
-    apply.addEventListener('click', () => {
+    const apply = this.#action('Apply', () => {
       this.#ctx.updateActiveView({
         sorts: draft.filter(sort => data.columns.some(column => column.id === sort.columnId)),
         sort: null,
@@ -509,23 +475,23 @@ export class DatabasePopoversController {
     anchor: HTMLElement,
     rows: readonly DatabaseRow[]
   ): void {
-    const column = this.#ctx.getData().columns.find(item => item.id === columnId);
+    const column = this.#ctx.data.columns.find(item => item.id === columnId);
     if (!column) return;
     const content = el('div');
     content.append(popTitle(this.#ctx.t('Calculate {name}', column.name)));
     const list = el('div', 'nb-db-stat-list');
-    const current = this.#ctx.columnStates().find(item => item.column.id === columnId)?.stat;
+    const current = this.#ctx.query.columnStates().find(item => item.column.id === columnId)?.stat;
     const add = (label: string, type: DatabaseStatType | null): void => {
       const button = btn('nb-db-stat-option', {
         text: type ? `${label} (${databaseStatValue(rows, column, type)})` : this.#ctx.t('None'),
         dataset: { active: String((current ?? null) === type) },
       });
       button.addEventListener('click', () => {
-        const view = this.#ctx.activeView();
-        const stats = { ...(view.stats ?? {}) };
+        const view = this.#ctx.query.activeView;
+        const stats: NonNullable<typeof view.stats> = Object.assign(Object.create(null), view.stats);
         if (type) stats[columnId] = type;
         else delete stats[columnId];
-        const columns = this.#ctx.viewColumns(view).map(item => {
+        const columns = this.#ctx.query.viewColumns(view).map(item => {
           if (item.id !== columnId) return item;
           const next = { ...item };
           if (type) next.stat = type;
@@ -557,8 +523,8 @@ export class DatabasePopoversController {
   }
 
   openFilterPopover(anchor: HTMLElement | FloatingAnchor): void {
-    const data = this.#ctx.getData();
-    const view = this.#ctx.activeView();
+    const data = this.#ctx.data;
+    const view = this.#ctx.query.activeView;
     const root = JSON.parse(
       JSON.stringify(databaseFilterGroup(view))
     ) as DatabaseFilterGroup;
@@ -586,25 +552,21 @@ export class DatabasePopoversController {
       }
     };
     const footer = el('div', 'nb-db-pop-actions');
-    const add = btn(undefined, { text: this.#ctx.t('+ Add filter') });
-    add.addEventListener('click', () => {
+    const add = this.#action('+ Add filter', () => {
       const first = data.columns[0];
       if (!first) return;
       root.conditions.push(defaultFilterForColumn(first));
       render();
     });
-    const addGroup = btn(undefined, { text: this.#ctx.t('+ Add group') });
-    addGroup.addEventListener('click', () => {
+    const addGroup = this.#action('+ Add group', () => {
       root.conditions.push({ type: 'group', op: 'and', conditions: [] });
       render();
     });
-    const clear = btn(undefined, { text: this.#ctx.t('Clear all') });
-    clear.addEventListener('click', () => {
+    const clear = this.#action('Clear all', () => {
       root.conditions = [];
       render();
     });
-    const apply = btn(undefined, { text: this.#ctx.t('Apply') });
-    apply.addEventListener('click', () => {
+    const apply = this.#action('Apply', () => {
       root.op = modeSelect.value === 'or' ? 'or' : 'and';
       this.#ctx.setFilterTree(root);
       this.closePopover();
@@ -620,7 +582,7 @@ export class DatabasePopoversController {
     parent: DatabaseFilterGroup,
     render: () => void
   ): HTMLElement {
-    const columns = this.#ctx.getData().columns;
+    const columns = this.#ctx.data.columns;
     const column = columns.find(item => item.id === filter.columnId);
     const row = el('div', 'nb-db-filter-row');
     if (!column) {
@@ -731,7 +693,7 @@ export class DatabasePopoversController {
     parentGroup: DatabaseFilterGroup | undefined,
     render: () => void
   ): void {
-    const columns = this.#ctx.getData().columns;
+    const columns = this.#ctx.data.columns;
     const box = el('div', depth === 0 ? 'nb-db-filter-root-group' : 'nb-db-filter-group');
     if (depth > 0) {
       const head = el('div', 'nb-db-filter-group-head');
@@ -782,9 +744,9 @@ export class DatabasePopoversController {
   }
 
   openGroupPopover(anchor: HTMLElement): void {
-    const data = this.#ctx.getData();
+    const data = this.#ctx.data;
     const signal = this.#ctx.getEventsSignal();
-    const view = this.#ctx.activeView();
+    const view = this.#ctx.query.activeView;
     const content = el('div', 'nb-db-group-popover');
     content.append(popTitle(this.#ctx.t('Group')));
     const groupable =
@@ -840,7 +802,7 @@ export class DatabasePopoversController {
     content.append(hideEmpty);
 
     if (view.groupBy) {
-      const groups = this.#ctx.groupsFor(view);
+      const groups = this.#ctx.query.groupsFor(view);
       const list = el('div', 'nb-db-group-setting-list');
       groups.forEach((group, index) => {
         list.append(
@@ -887,10 +849,8 @@ export class DatabasePopoversController {
   ): void {
     const ctx = this.#cellContext(columnId, rowId);
     if (!ctx) return;
-    const { column, row } = ctx;
-    const draft = [...(row.cells[columnId]?.values ?? [])];
-    const content = el('div');
-    content.append(popTitle(column.name));
+    const { column, cell, content, save } = ctx;
+    const draft = [...(cell?.values ?? [])];
     const options = [...new Set([...(column.options ?? []), ...draft])];
     if (options.length === 0) {
       content.append(
@@ -914,16 +874,7 @@ export class DatabasePopoversController {
       content.append(label);
     }
     const actions = el('div', 'nb-db-pop-actions');
-    const done = btn(undefined, { text: this.#ctx.t('Done') });
-    done.addEventListener('click', () => {
-      this.#ctx.commitCell(
-        rowId,
-        columnId,
-        { ...(row.cells[columnId] ?? {}), values: draft },
-        `db:${rowId}:${columnId}`
-      );
-      this.closePopover();
-    });
+    const done = this.#action('Done', () => save({ ...cell, values: draft }));
     actions.append(done);
     content.append(actions);
     this.showPopover(anchor, content);
@@ -937,12 +888,10 @@ export class DatabasePopoversController {
   ): void {
     const ctx = this.#cellContext(columnId, rowId);
     if (!ctx) return;
-    const { column, row } = ctx;
-    const files: DatabaseFile[] = (row.cells[columnId]?.files ?? []).map(file => ({
+    const { cell, content, save } = ctx;
+    const files: DatabaseFile[] = (cell?.files ?? []).map(file => ({
       ...file,
     }));
-    const content = el('div');
-    content.append(popTitle(column.name));
     const nameInput = el('input');
     nameInput.placeholder = this.#ctx.t('File name');
     nameInput.setAttribute('aria-label', this.#ctx.t('File name'));
@@ -959,7 +908,7 @@ export class DatabasePopoversController {
       files.forEach((file, index) => {
         const fileRow = el('div', 'nb-db-filter-row');
         const link = el('a', undefined, file.name);
-        const url = this.#ctx.mediaUrl(file.url, 'file');
+        const url = this.#ctx.host.mediaUrl(file.url, 'file');
         if (url) link.href = url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
@@ -972,10 +921,9 @@ export class DatabasePopoversController {
         list.append(fileRow);
       });
     };
-    const add = btn(undefined, { text: this.#ctx.t('Add file') });
-    add.addEventListener('click', () => {
+    const add = this.#action('Add file', () => {
       const name = nameInput.value.trim();
-      const url = this.#ctx.mediaUrl(urlInput.value, 'file', true);
+      const url = this.#ctx.host.mediaUrl(urlInput.value, 'file', true);
       if (!name || !url) {
         error.textContent = this.#ctx.t('Name and a valid URL are required.');
         error.hidden = false;
@@ -987,16 +935,7 @@ export class DatabasePopoversController {
       error.hidden = true;
       render();
     });
-    const done = btn(undefined, { text: this.#ctx.t('Done') });
-    done.addEventListener('click', () => {
-      this.#ctx.commitCell(
-        rowId,
-        columnId,
-        { ...(row.cells[columnId] ?? {}), files },
-        `db:${rowId}:${columnId}`
-      );
-      this.closePopover();
-    });
+    const done = this.#action('Done', () => save({ ...cell, files }));
     const actions = el('div', 'nb-db-pop-actions');
     actions.append(add, done);
     content.append(nameInput, urlInput, error, list, actions);
@@ -1012,10 +951,8 @@ export class DatabasePopoversController {
   ): void {
     const ctx = this.#cellContext(columnId, rowId);
     if (!ctx) return;
-    const { column, row } = ctx;
-    const current = this.#ctx.mediaUrl(row.cells[columnId]?.text, 'image');
-    const content = el('div');
-    content.append(popTitle(column.name));
+    const { cell, content, save } = ctx;
+    const current = this.#ctx.host.mediaUrl(cell?.text, 'image');
     if (current) {
       const preview = el('div', 'nb-db-img-preview');
       const img = el('img');
@@ -1034,54 +971,51 @@ export class DatabasePopoversController {
     error.setAttribute('role', 'alert');
     error.hidden = true;
 
-    const mergeKey = `db:${rowId}:${columnId}`;
     const saveUrl = (): void => {
       const trimmed = urlInput.value.trim();
       if (!trimmed) {
-        this.#ctx.commitCell(rowId, columnId, {}, mergeKey);
-        this.closePopover();
+        save({});
         return;
       }
-      const safe = this.#ctx.mediaUrl(urlInput.value, 'image', true);
+      const safe = this.#ctx.host.mediaUrl(urlInput.value, 'image', true);
       if (!safe) {
         error.textContent = this.#ctx.t('Enter a valid image URL.');
         error.hidden = false;
         return;
       }
-      this.#ctx.commitCell(rowId, columnId, { text: safe }, mergeKey);
-      this.closePopover();
+      save({ text: safe });
     };
 
     urlInput.addEventListener('keydown', event => {
+      if (imeKey(event)) return;
       if (event.key !== 'Enter') return;
       event.preventDefault();
       saveUrl();
     });
 
     const actions = el('div', 'nb-db-pop-actions');
-    const upload = this.#ctx.getUploadImage();
+    const upload = this.#ctx.host.uploadImage;
     if (upload) {
       const fileInput = el('input');
       fileInput.type = 'file';
       fileInput.accept = 'image/*';
       fileInput.hidden = true;
-      const uploadBtn = btn(undefined, { text: this.#ctx.t('Upload image') });
-      uploadBtn.addEventListener('click', () => fileInput.click());
+      const uploadBtn = this.#action('Upload image', () => fileInput.click());
       fileInput.addEventListener('change', async () => {
         const file = fileInput.files?.[0];
-        const activeUpload = this.#ctx.getUploadImage();
+        const activeUpload = this.#ctx.host.uploadImage;
         if (!file || !activeUpload) return;
         uploadBtn.disabled = true;
         uploadBtn.textContent = this.#ctx.t('Uploading…');
         error.hidden = true;
         const stale = (): boolean =>
           !content.isConnected ||
-          !this.#ctx.rootElement.isConnected ||
-          this.#ctx.getReadonly();
+          !this.#ctx.element.isConnected ||
+          this.#ctx.readonly;
         try {
           const res = await activeUpload(file);
           if (stale()) return;
-          const latest = this.#ctx.getData();
+          const latest = this.#ctx.data;
           if (
             !latest.rows.some(item => item.id === rowId) ||
             !latest.columns.some(item => item.id === columnId && item.type === 'image')
@@ -1089,10 +1023,9 @@ export class DatabasePopoversController {
             return;
           }
           const rawSrc = typeof res === 'string' ? res : res?.src;
-          const safe = this.#ctx.mediaUrl(rawSrc, 'image', true);
+          const safe = this.#ctx.host.mediaUrl(rawSrc, 'image', true);
           if (safe) {
-            this.#ctx.commitCell(rowId, columnId, { text: safe }, mergeKey);
-            this.closePopover();
+            save({ text: safe });
             return;
           }
           error.textContent = this.#ctx.t('Could not upload image.');
@@ -1110,14 +1043,11 @@ export class DatabasePopoversController {
       actions.append(fileInput, uploadBtn);
     }
 
-    const save = btn(undefined, { text: this.#ctx.t('Save') });
-    save.addEventListener('click', saveUrl);
-    actions.append(save);
+    actions.append(this.#action('Save', saveUrl));
     if (current) {
       const remove = btn('danger', { text: this.#ctx.t('Remove') });
       remove.addEventListener('click', () => {
-        this.#ctx.commitCell(rowId, columnId, {}, mergeKey);
-        this.closePopover();
+        save({});
       });
       actions.append(remove);
     }
@@ -1135,19 +1065,15 @@ export class DatabasePopoversController {
   ): void {
     const ctx = this.#cellContext(columnId, rowId);
     if (!ctx) return;
-    const { column, row } = ctx;
-    const existing = row.cells[columnId]?.people ?? [];
-    const content = el('div');
-    content.append(popTitle(column.name));
+    const { cell, content, save } = ctx;
+    const existing = cell?.people ?? [];
     const input = el('input');
     input.value = existing.map(person => person.label).join(', ');
     input.placeholder = this.#ctx.t('Ada, Lin');
     input.setAttribute('aria-label', this.#ctx.t('People'));
     const hint = el('div', 'nb-db-filter-empty', this.#ctx.t('Separate names with commas.'));
-    const done = btn(undefined, { text: this.#ctx.t('Done') });
     const actions = el('div', 'nb-db-pop-actions');
-    actions.append(done);
-    done.addEventListener('click', () => {
+    const done = this.#action('Done', () => {
       const labels = input.value
         .split(',')
         .map(value => value.trim())
@@ -1168,14 +1094,9 @@ export class DatabasePopoversController {
             }
             return { id: createId('p'), label };
           });
-      this.#ctx.commitCell(
-        rowId,
-        columnId,
-        { ...(row.cells[columnId] ?? {}), people },
-        `db:${rowId}:${columnId}`
-      );
-      this.closePopover();
+      save({ ...cell, people });
     });
+    actions.append(done);
     content.append(input, hint, actions);
     this.showPopover(anchor, content);
     input.focus();
@@ -1189,12 +1110,13 @@ export class DatabasePopoversController {
     decimalPatch: () => { decimal?: number };
   } {
     const field = el('div', 'nb-db-field nb-db-number-format');
-    const formatSelect = selectEl(this.#ctx.t('Number format'), [
-      { value: 'number', label: this.#ctx.t('Number'), selected: (column.data?.format ?? 'number') === 'number' },
-      { value: 'currency', label: this.#ctx.t('Currency'), selected: (column.data?.format ?? 'number') === 'currency' },
-      { value: 'percent', label: this.#ctx.t('Percent'), selected: (column.data?.format ?? 'number') === 'percent' },
-      { value: 'decimal', label: this.#ctx.t('Decimal'), selected: (column.data?.format ?? 'number') === 'decimal' },
-    ]);
+    const format = column.data?.format ?? 'number';
+    const formatSelect = selectEl(this.#ctx.t('Number format'),
+      ['Number', 'Currency', 'Percent', 'Decimal'].map(label => {
+        const value = label.toLowerCase();
+        return { value, label: this.#ctx.t(label), selected: format === value };
+      })
+    );
     const decimals = el('input');
     decimals.type = 'number';
     decimals.min = '0';
@@ -1234,16 +1156,16 @@ export class DatabasePopoversController {
     const ctx = this.#ctx;
     const { host } = ctx;
     const { resolveDatabase } = host;
-    const data = ctx.getData();
+    const data = ctx.data;
     const column = data.columns.find(c => c.id === columnId);
-    if (!column || ctx.getReadonly()) return;
+    if (!column || ctx.readonly) return;
     const content = el('div', 'nb-db-column-popover');
     const save = (patch: Partial<DatabaseColumn>, reset = false) => {
-      const latest = ctx.getData();
+      const latest = ctx.data;
       const rows = reset
         ? clearDatabaseColumnCells(latest.rows, columnId)
         : latest.rows;
-      ctx.commit({
+      ctx.host.commit({
         ...latest,
         rows,
         columns: latest.columns.map(c =>
@@ -1273,7 +1195,7 @@ export class DatabasePopoversController {
             ...column.formula,
             expression: formulaNames(
               input.value,
-              ctx.getData(),
+              ctx.data,
               resolveDatabase
             ),
           },
@@ -1295,7 +1217,7 @@ export class DatabasePopoversController {
         const target = resolveDatabase(rel.databaseId, rel.pageId);
         const title = target && databaseTitleColumn(target);
         const refs =
-          ctx.getData().rows.find(r => r.id === rowId)?.cells[columnId]
+          ctx.data.rows.find(r => r.id === rowId)?.cells[columnId]
             ?.relations ?? [];
         const options = new Map(refs.map(r => [r.rowId, r.label ?? r.rowId]));
         const rows = target && title && isComputedColumn(title)
@@ -1406,13 +1328,13 @@ export class DatabasePopoversController {
 
   openColumnPopover(columnId: string, anchor: HTMLElement | FloatingAnchor): void {
     const { t } = this.#ctx;
-    if (this.#ctx.getReadonly()) return;
-    const data = this.#ctx.getData();
+    if (this.#ctx.readonly) return;
+    const data = this.#ctx.data;
     const column = data.columns.find(item => item.id === columnId);
     if (!column) return;
-    const view = this.#ctx.activeView();
-    const state = this.#ctx.columnStates(view).find(item => item.column.id === columnId);
-    const isTitle = this.#ctx.titleColumn(view)?.id === columnId;
+    const view = this.#ctx.query.activeView;
+    const state = this.#ctx.query.columnStates(view).find(item => item.column.id === columnId);
+    const isTitle = this.#ctx.query.titleColumn(view)?.id === columnId;
     const content = el('div', 'nb-db-column-popover');
     content.append(popTitle(t('Column')));
 
@@ -1511,7 +1433,7 @@ export class DatabasePopoversController {
         this.#ctx.addFilterForColumn(columnId);
         queueMicrotask(() => {
           const current =
-            this.#ctx.rootElement.querySelector<HTMLElement>(
+            this.#ctx.element.querySelector<HTMLElement>(
               `th[data-column-id="${CSS.escape(columnId)}"] .nb-db-col-head`
             ) ?? anchor;
           this.openFilterPopover(current);
@@ -1555,25 +1477,12 @@ export class DatabasePopoversController {
     }
 
     if (column.type === 'number') {
-      const commitFormat = (): void => {
-        const currentData = this.#ctx.getData();
-        const colData = {
-          ...(column.data ?? {}),
-          format: formatSelect.value,
-          ...decimalPatch(),
-        };
-        this.#ctx.commit({
-          ...currentData,
-          columns: currentData.columns.map(item =>
-            item.id === columnId ? { ...item, data: colData } : item
-          ),
-        });
-      };
-      formatSelect.addEventListener('change', commitFormat);
-      decimals.addEventListener('change', commitFormat);
+      formatSelect.addEventListener('change', apply);
+      decimals.addEventListener('change', apply);
     }
 
     nameInput.addEventListener('keydown', event => {
+      if (imeKey(event)) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         apply();
@@ -1590,9 +1499,12 @@ export class DatabasePopoversController {
   }
 
   openRowPopover(rowId: string, anchor: HTMLElement | FloatingAnchor): void {
-    if (this.#ctx.getReadonly()) return;
+    if (this.#ctx.readonly) return;
     const actions = this.#openMenuPopover(anchor, 'Row', [
       { label: 'Open record', action: () => this.#ctx.openDetailPanel(rowId) },
+      ...this.#ctx.rowMoves(rowId,
+        anchor instanceof HTMLElement ? anchor.closest<HTMLElement>('[data-group]')?.dataset.group : undefined
+      ),
       { label: 'Insert above', action: () => this.#ctx.insertRow(rowId, false) },
       { label: 'Insert below', action: () => this.#ctx.insertRow(rowId, true) },
       { label: 'Duplicate', action: () => this.#ctx.duplicateRow(rowId) },
@@ -1602,22 +1514,16 @@ export class DatabasePopoversController {
   }
 
   openSelectPopover(columnId: string, rowId: string, anchor: HTMLElement): void {
-    if (this.#ctx.getReadonly()) return;
-    const data = this.#ctx.getData();
-    const column = data.columns.find(item => item.id === columnId);
-    if (!column) return;
-    const content = el('div');
-    content.append(popTitle(column.name));
-    const current = data.rows.find(row => row.id === rowId)?.cells[columnId]?.text ?? '';
+    const ctx = this.#cellContext(columnId, rowId);
+    if (!ctx) return;
+    const { column, cell, content, save } = ctx;
+    const current = cell?.text ?? '';
     const options = column.options ?? [];
     for (const option of options) {
       const button = btn('nb-db-opt');
       button.append(el('span', 'nb-db-dot'), el('span', undefined, option));
       if (option === current) button.style.fontWeight = '600';
-      button.addEventListener('click', () => {
-        this.#ctx.commitCell(rowId, columnId, { text: option }, `db:${rowId}:${columnId}`);
-        this.closePopover();
-      });
+      button.addEventListener('click', () => save({ text: option }));
       content.append(button);
     }
     if (options.length === 0) {
@@ -1628,10 +1534,7 @@ export class DatabasePopoversController {
     if (current) {
       const clear = btn('nb-db-opt');
       clear.append(el('span', 'nb-db-opt-clear', this.#ctx.t('Clear')));
-      clear.addEventListener('click', () => {
-        this.#ctx.commitCell(rowId, columnId, {}, `db:${rowId}:${columnId}`);
-        this.closePopover();
-      });
+      clear.addEventListener('click', () => save({}));
       content.append(clear);
     }
     const edit = btn('nb-db-opt');

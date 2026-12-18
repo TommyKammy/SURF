@@ -1,75 +1,38 @@
-import type { Translate } from './dictionary.js';
+import {
+  type FieldContext, checkboxField, pickerField, textField, updateButton, updateTextField, valueField,
+} from './database-fields.js';
+import type { DatabaseView } from './database-view.js';
 import {
   databaseCellText,
-  databaseCellDisplay,
   normalizeRuns,
   safeHref,
 } from '@nobita/core';
 import type {
   DatabaseCell,
   DatabaseColumn,
-  DatabaseData,
   DatabaseRow,
   DatabaseView as DatabaseViewConfig,
-  InlineRun,
-  PageInfo,
 } from '@nobita/core';
-import { handleHistoryKey, placeCaret } from './dom.js';
+import { handleHistoryKey, imeKey, placeCaret } from './dom.js';
 import { iconSpan } from './icons.js';
 import { readRunsFromDom, renderInlineRuns } from './inline-dom.js';
 import {
   TYPE_ICON,
-  applyFilesLabel,
-  applyImageLabel,
-  applyPeopleLabel,
-  attachNumberInput,
   btn,
   detailFieldSchema,
   el,
   formatDatabaseNumber,
   iconBtn,
   parseProgressValue,
-  readCellRuns,
-  renderTextCellContent,
   runsSignature,
-  selectionOffsets,
-  setSelectionOffsets,
   shortcutTag,
   titleTextEditable,
   withText,
-  isComputedColumn,
 } from './database-dom.js';
-import type { DatabaseRichTextController } from './database-rich-text.js';
 
-export interface DatabaseDetailContext {
-  mediaUrl: import('./bridge.js').BlockHost['mediaUrl'];
-  readonly t: Translate;
-  databaseId: string;
-  rootElement: HTMLElement;
-  getReadonly(): boolean;
-  getData(): DatabaseData;
-  activeView(): DatabaseViewConfig & { id: string; name: string };
-  visibleColumns(view?: DatabaseViewConfig): DatabaseColumn[];
-  titleColumn(view?: DatabaseViewConfig): DatabaseColumn | undefined;
-  navigationRows(view?: DatabaseViewConfig): DatabaseRow[];
-  currentCell(rowId: string, columnId: string): DatabaseCell | undefined;
-  commitCell(rowId: string, columnId: string, cell: DatabaseCell, mergeKey?: string): void;
-  commitTextRuns(
-    rowId: string,
-    columnId: string,
-    runs: readonly InlineRun[],
-    mergeKey?: string
-  ): void;
-  commitRowPage(rowId: string, runs: readonly InlineRun[], mergeKey?: string): void;
-  history(redo: boolean): void;
-  openAddPropertyMenu(anchor: HTMLElement): void;
-  openFilesPopover(columnId: string, rowId: string, anchor: HTMLElement): void;
-  openPeoplePopover(columnId: string, rowId: string, anchor: HTMLElement): void;
-  openComputed(columnId: string, anchor: HTMLElement, rowId?: string): void;
-  openImagePopover(columnId: string, rowId: string, anchor: HTMLElement): void;
-  richText: DatabaseRichTextController;
-  resolvePage?: (pageId: string) => PageInfo | null;
-}
+type DatabaseDetailContext = FieldContext & Pick<DatabaseView,
+  | 'element' | 'data' | 'query' | 'navigationRows' | 'commitRowPage' | 'history'
+>;
 
 /** Manages the record page modal dialog, focus trap, field editors, and page body. */
 export class DatabaseDetailController {
@@ -130,22 +93,22 @@ export class DatabaseDetailController {
   }
 
   open(rowId: string): void {
-    const data = this.#ctx.getData();
-    const readonly = this.#ctx.getReadonly();
+    const data = this.#ctx.data;
+    const readonly = this.#ctx.readonly;
     const row = data.rows.find(item => item.id === rowId);
     if (!row) return;
-    const root = this.#ctx.rootElement.getRootNode() as ShadowRoot;
+    const root = this.#ctx.element.getRootNode() as ShadowRoot;
     const hadDetail = this.#detail !== null;
     if (!hadDetail) {
-      const activeEl = root.activeElement ?? this.#ctx.rootElement.ownerDocument.activeElement;
+      const activeEl = root.activeElement ?? this.#ctx.element.ownerDocument.activeElement;
       this.#detailTrigger = activeEl instanceof HTMLElement ? activeEl : null;
     }
     this.close({ restoreFocus: false, keepTrigger: true });
     this.#detailRowId = rowId;
-    const view = this.#ctx.activeView();
-    const titleColumn = this.#ctx.titleColumn(view);
+    const view = this.#ctx.query.activeView;
+    const titleColumn = this.#ctx.query.titleColumn(view);
     const backdrop = el('div', 'nb-db-detail-backdrop');
-    backdrop.dataset.recordOwner = this.#ctx.databaseId;
+    backdrop.dataset.recordOwner = this.#ctx.host.databaseId;
     backdrop.dataset.rowId = row.id;
     const panel = el('section', 'nb-db-detail');
     panel.setAttribute('role', 'dialog');
@@ -154,7 +117,7 @@ export class DatabaseDetailController {
     const bar = el('div', 'nb-db-detail-bar');
     const nav = el('div', 'nb-db-detail-nav');
     const navigate = (direction: -1 | 1): void => {
-      const rows = this.#ctx.navigationRows(this.#ctx.activeView());
+      const rows = this.#ctx.navigationRows(this.#ctx.query.activeView);
       const index = rows.findIndex(item => item.id === this.#detailRowId);
       const nextRow = rows[index + direction];
       if (nextRow) this.open(nextRow.id);
@@ -178,7 +141,7 @@ export class DatabaseDetailController {
     panel.append(title);
 
     const fields = el('div', 'nb-db-detail-fields');
-    for (const column of this.#ctx.visibleColumns(view)) {
+    for (const column of this.#ctx.query.visibleColumns(view)) {
       if (column.id === titleColumn?.id && titleTextEditable(titleColumn)) continue;
       fields.append(this.#renderField(row, column));
     }
@@ -188,7 +151,7 @@ export class DatabaseDetailController {
       icon: 'plus', label: this.#ctx.t('Add Property'),
       disabled: readonly,
     });
-    add.addEventListener('click', () => this.#ctx.openAddPropertyMenu(add));
+    add.addEventListener('click', () => this.#ctx.popovers.openAddPropertyMenu(add));
     panel.append(add);
 
     panel.append(this.#renderPage(row));
@@ -241,6 +204,7 @@ export class DatabaseDetailController {
       if (event.target === backdrop) this.close();
     });
     backdrop.addEventListener('keydown', event => {
+      if (imeKey(event)) return;
       if (handleHistoryKey(event, redo => this.#ctx.history(redo), true)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -262,7 +226,7 @@ export class DatabaseDetailController {
     row: DatabaseRow,
     titleColumn: DatabaseColumn | undefined
   ): HTMLInputElement {
-    const readonly = this.#ctx.getReadonly();
+    const readonly = this.#ctx.readonly;
     const title = el('input', 'nb-db-detail-title');
     title.value = titleColumn
       ? titleColumn.type === 'number'
@@ -309,7 +273,7 @@ export class DatabaseDetailController {
   }
 
   #renderPage(row: DatabaseRow): HTMLElement {
-    const readonly = this.#ctx.getReadonly();
+    const readonly = this.#ctx.readonly;
     const section = el('section', 'nb-db-detail-page');
     const head = el('div', 'nb-db-detail-page-head');
     const pageIcon = iconSpan('page');
@@ -377,30 +341,8 @@ export class DatabaseDetailController {
   #renderPageContent(element: HTMLElement, row: DatabaseRow): void {
     const runs = row.page?.content ?? [];
     element.dataset.runs = runsSignature(runs);
-    if (runs.length > 0) renderInlineRuns(element, runs, this.#ctx.resolvePage);
+    if (runs.length > 0) renderInlineRuns(element, runs, this.#ctx.host.resolvePage);
     else element.replaceChildren();
-  }
-
-  #applyPickerLabel(
-    button: HTMLButtonElement,
-    column: DatabaseColumn,
-    cell: DatabaseCell | undefined
-  ): void {
-    if (column.type === 'files') applyFilesLabel(this.#ctx.t, button, cell?.files ?? [], column.name);
-    else if (column.type === 'people') applyPeopleLabel(this.#ctx.t, button, cell?.people ?? [], column.name);
-    else if (isComputedColumn(column)) button.textContent = databaseCellDisplay(cell,column.type);
-    else if (column.type === 'image') applyImageLabel(this.#ctx.t, button, this.#ctx.mediaUrl(cell?.text, 'image'), column.name);
-  }
-
-  #restoreOffsets(text: HTMLElement, maxLength: number): void {
-    const offsets = selectionOffsets(text);
-    if (offsets) {
-      setSelectionOffsets(
-        text,
-        Math.min(offsets.start, maxLength),
-        Math.min(offsets.end, maxLength)
-      );
-    }
   }
 
   #syncSelectOptions(
@@ -430,7 +372,7 @@ export class DatabaseDetailController {
   }
 
   #renderField(row: DatabaseRow, column: DatabaseColumn): HTMLElement {
-    const readonly = this.#ctx.getReadonly();
+    const readonly = this.#ctx.readonly;
     const field = el(column.type === 'text' ? 'div' : 'label', 'nb-db-detail-field');
     field.dataset.columnId = column.id;
     field.dataset.schema = detailFieldSchema(column);
@@ -440,24 +382,9 @@ export class DatabaseDetailController {
     field.append(name);
 
     const cell = row.cells[column.id];
+    const { signal } = this.#detailEvents;
     if (column.type === 'checkbox') {
-      const button = btn('nb-db-check nb-db-detail-check', {
-        icon: 'check',
-        disabled: readonly,
-      });
-      button.setAttribute('role', 'checkbox');
-      button.setAttribute('aria-checked', String(Boolean(cell?.checked)));
-      button.addEventListener('click', () => {
-        const checked = button.getAttribute('aria-checked') !== 'true';
-        button.setAttribute('aria-checked', String(checked));
-        this.#ctx.commitCell(
-          row.id,
-          column.id,
-          { ...(cell ?? {}), checked },
-          `db:${row.id}:${column.id}`
-        );
-      }, { signal: this.#detailEvents.signal });
-      field.append(button);
+      field.append(checkboxField(this.#ctx, row, column, signal, 'detail'));
       return field;
     }
 
@@ -481,30 +408,7 @@ export class DatabaseDetailController {
     }
 
     if (column.type === 'number' || column.type === 'date' || column.type === 'url') {
-      const input = el('input', 'nb-db-detail-input');
-      input.disabled = readonly;
-      if (column.type === 'number') {
-        attachNumberInput(
-          input,
-          row,
-          column,
-          this.#detailEvents.signal,
-          (rId, cId) => this.#ctx.currentCell(rId, cId),
-          (rId, cId, next, key) => this.#ctx.commitCell(rId, cId, next, key)
-        );
-      } else {
-        input.type = 'text';
-        input.value = cell?.text ?? '';
-        input.addEventListener('input', () => {
-          this.#ctx.commitCell(
-            row.id,
-            column.id,
-            withText(this.#ctx.currentCell(row.id, column.id), input.value),
-            `db:${row.id}:${column.id}`
-          );
-        }, { signal: this.#detailEvents.signal });
-      }
-      field.append(input);
+      field.append(valueField(this.#ctx, row, column, signal, 'detail'));
       return field;
     }
 
@@ -542,76 +446,15 @@ export class DatabaseDetailController {
       return field;
     }
 
-    if (column.type === 'image') {
-      const button = btn('nb-db-detail-picker nb-db-detail-image', {
-        disabled: readonly,
-      });
-      applyImageLabel(this.#ctx.t, button, this.#ctx.mediaUrl(cell?.text, 'image'), column.name);
-      button.addEventListener(
-        'click',
-        () => this.#ctx.openImagePopover(column.id, row.id, button),
-        { signal: this.#detailEvents.signal }
-      );
-      field.append(button);
+    if (column.type !== 'text') {
+      field.append(pickerField(this.#ctx, row, column, signal, 'detail').button);
       return field;
     }
 
-    if (['formula','relation','files','people'].includes(column.type)) {
-      const button = btn('nb-db-select nb-db-multi nb-db-detail-picker', {
-        disabled: readonly,
-      });
-      this.#applyPickerLabel(button, column, cell);
-      button.addEventListener('click', () => {
-        if (isComputedColumn(column)) {
-          this.#ctx.openComputed(column.id,button,column.relation ? row.id : undefined);
-        } else if (column.type === 'files') {
-          this.#ctx.openFilesPopover(column.id, row.id, button);
-        } else {
-          this.#ctx.openPeoplePopover(column.id, row.id, button);
-        }
-      }, { signal: this.#detailEvents.signal });
-      field.append(button);
-      return field;
-    }
-
-    const text = el('div', 'nb-db-detail-input nb-db-detail-text nb-db-rich-text');
-    text.contentEditable = readonly ? 'false' : 'true';
-    text.spellcheck = false;
-    text.dataset.richText = 'true';
-    text.setAttribute('role', 'textbox');
-    text.setAttribute('aria-label', column.name);
-    text.setAttribute('aria-multiline', 'false');
-    renderTextCellContent(text, cell, this.#ctx.resolvePage);
+    const text = textField(this.#ctx, row, column, signal, 'detail');
     if (!readonly) {
-      const commitField = (): void => {
-        const runs = readCellRuns(text);
-        text.dataset.runs = runsSignature(runs.some(run => run.marks) ? runs : undefined);
-        this.#ctx.commitTextRuns(row.id, column.id, runs, `db:${row.id}:${column.id}`);
-      };
-      this.#ctx.richText.attachCompositionHandlers(
-        text,
-        commitField,
-        this.#detailEvents.signal,
-        true
-      );
-      text.addEventListener('input', event => {
-        if (this.#ctx.richText.isComposing(text) || (event as InputEvent).isComposing) {
-          return;
-        }
-        commitField();
-      }, { signal: this.#detailEvents.signal });
-      this.#ctx.richText.attachRichTextHandlers(text, this.#detailEvents.signal);
-      text.addEventListener('paste', event => {
-        event.preventDefault();
-        event.stopPropagation();
-        const value = (event.clipboardData?.getData('text/plain') ?? '').replace(
-          /\r?\n/gu,
-          ' '
-        );
-        if (!value) return;
-        this.#ctx.richText.pasteIntoRichText(text, value);
-      }, { signal: this.#detailEvents.signal });
       text.addEventListener('keydown', event => {
+        if (imeKey(event)) return;
         if (this.#ctx.richText.isComposingKey(event, text)) return;
         if (event.key === 'Enter') {
           event.preventDefault();
@@ -632,7 +475,7 @@ export class DatabaseDetailController {
     const detail = this.#detail;
     const rowId = this.#detailRowId;
     if (!detail || !rowId) return;
-    const data = this.#ctx.getData();
+    const data = this.#ctx.data;
     const row = data.rows.find(item => item.id === rowId);
     if (!row) return;
     const prev = detail.querySelector<HTMLButtonElement>(
@@ -644,7 +487,7 @@ export class DatabaseDetailController {
     if (prev && next) this.#syncNav(prev, next, rowId);
     const pageBody = detail.querySelector<HTMLElement>('.nb-db-page-text');
     if (pageBody && !this.#ctx.richText.isComposing(pageBody)) {
-      const root = this.#ctx.rootElement.getRootNode() as ShadowRoot;
+      const root = this.#ctx.element.getRootNode() as ShadowRoot;
       const signature = runsSignature(row.page?.content ?? []);
       if (pageBody.dataset.runs !== signature) {
         const focused = root.activeElement === pageBody;
@@ -652,11 +495,11 @@ export class DatabaseDetailController {
         if (focused) placeCaret(pageBody, 'end');
       }
     }
-    const view = this.#ctx.activeView();
-    const titleColumn = this.#ctx.titleColumn(view);
+    const view = this.#ctx.query.activeView;
+    const titleColumn = this.#ctx.query.titleColumn(view);
     const fields = detail.querySelector<HTMLElement>('.nb-db-detail-fields');
     if (fields) {
-      const columns = this.#ctx.visibleColumns(view).filter(
+      const columns = this.#ctx.query.visibleColumns(view).filter(
         column => !(column.id === titleColumn?.id && titleTextEditable(titleColumn))
       );
       const current = [
@@ -750,7 +593,7 @@ export class DatabaseDetailController {
         'button.nb-db-detail-picker'
       );
       if (picker) {
-        this.#applyPickerLabel(picker, column, cell);
+        updateButton(this.#ctx, picker, column, cell, 'detail');
         continue;
       }
       const select = field.querySelector<HTMLSelectElement>('select');
@@ -769,30 +612,7 @@ export class DatabaseDetailController {
         continue;
       }
       const text = field.querySelector<HTMLElement>('.nb-db-detail-text');
-      const textValue = cell?.text ?? '';
-      if (text && this.#ctx.richText.isComposing(text)) continue;
-      if (text && text.dataset.richText === 'true') {
-        const signature = runsSignature(cell?.runs);
-        if (
-          text.dataset.runs !== signature ||
-          text.textContent !== textValue
-        ) {
-          const focused = text.matches(':focus');
-          const offsets = focused ? selectionOffsets(text) : null;
-          renderTextCellContent(text, cell, this.#ctx.resolvePage);
-          if (offsets) {
-            setSelectionOffsets(
-              text,
-              Math.min(offsets.start, textValue.length),
-              Math.min(offsets.end, textValue.length)
-            );
-          }
-        }
-      } else if (text && text.textContent !== textValue) {
-        const focused = text.matches(':focus');
-        text.textContent = textValue;
-        if (focused) this.#restoreOffsets(text, textValue.length);
-      }
+      if (text) updateTextField(this.#ctx, text, cell, 'detail');
     }
   }
 
@@ -801,7 +621,7 @@ export class DatabaseDetailController {
     next: HTMLButtonElement,
     rowId: string
   ): void {
-    const rows = this.#ctx.navigationRows(this.#ctx.activeView());
+    const rows = this.#ctx.navigationRows(this.#ctx.query.activeView);
     const index = rows.findIndex(item => item.id === rowId);
     prev.disabled = index <= 0;
     next.disabled = index < 0 || index >= rows.length - 1;

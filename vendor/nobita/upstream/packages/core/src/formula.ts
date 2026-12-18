@@ -76,9 +76,11 @@ function compile(source: string): Node {
         left = node('unary' + word, [parse(7, nesting + 1)]);
       else if (word.startsWith('"'))
         left = node('literal', [], JSON.parse(word) as string, stop);
-      else if (/^(?:\d|\.\d)/.test(word))
-        left = node('literal', [], Number(word), stop);
-      else if (['true', 'false', 'null'].includes(word))
+      else if (/^(?:\d|\.\d)/.test(word)) {
+        const number = Number(word);
+        if (!Number.isFinite(number)) fail('TYPE');
+        left = node('literal', [], number, stop);
+      } else if (['true', 'false', 'null'].includes(word))
         left = node(
           'literal',
           [],
@@ -192,7 +194,7 @@ function unit(v: FormulaValue | undefined) {
 function apply(
   op: string,
   args: FormulaValue[],
-  now: () => string
+  now: (daily?: boolean) => string
 ): FormulaValue {
   const [a, b, c] = args;
   switch (op) {
@@ -250,7 +252,7 @@ function apply(
     case 'avg': {
       const values = args
         .flat(1)
-        .filter((v) => v !== null && v !== '')
+        .filter(v => str(v).trim() !== '')
         .map(num);
       if (!values.length) return op === 'sum' ? 0 : null;
       if (op === 'min') return Math.min(...values);
@@ -278,13 +280,14 @@ function apply(
     case 'slice':
       return str(a).slice(num(b), c === undefined ? undefined : num(c));
     case 'join':
-      return (Array.isArray(a) ? a : args).join(str(b));
+      if (!Array.isArray(a) || args.length !== 2) return fail('TYPE');
+      return a.join(str(b));
     case 'unique':
       return [...new Set(Array.isArray(a) ? a : args)];
     case 'now':
       return now();
     case 'today':
-      return now().slice(0, 10);
+      return now(true).slice(0, 10);
     case 'dateBetween':
       return Math.trunc((Date.parse(str(a)) - Date.parse(str(b))) / unit(c));
     case 'dateAdd':
@@ -309,7 +312,7 @@ export function runFormula(
   prop: (id: string) => FormulaValue,
   pluck: (relation: string, column: string) => FormulaValue[],
   step: () => void,
-  now: () => string
+  now: (daily?: boolean) => string
 ): FormulaValue {
   const evaluate = (node: Node): FormulaValue => {
     step();

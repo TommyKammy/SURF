@@ -1,6 +1,6 @@
 import { DatabaseEvalContext, computedDisplay } from './database-eval.js';
 import { mapFormulaReferences } from './formula.js';
-import { createId } from './id.js';
+import { createId, idRecord } from './id.js';
 import type {
   DatabaseCell,
   DatabaseColumn,
@@ -132,7 +132,7 @@ export function createDatabaseColumn(
   };
 }
 
-export function createDatabaseRow(cells: Record<string, DatabaseCell> = {}): DatabaseRow {
+export function createDatabaseRow(cells: Record<string, DatabaseCell> = idRecord()): DatabaseRow {
   return { id: createId('r'), cells };
 }
 
@@ -382,7 +382,7 @@ function parseRow(
   let id = typeof value.id === 'string' && value.id.length > 0 ? value.id : '';
   if (!id || seen.has(id)) id = createId('r');
   seen.add(id);
-  const cells: Record<string, DatabaseCell> = {};
+  const cells = idRecord<DatabaseCell>();
   const rawCells = isRecord(value.cells) ? value.cells : {};
   for (const column of columns) {
     const cell = parseCell(rawCells[column.id], column.type);
@@ -580,7 +580,7 @@ function parseView(
         .filter(id => columns.some(column => column.id === id))
         .slice(0, columns.length)
     : [];
-  const stats: Record<string, DatabaseStatType> = {};
+  const stats = idRecord<DatabaseStatType>();
   if (isRecord(value.stats)) {
     for (const [columnId, stat] of Object.entries(value.stats)) {
       if (
@@ -813,7 +813,7 @@ function remapView(
     const nextId = columnMap.get(columnId);
     return nextId ? [nextId] : [];
   });
-  const stats: Record<string, DatabaseStatType> = {};
+  const stats = idRecord<DatabaseStatType>();
   for (const [columnId, stat] of Object.entries(view.stats ?? {})) {
     const nextId = columnMap.get(columnId);
     if (nextId) stats[nextId] = stat;
@@ -908,7 +908,7 @@ export function duplicateDatabaseData(data: DatabaseData, sourceId?: string, cop
   });
   const rowMap = new Map<string, string>();
   const rows = data.rows.map(row => {
-    const cells: Record<string, DatabaseCell> = {};
+    const cells = idRecord<DatabaseCell>();
     for (const [oldId, cell] of Object.entries(row.cells)) {
       const nextId = columnMap.get(oldId);
       if (nextId) cells[nextId] = cloneDatabaseCell(cell);
@@ -1108,7 +1108,7 @@ export function databaseViewColumnStates(
 ): DatabaseViewColumnState[] {
   const byId = new Map(data.columns.map(column => [column.id, column]));
   const hidden = new Set(view.hiddenColumns ?? []);
-  const stats = view.stats ?? {};
+  const stats = idRecord(view.stats);
   const result: DatabaseViewColumnState[] = [];
   const seen = new Set<string>();
   for (const item of view.columns ?? []) {

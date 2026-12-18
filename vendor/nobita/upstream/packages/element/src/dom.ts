@@ -1,5 +1,9 @@
 /** DOM ⇄ text-offset mapping shared by the inline editor and selection code. */
 
+export function imeKey(event: KeyboardEvent): boolean {
+  return event.isComposing || event.keyCode === 229;
+}
+
 /** Return the zero-based child index of `node` among its siblings without allocating. */
 export function childIndex(node: ChildNode): number {
   let index = 0;
@@ -13,71 +17,108 @@ export function isTextNode(node: Node | null): node is Text {
   return node?.nodeType === Node.TEXT_NODE;
 }
 
-export function textLengthOfSubtree(node: Node): number {
-  if (isTextNode(node)) return node.data.length;
-  if (node.nodeName === 'BR') return 1;
-  if (node.nodeType === Node.ELEMENT_NODE) {
-    const atomicLen = (node as Element).getAttribute('data-atomic-length');
-    if (atomicLen !== null) return Number(atomicLen) || 0;
+export const isBlockElement = (node: Node): boolean => {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const tag = (node as Element).tagName;
+  return tag === 'DIV' || tag === 'P' || tag === 'LI';
+};
+
+export const stripZeroWidth = (text: string): string => text.replace(/\u200B|\uFEFF/gu, '');
+
+function rawOffsetForCleanOffset(raw: string, cleanOffset: number): number {
+  if (cleanOffset <= 0) return 0;
+  let seen = 0;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (ch === '\u200B' || ch === '\uFEFF') continue;
+    seen += 1;
+    if (seen === cleanOffset) return i + 1;
   }
-  let total = 0;
-  for (let child = node.firstChild; child; child = child.nextSibling) {
-    total += textLengthOfSubtree(child);
-  }
-  return total;
+  return raw.length;
 }
 
-/** Convert a DOM point inside `root` to an offset in the block's plain text. */
-export function domPointToOffset(root: HTMLElement, node: Node, offset: number): number {
+/**
+ * Convert a DOM point inside `root` to an offset in the plain text produced by
+ * `readRunsFromDom(root)`, accounting for block-generated newlines and stripped zero-width chars.
+ */
+export function domPointToRunsOffset(
+  root: HTMLElement,
+  node: Node,
+  offset: number
+): number {
   let total = 0;
+  let endsWithNewline = false;
   let result = 0;
   let found = false;
 
+  const addText = (text: string): void => {
+    const clean = stripZeroWidth(text);
+    if (!clean) return;
+    total += clean.length;
+    endsWithNewline = clean.endsWith('\n');
+  };
+
+  const addNewline = (): void => {
+    total += 1;
+    endsWithNewline = true;
+  };
+
   const visit = (current: Node): void => {
     if (found) return;
-    if (
-      current !== root &&
-      current.nodeType === Node.ELEMENT_NODE &&
-      (current as Element).getAttribute('data-atomic-length') !== null
-    ) {
-      const len = Number((current as Element).getAttribute('data-atomic-length')) || 0;
+    if (current.nodeType === Node.TEXT_NODE) {
+      const data = (current as Text).data;
+      if (current === node) {
+        const clamped = Math.max(0, Math.min(offset, data.length));
+        result = total + stripZeroWidth(data.slice(0, clamped)).length;
+        found = true;
+        return;
+      }
+      addText(data);
+      return;
+    }
+    if (current.nodeType !== Node.ELEMENT_NODE) return;
+    const element = current as Element;
+    const atomicLenAttr =
+      current !== root ? element.getAttribute('data-atomic-length') : null;
+    if (atomicLenAttr !== null) {
+      const len = Number(atomicLenAttr) || 0;
       if (current === node || current.contains(node)) {
         result = total + (offset > 0 ? len : 0);
         found = true;
         return;
       }
       total += len;
+      if (len > 0) endsWithNewline = false;
       return;
     }
-    if (current === node) {
-      if (isTextNode(current)) {
-        result = total + Math.max(0, Math.min(offset, current.data.length));
-      } else {
-        let added = 0;
-        let index = 0;
-        for (
-          let child = current.firstChild;
-          child && index < offset;
-          child = child.nextSibling, index += 1
-        ) {
-          added += textLengthOfSubtree(child);
-        }
-        result = total + added;
+    if (element.tagName === 'BR') {
+      if (current === node) {
+        result = total;
+        found = true;
+        return;
       }
-      found = true;
+      addNewline();
       return;
     }
-    if (isTextNode(current)) {
-      total += current.data.length;
-      return;
+    if (current !== root && isBlockElement(element) && total > 0 && !endsWithNewline) {
+      addNewline();
     }
-    if (current.nodeName === 'BR') {
-      total += 1;
-      return;
-    }
-    for (let child = current.firstChild; child; child = child.nextSibling) {
+    const isTarget = current === node;
+    let index = 0;
+    for (
+      let child = element.firstChild;
+      child && (!isTarget || index < offset);
+      child = child.nextSibling, index += 1
+    ) {
+      if (current === root && child.nodeName === 'BR' && child === root.lastChild) {
+        continue;
+      }
       visit(child);
       if (found) return;
+    }
+    if (isTarget) {
+      result = total;
+      found = true;
     }
   };
 
@@ -85,50 +126,95 @@ export function domPointToOffset(root: HTMLElement, node: Node, offset: number):
   return found ? result : total;
 }
 
-/** Convert a text offset to the nearest DOM point inside `root`. */
-export function offsetToDomPoint(root: HTMLElement, offset: number): { node: Node; offset: number } {
+/**
+ * Convert an offset in `readRunsFromDom(root)` plain text back to a DOM point inside `root`.
+ */
+export function runsOffsetToDomPoint(
+  root: HTMLElement,
+  offset: number
+): { node: Node; offset: number } {
   const target = Math.max(0, offset);
   let total = 0;
+  let endsWithNewline = false;
   let lastText: Text | null = null;
 
   const visit = (node: Node): { node: Node; offset: number } | null => {
-    if (isTextNode(node)) {
-      const end = total + node.data.length;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const textNode = node as Text;
+      const clean = stripZeroWidth(textNode.data);
+      const end = total + clean.length;
       if (target <= end) {
-        const local = Math.max(0, target - total);
-        return { node, offset: local };
+        const localClean = Math.max(0, target - total);
+        return {
+          node: textNode,
+          offset: rawOffsetForCleanOffset(textNode.data, localClean),
+        };
       }
       total = end;
-      lastText = node;
+      if (clean.length > 0) endsWithNewline = clean.endsWith('\n');
+      lastText = textNode;
       return null;
     }
-    if (node.nodeName === 'BR') {
-      if (target <= total + 1) {
-        const parent = node.parentNode ?? root;
-        const index = childIndex(node as ChildNode);
-        return { node: parent, offset: Math.max(0, index) };
-      }
-      total += 1;
-      return null;
-    }
-    if (
-      node !== root &&
-      node.nodeType === Node.ELEMENT_NODE &&
-      (node as Element).getAttribute('contenteditable') === 'false'
-    ) {
-      // Atomic inline embeds (mentions) only accept a caret on either side.
-      const end = total + textLengthOfSubtree(node);
-      const parent = node.parentNode ?? root;
-      const index = childIndex(node as ChildNode);
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+    const element = node as Element;
+    if (element.tagName === 'BR') {
+      const parent = element.parentNode ?? root;
+      const index = childIndex(element as ChildNode);
       if (target <= total) return { node: parent, offset: Math.max(0, index) };
-      if (target <= end) return { node: parent, offset: Math.max(0, index + 1) };
-      total = end;
+      if (target <= total + 1) return { node: parent, offset: Math.max(0, index + 1) };
+      total += 1;
+      endsWithNewline = true;
       lastText = null;
       return null;
     }
-    for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (
+      element !== root &&
+      element.getAttribute('contenteditable') === 'false'
+    ) {
+      const atomicLenAttr = element.getAttribute('data-atomic-length');
+      const length =
+        atomicLenAttr !== null
+          ? Number(atomicLenAttr) || 0
+          : domPointToRunsOffset(
+              element as HTMLElement,
+              element,
+              element.childNodes.length
+            );
+      const end = total + length;
+      const parent = element.parentNode ?? root;
+      const index = childIndex(element as ChildNode);
+      if (target <= total) return { node: parent, offset: Math.max(0, index) };
+      if (target <= end) return { node: parent, offset: Math.max(0, index + 1) };
+      total = end;
+      if (length > 0) endsWithNewline = false;
+      lastText = null;
+      return null;
+    }
+    if (element !== root && isBlockElement(element) && total > 0 && !endsWithNewline) {
+      if (target <= total) {
+        if (lastText) return { node: lastText, offset: lastText.data.length };
+        const parent = element.parentNode ?? root;
+        const index = childIndex(element as ChildNode);
+        return { node: parent, offset: Math.max(0, index) };
+      }
+      total += 1;
+      endsWithNewline = true;
+      lastText = null;
+    }
+    for (let child = element.firstChild; child; child = child.nextSibling) {
+      if (element === root && child.nodeName === 'BR' && child === root.lastChild) {
+        continue;
+      }
       const point = visit(child);
       if (point) return point;
+    }
+    if (
+      element !== root &&
+      isBlockElement(element) &&
+      target <= total &&
+      element.childNodes.length === 0
+    ) {
+      return { node: element, offset: 0 };
     }
     return null;
   };
@@ -137,19 +223,13 @@ export function offsetToDomPoint(root: HTMLElement, offset: number): { node: Nod
   if (point) return point;
   const last = lastText as Text | null;
   if (last) return { node: last, offset: last.data.length };
+  if (root.lastChild?.nodeName === 'BR' && target <= total) {
+    return { node: root, offset: Math.max(0, root.childNodes.length - 1) };
+  }
   return { node: root, offset: root.childNodes.length };
 }
 
-export function compareTextPositions(
-  order: readonly string[],
-  a: { blockId: string; offset: number },
-  b: { blockId: string; offset: number }
-): number {
-  if (a.blockId === b.blockId) return a.offset - b.offset;
-  const indexA = order.indexOf(a.blockId);
-  const indexB = order.indexOf(b.blockId);
-  return indexA - indexB;
-}
+export { domPointToRunsOffset as domPointToOffset, runsOffsetToDomPoint as offsetToDomPoint };
 
 /**
  * Return the selection that actually belongs to the editor. Chromium exposes
@@ -212,6 +292,52 @@ export function selectionRange(root: ShadowRoot): Range | null {
   return range;
 }
 
+export function selectionOffsets(
+  element: HTMLElement
+): { start: number; end: number } | null {
+  const range = selectionRange(element.getRootNode() as ShadowRoot);
+  if (
+    !range ||
+    !element.contains(range.startContainer) ||
+    !element.contains(range.endContainer)
+  ) {
+    return null;
+  }
+  const start = domPointToRunsOffset(element, range.startContainer, range.startOffset);
+  const end = domPointToRunsOffset(element, range.endContainer, range.endOffset);
+  return {
+    start: Math.min(start, end),
+    end: Math.max(start, end),
+  };
+}
+
+// Cancelling a replacement can leave the selected text missing in Chrome.
+// Snapshot only the edited cell, and only for nonempty selections.
+export function saveCellSelection(
+  element: HTMLElement,
+  range: { start: number; end: number } | null
+) {
+  if (!range || range.start === range.end) return;
+  const copy = element.cloneNode(true);
+  return () => {
+    element.replaceChildren(...copy.childNodes);
+    setSelectionOffsets(element, range.start, range.end);
+  };
+}
+
+export function setSelectionOffsets(
+  element: HTMLElement,
+  start: number,
+  end: number
+): void {
+  const from = Math.min(start, end);
+  const to = Math.max(start, end);
+  const startPoint = runsOffsetToDomPoint(element, from);
+  const endPoint = runsOffsetToDomPoint(element, to);
+  const selection = nativeSelection(element.getRootNode() as ShadowRoot);
+  selection?.setBaseAndExtent(startPoint.node, startPoint.offset, endPoint.node, endPoint.offset);
+}
+
 /** Place a collapsed caret at the start or end of an element's contents. */
 export function placeCaret(element: HTMLElement, at: 'start' | 'end'): void {
   const selection = nativeSelection(element.getRootNode() as ShadowRoot);
@@ -232,7 +358,7 @@ export function caretRect(element: HTMLElement): DOMRect {
     const rect = rects[rects.length - 1] ?? range.getBoundingClientRect();
     if (rect.width + rect.height > 0) return rect;
   }
-  const point = offsetToDomPoint(element, 0);
+  const point = runsOffsetToDomPoint(element, 0);
   const range = element.ownerDocument.createRange();
   try {
     range.setStart(point.node, point.offset);

@@ -4,12 +4,22 @@
   "description": "Embeddable Notion-like block editor as a zero-dependency web component.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/TommyKammy/Nobita.git",
+    "directory": "packages/element"
+  },
   "sideEffects": true,
   "exports": {
     ".": {
       "nobita-source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./lite": {
+      "nobita-source": "./src/lite.ts",
+      "types": "./dist/lite.d.ts",
+      "import": "./dist/lite.js"
     },
     "./table-of-contents": {
       "nobita-source": "./src/table-of-contents.ts",
@@ -27,7 +37,7 @@
       "import": "./dist/styles.js"
     }
   },
-  "files": ["dist", "src"],
+  "files": ["dist", "!dist/.tsbuildinfo", "src"],
   "unpkg": "./dist/nobita.global.js",
   "jsdelivr": "./dist/nobita.global.js",
   "scripts": {

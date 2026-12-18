@@ -1,13 +1,9 @@
 import type { Translate } from './dictionary.js';
 import {
   databaseCellText,
-  normalizeMark,
-  normalizeRuns,
-  plainText,
   safeImageSrc,
 } from '@nobita/core';
 import type {
-  BooleanMarkKey,
   DatabaseCell,
   DatabaseColumn,
   DatabaseColumnType,
@@ -19,30 +15,16 @@ import type {
   DatabasePerson,
   DatabaseRow,
   DatabaseView as DatabaseViewConfig,
-  InlineMark,
-  InlineRun,
-  PageInfo,
 } from '@nobita/core';
-import { el, nativeSelection, selectionRange } from './dom.js';
-import { createIcon, type IconName } from './icons.js';
-import {
-  domPointToRunsOffset,
-  readRunsFromDom,
-  renderInlineRuns,
-  runsOffsetToDomPoint,
-} from './inline-dom.js';
+import { el, selectionRange } from './dom.js';
+import type { IconName } from './icons.js';
+import { domPointToRunsOffset } from './inline-dom.js';
+export * from './grid-dom.js';
 
-export type CellKind =
-  | 'text'
-  | 'number'
-  | 'progress'
-  | 'date'
-  | 'checkbox'
-  | 'select'
-  | 'multi-select'
-  | 'image'
-  | 'files'
-  | 'people';
+// Column IDs are opaque, including names inherited by ordinary objects.
+export function copyCells(row: DatabaseRow): Record<string, DatabaseCell> {
+  return Object.assign(Object.create(null), row.cells);
+}
 
 export interface CellNodes {
   td: HTMLTableCellElement;
@@ -109,68 +91,10 @@ export const FILTER_LABELS: Record<DatabaseFilterOperator, string> = {
   doesNotContainAll: 'does not contain all of',
 };
 
-export const TAG_TO_MARK: Record<string, BooleanMarkKey> = {
-  strong: 'bold',
-  em: 'italic',
-  u: 'underline',
-  s: 'strike',
-  code: 'code',
-};
-
 export const DATABASE_ROWS_MIME = 'application/x-nobita-database-rows';
-
-export { el } from './dom.js';
-
-export interface ButtonOptions {
-  text?: string;
-  icon?: IconName;
-  label?: string;
-  labelClass?: string;
-  title?: string;
-  ariaLabel?: string;
-  disabled?: boolean;
-  dataset?: Record<string, string>;
-}
 
 export function isComputedColumn(column: DatabaseColumn) {
   return column.type === 'formula' || column.type === 'relation';
-}
-
-/** Create a type="button" element with common attributes. */
-export function btn(
-  className?: string,
-  options: ButtonOptions = {}
-): HTMLButtonElement {
-  const button = document.createElement('button');
-  button.type = 'button';
-  if (className) button.className = className;
-  if (options.icon !== undefined) button.append(createIcon(options.icon));
-  else if (options.text !== undefined) button.textContent = options.text;
-  if (options.label !== undefined) button.append(el('span', options.labelClass, options.label));
-  if (options.title) button.title = options.title;
-  if (options.ariaLabel) button.setAttribute('aria-label', options.ariaLabel);
-  if (options.disabled !== undefined) button.disabled = options.disabled;
-  if (options.dataset) {
-    for (const [key, value] of Object.entries(options.dataset)) {
-      button.dataset[key] = value;
-    }
-  }
-  return button;
-}
-
-/** Create an icon-only button with matching title and aria-label. */
-export function iconBtn(
-  className: string,
-  iconName: IconName,
-  label: string,
-  options: { title?: string; disabled?: boolean; dataset?: Record<string, string> } = {}
-): HTMLButtonElement {
-  return btn(className, {
-    ...options,
-    icon: iconName,
-    title: options.title ?? label,
-    ariaLabel: label,
-  });
 }
 
 /** Create a popover section title element. */
@@ -289,9 +213,6 @@ export function formatDatabaseNumber(value: string, column: DatabaseColumn): str
   }
 }
 
-export const cellKey = (rowId: string, columnId: string): string =>
-  `${rowId}\u0000${columnId}`;
-
 export function detailFieldSchema(column: DatabaseColumn): string {
   return `${column.type}\u0000${(column.options ?? []).join('\u0001')}`;
 }
@@ -352,123 +273,12 @@ export function seedGroupSettings(
   });
 }
 
-export function selectionOffsets(
-  element: HTMLElement
-): { start: number; end: number } | null {
-  const range = selectionRange(element.getRootNode() as ShadowRoot);
-  if (
-    !range ||
-    !element.contains(range.startContainer) ||
-    !element.contains(range.endContainer)
-  ) {
-    return null;
-  }
-  const start = domPointToRunsOffset(element, range.startContainer, range.startOffset);
-  const end = domPointToRunsOffset(element, range.endContainer, range.endOffset);
-  return {
-    start: Math.min(start, end),
-    end: Math.max(start, end),
-  };
-}
-
-export function setSelectionOffsets(
-  element: HTMLElement,
-  start: number,
-  end: number
-): void {
-  const from = Math.min(start, end);
-  const to = Math.max(start, end);
-  const startPoint = runsOffsetToDomPoint(element, from);
-  const endPoint = runsOffsetToDomPoint(element, to);
-  const selection = nativeSelection(element.getRootNode() as ShadowRoot);
-  selection?.setBaseAndExtent(startPoint.node, startPoint.offset, endPoint.node, endPoint.offset);
-}
-
 export function caretAtBoundary(element: HTMLElement, side: 'start' | 'end'): boolean {
   const range = selectionRange(element.getRootNode() as ShadowRoot);
   if (!range?.collapsed || !element.contains(range.startContainer)) return false;
   const offset = domPointToRunsOffset(element, range.startContainer, range.startOffset);
   if (side === 'start') return offset === 0;
   return offset >= domPointToRunsOffset(element, element, element.childNodes.length);
-}
-
-export function isComposingKey(
-  event: KeyboardEvent,
-  composingTargets: WeakSet<HTMLElement>,
-  target?: HTMLElement | null
-): boolean {
-  return (
-    event.isComposing ||
-    event.keyCode === 229 ||
-    Boolean(target && composingTargets.has(target))
-  );
-}
-
-export function shortcutTag(event: KeyboardEvent): string | null {
-  if (!(event.metaKey || event.ctrlKey)) return null;
-  const key = event.key.toLowerCase();
-  if (key === 'b') return 'strong';
-  if (key === 'i') return 'em';
-  if (key === 'u') return 'u';
-  if (key === 'e') return 'code';
-  if (key === 's' && event.shiftKey) return 's';
-  return null;
-}
-
-export function hasMeaningfulMark(mark: InlineMark | undefined): boolean {
-  return Boolean(normalizeMark(mark));
-}
-
-export function runsSignature(runs: readonly InlineRun[] | undefined): string {
-  return JSON.stringify(runs ?? []);
-}
-
-export function renderTextCellContent(
-  element: HTMLElement,
-  cell: DatabaseCell | undefined,
-  resolvePage?: (pageId: string) => PageInfo | null
-): void {
-  const runs = cell?.runs;
-  element.dataset.runs = runsSignature(runs);
-  if (runs && runs.length > 0) {
-    renderInlineRuns(element, runs, resolvePage);
-  } else {
-    element.textContent = cell?.text ?? '';
-  }
-}
-
-export function readCellRuns(element: HTMLElement): InlineRun[] {
-  return normalizeRuns(
-    readRunsFromDom(element).map(run => ({
-      ...run,
-      text: run.text.replace(/\r?\n/gu, ' '),
-      ...(run.marks ? { marks: { ...run.marks } } : {}),
-    }))
-  );
-}
-
-export function isMultilineRichText(target: HTMLElement): boolean {
-  return target.classList.contains('nb-db-page-text') || target.dataset.multiline === 'true';
-}
-
-export function readRichTextRuns(target: HTMLElement): InlineRun[] {
-  return isMultilineRichText(target)
-    ? normalizeRuns(readRunsFromDom(target))
-    : readCellRuns(target);
-}
-
-export function renderRichTextRuns(
-  target: HTMLElement,
-  runs: readonly InlineRun[],
-  resolvePage?: (pageId: string) => PageInfo | null
-): void {
-  if (isMultilineRichText(target)) {
-    if (runs.length > 0) renderInlineRuns(target, runs, resolvePage);
-    else target.replaceChildren();
-    return;
-  }
-  if (runs.some(run => run.marks)) renderInlineRuns(target, runs, resolvePage);
-  else target.textContent = plainText(runs);
 }
 
 export function withText(cell: DatabaseCell | undefined, value: string): DatabaseCell {
@@ -788,47 +598,4 @@ export function pruneRowIdsFromViews(
     return { ...view, groupProperties };
   });
   return anyChanged ? nextViews : [...views];
-}
-
-export function attachNumberInput(
-  input: HTMLInputElement,
-  row: DatabaseRow,
-  column: DatabaseColumn,
-  signal: AbortSignal,
-  currentCell: (rowId: string, columnId: string) => DatabaseCell | undefined,
-  commitCell: (rowId: string, columnId: string, cell: DatabaseCell, mergeKey?: string) => void,
-  onFocus?: () => void
-): void {
-  input.type = 'text';
-  input.inputMode = 'decimal';
-  input.value = formatDatabaseNumber(currentCell(row.id, column.id)?.text ?? '', column);
-  input.addEventListener(
-    'input',
-    () => {
-      const value = input.value.replace(/[^0-9eE+.-]/gu, '');
-      commitCell(
-        row.id,
-        column.id,
-        withText(currentCell(row.id, column.id), value),
-        `db:${row.id}:${column.id}`
-      );
-    },
-    { signal }
-  );
-  input.addEventListener(
-    'focus',
-    () => {
-      onFocus?.();
-      input.value = currentCell(row.id, column.id)?.text ?? '';
-      input.select();
-    },
-    { signal }
-  );
-  input.addEventListener(
-    'blur',
-    () => {
-      input.value = formatDatabaseNumber(currentCell(row.id, column.id)?.text ?? '', column);
-    },
-    { signal }
-  );
 }

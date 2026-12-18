@@ -1,5 +1,6 @@
 import { type ResolvedRuleDefinition, type Scalar, type TraceEntry } from './rules';
-import { type AutomationCause, type AutomationParent, type AutomationPlan } from './causality.js';
+import type { AutomationCheck } from './validation.js';
+import { type AutomationCause, type AutomationParent, type AutomationPlan, type AutomationTrace } from './causality.js';
 import { type AutomationCatalog, type AutomationDefinition } from './types.js';
 /** Trusted host snapshot, including the exact Rule revisions authorized for this definition. */
 export interface AutomationSource {
@@ -57,10 +58,17 @@ export type AutomationPreparation = Evidence & (Stop | {
 } | {
     status: 'skipped';
     reason: 'condition_failed';
+    trace: AutomationTrace;
+    operationId: string;
 } | {
     status: 'scheduled';
     schedule: AutomationSchedule;
 });
+/** Validate a snapshot without running a Rule or deciding whether this is the same entry. */
+export declare function validState(schedule: AutomationSchedule, current: AutomationState): boolean;
+/** Validate every pinned Rule against its own event before publication or scheduling.
+ * The host remains responsible for authenticating the digest of each immutable document. */
+export declare function checkAutomationSource(source: AutomationSource): AutomationCheck;
 /** Freeze event-time arguments and the publication before any asynchronous work. */
 export declare function prepareAutomation(source: AutomationSource, occurrence: AutomationOccurrence, parent?: AutomationParent): Promise<AutomationPreparation>;
 /** Route by the original operation in the host's tenant. Never cancel by subject alone. */

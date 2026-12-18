@@ -53,4 +53,8 @@ export interface AutomationDefinition {
     arguments: Record<string, ArgumentBinding>;
     workflow?: WorkflowRef;
 }
+/** Epoch milliseconds representable by the editor's Date and virtual clock. */
+export declare const MAX_EPOCH_MS = 8640000000000000;
+export declare function validTime(value: number): boolean;
+export declare function wellFormed(value: string): boolean;
 export declare function matchesType(value: unknown, type: FieldType): value is Scalar;

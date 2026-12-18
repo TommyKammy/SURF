@@ -11,7 +11,7 @@ import {
   toggleMarkInRange,
 } from '@nobita/core';
 import type { InlineMark, MarkPatch, PageInfo } from '@nobita/core';
-import { selectionRange } from './dom.js';
+import { saveCellSelection, selectionRange } from './dom.js';
 import { placeFloating } from './floating.js';
 import { formattingControls } from './formatting-controls.js';
 import {
@@ -24,7 +24,7 @@ import {
   renderRichTextRuns,
   selectionOffsets,
   setSelectionOffsets,
-} from './database-dom.js';
+} from './grid-dom.js';
 
 export interface DatabaseRichTextContext {
   readonly t: Translate;
@@ -180,6 +180,7 @@ export class DatabaseRichTextController {
     signal: AbortSignal,
     richText = false
   ): void {
+    let restore: (() => void) | undefined;
     let pendingOnStart: { offset: number; marks: InlineMark } | null = null;
     const takePending = () => {
       const pending = this.#pendingMarks;
@@ -195,14 +196,22 @@ export class DatabaseRichTextController {
       'compositionstart',
       () => {
         this.composingTargets.add(target);
+        restore = saveCellSelection(target, selectionOffsets(target));
         pendingOnStart = takePending();
       },
       { signal }
     );
     target.addEventListener(
       'compositionend',
-      () => {
+      event => {
         this.composingTargets.delete(target);
+        const cancel = restore;
+        restore = undefined;
+        if (!event.data) {
+          pendingOnStart = null;
+          cancel?.();
+          return;
+        }
         if (richText && pendingOnStart) {
           const { offset, marks } = pendingOnStart;
           pendingOnStart = null;

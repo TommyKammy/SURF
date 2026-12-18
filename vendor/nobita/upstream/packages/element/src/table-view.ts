@@ -1,3 +1,4 @@
+export { styles } from './table-styles.js';
 import type { Translate } from './dictionary.js';
 import {
   blocksToHtml, createBlock, buildTableOccupancyGrid, clearTableRange, expandTableRange, tableSpanAt,
@@ -35,11 +36,12 @@ import {
   selectionOffsets,
   setSelectionOffsets,
   shortcutTag,
-} from './database-dom.js';
+} from './grid-dom.js';
 import { DatabaseRichTextController } from './database-rich-text.js';
 import { handleHistoryKey, nativeSelection, placeCaret } from './dom.js';
 import {
   beginWindowDrag,
+  resizeKeys,
   openAnchoredPopover,
   pointAnchor,
   type FloatingAnchor,
@@ -55,6 +57,7 @@ export interface TableHost {
   commit(data: TableData, options?: { mergeKey?: string }): void;
   undo(): void;
   redo(): void;
+  leaveGrid(backwards: boolean): boolean;
   focusAfterHistory(): void;
 }
 
@@ -319,6 +322,7 @@ export class SimpleTableView {
         }
         const cell = el('div', 'nb-table-cell');
         cell.contentEditable = this.#readonly ? 'false' : 'true';
+        cell.tabIndex = rowIndex || columnIndex ? -1 : 0;
         cell.spellcheck = false;
         cell.dataset.rowId = row.id;
         cell.dataset.columnId = column.id;
@@ -351,6 +355,10 @@ export class SimpleTableView {
           handle.dataset.visible = 'false';
           handle.dataset.active = 'false';
           handle.append(dots(vertical));
+          if (!vertical) resizeKeys(handle, '.nb-table-column-handle', delta => {
+            const width = this.#data.columns[index]?.width ?? DEFAULT_COLUMN_WIDTH;
+            this.#host.commit(setTableColumnWidth(this.#data, id, width + delta));
+          });
           if ((vertical ? td.rowSpan : td.colSpan) > 1) {
             const align = () => {
               const track = vertical ? body.rows[index] : this.#colElements[index];
@@ -405,54 +413,28 @@ export class SimpleTableView {
       body.append(tr);
     });
 
-    const cellFromTarget = (target: EventTarget | null): HTMLElement | null =>
-      target instanceof Element ? target.closest<HTMLElement>('.nb-table-cell') : null;
-    body.addEventListener(
-      'input',
-      event => {
-        const cell = cellFromTarget(event.target);
-        const rowId = cell?.dataset.rowId;
-        const columnId = cell?.dataset.columnId;
-        if (!cell || !rowId || !columnId) return;
-        if (this.#richText.isComposing(cell) || (event as InputEvent).isComposing) return;
-        this.#clearAreaSelection();
-        this.#commitCell(rowId, columnId, cell);
-      },
-      { signal: this.#events.signal }
-    );
-    body.addEventListener(
-      'focusin',
-      event => {
-        const cell = cellFromTarget(event.target);
-        const rowId = cell?.dataset.rowId;
-        const columnId = cell?.dataset.columnId;
-        if (!rowId || !columnId) return;
-        this.#activeCell = { rowId, columnId };
-      },
-      { signal: this.#events.signal }
-    );
-    body.addEventListener(
-      'pointerdown',
-      event => {
-        const cell = cellFromTarget(event.target);
-        const rowId = cell?.dataset.rowId;
-        const columnId = cell?.dataset.columnId;
-        if (!rowId || !columnId) return;
-        this.#beginCellRange(event, rowId, columnId);
-      },
-      { signal: this.#events.signal }
-    );
-    body.addEventListener(
-      'keydown',
-      event => {
-        const cell = cellFromTarget(event.target);
-        const rowId = cell?.dataset.rowId;
-        const columnId = cell?.dataset.columnId;
-        if (!rowId || !columnId) return;
-        this.#onCellKeyDown(event, rowId, columnId);
-      },
-      { signal: this.#events.signal }
-    );
+    const onCell = <K extends keyof HTMLElementEventMap>(
+      type: K,
+      handle: (event: HTMLElementEventMap[K], rowId: string, columnId: string, cell: HTMLElement) => void
+    ) => {
+      body.addEventListener(type, event => {
+        const cell = event.target instanceof Element
+          ? event.target.closest<HTMLElement>('.nb-table-cell') : null;
+        if (!cell) return;
+        const { rowId, columnId } = cell.dataset;
+        if (rowId && columnId) handle(event, rowId, columnId, cell);
+      }, { signal: this.#events.signal });
+    };
+    onCell('input', (event, rowId, columnId, cell) => {
+      if (this.#richText.isComposing(cell) || (event as InputEvent).isComposing) return;
+      this.#clearAreaSelection();
+      this.#commitCell(rowId, columnId, cell);
+    });
+    onCell('focusin', (_, rowId, columnId) => {
+      this.#activeCell = { rowId, columnId };
+    });
+    onCell('pointerdown', (event, rowId, columnId) => this.#beginCellRange(event, rowId, columnId));
+    onCell('keydown', (event, rowId, columnId) => this.#onCellKeyDown(event, rowId, columnId));
     body.addEventListener(
       'mousemove',
       event => {
@@ -532,16 +514,16 @@ export class SimpleTableView {
         return button;
       };
       const addColumn = makeAddBtn('nb-table-add-column', this.#host.t('Add column'), 'column', () =>
-        this.#addColumn()
+        this.#addCounts(0, 1)
       );
       const addRow = makeAddBtn('nb-table-add-row', this.#host.t('Add row'), 'row', () =>
-        this.#addRow()
+        this.#addCounts(1, 0)
       );
       const addCorner = makeAddBtn(
         'nb-table-add-corner',
         this.#host.t('Add row and column'),
         'corner',
-        () => this.#addCorner()
+        () => this.#addCounts(1, 1, true)
       );
       this.#addColBtn = addColumn;
       this.#addRowBtn = addRow;
@@ -1082,72 +1064,30 @@ export class SimpleTableView {
     this.#addTip = null;
   }
 
-  #addCounts(rows: number, columns: number): void {
+  #addCounts(rows: number, columns: number, cornerClick = false): void {
     let data = this.#data;
-    let lastRow = data.rows[data.rows.length - 1];
-    let lastColumn = data.columns[data.columns.length - 1];
-    let focusRow = '';
-    let focusColumn = '';
-    for (let index = 0; index < rows; index += 1) {
-      if (!lastRow) break;
-      const result = insertTableRow(data, lastRow.id);
-      data = result.data;
-      lastRow = data.rows.find(row => row.id === result.rowId);
+    let focusRow = '', focusColumn = '';
+    // A null anchor appends without searching for the last row or column.
+    for (let i = 0; i < rows; i++) {
+      const result = insertTableRow(data);
       focusRow = result.rowId;
-    }
-    for (let index = 0; index < columns; index += 1) {
-      if (!lastColumn) break;
-      const result = insertTableColumn(data, lastColumn.id);
+      if (!focusRow) break;
       data = result.data;
-      lastColumn = data.columns.find(column => column.id === result.columnId);
+    }
+    for (let i = 0; i < columns; i++) {
+      const result = insertTableColumn(data);
       focusColumn = result.columnId;
+      if (!focusColumn) break;
+      data = result.data;
     }
-    this.#host.commit(data);
     if (data === this.#data) return;
-    if (focusRow || focusColumn) {
-      requestAnimationFrame(() =>
-        this.focusCell(
-          focusRow || data.rows[0]?.id || '',
-          focusColumn || data.columns[0]?.id || '',
-          'start'
-        )
-      );
-    }
-  }
-
-  #addRow(afterRowId: string | null = null): void {
-    const result = insertTableRow(this.#data, afterRowId);
-    if (!result.rowId) return;
-    this.#host.commit(result.data);
-    requestAnimationFrame(() =>
-      this.focusCell(result.rowId, this.#data.columns[0]?.id ?? '', 'start')
-    );
-  }
-
-  #addColumn(afterColumnId: string | null = null): void {
-    const result = insertTableColumn(this.#data, afterColumnId);
-    if (!result.columnId) return;
-    this.#host.commit(result.data);
-    requestAnimationFrame(() =>
-      this.focusCell(this.#data.rows[0]?.id ?? '', result.columnId, 'start')
-    );
-  }
-
-  #addCorner(): void {
-    const lastRow = this.#data.rows[this.#data.rows.length - 1];
-    const lastColumn = this.#data.columns[this.#data.columns.length - 1];
-    if (!lastRow || !lastColumn) return;
-    const rowResult = insertTableRow(this.#data, lastRow.id);
-    const columnResult = insertTableColumn(rowResult.data, lastColumn.id);
-    if (columnResult.data === this.#data) return;
-    this.#host.commit(columnResult.data);
-    requestAnimationFrame(() =>
-      this.focusCell(
-        rowResult.rowId || this.#data.rows[0]?.id || '',
-        columnResult.columnId || lastColumn.id,
-        'start'
-      )
-    );
+    this.#host.commit(data);
+    if (!focusRow && !focusColumn) return;
+    // At the column limit the corner button can still append a row.
+    const column = cornerClick ? data.columns.at(-1) : data.columns[0];
+    requestAnimationFrame(() => this.focusCell(
+      focusRow || data.rows[0]?.id || '', focusColumn || column?.id || '', 'start'
+    ));
   }
 
   #startColumnResize(event: PointerEvent, columnId: string): void {
@@ -1308,6 +1248,7 @@ export class SimpleTableView {
 
   #onCellKeyDown(event: KeyboardEvent, rowId: string, columnId: string): void {
     if (this.#richText.isComposingKey(event, event.target as HTMLElement | null)) return;
+    if (this.#readonly && event.key !== 'Tab') return;
     const formatTag = shortcutTag(event);
     if (formatTag && !this.#readonly) {
       event.preventDefault();
@@ -1351,18 +1292,22 @@ export class SimpleTableView {
       const direction = event.shiftKey ? -1 : 1;
       const width = this.#data.columns.length;
       let index = r * width + c + direction;
-      if (index < 0) return;
-      event.preventDefault();
+
       while (index >= 0 && index < this.#data.rows.length * width) {
         const row = this.#data.rows[Math.floor(index / width)]!;
         const col = this.#data.columns[index % width]!;
         if (this.#cells.has(cellKey(row.id, col.id))) {
+          event.preventDefault();
           this.focusCell(row.id, col.id, 'start');
           return;
         }
         index += direction;
       }
-      this.#colHandles.get(this.#data.columns[0]!.id)?.focus();
+      if (this.#host.leaveGrid(event.shiftKey)) event.preventDefault();
+      else if (!event.shiftKey && !this.#readonly) {
+        event.preventDefault();
+        this.#colHandles.get(this.#data.columns[0]!.id)?.focus();
+      }
       return;
     }
     if (event.key.startsWith('Arrow') && !mod) {
@@ -1394,7 +1339,7 @@ export class SimpleTableView {
       const rowEnd = tableSpanAt(this.#data, r, c)?.rowEnd ?? r;
       const nextRow = this.#data.rows[rowEnd + 1];
       if (nextRow) this.focusCell(nextRow.id, columnId, 'start');
-      else this.#addRow();
+      else this.#addCounts(1, 0);
     }
   }
 
@@ -1526,102 +1471,8 @@ export class SimpleTableView {
         'x'
       );
     }
-    this.#addMenuItem(
-      actions,
-      'Insert row above',
-      () => {
-        const result = insertTableRow(this.#data, rowId, 'before');
-        this.#host.commit(result.data);
-      },
-      false,
-      false,
-      'arrowUp'
-    );
-    this.#addMenuItem(
-      actions,
-      'Insert row below',
-      () => {
-        const result = insertTableRow(this.#data, rowId, 'after');
-        this.#host.commit(result.data);
-      },
-      false,
-      false,
-      'arrowDown'
-    );
-    this.#addMenuItem(
-      actions,
-      'Duplicate row',
-      () => {
-        const result = duplicateTableRow(this.#data, rowId);
-        if (result.rowId) this.#host.commit(result.data);
-      },
-      false,
-      false,
-      'duplicate'
-    );
-    this.#addMenuItem(
-      actions,
-      'Clear row contents',
-      () => this.#host.commit(clearTableRow(this.#data, rowId)),
-      false,
-      false,
-      'x'
-    );
-    this.#addMenuItem(
-      actions,
-      'Delete row',
-      () => {
-        const next = deleteTableRow(this.#data, rowId);
-        if (next !== this.#data) this.#host.commit(next);
-      },
-      this.#data.rows.length <= 1,
-      true,
-      'trash'
-    );
-    this.#addMenuItem(
-      actions,
-      'Insert column left',
-      () => {
-        const result = insertTableColumn(this.#data, columnId, 'before');
-        this.#host.commit(result.data);
-      },
-      false,
-      false,
-      'arrowLeft'
-    );
-    this.#addMenuItem(
-      actions,
-      'Insert column right',
-      () => {
-        const result = insertTableColumn(this.#data, columnId, 'after');
-        this.#host.commit(result.data);
-      },
-      false,
-      false,
-      'arrowRight'
-    );
-    this.#addMenuItem(
-      actions,
-      'Duplicate column',
-      () => {
-        const result = duplicateTableColumn(this.#data, columnId);
-        if (result.columnId) this.#host.commit(result.data);
-      },
-      false,
-      false,
-      'duplicate'
-    );
-    this.#addMenuItem(
-      actions,
-      'Delete column',
-      () => {
-        const next = deleteTableColumn(this.#data, columnId);
-        if (next !== this.#data) this.#host.commit(next);
-      },
-      this.#data.columns.length <= 1,
-      true,
-      'trash'
-    );
+    this.#axisActions(actions, 'row', rowId);
+    this.#axisActions(actions, 'column', columnId);
     content.append(actions);
     this.#showMenu(anchor, content);
   }
@@ -1646,101 +1497,53 @@ export class SimpleTableView {
       );
     });
     const actions = el('div', 'nb-table-menu-actions');
-    const focusInserted = (position: 'before' | 'after'): void => {
-      if (isRow) {
-        const result = insertTableRow(this.#data, id, position);
-        this.#host.commit(result.data);
-        requestAnimationFrame(() =>
-          this.focusCell(result.rowId, this.#data.columns[0]?.id ?? '', 'start')
-        );
-      } else {
-        const result = insertTableColumn(this.#data, id, position);
-        this.#host.commit(result.data);
-        requestAnimationFrame(() =>
-          this.focusCell(this.#data.rows[0]?.id ?? '', result.columnId, 'start')
-        );
-      }
-    };
-    const prevIcon = isRow ? 'arrowUp' : 'arrowLeft';
-    const nextIcon = isRow ? 'arrowDown' : 'arrowRight';
-    this.#addMenuItem(
-      actions,
-      isRow ? 'Insert Above' : 'Insert Left',
-      () => focusInserted('before'),
-      false,
-      false,
-      prevIcon
-    );
-    this.#addMenuItem(
-      actions,
-      isRow ? 'Insert Below' : 'Insert Right',
-      () => focusInserted('after'),
-      false,
-      false,
-      nextIcon
-    );
-    this.#addMenuItem(
-      actions,
-      isRow ? 'Move Up' : 'Move Left',
-      () =>
-        this.#host.commit(
-          isRow ? moveTableRow(this.#data, id, -1) : moveTableColumn(this.#data, id, -1)
-        ),
-      index === 0,
-      false,
-      prevIcon
-    );
-    this.#addMenuItem(
-      actions,
-      isRow ? 'Move Down' : 'Move Right',
-      () =>
-        this.#host.commit(
-          isRow ? moveTableRow(this.#data, id, 1) : moveTableColumn(this.#data, id, 1)
-        ),
-      index === items.length - 1,
-      false,
-      nextIcon
-    );
-    this.#addMenuItem(
-      actions,
-      'Duplicate',
-      () => {
-        if (isRow) {
-          const result = duplicateTableRow(this.#data, id);
-          if (result.rowId) this.#host.commit(result.data);
-        } else {
-          const result = duplicateTableColumn(this.#data, id);
-          if (result.columnId) this.#host.commit(result.data);
-        }
-      },
-      false,
-      false,
-      'duplicate'
-    );
-    this.#addMenuItem(
-      actions,
-      isRow ? 'Clear row contents' : 'Clear column contents',
-      () =>
-        this.#host.commit(
-          isRow ? clearTableRow(this.#data, id) : clearTableColumn(this.#data, id)
-        ),
-      false,
-      false,
-      'x'
-    );
-    this.#addMenuItem(
-      actions,
-      'Delete',
-      () => {
-        const next = isRow ? deleteTableRow(this.#data, id) : deleteTableColumn(this.#data, id);
-        if (next !== this.#data) this.#host.commit(next);
-      },
-      items.length <= 1,
-      true,
-      'trash'
-    );
+    this.#axisActions(actions, axis, id, index);
     content.append(actions);
     this.#showMenu(anchor, content);
+  }
+
+  // Cell menus offer both axes. Handle menus also move and focus the axis.
+  #axisActions(actions: HTMLElement, axis: 'row' | 'column', id: string, index?: number): void {
+    const row = axis === 'row';
+    const handle = index !== undefined;
+    const count = row ? this.#data.rows.length : this.#data.columns.length;
+    const prev = row ? 'arrowUp' : 'arrowLeft';
+    const next = row ? 'arrowDown' : 'arrowRight';
+    const insert = (position: 'before' | 'after') => {
+      const result = row
+        ? insertTableRow(this.#data, id, position)
+        : insertTableColumn(this.#data, id, position);
+      this.#host.commit(result.data);
+      if (handle) requestAnimationFrame(() => this.focusCell(
+        'rowId' in result ? result.rowId : this.#data.rows[0]?.id ?? '',
+        'columnId' in result ? result.columnId : this.#data.columns[0]?.id ?? '',
+        'start'
+      ));
+    };
+    const before = handle ? (row ? 'Insert Above' : 'Insert Left') : (row ? 'Insert row above' : 'Insert column left');
+    const after = handle ? (row ? 'Insert Below' : 'Insert Right') : (row ? 'Insert row below' : 'Insert column right');
+    this.#addMenuItem(actions, before, () => insert('before'), false, false, prev);
+    this.#addMenuItem(actions, after, () => insert('after'), false, false, next);
+    if (handle) {
+      const move = row ? moveTableRow : moveTableColumn;
+      this.#addMenuItem(actions, row ? 'Move Up' : 'Move Left',
+        () => this.#host.commit(move(this.#data, id, -1)), index === 0, false, prev);
+      this.#addMenuItem(actions, row ? 'Move Down' : 'Move Right',
+        () => this.#host.commit(move(this.#data, id, 1)), index === count - 1, false, next);
+    }
+    this.#addMenuItem(actions, handle ? 'Duplicate' : row ? 'Duplicate row' : 'Duplicate column', () => {
+      const result = row ? duplicateTableRow(this.#data, id) : duplicateTableColumn(this.#data, id);
+      if ('rowId' in result ? result.rowId : result.columnId) this.#host.commit(result.data);
+    }, false, false, 'duplicate');
+    if (row || handle) {
+      const clear = row ? clearTableRow : clearTableColumn;
+      this.#addMenuItem(actions, row ? 'Clear row contents' : 'Clear column contents',
+        () => this.#host.commit(clear(this.#data, id)), false, false, 'x');
+    }
+    this.#addMenuItem(actions, handle ? 'Delete' : row ? 'Delete row' : 'Delete column', () => {
+      const data = row ? deleteTableRow(this.#data, id) : deleteTableColumn(this.#data, id);
+      if (data !== this.#data) this.#host.commit(data);
+    }, count <= 1, true, 'trash');
   }
 
   #showMenu(anchor: HTMLElement | FloatingAnchor, content: HTMLElement): void {

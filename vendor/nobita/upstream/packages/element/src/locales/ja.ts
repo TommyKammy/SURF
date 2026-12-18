@@ -1,5 +1,10 @@
 /** Japanese editor UI messages. Import this module only when needed. */
 export const ja = {
+  'Loading table…': '表を読み込んでいます…',
+  'Loading database…': 'データベースを読み込んでいます…',
+  'Could not load table.': '表を読み込めませんでした。',
+  'Could not load database.': 'データベースを読み込めませんでした。',
+  'Retry': '再試行',
   'Table of contents': '目次',
   'No headings yet': '見出しはまだありません',
   'Untitled heading': '無題の見出し',

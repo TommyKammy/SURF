@@ -1,14 +1,12 @@
-import type { Translate } from './dictionary.js';
+import type { DatabaseView } from './database-view.js';
 import {
   createDatabaseRow,
   databaseCellDisplay,
   databaseSorts,
-  groupedDatabaseRows,
 } from '@nobita/core';
 import type {
   DatabaseCell,
   DatabaseColumn,
-  DatabaseData,
   DatabaseRow,
   DatabaseView as DatabaseViewConfig,
 } from '@nobita/core';
@@ -18,6 +16,7 @@ import { iconSpan } from './icons.js';
 import {
   TYPE_ICON,
   btn,
+  copyCells,
   cellForGroupValue,
   el,
   formatDatabaseNumber,
@@ -28,38 +27,14 @@ import {
   withText,
   isComputedColumn,
 } from './database-dom.js';
-import type { DatabaseRichTextController } from './database-rich-text.js';
-import type { BlockHost } from './bridge.js';
 
-export interface DatabaseBoardContext {
-  mediaUrl: BlockHost['mediaUrl'];
-  readonly t: Translate;
-  rootElement: HTMLElement;
-  instanceId: string;
-  getReadonly(): boolean;
-  getData(): DatabaseData;
-  getSyncedData(): DatabaseData | null;
-  getScrollElement(): HTMLElement | null;
-  getContentSignal(): AbortSignal;
-  activeView(): DatabaseViewConfig & { id: string; name: string };
-  views(): (DatabaseViewConfig & { id: string; name: string })[];
-  visibleColumns(view?: DatabaseViewConfig): DatabaseColumn[];
-  titleColumn(view?: DatabaseViewConfig): DatabaseColumn | undefined;
-  groupsFor(view: DatabaseViewConfig): ReturnType<typeof groupedDatabaseRows>;
-  currentCell(rowId: string, columnId: string): DatabaseCell | undefined;
-  commit(data: DatabaseData, options?: { mergeKey?: string }): void;
-  commitCell(rowId: string, columnId: string, cell: DatabaseCell, mergeKey?: string): void;
-  commitDeletedRows(deletedIds: ReadonlySet<string>): void;
-  clearSelectedRow(rowId: string): void;
-  setPendingBoardFocus(rowId: string): void;
-  history(redo: boolean): void;
-  render(): void;
-  openDetailPanel(rowId: string): void;
-  openRowPopover(rowId: string, anchor: HTMLElement | FloatingAnchor): void;
-  showPopover(anchor: HTMLElement | FloatingAnchor, content: HTMLElement): void;
-  closePopover(): void;
-  richText: DatabaseRichTextController;
-}
+type DatabaseBoardContext = Pick<DatabaseView,
+  | 'host' | 't' | 'element' | 'readonly'
+  | 'data' | 'query' | 'richText' | 'popovers'
+  | 'instanceId' | 'getContentSignal' | 'getSyncedData' | 'getScrollElement'
+  | 'clearSelectedRow' | 'setPendingBoardFocus' | 'openDetailPanel' | 'currentCell'
+  | 'commitCell' | 'commitDeletedRows' | 'history' | 'render'
+>;
 
 /** Manages Kanban board rendering, card drag-reorder, group actions, and value sync. */
 export class DatabaseBoardController {
@@ -88,13 +63,13 @@ export class DatabaseBoardController {
   }
 
   render(view: DatabaseViewConfig): HTMLElement {
-    const readonly = this.#ctx.getReadonly();
-    const data = this.#ctx.getData();
+    const readonly = this.#ctx.readonly;
+    const data = this.#ctx.data;
     const signal = this.#ctx.getContentSignal();
     const board = el('div', 'nb-db-board');
-    const groups = this.#ctx.groupsFor(view).filter(group => !group.hidden);
-    const columns = this.#ctx.visibleColumns(view);
-    const titleColumn = this.#ctx.titleColumn(view) ?? columns[0];
+    const groups = this.#ctx.query.groupsFor(view).filter(group => !group.hidden);
+    const columns = this.#ctx.query.visibleColumns(view);
+    const titleColumn = this.#ctx.query.titleColumn(view) ?? columns[0];
     for (const group of groups) {
       const column = el('section', 'nb-db-board-column');
       column.dataset.group = group.key;
@@ -187,7 +162,7 @@ export class DatabaseBoardController {
   }
 
   clearDropIndicators(): void {
-    const scope = this.#ctx.getScrollElement() ?? this.#ctx.rootElement;
+    const scope = this.#ctx.getScrollElement() ?? this.#ctx.element;
     for (const node of scope.querySelectorAll<HTMLElement>(
       '.is-drop-target, .is-drop-before, .is-drop-after'
     )) {
@@ -200,12 +175,12 @@ export class DatabaseBoardController {
     if (!coverId) return null;
     if (
       !this.#ctx
-        .getData()
+        .data
         .columns.some(column => column.id === coverId && column.type === 'image')
     ) {
       return null;
     }
-    return this.#ctx.mediaUrl(row.cells[coverId]?.text, 'image');
+    return this.#ctx.host.mediaUrl(row.cells[coverId]?.text, 'image');
   }
 
   #renderCover(src: string): HTMLElement {
@@ -225,7 +200,7 @@ export class DatabaseBoardController {
     view: DatabaseViewConfig,
     columns: readonly DatabaseColumn[]
   ): HTMLElement {
-    const readonly = this.#ctx.getReadonly();
+    const readonly = this.#ctx.readonly;
     const signal = this.#ctx.getContentSignal();
     const card = el('article', 'nb-db-card');
     card.dataset.rowId = row.id;
@@ -309,7 +284,7 @@ export class DatabaseBoardController {
       if (readonly || event.shiftKey) return;
       event.preventDefault();
       event.stopPropagation();
-      this.#ctx.openRowPopover(row.id, pointAnchor(event.clientX, event.clientY));
+      this.#ctx.popovers.openRowPopover(row.id, pointAnchor(event.clientX, event.clientY));
     }, { signal });
     const coverSrc = this.#coverSrc(row, view);
     if (coverSrc) {
@@ -441,7 +416,7 @@ export class DatabaseBoardController {
       const more = iconBtn('nb-db-card-op', 'more', this.#ctx.t('Card actions'));
       more.addEventListener('click', event => {
         event.stopPropagation();
-        this.#ctx.openRowPopover(row.id, more);
+        this.#ctx.popovers.openRowPopover(row.id, more);
       }, { signal });
       ops.append(expand, more);
       card.append(ops);
@@ -473,7 +448,7 @@ export class DatabaseBoardController {
         continue;
       }
       if (column.type === 'image') {
-        const src = this.#ctx.mediaUrl(row.cells[column.id]?.text, 'image');
+        const src = this.#ctx.host.mediaUrl(row.cells[column.id]?.text, 'image');
         if (!src) continue;
         const field = el('span', 'nb-db-card-field nb-db-card-image');
         field.title = column.name;
@@ -501,19 +476,19 @@ export class DatabaseBoardController {
   }
 
   syncValues(force = false): void {
-    const view = this.#ctx.activeView();
+    const view = this.#ctx.query.activeView;
     if (view.type !== 'board') return;
-    const data = this.#ctx.getData();
-    const root = this.#ctx.rootElement.getRootNode() as ShadowRoot;
+    const data = this.#ctx.data;
+    const root = this.#ctx.element.getRootNode() as ShadowRoot;
     const activeElement = root.activeElement;
-    const columns = this.#ctx.visibleColumns(view);
-    const titleColumn = this.#ctx.titleColumn(view) ?? columns[0];
+    const columns = this.#ctx.query.visibleColumns(view);
+    const titleColumn = this.#ctx.query.titleColumn(view) ?? columns[0];
     const rowById = new Map(data.rows.map(row => [row.id, row]));
     const prev = this.#ctx.getSyncedData();
     const prevColumnsSame = prev !== null && prev.columns === data.columns;
     const prevRowById =
       !force && prev ? new Map(prev.rows.map(row => [row.id, row])) : null;
-    for (const card of this.#ctx.rootElement.querySelectorAll<HTMLElement>('.nb-db-card[data-row-id]')) {
+    for (const card of this.#ctx.element.querySelectorAll<HTMLElement>('.nb-db-card[data-row-id]')) {
       const rowId = card.dataset.rowId;
       if (!rowId) continue;
       const row = rowById.get(rowId);
@@ -565,9 +540,9 @@ export class DatabaseBoardController {
     groupKey: string | undefined,
     position: 'start' | 'end'
   ): void {
-    if (this.#ctx.getReadonly()) return;
-    const data = this.#ctx.getData();
-    const viewId = this.#ctx.activeView().id;
+    if (this.#ctx.readonly) return;
+    const data = this.#ctx.data;
+    const viewId = this.#ctx.query.activeView.id;
     const row = createDatabaseRow();
     const groupColumn = view.groupBy
       ? data.columns.find(column => column.id === view.groupBy)
@@ -580,13 +555,13 @@ export class DatabaseBoardController {
       );
     }
     const rows = [...data.rows, row];
-    let views = this.#ctx.views();
+    let views = this.#ctx.query.views;
     if (
       groupColumn &&
       groupKey !== undefined &&
       databaseSorts(view).length === 0
     ) {
-      const groups = this.#ctx.groupsFor(view);
+      const groups = this.#ctx.query.groupsFor(view);
       const group = groups.find(item => item.key === groupKey);
       const visible = group?.rows.map(item => item.id) ?? [];
       const order =
@@ -611,7 +586,7 @@ export class DatabaseBoardController {
       );
     }
     this.#ctx.setPendingBoardFocus(row.id);
-    this.#ctx.commit({
+    this.#ctx.host.commit({
       ...data,
       rows,
       views,
@@ -628,18 +603,18 @@ export class DatabaseBoardController {
     const content = el('div', 'nb-db-pop-actions nb-db-board-group-menu');
     const add = btn(undefined, { text: this.#ctx.t('Add card') });
     add.addEventListener('click', () => {
-      this.#ctx.closePopover();
+      this.#ctx.popovers.closePopover();
       this.addCard(view, view.groupBy ? groupKey : undefined, 'end');
     });
     const remove = btn('danger', { text: this.#ctx.t('Delete cards') });
     remove.addEventListener('click', () => {
-      this.#ctx.closePopover();
+      this.#ctx.popovers.closePopover();
       const ids = new Set(rows.map(row => row.id));
       for (const id of ids) this.#ctx.clearSelectedRow(id);
       this.#ctx.commitDeletedRows(ids);
     });
     content.append(add, remove);
-    this.#ctx.showPopover(anchor, content);
+    this.#ctx.popovers.showPopover(anchor, content);
   }
 
   moveCard(
@@ -649,13 +624,13 @@ export class DatabaseBoardController {
     before = false,
     sourceGroupKey?: string
   ): void {
-    const view = this.#ctx.activeView();
-    const data = this.#ctx.getData();
+    const view = this.#ctx.query.activeView;
+    const data = this.#ctx.data;
     if (view.type !== 'board' || !view.groupBy) return;
     const groupColumn = data.columns.find(column => column.id === view.groupBy);
     const row = data.rows.find(item => item.id === rowId);
     if (!groupColumn || !row) return;
-    const groups = this.#ctx.groupsFor(view);
+    const groups = this.#ctx.query.groupsFor(view);
     const sourceGroup =
       (sourceGroupKey !== undefined
         ? groups.find(group => group.key === sourceGroupKey)
@@ -686,7 +661,7 @@ export class DatabaseBoardController {
     let rows = data.rows;
     if (!sameGroup) {
       if (isComputedColumn(groupColumn)) return;
-      const cells = { ...row.cells };
+      const cells = copyCells(row);
       let next: DatabaseCell;
       if (groupColumn.type === 'multi-select') {
         const current = row.cells[groupColumn.id] ?? {};
@@ -717,7 +692,7 @@ export class DatabaseBoardController {
       );
     }
 
-    let views = this.#ctx.views();
+    let views = this.#ctx.query.views;
     if (!sorts) {
       const settings = seedGroupSettings(
         view.groupProperties ?? [],
@@ -750,7 +725,7 @@ export class DatabaseBoardController {
     }
 
     const { view: _legacyView, sort: _legacySort, ...rest } = data;
-    this.#ctx.commit({
+    this.#ctx.host.commit({
       ...rest,
       rows,
       views,

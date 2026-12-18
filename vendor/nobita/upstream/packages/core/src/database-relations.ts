@@ -1,3 +1,4 @@
+import { idRecord } from './id.js';
 import type {
   DatabaseData,
   DatabaseRelationConfig,
@@ -96,7 +97,7 @@ export function relationChanges(
 export function clearDatabaseColumnCells(rows: DatabaseRow[], columnId: string): DatabaseRow[] {
   return rows.map(row => {
     if (!row.cells[columnId]) return row;
-    const cells = { ...row.cells };
+    const cells = idRecord(row.cells);
     delete cells[columnId];
     return { ...row, cells };
   });
@@ -159,7 +160,7 @@ export function updateDatabaseRelations(
         ? []
         : refs.filter(r => r.rowId !== ref);
       if (add) next.push({ rowId: ref });
-      const cells = { ...row.cells };
+      const cells = idRecord(row.cells);
       if (next.length) cells[columnId] = { relations: next };
       else delete cells[columnId];
       rows[position] = { ...row, cells };

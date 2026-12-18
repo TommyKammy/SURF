@@ -35,5 +35,6 @@ export interface BlockHost {
   undoTable(): void;
   redoTable(): void;
   focusAfterTableHistory(blockId: string): void;
+  leaveGrid(blockId: string, backwards: boolean): boolean;
   focusAfterBlock(blockId: string): void;
 }

@@ -1,9 +1,14 @@
+import {
+  checkboxField, pickerField, textField, updateButton, updateTextField, valueField,
+} from './database-fields.js';
+import { DatabaseQuery, databaseStructureKey } from './database-query.js';
+import { windowThreshold, ViewList, type Viewport } from './virtualizer.js';
+export { styles } from './database-styles.js';
 import type { Translate } from './dictionary.js';
 import {
   clearDatabaseColumnCells,
   cloneDatabaseCell as cloneCell,
   DatabaseEvalContext,
-  databaseCellDisplay,
   type DatabaseResolver,
   type DatabaseTarget,
   cloneRuns,
@@ -16,20 +21,14 @@ import {
   databaseFilterGroup,
   databaseSorts,
   databaseStatValue,
-  databaseTitleColumn,
   databaseView,
   databaseViewColumnStates,
-  databaseViews,
-  databaseVisibleColumns,
-  filteredDatabaseRows,
   groupFilteredDatabaseRows,
   MAX_DATABASE_COLUMN_WIDTH,
   MIN_DATABASE_COLUMN_WIDTH,
   parseInlineRuns,
   plainText,
-  runsLength,
   safeImageSrc,
-  searchDatabaseRows,
 } from '@nobita/core';
 import type {
   DatabaseCell,
@@ -44,25 +43,19 @@ import type {
   InlineRun,
   PageInfo,
 } from '@nobita/core';
-import { handleHistoryKey, nativeSelection, placeCaret } from './dom.js';
-import { beginWindowDrag, pointAnchor } from './floating.js';
+import { handleHistoryKey, imeKey, nativeSelection, placeCaret } from './dom.js';
+import { beginWindowDrag, pointAnchor, resizeKeys } from './floating.js';
 import { iconSpan } from './icons.js';
 import { parseTsv, tsvCell } from './tsv.js';
 import type { BlockHost } from './bridge.js';
 import {
-  type CellKind,
   type CellNodes,
   DATABASE_ROWS_MIME,
   FILTER_LABELS,
   TYPE_ICON,
-  applyFilesLabel,
-  applyImageLabel,
-  applyMultiLabel,
-  applyPeopleLabel,
   applyProgressState,
-  applySelectLabel,
-  attachNumberInput,
   btn,
+  copyCells,
   caretAtBoundary,
   cellForGroupValue,
   cellKey,
@@ -74,16 +67,10 @@ import {
   mergeOrder,
   parseProgressValue,
   pruneRowIdsFromViews,
-  readCellRuns,
   removeColumnFromView,
-  renderTextCellContent,
-  runsSignature,
   seedGroupSettings,
-  selectionOffsets,
-  setSelectionOffsets,
   shortcutTag,
   withText,
-  isComputedColumn,
 } from './database-dom.js';
 import { DatabaseBoardController } from './database-board.js';
 import { DatabaseDetailController } from './database-detail.js';
@@ -108,6 +95,7 @@ export interface DatabaseHost {
   commit(data: DatabaseData, options?: { mergeKey?: string }): void;
   undo(): void;
   redo(): void;
+  leaveGrid(backwards: boolean): boolean;
   focusAfter(): void;
 }
 
@@ -136,28 +124,16 @@ export class DatabaseView {
   #syncedData: DatabaseData | null = null;
   #pendingFocus: { rowId: string; columnId: string; at: 'start' | 'end' } | null = null;
   #pendingBoardFocus: string | null = null;
-  #colElements: HTMLTableColElement[] = [];
   #titleInput: HTMLInputElement | null = null;
   #countElement: HTMLElement | null = null;
   #scrollElement: HTMLElement | null = null;
   #events = new AbortController();
   #contentEvents = new AbortController();
+  #rowViews: ViewList<{ element: HTMLTableRowElement; destroy(): void }> | undefined;
   #globalEvents = new AbortController();
   #readonlyActiveViewId: string | null = null;
   #groupOverrides = new Map<string, { hide?: boolean; collapsed?: boolean }>();
-  #groupOverrideVersion = 0;
-  #queryCache: {
-    data: DatabaseData;
-    searchQuery: string;
-    readonly: boolean;
-    readonlyActiveViewId: string | null;
-    overrideVersion: number;
-    views: (DatabaseViewConfig & { id: string; name: string })[];
-    activeView: DatabaseViewConfig & { id: string; name: string };
-    rowsByViewId: Map<string, { filtered: DatabaseRow[]; matched: DatabaseRow[] }>;
-    groupsByViewId: Map<string, ReturnType<typeof groupFilteredDatabaseRows>>;
-    statesByViewId: Map<string, ReturnType<typeof databaseViewColumnStates>>;
-  } | null = null;
+  #queryCache: DatabaseQuery | null = null;
   #filterBarOpen = new Set<string>();
   #dragSelect: {
     anchorRowId: string;
@@ -169,7 +145,7 @@ export class DatabaseView {
   #fillHandleRaf: number | null = null;
   #visibleKey = '';
   #suppressClick = false;
-  #instanceId = createId('db');
+  readonly instanceId = createId('db');
   #searchQuery = '';
   #searchOpen = false;
   #narrowSearchMedia: MediaQueryList | null = null;
@@ -204,12 +180,34 @@ export class DatabaseView {
     this.#clearNarrowSearch();
   };
 
+  // Pass the view itself to the internal controllers. Each controller sees
+  // only its own Pick of live state and commands, with no forwarding closures.
+  get host() { return this.#host; }
+  get t() { return this.#host.t; }
+  get query() { return this.#query; }
+  get popovers() { return this.#popovers; }
+  get richText() { return this.#richText; }
+  get data() { return this.#data; }
+  get readonly() { return this.#readonly; }
+  getEventsSignal() { return this.#events.signal; }
+  getContentSignal() { return this.#contentEvents.signal; }
+  getSyncedData() { return this.#syncedData; }
+  getScrollElement() { return this.#scrollElement; }
+  clearSelectedRow(id: string) { this.#selectedRows.delete(id); }
+  setPendingBoardFocus(id: string) { this.#pendingBoardFocus = id; }
+  openDetailPanel(id: string) { this.#detail.open(id); }
+
   get localState() {
     return { query: this.#searchQuery, open: this.#searchOpen, view: this.#readonlyActiveViewId,
       groups: this.#groupOverrides, filters: this.#filterBarOpen };
   }
 
-  constructor(host: DatabaseHost, data: DatabaseData, state?: DatabaseView['localState']) {
+  constructor(
+    host: DatabaseHost,
+    data: DatabaseData,
+    state: DatabaseView['localState'] | undefined,
+    private viewport: Viewport
+  ) {
     if (state) {
       this.#searchQuery = state.query;
       this.#searchOpen = state.open;
@@ -230,104 +228,17 @@ export class DatabaseView {
     this.element.tabIndex = -1;
     this.element.dataset.readonly = String(this.#readonly);
 
-    const resolvePage = (pageId: string): PageInfo | null =>
-      this.#host.resolvePage?.(pageId) ?? null;
-
     this.#richText = new DatabaseRichTextController({
       t: host.t,
       rootElement: this.element,
       getDetailElement: () => this.#detail.element,
       isReadonly: () => this.#readonly,
       getSignal: () => this.#events.signal,
-      resolvePage,
+      resolvePage: pageId => host.resolvePage?.(pageId) ?? null,
     });
-    const baseCtx = {
-      t: host.t,
-      rootElement: this.element,
-      getReadonly: () => this.#readonly,
-      getData: () => this.#data,
-      activeView: () => this.#activeView(),
-      visibleColumns: (view?: DatabaseViewConfig) => this.#visibleColumns(view),
-      titleColumn: (view?: DatabaseViewConfig) => this.#titleColumn(view),
-      currentCell: (rowId: string, columnId: string) => this.#currentCell(rowId, columnId),
-      commitCell: (
-        rowId: string,
-        colId: string,
-        cell: DatabaseCell,
-        key?: string
-      ) => this.#commitCell(rowId, colId, cell, key),
-      history: (redo: boolean) => this.#history(redo),
-      richText: this.#richText,
-      mediaUrl: host.mediaUrl,
-      resolvePage,
-    };
-    this.#board = new DatabaseBoardController({
-      ...baseCtx,
-      instanceId: this.#instanceId,
-      getSyncedData: () => this.#syncedData,
-      getScrollElement: () => this.#scrollElement,
-      getContentSignal: () => this.#contentEvents.signal,
-      views: () => this.#views(),
-      groupsFor: view => this.#groupsFor(view),
-      commit: (next, options) => this.#host.commit(next, options),
-      commitDeletedRows: ids => this.#commitDeletedRows(ids),
-      clearSelectedRow: id => this.#selectedRows.delete(id),
-      setPendingBoardFocus: id => {
-        this.#pendingBoardFocus = id;
-      },
-      render: () => this.render(),
-      openDetailPanel: rowId => this.#detail.open(rowId),
-      openRowPopover: (rowId, anchor) => this.#popovers.openRowPopover(rowId, anchor),
-      showPopover: (anchor, content) => this.#popovers.showPopover(anchor, content),
-      closePopover: () => this.#popovers.closePopover(),
-    });
-    this.#detail = new DatabaseDetailController({
-      ...baseCtx,
-      databaseId: host.databaseId,
-      navigationRows: view => this.#navigationRows(view),
-      commitTextRuns: (rowId, colId, runs, key) =>
-        this.#commitTextRuns(rowId, colId, runs, key),
-      commitRowPage: (rowId, runs, key) => this.#commitRowPage(rowId, runs, key),
-      openAddPropertyMenu: anchor => this.#popovers.openAddPropertyMenu(anchor),
-      openFilesPopover: (colId, rowId, anchor) =>
-        this.#popovers.openFilesPopover(colId, rowId, anchor),
-      openComputed: (columnId,anchor,rowId) => { void this.#popovers.openComputed(columnId,anchor,rowId); },
-      openPeoplePopover: (colId, rowId, anchor) =>
-        this.#popovers.openPeoplePopover(colId, rowId, anchor),
-      openImagePopover: (colId, rowId, anchor) =>
-        this.#popovers.openImagePopover(colId, rowId, anchor),
-    });
-    this.#popovers = new DatabasePopoversController({
-      ...baseCtx,
-      host,
-      getEventsSignal: () => this.#events.signal,
-      getUploadImage: () => this.#host.uploadImage,
-      views: () => this.#views(),
-      columnStates: view => this.#columnStates(view),
-      viewColumns: view => this.#viewColumns(view),
-      groupsFor: view => this.#groupsFor(view),
-      commit: (next, options) => this.#host.commit(next, options),
-      updateActiveView: patch => this.#updateActiveView(patch),
-      patchViewColumn: (colId, patch, opts) => this.#patchViewColumn(colId, patch, opts),
-      setFilterTree: filter => this.#setFilterTree(filter),
-      setGroupProperty: (key, patch) => this.#setGroupProperty(key, patch),
-      addView: type => this.#addView(type),
-      moveView: dir => this.#moveView(dir),
-      moveGroup: (key, dir) => this.#moveGroup(key, dir),
-      moveColumn: (colId, dir) => this.#moveColumn(colId, dir),
-      duplicateColumn: colId => this.#duplicateColumn(colId),
-      deleteColumn: colId => this.#deleteColumn(colId),
-      insertColumn: (anchorId, after) => this.#insertColumn(anchorId, after),
-      commitColumnFields: (colId, name, type, optionsText, extra) =>
-        this.#commitColumnFields(colId, name, type, optionsText, extra),
-      addColumnOfType: (type, openSettings) => this.#addColumnOfType(type, openSettings),
-      addFilterForColumn: colId => this.#addFilterForColumn(colId),
-      defaultGroupColumn: () => this.#defaultGroupColumn(),
-      insertRow: (anchorId, after) => this.#insertRow(anchorId, after),
-      duplicateRow: rowId => this.#duplicateRow(rowId),
-      deleteRow: rowId => this.#deleteRow(rowId),
-      openDetailPanel: rowId => this.#detail.open(rowId),
-    });
+    this.#popovers = new DatabasePopoversController(this);
+    this.#detail = new DatabaseDetailController(this);
+    this.#board = new DatabaseBoardController(this);
 
     this.element.addEventListener('copy', this.#onCopy, true);
     this.element.addEventListener('cut', this.#onCut, true);
@@ -388,7 +299,7 @@ export class DatabaseView {
       prev.rows.length === data.rows.length &&
       prev.rows.every((row, index) => row.id === data.rows[index]?.id);
     if (sameStructure) {
-      const activeView = this.#activeView();
+      const activeView = this.#query.activeView;
       const plainTableOrder =
         activeView.type === 'table' &&
         !activeView.groupBy &&
@@ -400,7 +311,7 @@ export class DatabaseView {
         this.#syncValues();
         return;
       }
-      const visibleKey = this.#visibleKeyFor();
+      const visibleKey = this.#query.visibleKeyFor();
       if (visibleKey !== this.#visibleKey) {
         this.render();
       } else {
@@ -408,8 +319,8 @@ export class DatabaseView {
       }
       return;
     }
-    const nextKey = this.#keyFor(data);
-    const visibleKey = this.#visibleKeyFor();
+    const nextKey = databaseStructureKey(data, this.#readonly);
+    const visibleKey = this.#query.visibleKeyFor();
     if (nextKey !== this.#structureKey || visibleKey !== this.#visibleKey) {
       this.render();
     } else {
@@ -424,7 +335,7 @@ export class DatabaseView {
       this.#readonlyActiveViewId = null;
       if (this.#groupOverrides.size > 0) {
         this.#groupOverrides.clear();
-        this.#groupOverrideVersion += 1;
+        this.#queryCache = null;
       }
     }
     if (readonly) this.#detail.close({ restoreFocus: false });
@@ -433,10 +344,11 @@ export class DatabaseView {
   }
 
   focusFirstCell(): void {
-    const rows = this.#rowsFor(this.#activeView());
+    const rows = this.#query.rowsFor();
     const row = rows[0];
-    const column = this.#visibleColumns(this.#activeView())[0];
+    const column = this.#query.visibleColumns()[0];
     if (!row || !column) {
+      if (this.#readonly) return;
       if (this.#data.columns.length === 0) this.#addColumn();
       else this.#addRow();
       return;
@@ -445,9 +357,10 @@ export class DatabaseView {
   }
 
   focusCell(rowId: string, columnId: string, at: 'start' | 'end' = 'end'): void {
+    this.#rowViews?.reveal(rowId);
     const nodes = this.#cells.get(cellKey(rowId, columnId))?.[0];
     if (!nodes) return;
-    const target = nodes.text ?? nodes.input ?? nodes.button ?? nodes.progress;
+    const target = this.#readonly ? nodes.td : nodes.text ?? nodes.input ?? nodes.button ?? nodes.progress;
     if (!target) return;
     target.focus();
     if (nodes.text) placeCaret(nodes.text, at);
@@ -484,56 +397,22 @@ export class DatabaseView {
 
   /** ---- query & view state ---- */
 
-  #ensureQueryCache() {
-    const readonlyActiveViewId = this.#readonly ? this.#readonlyActiveViewId : null;
-    if (
-      this.#queryCache &&
-      this.#queryCache.data === this.#data &&
-      this.#queryCache.searchQuery === this.#searchQuery &&
-      this.#queryCache.readonly === this.#readonly &&
-      this.#queryCache.readonlyActiveViewId === readonlyActiveViewId &&
-      this.#queryCache.overrideVersion === this.#groupOverrideVersion
-    ) {
-      return this.#queryCache;
+  get #query(): DatabaseQuery {
+    const overrides = this.#readonly ? this.#groupOverrides : null;
+    const current = this.#queryCache;
+    if (current && current.data === this.#data && current.searchQuery === this.#searchQuery &&
+        current.readonlyActiveViewId === this.#readonlyActiveViewId && current.overrides === overrides) {
+      return current;
     }
-    const views = databaseViews(this.#data).map((view, index) => ({
-      ...view,
-      id: view.id ?? (index === 0 ? 'view-default' : `view-${index}`),
-      name: view.name ?? (view.type === 'board' ? 'Board' : 'Table'),
-      filters: view.filters ?? [],
-    }));
-    const activeView =
-      (readonlyActiveViewId !== null
-        ? views.find(view => view.id === readonlyActiveViewId)
-        : undefined) ??
-      views.find(view => view.id === this.#data.activeViewId) ??
-      views[0]!;
-    this.#queryCache = {
-      data: this.#data,
-      searchQuery: this.#searchQuery,
-      readonly: this.#readonly,
-      readonlyActiveViewId,
-      overrideVersion: this.#groupOverrideVersion,
-      views,
-      activeView,
-      rowsByViewId: new Map(),
-      groupsByViewId: new Map(),
-      statesByViewId: new Map(),
-    };
+    this.#queryCache = new DatabaseQuery(
+      this.#data, this.#searchQuery, this.#readonlyActiveViewId, overrides, this.#host.t
+    );
     return this.#queryCache;
   }
 
-  #views(): (DatabaseViewConfig & { id: string; name: string })[] {
-    return this.#ensureQueryCache().views;
-  }
-
-  #activeView(): DatabaseViewConfig & { id: string; name: string } {
-    return this.#ensureQueryCache().activeView;
-  }
-
-  #updateActiveView(patch: Partial<DatabaseViewConfig>): void {
-    const active = this.#activeView();
-    const views = this.#views().map(view => {
+  updateActiveView(patch: Partial<DatabaseViewConfig>): void {
+    const active = this.#query.activeView;
+    const views = this.#query.views.map(view => {
       if (view.id !== active.id) return view;
       const next: DatabaseViewConfig & { id: string; name: string } = {
         ...view,
@@ -551,58 +430,23 @@ export class DatabaseView {
   }
 
   #setActiveView(id: string): void {
-    if (id === this.#activeView().id) return;
+    if (id === this.#query.activeView.id) return;
     if (this.#readonly) {
       this.#readonlyActiveViewId = id;
       this.render();
       return;
     }
     const { view: _legacyView, sort: _legacySort, ...rest } = this.#data;
-    this.#host.commit({ ...rest, views: this.#views(), activeViewId: id });
+    this.#host.commit({ ...rest, views: this.#query.views, activeViewId: id });
   }
 
-  #viewColumns(view: DatabaseViewConfig = this.#activeView()): DatabaseViewColumn[] {
-    return this.#columnStates(view).map(item => {
-      const column: DatabaseViewColumn = { id: item.column.id, width: item.width };
-      if (item.hide) column.hide = true;
-      if (item.stat) column.stat = item.stat;
-      return column;
-    });
-  }
-
-  #viewsWithColumn(
-    columnId: string,
-    anchorId: string | null,
-    after: boolean,
-    width = 180,
-    copyFromId?: string
-  ): DatabaseViewConfig[] {
-    return this.#views().map(view => {
-      const columns = this.#viewColumns(view);
-      if (columns.some(column => column.id === columnId)) return view;
-      let index = anchorId
-        ? columns.findIndex(column => column.id === anchorId)
-        : columns.length;
-      if (index < 0) index = columns.length;
-      else if (after) index += 1;
-      const template = copyFromId
-        ? columns.find(column => column.id === copyFromId)
-        : undefined;
-      columns.splice(index, 0, {
-        ...(template ?? { id: columnId, width }),
-        id: columnId,
-      });
-      return { ...view, columns };
-    });
-  }
-
-  #patchViewColumn(
+  patchViewColumn(
     columnId: string,
     patch: Partial<DatabaseViewColumn>,
     options: { move?: number } = {}
   ): void {
-    const view = this.#activeView();
-    const columns = this.#viewColumns(view);
+    const view = this.#query.activeView;
+    const columns = this.#query.viewColumns(view);
     const index = columns.findIndex(column => column.id === columnId);
     if (index < 0) return;
     const current = columns[index];
@@ -611,7 +455,6 @@ export class DatabaseView {
         ...current,
         ...patch,
         id: current.id,
-        ...(patch.width !== undefined ? { width: patch.width } : {}),
       };
     }
     if (options.move) {
@@ -622,40 +465,40 @@ export class DatabaseView {
       }
     }
     const hiddenColumns = columns.filter(column => column.hide).map(column => column.id);
-    this.#updateActiveView({
+    this.updateActiveView({
       columns,
-      ...(hiddenColumns.length > 0 ? { hiddenColumns } : { hiddenColumns: [] }),
+      hiddenColumns,
     });
   }
 
-  #setFilterTree(filter: DatabaseFilterGroup): void {
+  setFilterTree(filter: DatabaseFilterGroup): void {
     const flat: DatabaseFilter[] = filter.conditions.filter(
       (item): item is DatabaseFilter => item.type !== 'group'
     );
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     if (filter.conditions.length > 0) this.#filterBarOpen.add(view.id);
     else this.#filterBarOpen.delete(view.id);
-    this.#updateActiveView({
+    this.updateActiveView({
       filter,
       filters: flat,
       filterMode: filter.op,
     });
   }
 
-  #setGroupProperty(key: string, patch: { hide?: boolean; collapsed?: boolean }): void {
+  setGroupProperty(key: string, patch: { hide?: boolean; collapsed?: boolean }): void {
     if (this.#readonly) {
       this.#groupOverrides.set(key, {
         ...(this.#groupOverrides.get(key) ?? {}),
         ...patch,
       });
-      this.#groupOverrideVersion += 1;
+      this.#queryCache = null;
       this.render();
       return;
     }
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     const groups = seedGroupSettings(
       view.groupProperties ?? [],
-      this.#groupsFor(view).map(group => group.key)
+      this.#query.groupsFor(view).map(group => group.key)
     );
     if (!groups.some(group => group.key === key)) groups.push({ key });
     const index = groups.findIndex(group => group.key === key);
@@ -663,135 +506,7 @@ export class DatabaseView {
       const current = groups[index];
       if (current) groups[index] = { ...current, ...patch };
     }
-    this.#updateActiveView({ groupProperties: groups });
-  }
-
-  #columnStates(
-    view: DatabaseViewConfig = this.#activeView()
-  ): ReturnType<typeof databaseViewColumnStates> {
-    const cache = this.#ensureQueryCache();
-    const key = view.id ?? '';
-    const cached = cache.statesByViewId.get(key);
-    if (cached) return cached;
-    const result = databaseViewColumnStates(this.#data, view);
-    cache.statesByViewId.set(key, result);
-    return result;
-  }
-
-  #visibleColumns(view: DatabaseViewConfig = this.#activeView()): DatabaseColumn[] {
-    return databaseVisibleColumns(this.#data, view);
-  }
-
-  #titleColumn(view: DatabaseViewConfig = this.#activeView()): DatabaseColumn | undefined {
-    return databaseTitleColumn(this.#data, view);
-  }
-
-  #queryRows(view: DatabaseViewConfig) {
-    const cache = this.#ensureQueryCache();
-    const key = view.id ?? '';
-    const cached = cache.rowsByViewId.get(key);
-    if (cached) return cached;
-    const filtered = filteredDatabaseRows(this.#data, view);
-    const matched =
-      this.#searchQuery.trim().length > 0
-        ? searchDatabaseRows(this.#data, filtered, this.#searchQuery)
-        : filtered;
-    const result = { filtered, matched };
-    cache.rowsByViewId.set(key, result);
-    return result;
-  }
-
-  #rowsFor(view: DatabaseViewConfig = this.#activeView()): DatabaseRow[] {
-    return this.#queryRows(view).matched;
-  }
-
-  #groupsFor(
-    view: DatabaseViewConfig = this.#activeView()
-  ): ReturnType<typeof groupFilteredDatabaseRows> {
-    const cache = this.#ensureQueryCache();
-    const key = view.id ?? '';
-    const cached = cache.groupsByViewId.get(key);
-    if (cached) return cached;
-    const { filtered, matched } = this.#queryRows(view);
-    const allowed = matched !== filtered
-      ? new Set(matched.map(row => row.id))
-      : null;
-    const hasOverrides = this.#readonly && this.#groupOverrides.size > 0;
-    const baseGroups = groupFilteredDatabaseRows(this.#data, view, filtered);
-    const groupedColumn = this.#data.columns.find(column => column.id === view.groupBy);
-    for (const group of baseGroups) {
-      if (!groupedColumn || groupedColumn.type === 'checkbox' || !group.key) {
-        group.label = this.#host.t(group.label);
-      }
-    }
-    const groups =
-      allowed || hasOverrides
-        ? baseGroups.map(group => {
-            const override = hasOverrides
-              ? this.#groupOverrides.get(group.key)
-              : undefined;
-            return {
-              ...group,
-              ...(override?.hide !== undefined ? { hidden: override.hide } : {}),
-              ...(override?.collapsed !== undefined
-                ? { collapsed: override.collapsed }
-                : {}),
-              ...(allowed
-                ? { rows: group.rows.filter(row => allowed.has(row.id)) }
-                : {}),
-            };
-          })
-        : baseGroups;
-    const result = view.hideEmptyGroups
-      ? groups.filter(group => group.rows.length > 0)
-      : groups;
-    cache.groupsByViewId.set(key, result);
-    return result;
-  }
-
-  #keyFor(data: DatabaseData): string {
-    const views = data.views ?? (data.view ? [data.view] : []);
-    return JSON.stringify({
-      readonly: this.#readonly,
-      variant: data.variant,
-      columns: data.columns.map(column => [
-        column.id,
-        column.name,
-        column.type,
-        column.options?.join('\u0001') ?? '',
-        column.data ?? null,
-      ]),
-      rows: data.rows.map(row => row.id),
-      activeViewId: data.activeViewId ?? null,
-      titleColumnId: data.titleColumnId ?? null,
-      views: views.map(view => ({
-        id: view.id ?? null,
-        name: view.name ?? null,
-        type: view.type,
-        filter: view.filter ?? null,
-        filters: view.filters,
-        filterMode: view.filterMode ?? 'and',
-        groupBy: view.groupBy ?? null,
-        groupProperties: view.groupProperties ?? [],
-        hideEmptyGroups: view.hideEmptyGroups === true,
-        sorts: view.sorts ?? (view.sort ? [view.sort] : []),
-        columns: view.columns ?? [],
-        hiddenColumns: view.hiddenColumns ?? [],
-        stats: view.stats ?? {},
-        header: view.header ?? null,
-        coverColumnId: view.coverColumnId ?? null,
-      })),
-      sort: data.sort ?? null,
-    });
-  }
-
-  #visibleKeyFor(view: DatabaseViewConfig = this.#activeView()): string {
-    if (view.type === 'board' || view.groupBy) {
-      return this.#groupsFor(view)
-        .map(group => `${group.key}:${group.rows.map(row => row.id).join(',')}`)
-        .join('\u0001');
-    }
-    return this.#rowsFor(view).map(row => row.id).join('\u0001');
+    this.updateActiveView({ groupProperties: groups });
   }
 
   /** ---- rendering ---- */
@@ -809,10 +524,11 @@ export class DatabaseView {
     this.#events = new AbortController();
     this.#popovers.closePopover();
     this.#richText.clearPendingMarks();
-    const hadFocus = this.element.contains((this.element.getRootNode() as ShadowRoot).activeElement);
-    const view = this.#activeView();
-    this.#structureKey = this.#keyFor(this.#data);
-    this.#visibleKey = this.#visibleKeyFor(view);
+    const focused = (this.element.getRootNode() as ShadowRoot).activeElement;
+    const hadFocus = this.element.contains(focused);
+    const view = this.#query.activeView;
+    this.#structureKey = databaseStructureKey(this.#data, this.#readonly);
+    this.#visibleKey = this.#query.visibleKeyFor(view);
     this.element.dataset.readonly = String(this.#readonly);
     this.element.dataset.view = view.type;
     this.element.replaceChildren();
@@ -855,10 +571,12 @@ export class DatabaseView {
     }
     headTop.append(title, count);
     const bar = el('div', 'nb-db-bar');
-    bar.append(this.#renderViewBar(view), tools);
+    const scroll = el('div', 'nb-db-scroll');
+    scroll.id = this.instanceId + '-panel';
+    scroll.setAttribute('role', 'tabpanel');
+    bar.append(this.#renderViewBar(view, scroll), tools);
     head.append(headTop, bar);
 
-    const scroll = el('div', 'nb-db-scroll');
     scroll.dataset.view = view.type;
     this.#scrollElement = scroll;
     const fillHandle = el('div', 'nb-db-fill-handle');
@@ -891,7 +609,11 @@ export class DatabaseView {
     this.element.append(scroll);
     this.#renderContent();
 
-    if (view.type === 'table' && this.#pendingFocus) {
+    // A tab switch rebuilds the entire bar. Restore its focus before any
+    // previously active cell, without moving focus from another control.
+    if (hadFocus && focused?.getAttribute('role') === 'tab') {
+      bar.querySelector<HTMLElement>('[aria-selected=true]')?.focus();
+    } else if (view.type === 'table' && this.#pendingFocus) {
       const pending = this.#pendingFocus;
       this.#pendingFocus = null;
       this.focusCell(pending.rowId, pending.columnId, pending.at);
@@ -915,7 +637,7 @@ export class DatabaseView {
   #renderContent(): void {
     const scroll = this.#scrollElement;
     if (!scroll) return;
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     this.#board.destroy();
     this.#cancelFillHandleFrame();
     this.#contentEvents.abort();
@@ -926,8 +648,7 @@ export class DatabaseView {
     this.#selectedTds.clear();
     this.#activeTds.clear();
     this.#clearRange();
-    this.#colElements = [];
-    this.#visibleKey = this.#visibleKeyFor(view);
+    this.#visibleKey = this.#query.visibleKeyFor(view);
     scroll.dataset.view = view.type;
     scroll.replaceChildren(
       view.type === 'board' ? this.#board.render(view) : this.#renderTable(view)
@@ -941,10 +662,10 @@ export class DatabaseView {
   #renderFilterBar(view: DatabaseViewConfig): HTMLElement | null {
     const group = databaseFilterGroup(view);
     if (group.conditions.length === 0) return null;
-    const viewId = this.#activeView().id;
+    const viewId = this.#query.activeView.id;
     if (!this.#readonly && !this.#filterBarOpen.has(viewId)) return null;
     const bar = el('div', 'nb-db-filter-bar');
-    bar.id = `${this.#instanceId}-filters`;
+    bar.id = `${this.instanceId}-filters`;
     bar.setAttribute('role', 'region');
     bar.setAttribute('aria-label', this.#host.t('Active filters'));
     for (const condition of group.conditions) {
@@ -974,28 +695,59 @@ export class DatabaseView {
     return bar;
   }
 
-  #renderViewBar(view: DatabaseViewConfig): HTMLElement {
+  #renderViewBar(view: DatabaseViewConfig, panel: HTMLElement): HTMLElement {
     const bar = el('div', 'nb-db-viewbar');
-    bar.setAttribute('role', 'tablist');
-    bar.setAttribute('aria-label', this.#host.t('Database views'));
-    for (const item of this.#views()) {
+    const tabs = el('div', 'nb-db-tabs');
+    tabs.setAttribute('role', 'tablist');
+    tabs.setAttribute('aria-label', this.#host.t('Database views'));
+    bar.append(tabs);
+    // Arrows only move focus. Native Enter/Space clicks activate the view.
+    tabs.addEventListener('keydown', event => {
+      if (imeKey(event) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const tab = event.target as HTMLButtonElement;
+      let next: Element | null;
+      switch (event.key) {
+        case 'Home': next = tabs.firstElementChild; break;
+        case 'End': next = tabs.lastElementChild; break;
+        case 'ArrowLeft': next = tab.previousElementSibling ?? tabs.lastElementChild; break;
+        case 'ArrowRight': next = tab.nextElementSibling ?? tabs.firstElementChild; break;
+        default: return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      if (next instanceof HTMLElement) next.focus();
+    }, { signal: this.#events.signal });
+    let selected: HTMLButtonElement;
+    for (const item of this.#query.views) {
+      const active = item === view;
       const button = btn('nb-db-viewtab', {
         title: item.name,
-        dataset: { active: String(item.id === view.id) },
+        dataset: { active: String(active) },
       });
       button.setAttribute('role', 'tab');
-      button.setAttribute('aria-selected', String(item.id === view.id));
+      button.setAttribute('aria-selected', String(active));
+      button.setAttribute('aria-controls', panel.id);
+      button.id = this.instanceId + '-tab-' + tabs.childElementCount;
+      if (active) {
+        selected = button;
+        panel.setAttribute('aria-labelledby', button.id);
+      } else {
+        // Tab exits the list even when an unselected tab has focus.
+        button.tabIndex = -1;
+        button.onfocus = () => { selected.tabIndex = -1; button.tabIndex = 0; };
+        button.onblur = () => { button.tabIndex = -1; selected.tabIndex = 0; };
+      }
       const typeIcon = iconSpan(item.type === 'board' ? 'database' : 'table', 'nb-db-viewtab-icon');
       button.append(typeIcon, el('span', undefined, item.name));
       button.addEventListener(
         'click',
         () => {
-          if (item.id === view.id) this.#popovers.openViewMenu(button);
+          if (active) this.#popovers.openViewMenu(button);
           else this.#setActiveView(item.id);
         },
         { signal: this.#events.signal }
       );
-      bar.append(button);
+      tabs.append(button);
     }
     if (!this.#readonly) {
       const add = btn('nb-db-viewtab nb-db-viewadd', {
@@ -1013,7 +765,7 @@ export class DatabaseView {
 
   #renderToolButtons(view: DatabaseViewConfig, tools: HTMLElement): void {
     if (!this.#readonly) {
-      const viewId = this.#activeView().id;
+      const viewId = this.#query.activeView.id;
       const activeFilterCount = databaseFilterGroup(view).conditions.length;
       const filter = btn('nb-db-btn', {
         icon: 'filter',
@@ -1029,7 +781,7 @@ export class DatabaseView {
       if (activeFilterCount > 0) {
         const open = this.#filterBarOpen.has(viewId);
         filter.setAttribute('aria-expanded', String(open));
-        if (open) filter.setAttribute('aria-controls', `${this.#instanceId}-filters`);
+        if (open) filter.setAttribute('aria-controls', `${this.instanceId}-filters`);
         else filter.removeAttribute('aria-controls');
       }
       filter.addEventListener('click', () => {
@@ -1147,32 +899,32 @@ export class DatabaseView {
 
   #nextViewName(type: 'table' | 'board'): string {
     const base = type === 'board' ? 'Board' : 'Table';
-    const names = new Set(this.#views().map(view => view.name));
+    const names = new Set(this.#query.views.map(view => view.name));
     if (!names.has(base)) return base;
     let count = 2;
     while (names.has(`${base} ${count}`)) count += 1;
     return `${base} ${count}`;
   }
 
-  #addView(type: 'table' | 'board'): void {
-    if (this.#views().length >= 100) return;
+  addView(type: 'table' | 'board'): void {
+    if (this.#query.views.length >= 100) return;
     const view = createDatabaseView(type, this.#nextViewName(type));
-    view.columns = this.#viewColumns().map(column => ({
+    view.columns = this.#query.viewColumns().map(column => ({
       id: column.id,
       ...(column.width !== undefined ? { width: column.width } : {}),
     }));
     if (type === 'board') {
-      const groupBy = this.#defaultGroupColumn();
+      const groupBy = this.defaultGroupColumn();
       if (groupBy) view.groupBy = groupBy;
     }
-    const views = [...this.#views(), view];
+    const views = [...this.#query.views, view];
     const { view: _legacyView, sort: _legacySort, ...rest } = this.#data;
     this.#host.commit({ ...rest, views, activeViewId: view.id });
   }
 
-  #moveView(direction: 1 | -1): void {
-    const views = this.#views();
-    const active = this.#activeView();
+  moveView(direction: 1 | -1): void {
+    const views = this.#query.views;
+    const active = this.#query.activeView;
     const index = views.findIndex(view => view.id === active.id);
     const target = index + direction;
     if (index < 0 || target < 0 || target >= views.length) return;
@@ -1188,9 +940,9 @@ export class DatabaseView {
 
   #renderTable(view: DatabaseViewConfig): HTMLElement {
     const wrapper = el('div', 'nb-db-table-area');
-    const columns = this.#visibleColumns(view);
+    const columns = this.#query.visibleColumns(view);
     if (view.groupBy) {
-      const groups = this.#groupsFor(view);
+      const groups = this.#query.groupsFor(view);
       if (groups.length === 0) {
         wrapper.append(el('div', 'nb-db-empty', this.#host.t('No groups')));
         return wrapper;
@@ -1212,7 +964,7 @@ export class DatabaseView {
         toggle.append(el('span', 'nb-db-group-chevron', collapsed ? '▸' : '▾'));
         toggle.addEventListener('click', event => {
           event.stopPropagation();
-          this.#setGroupProperty(group.key, { collapsed: !collapsed });
+          this.setGroupProperty(group.key, { collapsed: !collapsed });
         }, { signal: this.#contentEvents.signal });
         const addRow = iconBtn(
           'nb-db-group-add',
@@ -1231,7 +983,7 @@ export class DatabaseView {
           addRow
         );
         heading.addEventListener('click', () => {
-          this.#setGroupProperty(group.key, { collapsed: !collapsed });
+          this.setGroupProperty(group.key, { collapsed: !collapsed });
         }, { signal: this.#contentEvents.signal });
         section.append(heading);
         if (!collapsed) {
@@ -1241,7 +993,7 @@ export class DatabaseView {
       }
       return wrapper;
     }
-    wrapper.append(this.#renderTableGrid(view, columns, this.#rowsFor(view)));
+    wrapper.append(this.#renderTableGrid(view, columns, this.#query.rowsFor(view)));
     return wrapper;
   }
 
@@ -1253,10 +1005,10 @@ export class DatabaseView {
   ): HTMLTableElement {
     const table = el('table', 'nb-db-table');
     table.setAttribute('aria-label', this.#data.title?.trim() || this.#host.t('Database'));
-    const states = this.#columnStates(view).filter(state =>
+    const states = this.#query.columnStates(view).filter(state =>
       columns.some(column => column.id === state.column.id)
     );
-    const titleColumn = this.#titleColumn(view);
+    const titleColumn = this.#query.titleColumn(view);
     const opsColumnId =
       titleColumn && columns.some(column => column.id === titleColumn.id)
         ? titleColumn.id
@@ -1267,6 +1019,12 @@ export class DatabaseView {
       this.#renderTableBody(columns, rows, opsColumnId, groupKey),
       this.#renderTableFoot(columns, rows, states, groupKey)
     );
+    if (this.#rowViews) {
+      const count = rows.length + 1;
+      const foot = table.tFoot!.rows;
+      table.setAttribute('aria-rowcount', String(count + foot.length));
+      for (let i = 0; i < foot.length; i++) foot[i]!.setAttribute('aria-rowindex', String(count + i + 1));
+    }
     return table;
   }
 
@@ -1280,7 +1038,7 @@ export class DatabaseView {
     for (const state of states) {
       const col = document.createElement('col');
       col.style.width = `${state.width}px`;
-      this.#colElements.push(col);
+      col.dataset.columnId = state.column.id;
       colgroup.append(col);
     }
     // Absorb leftover width so the 24px gutter and 40px add-column stay fixed.
@@ -1320,6 +1078,9 @@ export class DatabaseView {
       }
       const chevron = iconSpan('chevron', 'nb-db-colhead-chevron');
       button.append(chevron);
+      if (!this.#readonly) resizeKeys(button, '.nb-db-col-head', delta =>
+        this.#commitColumnWidth(column.id, state.width + delta)
+      );
       const resizer = el('span', 'nb-db-resizer');
       resizer.setAttribute('role', 'separator');
       resizer.setAttribute('aria-orientation', 'vertical');
@@ -1388,8 +1149,33 @@ export class DatabaseView {
     groupKey?: string
   ): HTMLTableSectionElement {
     const tbody = document.createElement('tbody');
-    for (const row of rows) {
-      tbody.append(this.#renderTableRow(row, columns, opsColumnId));
+    if (groupKey === undefined && rows.length >= windowThreshold(this.viewport, 150)) {
+      const views = this.#rowViews = new ViewList<{ element: HTMLTableRowElement; destroy(): void }>();
+      this.#contentEvents.signal.addEventListener('abort', () => {
+        views.destroy();
+        this.#rowViews = undefined;
+      });
+      // Changes to order or membership rebuild the table. Value-only edits
+      // preserve the window, so read the current projection on each mount.
+      views.sync(tbody, rows, this.viewport, (index, existing) => {
+        if (existing) return existing;
+        const row = this.#query.rowsFor()[index]!;
+        const events = new AbortController();
+        const element = this.#renderTableRow(row, columns, opsColumnId, events.signal);
+        element.setAttribute('aria-rowindex', String(index + 2));
+        return {
+          element,
+          destroy: () => {
+            events.abort();
+            element.remove();
+            for (const column of columns) this.#cells.delete(cellKey(row.id, column.id));
+          },
+        };
+      }, true, () => [this.#active?.rowId,
+        (this.element.getRootNode() as ShadowRoot).activeElement?.closest('tr')?.dataset.rowId],
+        () => this.#syncSelectionVisuals());
+    } else {
+      for (const row of rows) tbody.append(this.#renderTableRow(row, columns, opsColumnId));
     }
     if (rows.length === 0) {
       const empty = el('tr', 'nb-db-empty-row');
@@ -1465,7 +1251,8 @@ export class DatabaseView {
   #renderTableRow(
     row: DatabaseRow,
     columns: readonly DatabaseColumn[],
-    opsColumnId: string | undefined
+    opsColumnId: string | undefined,
+    signal = this.#contentEvents.signal
   ): HTMLTableRowElement {
     const tr = document.createElement('tr');
     tr.dataset.rowId = row.id;
@@ -1482,7 +1269,7 @@ export class DatabaseView {
     }
     tr.append(handle);
     for (const column of columns) {
-      const td = this.#createCell(row, column);
+      const td = this.#createCell(row, column, signal);
       if (column.id === opsColumnId) {
         td.classList.add('has-row-ops');
         td.append(this.#renderRowOperations());
@@ -1556,15 +1343,15 @@ export class DatabaseView {
 
   /** ---- table drag, resize, selection & sync ---- */
 
-  #history(redo: boolean): void {
+  history(redo: boolean): void {
     if (this.#readonly) return;
     if (redo) this.#host.redo();
     else this.#host.undo();
     this.#board.syncValues(true);
   }
 
-  #defaultGroupColumn(): string | undefined {
-    const columns = this.#visibleColumns();
+  defaultGroupColumn(): string | undefined {
+    const columns = this.#query.visibleColumns();
     return (
       columns.find(column =>
         ['select', 'multi-select', 'checkbox'].includes(column.type)
@@ -1574,9 +1361,11 @@ export class DatabaseView {
 
   #startColumnResize(event: PointerEvent, column: DatabaseColumn): void {
     if (this.#readonly) return;
-    const index = this.#visibleColumns(this.#activeView()).findIndex(item => item.id === column.id);
-    const col = this.#colElements[index];
+    const col = (event.target as Element).closest('table')?.querySelector<HTMLTableColElement>(
+      'col[data-column-id="' + CSS.escape(column.id) + '"]'
+    );
     if (!col) return;
+    const original = col.style.width;
     event.preventDefault();
     event.stopPropagation();
     const startX = event.clientX;
@@ -1593,17 +1382,18 @@ export class DatabaseView {
         );
         col.style.width = `${width}px`;
       },
-      () => {
+      end => {
+        if (end.type === 'pointercancel') { col.style.width = original; return; }
         const width = Number.parseFloat(col.style.width);
         if (Number.isFinite(width)) this.#commitColumnWidth(column.id, width);
       }
     );
   }
 
-  #moveGroup(key: string, direction: 1 | -1): void {
-    const view = this.#activeView();
+  moveGroup(key: string, direction: 1 | -1): void {
+    const view = this.#query.activeView;
     if (!view.groupBy) return;
-    const groups = this.#groupsFor(view);
+    const groups = this.#query.groupsFor(view);
     const index = groups.findIndex(group => group.key === key);
     const target = index + direction;
     if (index < 0 || target < 0 || target >= groups.length) return;
@@ -1614,7 +1404,7 @@ export class DatabaseView {
     const settings = view.groupProperties ?? [];
     const byKey = new Map(settings.map(group => [group.key, group]));
     const order = mergeOrder(settings.map(group => group.key), keys);
-    this.#updateActiveView({
+    this.updateActiveView({
       groupProperties: order.map(groupKey => byKey.get(groupKey) ?? { key: groupKey }),
     });
   }
@@ -1646,14 +1436,14 @@ export class DatabaseView {
     if (selected.length === 0) return;
     const ids = new Set(selected.map(row => row.id));
     for (const id of ids) this.#selectedRows.delete(id);
-    this.#commitDeletedRows(ids);
+    this.commitDeletedRows(ids);
   }
 
   #selectedVisibleRows(): DatabaseRow[] {
     if (this.#selectedRows.size === 0) return [];
     const seen = new Set<string>();
     const rows: DatabaseRow[] = [];
-    for (const row of this.#renderedRows(this.#activeView())) {
+    for (const row of this.#renderedRows(this.#query.activeView)) {
       if (!this.#selectedRows.has(row.id) || seen.has(row.id)) continue;
       seen.add(row.id);
       rows.push(row);
@@ -1661,18 +1451,18 @@ export class DatabaseView {
     return rows;
   }
 
-  #addFilterForColumn(columnId: string): void {
+  addFilterForColumn(columnId: string): void {
     const column = this.#data.columns.find(item => item.id === columnId);
     if (!column) return;
-    const group = databaseFilterGroup(this.#activeView());
-    this.#setFilterTree({
+    const group = databaseFilterGroup(this.#query.activeView);
+    this.setFilterTree({
       ...group,
       conditions: [...group.conditions, defaultFilterForColumn(column)],
     });
   }
 
-  #moveColumn(columnId: string, direction: 1 | -1): void {
-    this.#patchViewColumn(columnId, {}, { move: direction });
+  moveColumn(columnId: string, direction: 1 | -1): void {
+    this.patchViewColumn(columnId, {}, { move: direction });
   }
 
   #beginThresholdDrag(
@@ -1694,7 +1484,7 @@ export class DatabaseView {
         moved = true;
       },
       endEvent => {
-        if (!moved) return;
+        if (!moved || endEvent.type === 'pointercancel') return;
         this.#suppressClick = true;
         window.setTimeout(() => {
           this.#suppressClick = false;
@@ -1723,15 +1513,15 @@ export class DatabaseView {
   }
 
   #moveColumnTo(columnId: string, targetId: string): void {
-    const view = this.#activeView();
-    const columns = this.#viewColumns(view);
+    const view = this.#query.activeView;
+    const columns = this.#query.viewColumns(view);
     const from = columns.findIndex(column => column.id === columnId);
     const to = columns.findIndex(column => column.id === targetId);
     if (from < 0 || to < 0 || from === to) return;
     const [column] = columns.splice(from, 1);
     if (!column) return;
     columns.splice(to, 0, column);
-    this.#updateActiveView({ columns });
+    this.updateActiveView({ columns });
   }
 
   #beginRowDrag(event: PointerEvent, rowId: string, groupKey?: string): void {
@@ -1749,11 +1539,43 @@ export class DatabaseView {
     return undefined;
   }
 
+  rowMoves(id: string, key?: string) {
+    const view = this.#query.activeView;
+    const groups = view.groupBy ? this.#query.groupsFor(view) : [];
+    const source = groups.find(group => key === undefined
+      ? group.rows.some(row => row.id === id)
+      : group.key === key);
+    const rows = source?.rows ?? this.#query.rowsFor(view);
+    const index = rows.findIndex(row => row.id === id);
+    const moves = [];
+    const board = view.type === 'board';
+    if (index >= 0 && !databaseSorts(view).length) {
+      for (const delta of [-1, 1]) {
+        const target = rows[index + delta];
+        if (target) moves.push({
+          label: delta < 0 ? 'Move up' : 'Move down',
+          action: () => board && source
+            ? this.#board.moveCard(id, source.key, target.id, delta < 0, source.key)
+            : this.#moveRowTo(id, target.id, source?.key),
+        });
+      }
+    }
+    if (board && source) {
+      for (const group of groups) {
+        if (group !== source) moves.push({
+          label: '→ ' + (group.label || this.#host.t('No value')),
+          action: () => this.#board.moveCard(id, group.key, undefined, false, source.key),
+        });
+      }
+    }
+    return moves;
+  }
+
   #moveRowTo(rowId: string, targetId: string, groupKey?: string): void {
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     if (view.type === 'table' && view.groupBy) {
       if (databaseSorts(view).length > 0) return;
-      const groups = this.#groupsFor(view);
+      const groups = this.#query.groupsFor(view);
       const group =
         groupKey !== undefined
           ? groups.find(item => item.key === groupKey)
@@ -1778,7 +1600,7 @@ export class DatabaseView {
           ? { ...setting, manuallyCardSort: order }
           : setting
       );
-      const views = this.#views().map(item =>
+      const views = this.#query.views.map(item =>
         item.id === view.id ? { ...item, groupProperties } : item
       );
       this.#host.commit({ ...this.#data, views });
@@ -1799,9 +1621,9 @@ export class DatabaseView {
       MIN_DATABASE_COLUMN_WIDTH,
       Math.min(MAX_DATABASE_COLUMN_WIDTH, Math.round(width))
     );
-    const view = this.#activeView();
-    const views = this.#views().map(item => {
-      const columns = this.#viewColumns(item).map(column =>
+    const view = this.#query.activeView;
+    const views = this.#query.views.map(item => {
+      const columns = this.#query.viewColumns(item).map(column =>
         item.id === view.id && column.id === columnId
           ? { ...column, width: value }
           : column
@@ -1818,7 +1640,7 @@ export class DatabaseView {
     });
   }
 
-  #duplicateColumn(columnId: string): void {
+  duplicateColumn(columnId: string): void {
     if (this.#data.columns.length >= 200) return;
     const source = this.#data.columns.find(column => column.id === columnId);
     if (!source) return;
@@ -1844,8 +1666,8 @@ export class DatabaseView {
         cells: { ...row.cells, [column.id]: cloneCell(cell) },
       };
     });
-    const view = this.#activeView();
-    const views = this.#viewsWithColumn(column.id, columnId, true, 180, columnId);
+    const view = this.#query.activeView;
+    const views = this.#query.viewsWithColumn(column.id, columnId, true, 180, columnId);
     this.#host.commit({
       ...this.#data,
       columns,
@@ -1855,10 +1677,10 @@ export class DatabaseView {
     });
   }
 
-  #updateCount(view: DatabaseViewConfig = this.#activeView()): void {
+  #updateCount(view: DatabaseViewConfig = this.#query.activeView): void {
     if (!this.#countElement) return;
     const total = this.#data.rows.length;
-    const shown = this.#rowsFor(view).length;
+    const shown = this.#query.rowsFor(view).length;
     const { t } = this.#host;
     const rowText = shown === total ? String(total)
       : t('{shown} of {total}').replaceAll('{shown}', String(shown)).replaceAll('{total}', String(total));
@@ -1874,7 +1696,7 @@ export class DatabaseView {
     else this.#cells.set(key, [nodes]);
   }
 
-  #currentCell(rowId: string, columnId: string): DatabaseCell | undefined {
+  currentCell(rowId: string, columnId: string): DatabaseCell | undefined {
     return this.#data.rows.find(row => row.id === rowId)?.cells[columnId];
   }
 
@@ -1895,7 +1717,6 @@ export class DatabaseView {
   }
 
   #syncValues(): void {
-    const root = this.element.getRootNode() as ShadowRoot;
     const prev = this.#syncedData;
     const prevColumnsSame = prev !== null && prev.columns === this.#data.columns;
     const prevRowById = prev
@@ -1919,31 +1740,7 @@ export class DatabaseView {
         if (!copies) continue;
         const value = column.type === 'checkbox' ? '' : cell?.text ?? '';
         for (const nodes of copies) {
-          if (nodes.text && !this.#richText.isComposing(nodes.text)) {
-            const target = nodes.text;
-            const updateText = (apply: () => void, nextLength: number): void => {
-              const focused = root.activeElement === target;
-              const saved = focused ? selectionOffsets(target) : null;
-              apply();
-              if (focused && saved) {
-                setSelectionOffsets(
-                  target,
-                  Math.min(saved.start, nextLength),
-                  Math.min(saved.end, nextLength)
-                );
-              }
-            };
-            const isRich = target.dataset.richText === 'true';
-            const signature = isRich ? runsSignature(cell?.runs) : '';
-            if (isRich && target.dataset.runs !== signature) {
-              const nextLength = cell?.runs ? runsLength(cell.runs) : value.length;
-              updateText(() => renderTextCellContent(target, cell, this.#host.resolvePage), nextLength);
-            } else if ((!isRich || !cell?.runs) && target.textContent !== value) {
-              updateText(() => {
-                target.textContent = value;
-              }, value.length);
-            }
-          }
+          if (nodes.text) updateTextField(this, nodes.text, cell, 'grid');
           if (nodes.input) {
             const inputValue =
               column.type === 'number' && !nodes.input.matches(':focus')
@@ -1952,7 +1749,7 @@ export class DatabaseView {
             if (nodes.input.value !== inputValue) nodes.input.value = inputValue;
           }
           if (nodes.button) {
-            this.#applyButtonLabel(nodes.button, column, cell);
+            updateButton(this, nodes.button, column, cell, 'grid');
           }
           if (nodes.progress && column.type === 'progress') {
             applyProgressState(nodes.progress, value, column.name);
@@ -1964,13 +1761,13 @@ export class DatabaseView {
     this.#board.syncValues();
     this.#syncStats();
     this.#detail.sync();
-    this.#updateCount(this.#activeView());
+    this.#updateCount(this.#query.activeView);
     this.#syncedData = this.#data;
   }
 
   #syncStats(): void {
-    const view = this.#activeView();
-    const states = this.#columnStates(view);
+    const view = this.#query.activeView;
+    const states = this.#query.columnStates(view);
     const stateByColId = new Map<string, (typeof states)[number]>();
     let hasAnyStat = false;
     for (const state of states) {
@@ -2006,9 +1803,9 @@ export class DatabaseView {
         }
         if (!rows) {
           if (groupKey === undefined) {
-            rows = this.#rowsFor(view);
+            rows = this.#query.rowsFor(view);
           } else {
-            groups ??= this.#groupsFor(view);
+            groups ??= this.#query.groupsFor(view);
             rows = groups.find(group => group.key === groupKey)?.rows ?? [];
           }
         }
@@ -2020,156 +1817,54 @@ export class DatabaseView {
 
   /** ---- table cells ---- */
 
-  #createCell(row: DatabaseRow, column: DatabaseColumn): HTMLTableCellElement {
+  #createCell(row: DatabaseRow, column: DatabaseColumn, signal: AbortSignal): HTMLTableCellElement {
     const td = el('td', `nb-db-cell nb-db-cell-${column.type}`);
     td.dataset.rowId = row.id;
     td.dataset.columnId = column.id;
     const cell = row.cells[column.id];
     const key = cellKey(row.id, column.id);
     const nodes: CellNodes = { td };
+    if (this.#readonly) {
+      td.tabIndex = 0;
+      td.onkeydown = event => {
+        if (event.key === 'Tab' && event.target === td)
+          this.#moveHorizontal(row.id, column.id, event.shiftKey ? -1 : 1, event);
+      };
+    }
 
-    if (column.type === 'checkbox') {
-      this.#createCheckboxCell(td, nodes, row, column, cell);
-    } else if (column.type === 'progress') {
-      this.#createProgressCell(td, nodes, row, column, cell);
-    } else if (
-      column.type === 'select' ||
-      column.type === 'multi-select' ||
-      column.type === 'files' ||
-      column.type === 'people' || isComputedColumn(column) ||
-      column.type === 'image'
-    ) {
-      this.#createPickerCell(td, nodes, row, column, cell);
-    } else if (column.type === 'number' || column.type === 'date') {
-      this.#createValueCell(td, nodes, row, column, cell);
+    if (column.type === 'progress') {
+      this.#createProgressCell(td, nodes, row, column, cell, signal);
     } else {
-      this.#createTextCell(td, nodes, row, column, cell);
-    }
-
-    this.#registerCell(key, nodes);
-    return td;
-  }
-
-  #createCheckboxCell(
-    td: HTMLTableCellElement,
-    nodes: CellNodes,
-    row: DatabaseRow,
-    column: DatabaseColumn,
-    cell: DatabaseCell | undefined
-  ): void {
-    const signal = this.#contentEvents.signal;
-    const button = iconBtn('nb-db-check', 'check', column.name, {
-      disabled: this.#readonly,
-    });
-    button.setAttribute('role', 'checkbox');
-    button.setAttribute('aria-checked', String(Boolean(cell?.checked)));
-    button.addEventListener(
-      'click',
-      event => {
-        event.preventDefault();
-        const checked = button.getAttribute('aria-checked') !== 'true';
-        button.setAttribute('aria-checked', String(checked));
-        this.#commitCell(
-          row.id,
-          column.id,
-          { ...(cell?.text ? { text: cell.text } : {}), checked },
-          `db:${row.id}:${column.id}`
-        );
-      },
-      { signal }
-    );
-    button.addEventListener(
-      'keydown',
-      event => this.#onCellKeyDown(event, row.id, column.id, 'checkbox'),
-      { signal }
-    );
-    td.append(button);
-    nodes.button = button;
-  }
-
-  #applyButtonLabel(
-    button: HTMLButtonElement,
-    column: DatabaseColumn,
-    cell: DatabaseCell | undefined
-  ): void {
-    const value = cell?.text ?? '';
-    switch (column.type) {
-      case 'formula':
-        button.textContent = databaseCellDisplay(cell,'formula');
-        const failed = /^#(?:SYNTAX|REF|CYCLE|TYPE|DIV0|LIMIT)$/.test(value);
-        button.classList.toggle('nb-db-error', failed);
-        button.title = failed ? this.#host.t('Formula error ') + value : this.#host.t('Edit formula');
-        break;
-      case 'relation':
-        applyMultiLabel(this.#host.t, button, cell?.values ?? [], column.name);
-        break;
-      case 'checkbox':
-        button.setAttribute('aria-checked', String(Boolean(cell?.checked)));
-        break;
-      case 'select':
-        applySelectLabel(this.#host.t, button, value, column.options, column.name);
-        break;
-      case 'multi-select':
-        applyMultiLabel(this.#host.t, button, cell?.values ?? [], column.name);
-        break;
-      case 'files':
-        applyFilesLabel(this.#host.t, button, cell?.files ?? [], column.name);
-        break;
-      case 'people':
-        applyPeopleLabel(this.#host.t, button, cell?.people ?? [], column.name);
-        break;
-      case 'image':
-        applyImageLabel(this.#host.t, button, this.#host.mediaUrl(value, 'image'), column.name);
-        break;
-    }
-  }
-
-  #createPickerCell(
-    td: HTMLTableCellElement,
-    nodes: CellNodes,
-    row: DatabaseRow,
-    column: DatabaseColumn,
-    cell: DatabaseCell | undefined
-  ): void {
-    const signal = this.#contentEvents.signal;
-    const className =
-      column.type === 'select'
-        ? 'nb-db-select'
-        : column.type === 'image'
-          ? 'nb-db-select nb-db-image-cell'
-          : 'nb-db-select nb-db-multi';
-    const button = btn(className, { disabled: this.#readonly });
-    this.#applyButtonLabel(button, column, cell);
-    const open = (): void => {
-      if (isComputedColumn(column)) {
-        this.#popovers.openComputed(column.id,button,column.type === 'relation' ? row.id : undefined);
-      } else if (column.type === 'select') {
-        this.#popovers.openSelectPopover(column.id, row.id, button);
-      } else if (column.type === 'image') {
-        this.#popovers.openImagePopover(column.id, row.id, button);
-      } else if (column.type === 'multi-select') {
-        this.#popovers.openMultiSelectPopover(column.id, row.id, button);
-      } else if (column.type === 'files') {
-        this.#popovers.openFilesPopover(column.id, row.id, button);
+      let control: HTMLElement;
+      let open: (() => void) | undefined;
+      if (column.type === 'checkbox') {
+        control = nodes.button = checkboxField(this, row, column, signal, 'grid');
+      } else if (column.type === 'number' || column.type === 'date') {
+        control = nodes.input = valueField(this, row, column, signal, 'grid',
+          input => this.#activateCellInput(input, row.id, column.id));
+      } else if (column.type === 'text' || column.type === 'url') {
+        const text = textField(this, row, column, signal, 'grid');
+        control = nodes.text = text;
+        if (!this.#readonly) text.addEventListener('focus',
+          () => this.#activateCellInput(text, row.id, column.id), { signal });
       } else {
-        this.#popovers.openPeoplePopover(column.id, row.id, button);
+        const picker = pickerField(this, row, column, signal, 'grid');
+        control = nodes.button = picker.button;
+        open = picker.open;
       }
-    };
-    button.addEventListener('click', open, { signal });
-    button.addEventListener(
-      'keydown',
-      event => {
-        if (!(event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.shiftKey) {
+      if (!nodes.text || !this.#readonly) control.addEventListener('keydown', event => {
+        if (open && !(event.metaKey || event.ctrlKey || event.shiftKey) && event.key === 'Enter') {
           event.preventDefault();
           open();
           return;
         }
-        this.#onCellKeyDown(event, row.id, column.id, column.type as CellKind);
-      },
-      { signal }
-    );
-    td.append(button);
-    nodes.button = button;
+        this.#onCellKeyDown(event, row.id, column.id, nodes.text ? 'text' : column.type);
+      }, { signal });
+      td.append(control);
+    }
+
+    this.#registerCell(key, nodes);
+    return td;
   }
 
   #createProgressCell(
@@ -2177,9 +1872,9 @@ export class DatabaseView {
     nodes: CellNodes,
     row: DatabaseRow,
     column: DatabaseColumn,
-    cell: DatabaseCell | undefined
+    cell: DatabaseCell | undefined,
+    signal: AbortSignal
   ): void {
-    const signal = this.#contentEvents.signal;
     const control = el('div', 'nb-db-progress');
     control.setAttribute('role', 'slider');
     control.setAttribute('aria-valuemin', '0');
@@ -2247,17 +1942,17 @@ export class DatabaseView {
               if (finishEvent.type === 'pointercancel') {
                 applyProgressState(
                   control,
-                  this.#currentCell(row.id, column.id)?.text,
+                  this.currentCell(row.id, column.id)?.text,
                   column.name
                 );
                 return;
               }
               if (lastPct === null) return;
               const nextValue = String(lastPct);
-              if ((this.#currentCell(row.id, column.id)?.text ?? '') === nextValue) {
+              if ((this.currentCell(row.id, column.id)?.text ?? '') === nextValue) {
                 return;
               }
-              this.#commitCell(row.id, column.id, { text: nextValue }, mergeKey);
+              this.commitCell(row.id, column.id, { text: nextValue }, mergeKey);
             }
           );
         },
@@ -2266,38 +1961,25 @@ export class DatabaseView {
       control.addEventListener(
         'keydown',
         event => {
+          const { key } = event;
+          let change: DatabaseCell | undefined;
           if (!event.metaKey && !event.ctrlKey && !event.altKey) {
-            if (event.key === 'Backspace' || event.key === 'Delete') {
-              event.preventDefault();
-              event.stopPropagation();
-              this.#commitCell(row.id, column.id, {}, mergeKey);
-              return;
-            }
-            if (event.key === 'Home') {
-              event.preventDefault();
-              event.stopPropagation();
-              this.#commitCell(row.id, column.id, { text: '0' }, mergeKey);
-              return;
-            }
-            if (event.key === 'End') {
-              event.preventDefault();
-              event.stopPropagation();
-              this.#commitCell(row.id, column.id, { text: '100' }, mergeKey);
-              return;
-            }
-            if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-              event.preventDefault();
-              event.stopPropagation();
-              const current =
-                parseProgressValue(this.#currentCell(row.id, column.id)?.text) ?? 0;
+            if (key === 'Backspace' || key === 'Delete') {
+              change = {};
+            } else if (key === 'Home' || key === 'End') {
+              change = { text: key === 'Home' ? '0' : '100' };
+            } else if (key === 'ArrowRight' || key === 'ArrowLeft') {
+              const current = parseProgressValue(this.currentCell(row.id, column.id)?.text) ?? 0;
               const step = event.shiftKey ? 1 : 5;
-              const next = Math.max(
-                0,
-                Math.min(100, current + (event.key === 'ArrowRight' ? step : -step))
-              );
-              this.#commitCell(row.id, column.id, { text: String(next) }, mergeKey);
-              return;
+              const next = current + (key === 'ArrowRight' ? step : -step);
+              change = { text: String(Math.max(0, Math.min(100, next))) };
             }
+          }
+          if (change) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.commitCell(row.id, column.id, change, mergeKey);
+            return;
           }
           this.#onCellKeyDown(event, row.id, column.id, 'progress');
         },
@@ -2315,162 +1997,25 @@ export class DatabaseView {
     nodes.progress = control;
   }
 
-  #createValueCell(
-    td: HTMLTableCellElement,
-    nodes: CellNodes,
-    row: DatabaseRow,
-    column: DatabaseColumn,
-    cell: DatabaseCell | undefined
-  ): void {
-    const signal = this.#contentEvents.signal;
-    const input = el('input', 'nb-db-input');
-    input.disabled = this.#readonly;
-    input.setAttribute('aria-label', column.name);
-    if (column.type === 'number') {
-      attachNumberInput(
-        input,
-        row,
-        column,
-        signal,
-        (rId, cId) => this.#currentCell(rId, cId),
-        (rId, cId, cellData, key) => this.#commitCell(rId, cId, cellData, key),
-        () => this.#activateCellInput(input, row.id, column.id)
-      );
-    } else {
-      input.type = 'text';
-      input.placeholder = 'YYYY-MM-DD';
-      input.value = cell?.text ?? '';
-      input.addEventListener(
-        'input',
-        () => {
-          this.#commitCell(
-            row.id,
-            column.id,
-            withText(this.#currentCell(row.id, column.id), input.value),
-            `db:${row.id}:${column.id}`
-          );
-        },
-        { signal }
-      );
-      input.addEventListener(
-        'focus',
-        () => this.#activateCellInput(input, row.id, column.id),
-        { signal }
-      );
-    }
-    input.addEventListener(
-      'keydown',
-      event => this.#onCellKeyDown(event, row.id, column.id, column.type as CellKind),
-      { signal }
-    );
-    td.append(input);
-    nodes.input = input;
-  }
-
-  #createTextCell(
-    td: HTMLTableCellElement,
-    nodes: CellNodes,
-    row: DatabaseRow,
-    column: DatabaseColumn,
-    cell: DatabaseCell | undefined
-  ): void {
-    const signal = this.#contentEvents.signal;
-    const text = el('div', 'nb-db-text');
-    text.contentEditable = this.#readonly ? 'false' : 'true';
-    text.spellcheck = false;
-    text.dataset.placeholder = column.type === 'url' ? 'https://…' : this.#host.t('Empty');
-    text.dataset.richText = String(column.type === 'text');
-    text.setAttribute('role', 'textbox');
-    text.setAttribute('aria-label', column.name);
-    if (column.type === 'text') {
-      text.classList.add('nb-db-rich-text');
-      renderTextCellContent(text, cell, this.#host.resolvePage);
-    } else {
-      text.textContent = cell?.text ?? '';
-    }
-    if (!this.#readonly) {
-      const commitCellText = (): void => {
-        if (column.type !== 'text') {
-          const value = (text.textContent ?? '').replace(/\r?\n/gu, ' ');
-          this.#commitCell(
-            row.id,
-            column.id,
-            withText(this.#currentCell(row.id, column.id), value),
-            `db:${row.id}:${column.id}`
-          );
-          return;
-        }
-        const runs = readCellRuns(text);
-        text.dataset.runs = runsSignature(runs.some(run => run.marks) ? runs : undefined);
-        this.#commitTextRuns(row.id, column.id, runs, `db:${row.id}:${column.id}`);
-      };
-      this.#richText.attachCompositionHandlers(
-        text,
-        commitCellText,
-        signal,
-        column.type === 'text'
-      );
-      text.addEventListener(
-        'input',
-        event => {
-          if (this.#richText.isComposing(text) || (event as InputEvent).isComposing) {
-            return;
-          }
-          commitCellText();
-        },
-        { signal }
-      );
-      if (column.type === 'text') {
-        this.#richText.attachRichTextHandlers(text, signal);
-      }
-      text.addEventListener(
-        'focus',
-        () => this.#activateCellInput(text, row.id, column.id),
-        { signal }
-      );
-      text.addEventListener(
-        'keydown',
-        event => this.#onCellKeyDown(event, row.id, column.id, 'text'),
-        { signal }
-      );
-      text.addEventListener(
-        'paste',
-        event => {
-          event.preventDefault();
-          const value = (event.clipboardData?.getData('text/plain') ?? '').replace(
-            /\r?\n/gu,
-            ' '
-          );
-          if (!value) return;
-          if (column.type === 'text') this.#richText.pasteIntoRichText(text, value);
-          else this.#richText.pastePlainText(text, value);
-        },
-        { signal }
-      );
-    }
-    td.append(text);
-    nodes.text = text;
-  }
-
   /** ---- data mutations ---- */
 
-  #commitTextRuns(
+  commitTextRuns(
     rowId: string,
     columnId: string,
     runs: readonly InlineRun[],
     mergeKey?: string
   ): void {
-    const current = this.#currentCell(rowId, columnId);
+    const current = this.currentCell(rowId, columnId);
     const cell: DatabaseCell = { ...(current ?? {}) };
     const text = plainText(runs);
     if (text) cell.text = text;
     else delete cell.text;
     if (runs.some(run => run.marks)) cell.runs = cloneRuns(runs);
     else delete cell.runs;
-    this.#commitCell(rowId, columnId, cell, mergeKey);
+    this.commitCell(rowId, columnId, cell, mergeKey);
   }
 
-  #commitRowPage(rowId: string, runs: readonly InlineRun[], mergeKey?: string): void {
+  commitRowPage(rowId: string, runs: readonly InlineRun[], mergeKey?: string): void {
     const rows = this.#data.rows.map(row => {
       if (row.id !== rowId) return row;
       if (runs.length === 0) {
@@ -2482,11 +2027,11 @@ export class DatabaseView {
     this.#host.commit({ ...this.#data, rows }, mergeKey ? { mergeKey } : undefined);
   }
 
-  #commitCell(rowId: string, columnId: string, cell: DatabaseCell, mergeKey?: string): void {
+  commitCell(rowId: string, columnId: string, cell: DatabaseCell, mergeKey?: string): void {
     if (this.#data.columns.find(c=>c.id === columnId)?.type === 'formula') return;
     const rows = this.#data.rows.map(row => {
       if (row.id !== rowId) return row;
-      const cells = { ...row.cells };
+      const cells = copyCells(row);
       const empty =
         !cell.text &&
         !cell.checked &&
@@ -2503,7 +2048,7 @@ export class DatabaseView {
   #addRow(columnId = this.#data.columns[0]?.id ?? '', groupKey?: string): string | null {
     if (this.#readonly) return null;
     const row = createDatabaseRow();
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     const groupColumn =
       groupKey !== undefined && view.groupBy
         ? this.#data.columns.find(column => column.id === view.groupBy)
@@ -2513,7 +2058,7 @@ export class DatabaseView {
     }
     this.#pendingFocus = {
       rowId: row.id,
-      columnId: columnId || this.#titleColumn()?.id || '',
+      columnId: columnId || this.#query.titleColumn()?.id || '',
       at: 'start',
     };
     this.#host.commit({ ...this.#data, rows: [...this.#data.rows, row] });
@@ -2521,22 +2066,33 @@ export class DatabaseView {
   }
 
   #addColumn(): void {
-    this.#addColumnOfType('text');
+    this.addColumnOfType('text');
   }
 
-  #addColumnOfType(type: DatabaseColumnType, openSettings = true): void {
+  addColumnOfType(type: DatabaseColumnType, openSettings = true): void {
     if (this.#readonly) return;
+    this.#insertColumn(type, null, false, openSettings);
+  }
+
+  insertColumn(anchorId: string, after: boolean): void {
+    this.#insertColumn('text', anchorId, after, true);
+  }
+
+  #insertColumn(
+    type: DatabaseColumnType, anchorId: string | null, after: boolean, openSettings: boolean
+  ): void {
     const column = createDatabaseColumn(`Column ${this.#data.columns.length + 1}`, type);
-    const view = this.#activeView();
-    const views = this.#viewsWithColumn(column.id, null, false);
+    const columns = [...this.#data.columns];
+    const index = anchorId === null ? -1 : columns.findIndex(item => item.id === anchorId);
+    columns.splice(index < 0 ? columns.length : after ? index + 1 : index, 0, column);
     this.#host.commit({
       ...this.#data,
-      columns: [...this.#data.columns, column],
-      views,
-      activeViewId: view.id,
+      columns,
+      views: this.#query.viewsWithColumn(column.id, anchorId, after),
+      activeViewId: this.#query.activeView.id,
     });
+    if (!openSettings) return;
     queueMicrotask(() => {
-      if (!openSettings) return;
       const button = this.element.querySelector<HTMLElement>(
         `th[data-column-id="${CSS.escape(column.id)}"] .nb-db-col-head`
       );
@@ -2544,7 +2100,7 @@ export class DatabaseView {
     });
   }
 
-  #commitDeletedRows(deletedIds: ReadonlySet<string>): void {
+  commitDeletedRows(deletedIds: ReadonlySet<string>): void {
     const views = this.#data.views
       ? pruneRowIdsFromViews(this.#data.views, deletedIds)
       : undefined;
@@ -2559,12 +2115,12 @@ export class DatabaseView {
     });
   }
 
-  #deleteRow(rowId: string): void {
-    this.#commitDeletedRows(new Set([rowId]));
+  deleteRow(rowId: string): void {
+    this.commitDeletedRows(new Set([rowId]));
     if (this.#active?.rowId === rowId) this.#active = null;
   }
 
-  #insertRow(anchorId: string | null, after: boolean): void {
+  insertRow(anchorId: string | null, after: boolean): void {
     const row = createDatabaseRow();
     const index = anchorId ? this.#data.rows.findIndex(item => item.id === anchorId) : -1;
     const rows = [...this.#data.rows];
@@ -2578,7 +2134,7 @@ export class DatabaseView {
     this.#host.commit({ ...this.#data, rows });
   }
 
-  #duplicateRow(rowId: string): void {
+  duplicateRow(rowId: string): void {
     const row = this.#data.rows.find(item => item.id === rowId);
     if (!row) return;
     const copy: DatabaseRow = {
@@ -2622,7 +2178,7 @@ export class DatabaseView {
     });
   }
 
-  #deleteColumn(columnId: string): void {
+  deleteColumn(columnId: string): void {
     if (this.#data.columns.length <= 1) return;
     const columns = this.#data.columns.filter(column => column.id !== columnId);
     const rows = clearDatabaseColumnCells(this.#data.rows, columnId);
@@ -2647,28 +2203,7 @@ export class DatabaseView {
     this.#host.commit(next);
   }
 
-  #insertColumn(anchorId: string, after: boolean): void {
-    const column = createDatabaseColumn(`Column ${this.#data.columns.length + 1}`);
-    const columns = [...this.#data.columns];
-    const index = columns.findIndex(item => item.id === anchorId);
-    columns.splice(index < 0 ? columns.length : after ? index + 1 : index, 0, column);
-    const view = this.#activeView();
-    const views = this.#viewsWithColumn(column.id, anchorId, after);
-    this.#host.commit({
-      ...this.#data,
-      columns,
-      views,
-      activeViewId: view.id,
-    });
-    queueMicrotask(() => {
-      const button = this.element.querySelector<HTMLElement>(
-        `th[data-column-id="${CSS.escape(column.id)}"] .nb-db-col-head`
-      );
-      if (button) this.#popovers.openColumnPopover(column.id, button);
-    });
-  }
-
-  #commitColumnFields(
+  commitColumnFields(
     columnId: string,
     name: string,
     type: DatabaseColumnType,
@@ -2706,19 +2241,19 @@ export class DatabaseView {
   /** ---- navigation ---- */
 
   #rows(): DatabaseRow[] {
-    return this.#navigationRows(this.#activeView());
+    return this.navigationRows(this.#query.activeView);
   }
 
-  #renderedRows(view: DatabaseViewConfig = this.#activeView()): DatabaseRow[] {
+  #renderedRows(view: DatabaseViewConfig = this.#query.activeView): DatabaseRow[] {
     if (view.type === 'table' && view.groupBy) {
-      return this.#groupsFor(view).flatMap(group =>
+      return this.#query.groupsFor(view).flatMap(group =>
         group.collapsed || group.hidden ? [] : group.rows
       );
     }
-    return this.#rowsFor(view);
+    return this.#query.rowsFor(view);
   }
 
-  #navigationRows(view: DatabaseViewConfig = this.#activeView()): DatabaseRow[] {
+  navigationRows(view: DatabaseViewConfig = this.#query.activeView): DatabaseRow[] {
     const seen = new Set<string>();
     const rows: DatabaseRow[] = [];
     for (const row of this.#renderedRows(view)) {
@@ -2729,17 +2264,13 @@ export class DatabaseView {
     return rows;
   }
 
-  #moveTab(rowId: string, columnId: string, backwards: boolean): void {
-    this.#moveHorizontal(rowId, columnId, backwards ? -1 : 1, true);
-  }
-
-  #moveVertical(rowId: string, columnId: string, direction: 1 | -1): void {
+  #moveVertical(rowId: string, columnId: string, direction: 1 | -1, insert = false): void {
     const rows = this.#rows();
     const index = rows.findIndex(row => row.id === rowId);
     if (index < 0) return;
     const next = rows[index + direction];
     if (!next) {
-      if (direction > 0 && !this.#readonly) this.#addRow(columnId);
+      if (insert && !this.#readonly) this.#addRow(columnId);
       return;
     }
     this.focusCell(next.id, columnId, direction > 0 ? 'start' : 'end');
@@ -2749,42 +2280,26 @@ export class DatabaseView {
     rowId: string,
     columnId: string,
     direction: 1 | -1,
-    addOnEnd = false
+    tab?: KeyboardEvent
   ): void {
     const rows = this.#rows();
-    const columns = this.#visibleColumns(this.#activeView());
-    const rowIndex = rows.findIndex(row => row.id === rowId);
-    const columnIndex = columns.findIndex(column => column.id === columnId);
-    if (rowIndex < 0 || columnIndex < 0) return;
-    let nextColumn = columnIndex + direction;
-    let nextRow = rowIndex;
-    if (nextColumn >= columns.length) {
-      nextColumn = 0;
-      nextRow += 1;
-    } else if (nextColumn < 0) {
-      nextColumn = columns.length - 1;
-      nextRow -= 1;
-    }
-    if (addOnEnd && nextRow >= rows.length) {
-      if (!this.#readonly) this.#addRow();
-      return;
-    }
-    const targetRow = rows[nextRow];
-    const targetColumn = columns[nextColumn];
-    if (targetRow && targetColumn) {
-      this.focusCell(
-        targetRow.id,
-        targetColumn.id,
-        addOnEnd || direction < 0 ? 'end' : 'start'
-      );
-    }
+    const columns = this.#query.visibleColumns();
+    const r = rows.findIndex(row => row.id === rowId);
+    const c = columns.findIndex(column => column.id === columnId);
+    if (r < 0 || c < 0) return;
+    const index = r * columns.length + c + direction;
+    const row = rows[Math.floor(index / columns.length)];
+    if (row) {
+      tab?.preventDefault();
+      this.focusCell(row.id, columns[index % columns.length]!.id, (tab || direction < 0) ? 'end' : 'start');
+    } else if (tab && this.#host.leaveGrid(direction < 0)) tab.preventDefault();
   }
 
   #onCellKeyDown(
     event: KeyboardEvent,
     rowId: string,
     columnId: string,
-    kind: CellKind
+    kind: DatabaseColumnType
   ): void {
     if (
       this.#richText.isComposingKey(
@@ -2812,12 +2327,9 @@ export class DatabaseView {
       event.preventDefault();
       return;
     }
-    const copies = this.#cells.get(cellKey(rowId, columnId)) ?? [];
-    const activeNode =
-      copies.find(copy => copy.td.contains(event.target as Node)) ?? copies[0];
+    const text = kind === 'text' ? (event.currentTarget as HTMLElement) : null;
     if (event.key === 'Tab') {
-      event.preventDefault();
-      this.#moveTab(rowId, columnId, event.shiftKey);
+      this.#moveHorizontal(rowId, columnId, event.shiftKey ? -1 : 1, event);
       return;
     }
     if (mod && event.key === 'Enter') {
@@ -2827,22 +2339,7 @@ export class DatabaseView {
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      if (kind === 'select') {
-        if (activeNode?.button) {
-          this.#popovers.openSelectPopover(columnId, rowId, activeNode.button);
-        }
-        return;
-      }
-      if (
-        kind === 'multi-select' ||
-        kind === 'files' ||
-        kind === 'people' ||
-        kind === 'image'
-      ) {
-        activeNode?.button?.click();
-        return;
-      }
-      this.#moveVertical(rowId, columnId, 1);
+      this.#moveVertical(rowId, columnId, 1, true);
       return;
     }
     if (event.key === 'Escape') {
@@ -2851,35 +2348,14 @@ export class DatabaseView {
       this.#host.focusAfter();
       return;
     }
-    if (
-      kind === 'text' ||
-      kind === 'select' ||
-      kind === 'checkbox' ||
-      kind === 'progress' ||
-      kind === 'image'
-    ) {
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        const dir = event.key === 'ArrowDown' ? 1 : -1;
-        if (
-          kind === 'text' &&
-          activeNode?.text &&
-          !caretAtBoundary(activeNode.text, dir > 0 ? 'end' : 'start')
-        ) {
-          return;
-        }
-        event.preventDefault();
-        this.#moveVertical(rowId, columnId, dir);
-      } else if (
-        (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
-        kind === 'text' &&
-        activeNode?.text
-      ) {
-        const dir = event.key === 'ArrowRight' ? 1 : -1;
-        if (!caretAtBoundary(activeNode.text, dir > 0 ? 'end' : 'start')) return;
-        event.preventDefault();
-        this.#moveHorizontal(rowId, columnId, dir);
-      }
-    }
+    if (kind === 'date' || kind === 'number') return;
+    const vertical = event.key === 'ArrowDown' || event.key === 'ArrowUp';
+    if (!vertical && !(text && (event.key === 'ArrowLeft' || event.key === 'ArrowRight'))) return;
+    const dir = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1;
+    if (text && !caretAtBoundary(text, dir > 0 ? 'end' : 'start')) return;
+    event.preventDefault();
+    if (vertical) this.#moveVertical(rowId, columnId, dir);
+    else this.#moveHorizontal(rowId, columnId, dir);
   }
 
   /** ---- range selection, fill handle & clipboard ---- */
@@ -2992,13 +2468,13 @@ export class DatabaseView {
     endColumn: number;
   } | null {
     if (!this.#range) return null;
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     const groupKey = this.#range.groupKey;
     const rows =
       groupKey !== undefined
-        ? this.#groupsFor(view).find(group => group.key === groupKey)?.rows ?? []
+        ? this.#query.groupsFor(view).find(group => group.key === groupKey)?.rows ?? []
         : this.#renderedRows(view);
-    const columns = this.#visibleColumns(view);
+    const columns = this.#query.visibleColumns(view);
     const startRow = rows.findIndex(row => row.id === this.#range?.startRowId);
     const endRow = rows.findIndex(row => row.id === this.#range?.endRowId);
     const startColumn = columns.findIndex(column => column.id === this.#range?.startColumnId);
@@ -3135,7 +2611,7 @@ export class DatabaseView {
     if (this.#readonly) return;
     const active = this.#active;
     if (!active) return;
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     const visibleRows = this.#renderedRows(view);
     const sourceRowIndex = visibleRows.findIndex(row => row.id === active.rowId);
     const column = this.#data.columns.find(item => item.id === active.columnId);
@@ -3143,6 +2619,7 @@ export class DatabaseView {
     const source = visibleRows[sourceRowIndex];
     if (!source) return;
     const groupKey = active.groupKey;
+    const previous = this.#range;
     let moved = false;
     beginWindowDrag(
       this.#contentEvents.signal,
@@ -3167,8 +2644,13 @@ export class DatabaseView {
         };
         this.#renderRange();
       },
-      () => {
+      end => {
         if (!moved) return;
+        if (end.type === 'pointercancel') {
+          this.#range = previous;
+          this.#renderRange();
+          return;
+        }
         const current = this.#rangeBounds();
         if (!current) return;
         const sourceCell = source.cells[column.id];
@@ -3176,7 +2658,7 @@ export class DatabaseView {
         for (let index = current.startRow; index <= current.endRow; index += 1) {
           const row = current.rows[index];
           if (!row || row.id === active.rowId) continue;
-          const cells = { ...row.cells };
+          const cells = copyCells(row);
           if (sourceCell) cells[column.id] = cloneCell(sourceCell);
           else delete cells[column.id];
           updated.set(row.id, { ...row, cells });
@@ -3221,7 +2703,7 @@ export class DatabaseView {
       ...this.#data,
       rows: this.#data.rows.map(row => {
         if (!selected.has(row.id)) return row;
-        const cells = { ...row.cells };
+        const cells = copyCells(row);
         for (const column of editable) {
           if (column.type === 'checkbox') cells[column.id] = { ...cells[column.id], checked: false };
           else delete cells[column.id];
@@ -3241,17 +2723,17 @@ export class DatabaseView {
     grid: string[][],
     groupKey?: string
   ): void {
-    const view = this.#activeView();
+    const view = this.#query.activeView;
     const group =
       groupKey !== undefined
-        ? this.#groupsFor(view).find(item => item.key === groupKey)
+        ? this.#query.groupsFor(view).find(item => item.key === groupKey)
         : undefined;
     const rows = group ? group.rows : this.#renderedRows(view);
     const groupColumn =
       group && view.groupBy
         ? this.#data.columns.find(column => column.id === view.groupBy)
         : undefined;
-    const visibleColumns = this.#visibleColumns(view);
+    const visibleColumns = this.#query.visibleColumns(view);
     const startRow = rows.findIndex(row => row.id === startRowId);
     const startColumn = visibleColumns.findIndex(column => column.id === startColumnId);
     if (startRow < 0 || startColumn < 0) return;
@@ -3272,7 +2754,7 @@ export class DatabaseView {
       if (!target) {
         target = createDatabaseRow();
         if (group && groupColumn) {
-          const cells = { ...target.cells };
+          const cells = copyCells(target);
           const groupCell = cellForGroupValue(groupColumn, undefined, group.key);
           if (Object.keys(groupCell).length > 0) cells[groupColumn.id] = groupCell;
           target = { ...target, cells };
@@ -3280,7 +2762,7 @@ export class DatabaseView {
         added.push(target);
       }
       const current = byId.get(target.id) ?? target;
-      const cells = { ...current.cells };
+      const cells = copyCells(current);
       values.forEach((value, columnOffset) => {
         const column = columns[startColumn + columnOffset];
         if (!column) return;
@@ -3349,7 +2831,7 @@ export class DatabaseView {
     const target = event.target;
     if (
       target === this.element &&
-      handleHistoryKey(event, redo => this.#history(redo), true)
+      handleHistoryKey(event, redo => this.history(redo), true)
     ) {
       return;
     }
@@ -3392,8 +2874,8 @@ export class DatabaseView {
 
   #selectedRowsText(): string {
     if (this.#selectedRows.size === 0) return '';
-    const view = this.#activeView();
-    const columns = this.#visibleColumns(view);
+    const view = this.#query.activeView;
+    const columns = this.#query.visibleColumns(view);
     return this.#selectedVisibleRows()
       .map(row =>
         columns
@@ -3527,7 +3009,7 @@ export class DatabaseView {
         }
         const sourceRows = Array.isArray(parsed.rows) ? parsed.rows : [];
         const rows = sourceRows.map(item => {
-          const cells: Record<string, DatabaseCell> = {};
+          const cells: Record<string, DatabaseCell> = Object.create(null);
           for (const [sourceId, cell] of Object.entries(item.cells ?? {})) {
             const mapping = columnMap.get(sourceId);
             if (!mapping) continue;

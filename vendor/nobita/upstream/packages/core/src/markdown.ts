@@ -122,6 +122,9 @@ function parseInline(text: string, allowLinks: boolean): InlineRun[] {
     buffer = '';
   };
 
+  // Underscores inside identifiers are literal, including doubled underscores.
+  const inWord = (i: number) => text[i] === '_' && /[\p{L}\p{N}_]/u.test(text[i - 1] ?? '') &&
+    /[\p{L}\p{N}_]/u.test(text[i + 1] ?? '');
   const findClosing = (token: string, from: number): number => {
     let pos = from;
     while (pos < text.length) {
@@ -141,7 +144,7 @@ function parseInline(text: string, allowLinks: boolean): InlineRun[] {
         pos += fence.length;
         continue;
       }
-      if (text.startsWith(token, pos)) return pos;
+      if (text.startsWith(token, pos) && !inWord(pos + token.length - 1)) return pos;
       pos += 1;
     }
     return -1;
@@ -189,54 +192,22 @@ function parseInline(text: string, allowLinks: boolean): InlineRun[] {
       }
     }
 
-    const triple = text.startsWith('***', index) || text.startsWith('___', index);
-    if (triple) {
-      const token = text.slice(index, index + 3);
-      const close = findClosing(token, index + 3);
-      if (close > index + 3) {
-        flush();
-        const inner = text.slice(index + 3, close);
-        for (const run of parseInline(inner, allowLinks)) {
-          runs.push(withMark(withMark(run, { bold: true }), { italic: true }));
-        }
-        index = close + 3;
-        continue;
-      }
-    }
-
-    const double = text.startsWith('**', index) || text.startsWith('__', index);
-    if (double) {
-      const token = text.slice(index, index + 2);
-      const close = findClosing(token, index + 2);
-      if (close > index + 2) {
-        flush();
-        const inner = text.slice(index + 2, close);
-        for (const run of parseInline(inner, allowLinks)) runs.push(withMark(run, { bold: true }));
-        index = close + 2;
-        continue;
-      }
-    }
-
-    if (text.startsWith('~~', index)) {
-      const close = findClosing('~~', index + 2);
-      if (close > index + 2) {
-        flush();
-        const inner = text.slice(index + 2, close);
-        for (const run of parseInline(inner, allowLinks)) runs.push(withMark(run, { strike: true }));
-        index = close + 2;
-        continue;
-      }
-    }
-
-    if (char === '*' || char === '_') {
-      const close = findClosing(char, index + 1);
-      if (close > index + 1 && text[close + 1] !== char) {
-        flush();
-        const inner = text.slice(index + 1, close);
-        if (inner.trim().length > 0) {
-          for (const run of parseInline(inner, allowLinks)) runs.push(withMark(run, { italic: true }));
-          index = close + 1;
-          continue;
+    if ((char === '*' || char === '_' || char === '~') && !inWord(index)) {
+      const token = [char.repeat(3), char.repeat(2), char].find(t => text.startsWith(t, index));
+      if (token && (char !== '~' || token.length === 2)) {
+        const from = index + token.length;
+        const close = findClosing(token, from);
+        if (close > from && (token.length !== 1 || text[close + 1] !== char)) {
+          const inner = text.slice(from, close);
+          if (inner.trim()) {
+            flush();
+            const marks: InlineMark = char === '~' ? { strike: true }
+              : token.length === 3 ? { bold: true, italic: true }
+              : token.length === 2 ? { bold: true } : { italic: true };
+            for (const run of parseInline(inner, allowLinks)) runs.push(withMark(run, marks));
+            index = close + token.length;
+            continue;
+          }
         }
       }
     }
@@ -435,11 +406,14 @@ export function markdownToBlocks(
       continue;
     }
 
-    if (trimmed.startsWith('```')) {
-      const language = trimmed.slice(3).trim() || 'text';
+    const fence = /^(`{3,})([^`]*)$/u.exec(trimmed);
+    if (fence) {
+      const language = fence[2]!.trim() || 'text';
       const body: string[] = [];
       index += 1;
-      while (index < lines.length && !(lines[index] ?? '').trimStart().startsWith('```')) {
+      while (index < lines.length) {
+        const closing = lines[index]!.trim();
+        if (closing.length >= fence[1]!.length && /^`+$/u.test(closing)) break;
         body.push(lines[index] ?? '');
         index += 1;
       }
@@ -661,7 +635,7 @@ function serializeRunsToMarkdown(
 }
 
 function runsToMarkdown(runs: readonly InlineRun[]): string {
-  return serializeRunsToMarkdown(runs, escapeInline, escapeInline, false);
+  return serializeRunsToMarkdown(runs, escapeInline, text => text, false);
 }
 
 function expandTableCodeNewlines(runs: readonly InlineRun[]): InlineRun[] {
@@ -723,11 +697,14 @@ function serializeBlocks(blocks: readonly Block[], depth: number, lines: string[
       case 'quote':
         lines.push(indentLines(text, `${pad}> `));
         break;
-      case 'code':
-        lines.push(`${pad}\`\`\`${block.props.language ?? ''}`);
-        lines.push(block.text.length > 0 ? plainText(block.text) : '');
-        lines.push(`${pad}\`\`\``);
+      case 'code': {
+        const body = plainText(block.text);
+        let fence = '```';
+        for (const match of body.matchAll(/`{3,}/gu))
+          if (match[0].length >= fence.length) fence = match[0] + '`';
+        lines.push(`${pad}${fence}${block.props.language ?? ''}`, body, `${pad}${fence}`);
         break;
+      }
       case 'divider':
         lines.push(`${pad}---`);
         break;
@@ -802,7 +779,7 @@ export function blocksToMarkdown(doc: Doc, options: { title?: boolean; resolveDa
     lines.push(`# ${doc.title.trim()}`, '');
   }
   serializeBlocks(doc.blocks, 0, lines, documentEvaluation(doc.blocks,options.resolveDatabase));
-  return `${lines.join('\n').replace(/\n{3,}/gu, '\n\n').trim()}\n`;
+  return `${lines.join('\n').trim()}\n`;
 }
 
 /** Markdown for a slice of one block plus its neighbours, used by copy. */

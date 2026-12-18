@@ -19,8 +19,10 @@ const outline = (...shapes: Shape[]): Icon => ({ attributes: outlineAttributes, 
 const filled = (...shapes: Shape[]): Icon => ({ attributes: filledAttributes, shapes });
 const path = (d: string): Shape => ['path', { d }];
 const outlinePath = (d: string): Icon => outline(path(d));
-const filledPath = (d: string): Icon =>
-  filled(['path', { fill: 'currentColor', 'fill-rule': 'evenodd', d, 'clip-rule': 'evenodd' }]);
+// Use centerlines for the 24-unit toolbar glyphs to avoid storing both edges.
+const stroke = (d: string): Icon => filled(['path', {
+  d, stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+}]);
 const dot = (cx: string, cy: string, r: string): Shape =>
   ['circle', { cx, cy, r, fill: 'currentColor', stroke: 'none' }];
 const rect = (x: string, y: string, width: string, height: string, rx: string): Shape =>
@@ -33,7 +35,7 @@ const glyph = (text: string): Icon => outline(['text', {
 }, text]);
 
 const listLines = path('M7.5 5h9M7.5 10h9M7.5 15h6');
-const textIcon = filledPath('M3.25 4A.75.75 0 0 1 4 3.25h16a.75.75 0 0 1 .75.75v2.667a.75.75 0 0 1-1.5 0V4.75h-6.5v14.5H16a.75.75 0 0 1 0 1.5H8a.75.75 0 0 1 0-1.5h3.25V4.75h-6.5v1.917a.75.75 0 0 1-1.5 0z');
+const textIcon = stroke('M4 6V4h16v2M12 4v16M8 20h8');
 const definitions = {
   text: textIcon,
   h1: glyph('H1'),
@@ -90,12 +92,12 @@ const definitions = {
   ),
   indent: outlinePath('M3 5h14M9 10h8M9 15h8M3 8.5 5.5 11 3 13.5'),
   outdent: outlinePath('M3 5h14M9 10h8M9 15h8M6 8.5 3.5 11 6 13.5'),
-  bold: filledPath('M6.25 4A.75.75 0 0 1 7 3.25h5.958c2.67 0 4.875 2.105 4.875 4.75 0 1.515-.723 2.853-1.843 3.72 1.626.764 2.76 2.383 2.76 4.28 0 2.645-2.204 4.75-4.875 4.75H7a.75.75 0 0 1-.75-.75zm1.5 8.75v6.5h6.125c1.886 0 3.375-1.477 3.375-3.25s-1.49-3.25-3.375-3.25zm0-1.5h5.208c1.886 0 3.375-1.477 3.375-3.25s-1.489-3.25-3.375-3.25H7.75z'),
-  italic: filledPath('M14.608 3.25H10.25a.75.75 0 0 0 0 1.5h3.34l-4.758 14.5H5a.75.75 0 0 0 0 1.5h8.75a.75.75 0 0 0 0-1.5h-3.34l4.758-14.5H19a.75.75 0 0 0 0-1.5h-4.392'),
-  underline: filledPath('M7.744 3.968a.808.808 0 1 0-1.616 0v7.003a5.656 5.656 0 1 0 11.313 0V3.968a.808.808 0 1 0-1.616 0v7.003a4.04 4.04 0 1 1-8.08 0zM4.458 19.32a.808.808 0 0 0 0 1.616h15.084a.808.808 0 1 0 0-1.616z'),
-  strike: filledPath('M8.406 7.464a3.468 3.468 0 0 1 6.59-1.513.77.77 0 0 0 1.385-.673 5.009 5.009 0 0 0-9.05 4.3h1.793a3.45 3.45 0 0 1-.718-2.114m6.512 8.476c0-.795-.268-1.528-.718-2.113h1.792a5.008 5.008 0 0 1-9.05 4.299.77.77 0 1 1 1.387-.673 3.468 3.468 0 0 0 6.589-1.513M4.297 10.905a.797.797 0 0 0 0 1.594h15.406a.797.797 0 0 0 0-1.594z'),
-  inlineCode: filledPath('M13.982 4.272a.75.75 0 0 1 .546.91l-3.6 14.4a.75.75 0 1 1-1.456-.364l3.6-14.4a.75.75 0 0 1 .91-.546M7.13 8.07a.75.75 0 0 1 0 1.06L4.06 12.2l3.07 3.07a.75.75 0 0 1-1.06 1.06l-3.6-3.6a.75.75 0 0 1 0-1.06l3.6-3.6a.75.75 0 0 1 1.06 0m9.74 0a.75.75 0 0 1 1.06 0l3.6 3.6a.75.75 0 0 1 0 1.06l-3.6 3.6a.75.75 0 1 1-1.06-1.06l3.07-3.07-3.07-3.07a.75.75 0 0 1 0-1.06'),
-  link: filledPath('M18.428 5.572a2.806 2.806 0 0 0-3.967 0l-.978.977a.75.75 0 0 1-1.06-1.06l.977-.978a4.305 4.305 0 1 1 6.089 6.089l-3.556 3.556a4.306 4.306 0 0 1-6.089 0 .75.75 0 0 1 1.061-1.061 2.805 2.805 0 0 0 3.968 0l3.555-3.556a2.806 2.806 0 0 0 0-3.967m-5.333 5.333a2.805 2.805 0 0 0-3.968 0l-3.555 3.556a2.806 2.806 0 0 0 3.967 3.967l.98-.979a.75.75 0 0 1 1.06 1.06l-.979.98A4.305 4.305 0 1 1 4.511 13.4l3.556-3.556a4.306 4.306 0 0 1 6.089 0 .75.75 0 0 1-1.061 1.061'),
+  bold: stroke('M7 4h6a4 4 0 0 1 0 8H7zm0 8h7a4 4 0 0 1 0 8H7z'),
+  italic: stroke('M10 4h9m-4.5 0-5 16M5 20h9'),
+  underline: stroke('M7 4v7a5 5 0 0 0 10 0V4M4.5 20h15'),
+  strike: stroke('M15.7 5.6A4.2 4.2 0 0 0 8 9m7 5a4.2 4.2 0 0 1-7.4 3.8M4 11.7h16'),
+  inlineCode: stroke('M14 5l-4 14M6.6 8.6 3 12.2l3.6 3.6m10.8-7.2 3.6 3.6-3.6 3.6'),
+  link: stroke('M13 6l1-1a3.55 3.55 0 0 1 5 5l-3.5 3.5a3.55 3.55 0 0 1-5 0M11 18l-1 1a3.55 3.55 0 0 1-5-5l3.5-3.5a3.55 3.55 0 0 1 5 0'),
   check: outlinePath('m4 10.5 4 4L16 5.5'),
   chevron: outlinePath('m6 8 4 4 4-4'),
   more: outline(
@@ -140,16 +142,17 @@ const definitions = {
   sortAsc: outlinePath('M6 15V5M3 8l3-3 3 3M11 7h6M11 10.5h4M11 14h2'),
   sortDesc: outlinePath('M6 5v10M3 12l3 3 3-3M11 7h2M11 10.5h4M11 14h6'),
   trashSmall: outlinePath('M4 6h12M8 3.5h4M6 6l.6 9.5a1.5 1.5 0 0 0 1.5 1.4h3.8a1.5 1.5 0 0 0 1.5-1.4L14 6'),
-  alignLeft: filledPath('M20.75 6a.75.75 0 0 0-.75-.75H5a.75.75 0 0 0 0 1.5h15a.75.75 0 0 0 .75-.75m-7 6a.75.75 0 0 0-.75-.75H5a.75.75 0 0 0 0 1.5h8a.75.75 0 0 0 .75-.75m3 6a.75.75 0 0 0-.75-.75H5a.75.75 0 0 0 0 1.5h11a.75.75 0 0 0 .75-.75'),
-  alignCenter: filledPath('M3.75 6a.75.75 0 0 1 .75-.75h15a.75.75 0 0 1 0 1.5h-15A.75.75 0 0 1 3.75 6m3.5 6a.75.75 0 0 1 .75-.75h8a.75.75 0 0 1 0 1.5H8a.75.75 0 0 1-.75-.75M6 17.25a.75.75 0 0 0 0 1.5h12a.75.75 0 0 0 0-1.5z'),
-  alignRight: filledPath('M4.25 6A.75.75 0 0 1 5 5.25h15a.75.75 0 0 1 0 1.5H5A.75.75 0 0 1 4.25 6m7 6a.75.75 0 0 1 .75-.75h8a.75.75 0 0 1 0 1.5h-8a.75.75 0 0 1-.75-.75m-3 6a.75.75 0 0 1 .75-.75h11a.75.75 0 0 1 0 1.5H9a.75.75 0 0 1-.75-.75'),
+  alignLeft: stroke('M5 6h15M5 12h8M5 18h11'),
+  alignCenter: stroke('M4.5 6h15M8 12h8M6 18h12'),
+  alignRight: stroke('M5 6h15M12 12h8M9 18h11'),
   clock: outline(
     ['circle', { cx: '10', cy: '10', r: '7' }],
     path('M10 6v4.3l2.8 1.7'),
   ),
   highlight: filled(
-    ['path', { fill: '#7C3AED', d: 'm5.83 16.441 2.088 2.089-1.34 1.339a.2.2 0 0 1-.18.055L3.37 19.34a.2.2 0 0 1-.103-.338z' }],
-    ['path', { fill: '#7A7A7A', 'fill-rule': 'evenodd', d: 'M19.01 3.638a2.86 2.86 0 0 0-3.885-.149l-7.804 6.695a2.86 2.86 0 0 0-.74 3.357l.154.337-1.058 1.058a.96.96 0 0 0 0 1.359l2.387 2.386a.96.96 0 0 0 1.359 0l1.058-1.058.336.154a2.86 2.86 0 0 0 3.358-.74l6.694-7.804a2.86 2.86 0 0 0-.148-3.884zm-2.908.99a1.36 1.36 0 0 1 1.847.07L19.66 6.41a1.36 1.36 0 0 1 .07 1.846l-5.088 5.932-4.472-4.472zM9.03 10.696l-.731.626a1.36 1.36 0 0 0-.352 1.597l.352.77c.137.3.081.665-.164.911l-1.015 1.015 1.624 1.625 1.015-1.015a.81.81 0 0 1 .911-.164l.77.351a1.36 1.36 0 0 0 1.597-.351l.627-.731z', 'clip-rule': 'evenodd' }],
+    ['path', { fill: '#7C3AED', d: 'M6 16.5 8 18.5 6.5 20 3 19.5Z' }],
+    ['path', { stroke: '#7A7A7A', 'stroke-width': '1.5', 'stroke-linejoin': 'round',
+      d: 'M6 15.5 7.5 14Q6 12 8 10.5L16 4a2 2 0 0 1 2.5 0l2 2a2 2 0 0 1 0 2.5l-6.5 8q-1.5 2-3.5.5L9 18.5ZM9 10l5.5 5.5' }],
   ),
   turnInto: textIcon,
   filter: outlinePath('M3.5 5.5h13M6 10h8M8.5 14.5h3'),

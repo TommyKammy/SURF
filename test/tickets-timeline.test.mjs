@@ -35,10 +35,10 @@ test('the TimelineKit bundle is the pinned MIT artifact with rebuild instruction
   const route = await readFile(`${root}public/routes/tickets.js`, 'utf8');
   const sha256 = createHash('sha256').update(artifact).digest('hex');
 
-  assert.equal(sha256, '9aa8c0dba56ae950fbb146188d61181139e77f60fd486822b0793ff7b6326032');
-  assert.match(manifest, /c6474ddcd1315f4c4aefc330a5298e052a757c59/);
+  assert.equal(sha256, 'a7d4e443f37e5fb6e96fbcf8537e3f1be589f93d4894e8a4e4798ac3f83e3295');
+  assert.match(manifest, /4f3e1981aa61fb4522462a0e99b44860e8bb704e/);
   assert.match(manifest, /node vendor\/timelinekit\/build\.mjs/);
-  assert.match(build, /const PINNED_REVISION = 'c6474ddcd1315f4c4aefc330a5298e052a757c59'/);
+  assert.match(build, /const PINNED_REVISION = '4f3e1981aa61fb4522462a0e99b44860e8bb704e'/);
   assert.match(license, /MIT License/);
   assert.match(license, /Copyright \(c\) 2026 Tomoaki Kawada/);
   assert.match(source, /import\('\.\/vendor\/timelinekit\/timelinekit\.js'\)/);

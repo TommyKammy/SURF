@@ -1,4 +1,5 @@
-import type { Block } from '@nobita/core';
+import type { NobitaOptions } from './editor.js';
+import type { Block, DatabaseRow } from '@nobita/core';
 
 /** Negative entries represent omitted height, positive/zero entries are document indices. */
 export function windowLayout(
@@ -21,7 +22,7 @@ export function windowLayout(
   return layout;
 }
 
-function scrollParent(body: HTMLElement): HTMLElement | Window {
+function scrollParent(body: HTMLElement, observer: ResizeObserver): HTMLElement | Window {
   for (
     let node: Node | null = body.parentNode;
     node;
@@ -32,8 +33,10 @@ function scrollParent(body: HTMLElement): HTMLElement | Window {
       node !== document.documentElement &&
       node instanceof HTMLElement &&
       /^(auto|scroll)$/.test(getComputedStyle(node).overflowY)
-    )
-      return node;
+    ) {
+      observer.observe(node);
+      if (node.scrollHeight > node.clientHeight) return node;
+    }
   }
   return window;
 }
@@ -45,9 +48,19 @@ const estimates: Partial<Record<Block['type'], number>> = {
   database: 240,
 };
 
+type Item = Block | DatabaseRow;
+
+export interface Viewport {
+  isPrinting: boolean;
+  virtualize: NobitaOptions['virtualize'];
+  windows: Set<Virtualizer>;
+  blockPins(): (string | null | undefined)[];
+  syncBlockSelection(): void;
+}
+
 // A single edit copies one path through the tree. For a bulk replacement,
 // rebuilding directly avoids comparing two whole snapshots before indexing.
-function sameLayoutOnEdit(previous: readonly Block[], next: readonly Block[], topLevel = true): boolean {
+function sameLayoutOnEdit(previous: readonly Item[], next: readonly Item[], topLevel = true): boolean {
   if (previous === next) return true;
   if (previous.length !== next.length) return false;
   let edit = -1;
@@ -59,9 +72,10 @@ function sameLayoutOnEdit(previous: readonly Block[], next: readonly Block[], to
   if (edit < 0) return true;
   const a = previous[edit]!;
   const b = next[edit]!;
-  // Only top-level block types contribute to the estimated offsets.
+  // Only types directly in this window contribute to its estimated offsets.
   return (
     a.id === b.id &&
+    'children' in a && 'children' in b &&
     (!topLevel || a.type === b.type) &&
     sameLayoutOnEdit(a.children, b.children, false)
   );
@@ -69,17 +83,28 @@ function sameLayoutOnEdit(previous: readonly Block[], next: readonly Block[], to
 
 export class Virtualizer {
   #parent: HTMLElement | Window = window;
-  #awaitingAttachment;
+  // A nested list is often built detached. Check its actual parent before
+  // anchoring, outside ResizeObserver delivery (observing a shallower node
+  // in the callback itself creates a resize loop warning in WebKit).
+  #checkParent = true;
+  #containers = new ResizeObserver(() => {
+    this.#checkParent = true;
+    this.#schedule();
+  });
   #observer;
   #heights = new Map<string, number>();
   #pending = new Map<string, number>();
-  #blocks: readonly Block[] = [];
+  #blocks: readonly Item[] = [];
   #indices = new Map<string, number>();
   #offsets = new Float64Array(1);
   #frame = 0;
   #schedule = () => {
     if (!this.#frame)
       this.#frame = requestAnimationFrame(() => {
+        if (this.#checkParent) {
+          this.#checkParent = false;
+          if (scrollParent(this.body, this.#containers) !== this.#parent) this.rebindParent();
+        }
         this.#frame = 0;
         this.refresh();
       });
@@ -87,27 +112,19 @@ export class Virtualizer {
   constructor(
     private body: HTMLElement,
     private overscan: number,
-    private refresh: () => void
+    private viewport: Viewport
   ) {
-    this.#awaitingAttachment = !body.isConnected;
+    viewport.windows.add(this);
     window.addEventListener('resize', this.#schedule);
     this.#observer = new ResizeObserver((entries) => {
-      if (this.#awaitingAttachment && body.isConnected) {
-        this.#awaitingAttachment = false;
-        this.rebindParent();
-      }
       for (const entry of entries) {
-        if (entry.target === this.#parent) {
-          this.#schedule();
-          continue;
-        }
         const el = entry.target as HTMLElement;
         const style = getComputedStyle(el);
         const height =
           (entry.borderBoxSize[0]?.blockSize ?? el.offsetHeight) +
           parseFloat(style.marginTop) +
           parseFloat(style.marginBottom);
-        const id = el.dataset.blockId!;
+        const id = el.dataset.blockId ?? el.dataset.rowId!;
         if (height > 0 && this.#heights.get(id) !== height) {
           this.#pending.set(id, height);
           this.#schedule();
@@ -117,12 +134,13 @@ export class Virtualizer {
     this.rebindParent();
     this.body.style.overflowAnchor = 'none';
   }
+  refresh!: (pins?: string[]) => void;
   rebindParent() {
     this.#parent.removeEventListener('scroll', this.#schedule);
-    if (this.#parent instanceof HTMLElement) this.#observer.unobserve(this.#parent);
-    this.#parent = scrollParent(this.body);
+    this.#containers.disconnect();
+    this.#parent = scrollParent(this.body, this.#containers);
     this.#parent.addEventListener('scroll', this.#schedule, { passive: true });
-    if (this.#parent instanceof HTMLElement) this.#observer.observe(this.#parent);
+    this.#containers.observe(this.body);
     this.#schedule();
   }
   anchor(views: Iterable<{ element: HTMLElement }>) {
@@ -135,6 +153,10 @@ export class Virtualizer {
       (this.#parent instanceof HTMLElement
         ? this.#parent.clientHeight
         : innerHeight);
+    const scroller = this.#parent instanceof HTMLElement ? this.#parent : document.documentElement;
+    // A jump to the end can replace a whole gap with taller, wrapped rows.
+    if (scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1)
+      return () => { scroller.scrollTop = scroller.scrollHeight; };
     for (const { element } of views) {
       const rect = element.getBoundingClientRect();
       if (rect.bottom > top && rect.top < bottom) {
@@ -158,6 +180,8 @@ export class Virtualizer {
     this.#observer.unobserve(el);
   }
   destroy() {
+    this.viewport.windows.delete(this);
+    this.#containers.disconnect();
     this.#observer.disconnect();
     this.#parent.removeEventListener('scroll', this.#schedule);
     window.removeEventListener('resize', this.#schedule);
@@ -174,7 +198,7 @@ export class Virtualizer {
     }
     return left;
   }
-  layout(blocks: readonly Block[], pins: (string | null | undefined)[]) {
+  layout(blocks: readonly Item[], pins: (string | null | undefined)[]) {
     const parent = this.#parent;
     const top =
       (parent instanceof HTMLElement
@@ -202,9 +226,9 @@ export class Virtualizer {
       this.#pending.clear();
       if (rebuild) {
         this.#indices.clear();
-        const index = (b: Block, i: number) => {
+        const index = (b: Item, i: number) => {
           this.#indices.set(b.id, i);
-          for (const child of b.children) index(child, i);
+          if ('children' in b) for (const child of b.children) index(child, i);
         };
         blocks.forEach(index);
         for (const id of this.#heights.keys())
@@ -217,7 +241,7 @@ export class Virtualizer {
         this.#offsets[i + 1] =
           this.#offsets[i]! +
           (this.#heights.get(b.id) ??
-            (estimates[b.type] ?? 32) + b.children.length * 32);
+            ('children' in b ? (estimates[b.type] ?? 32) + b.children.length * 32 : 34));
       }
     }
     if (delta) parent.scrollBy(0, delta);
@@ -239,5 +263,97 @@ export class Virtualizer {
       ),
       fixed
     );
+  }
+}
+
+export function windowThreshold({ virtualize }: Viewport, fallback: number) {
+  if (virtualize === false) return Infinity;
+  return typeof virtualize === 'object' ? virtualize.threshold ?? fallback : fallback;
+}
+
+// One reconciler for the editor body, child lists and ungrouped table rows.
+// Each window owns its measurements and releases its observers on eviction.
+export class ViewList<T extends { element: HTMLElement; destroy(evicted: boolean): void }> extends Map<string, T> {
+  #virtual: Virtualizer | undefined;
+  #layout: number[] | undefined;
+  #gaps: HTMLElement[] = [];
+
+  reveal(id: string) {
+    if (!this.has(id)) this.#virtual?.refresh([id]);
+  }
+
+  destroy(evicted = false) {
+    this.#virtual?.destroy();
+    for (const view of this.values()) view.destroy(evicted);
+    this.clear();
+  }
+
+  sync(
+    body: HTMLElement,
+    items: readonly Item[],
+    viewport: Viewport,
+    render: (index: number, existing?: T) => T,
+    preserve = true,
+    rowPins?: () => (string | undefined)[],
+    onRefresh = viewport.syncBlockSelection
+  ) {
+    const option = viewport.virtualize;
+    const config = typeof option === 'object' ? option : undefined;
+    const refresh = (pins?: string[]) => {
+      const virtual = this.#virtual;
+      const layout = !viewport.isPrinting && virtual
+        ? virtual.layout(items, [...(rowPins ? rowPins() : viewport.blockPins()), ...(pins ?? [])])
+        : undefined;
+      if (pins && layout && layout.length === this.#layout?.length &&
+          layout.every((n, i) => n === this.#layout![i])) return;
+      this.#layout = layout;
+      const restore = pins && virtual?.anchor(this.values());
+      for (const gap of this.#gaps) gap.remove();
+      this.#gaps.length = 0;
+      if (this.size) {
+        const ids = new Set(layout ? layout.filter(i => i >= 0).map(i => items[i]!.id) : items.map(b => b.id));
+        for (const [id, view] of this) {
+          if (ids.has(id)) continue;
+          virtual?.unobserve(view.element);
+          view.destroy((!!pins || preserve) && !!layout && !!virtual?.has(id));
+          this.delete(id);
+        }
+      }
+      let cursor = body.firstChild;
+      const insert = (index: number) => {
+        if (index < 0) {
+          const gap = document.createElement(rowPins ? 'tr' : 'div');
+          gap.contentEditable = 'false';
+          gap.setAttribute('aria-hidden', 'true');
+          gap.style.height = -index + 'px';
+          body.insertBefore(gap, cursor);
+          this.#gaps.push(gap);
+          return;
+        }
+        const id = items[index]!.id;
+        const view = render(index, this.get(id));
+        this.set(id, view);
+        if (view.element === cursor) cursor = cursor.nextSibling;
+        else body.insertBefore(view.element, cursor);
+        if (layout) virtual!.observe(view.element);
+      };
+      if (layout) layout.forEach(insert);
+      else for (let i = 0; i < items.length; i++) insert(i);
+      restore?.();
+      if (pins) onRefresh();
+    };
+    // Also window wide branches whose immediate children would collectively
+    // mount hundreds of nodes, even if each sibling list is short.
+    const threshold = windowThreshold(viewport, 300);
+    if (rowPins || items.length >= threshold ||
+        (items.length > 1 && option !== false && items.reduce((n, item) =>
+          n + ('children' in item ? item.children.length : 0), items.length) >= threshold)) {
+      this.#virtual ??= new Virtualizer(body, Math.max(0, config?.overscanPx ?? 800), viewport);
+      this.#virtual.refresh = (pins = []) => refresh(pins);
+    } else {
+      this.#virtual?.destroy();
+      this.#virtual = undefined;
+    }
+    refresh();
   }
 }

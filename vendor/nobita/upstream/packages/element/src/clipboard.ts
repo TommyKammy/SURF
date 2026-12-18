@@ -1,3 +1,4 @@
+import { marksFromElement } from './inline-dom.js';
 import {
   blocksToHtml,
   DatabaseEvalContext,
@@ -61,39 +62,14 @@ function tag(element: Element): string {
   return element.tagName.toUpperCase();
 }
 
-const TEXT_COLOR_BY_NAME: Record<string, TextColor> = {
-  red: 'red',
-  orange: 'orange',
-  yellow: 'yellow',
-  green: 'green',
-  teal: 'teal',
-  blue: 'blue',
-  purple: 'purple',
-  grey: 'grey',
-  gray: 'grey',
-};
-
 function parseCssColor(value: string): [number, number, number] | null {
   const input = value.trim().toLowerCase();
   if (input.startsWith('#')) {
-    const hex = input.slice(1);
-    if (hex.length === 3 || hex.length === 4) {
-      const r = parseInt(hex.charAt(0).repeat(2), 16);
-      const g = parseInt(hex.charAt(1).repeat(2), 16);
-      const b = parseInt(hex.charAt(2).repeat(2), 16);
-      return Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)
-        ? [r, g, b]
-        : null;
-    }
-    if (hex.length === 6 || hex.length === 8) {
-      const r = parseInt(hex.slice(0, 2), 16);
-      const g = parseInt(hex.slice(2, 4), 16);
-      const b = parseInt(hex.slice(4, 6), 16);
-      return Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)
-        ? [r, g, b]
-        : null;
-    }
-    return null;
+    let hex = input.slice(1);
+    if (!/^(?:[a-f0-9]{3,4}|[a-f0-9]{6}(?:[a-f0-9]{2})?)$/u.test(hex)) return null;
+    if (hex.length < 5) hex = hex.replace(/./gu, c => c + c);
+    const color = parseInt(hex.slice(0, 6), 16);
+    return [color >> 16, (color >> 8) & 255, color & 255];
   }
   const match =
     /^rgba?\(\s*(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)[\s,]+(\d+(?:\.\d+)?)(?:\s*[,/]\s*([\d.]+))?\s*\)$/u.exec(
@@ -126,16 +102,10 @@ function nearestTextColor(
 
 function cssColorToTextColor(value: string): TextColor | undefined {
   const input = value.trim().toLowerCase();
-  const named = TEXT_COLOR_BY_NAME[input];
-  if (named) return named;
-  const affine =
-    /--affine-text-highlight-foreground-(red|orange|yellow|green|teal|blue|purple|grey)/u.exec(
-      input
-    );
-  if (affine?.[1] && isTextColor(affine[1])) return affine[1];
-  const own =
-    /--nb-fg-(red|orange|yellow|green|teal|blue|purple|grey)/u.exec(input);
-  if (own?.[1] && isTextColor(own[1])) return own[1];
+  if (input === 'gray') return 'grey';
+  if (isTextColor(input)) return input;
+  const name = /--(?:affine-text-highlight-foreground|nb-fg)-([a-z]+)/u.exec(input)?.[1];
+  if (isTextColor(name)) return name;
   const rgb = parseCssColor(input);
   return rgb ? nearestTextColor(rgb) : undefined;
 }
@@ -148,10 +118,6 @@ function styleColor(element: Element): string | undefined {
 }
 
 function textColorForElement(element: Element): TextColor | undefined {
-  const explicit =
-    element.getAttribute('data-nb-color') ??
-    element.getAttribute('data-text-color');
-  if (isTextColor(explicit)) return explicit;
   if (tag(element) !== 'MARK') {
     const data = element.getAttribute('data-color');
     if (isTextColor(data)) return data;
@@ -161,10 +127,6 @@ function textColorForElement(element: Element): TextColor | undefined {
 }
 
 function highlightForElement(element: Element): HighlightColor | undefined {
-  const explicit =
-    element.getAttribute('data-nb-highlight') ??
-    element.getAttribute('data-highlight');
-  if (isHighlightColor(explicit)) return explicit;
   if (tag(element) === 'MARK') {
     const style = element.getAttribute('style') ?? '';
     if (/background-color\s*:\s*transparent/iu.test(style)) return undefined;
@@ -175,73 +137,11 @@ function highlightForElement(element: Element): HighlightColor | undefined {
 }
 
 function marksForElement(element: Element, inherited: InlineMark | undefined): InlineMark | undefined {
-  const next: InlineMark = { ...(inherited ?? {}) };
+  const next: InlineMark = marksFromElement(element, inherited) ?? {};
   const color = textColorForElement(element);
   if (color) next.color = color;
   const highlight = highlightForElement(element);
   if (highlight) next.highlight = highlight;
-  const mentionId =
-    element.getAttribute('data-nb-mention-id') ??
-    element.getAttribute('data-mention-id');
-  const mentionLabel =
-    element.getAttribute('data-nb-mention-label') ??
-    element.getAttribute('data-mention-label');
-  if (mentionId && mentionLabel) {
-    const kind =
-      element.getAttribute('data-nb-mention-kind') ??
-      element.getAttribute('data-mention-kind');
-    next.mention = {
-      id: mentionId,
-      label: mentionLabel,
-      ...(kind ? { kind } : {}),
-    };
-  }
-  const pageId =
-    element.getAttribute('data-nb-page-id') ??
-    element.getAttribute('data-page-id');
-  if (pageId) {
-    const pageTitle =
-      element.getAttribute('data-nb-page-title') ??
-      element.getAttribute('data-page-title') ??
-      element.textContent?.trim() ??
-      'Untitled page';
-    const pageIcon =
-      element.getAttribute('data-nb-page-icon') ??
-      element.getAttribute('data-page-icon');
-    next.page = {
-      id: pageId,
-      title: pageTitle || 'Untitled page',
-      ...(pageIcon ? { icon: pageIcon } : {}),
-    };
-  }
-  switch (tag(element)) {
-    case 'STRONG':
-    case 'B':
-      next.bold = true;
-      break;
-    case 'EM':
-    case 'I':
-      next.italic = true;
-      break;
-    case 'U':
-      next.underline = true;
-      break;
-    case 'S':
-    case 'STRIKE':
-    case 'DEL':
-      next.strike = true;
-      break;
-    case 'CODE':
-      next.code = true;
-      break;
-    case 'A': {
-      const href = element.getAttribute('href');
-      if (!pageId && href && /^(https?:|mailto:|#|\/)/iu.test(href)) next.link = href;
-      break;
-    }
-    default:
-      break;
-  }
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
@@ -272,6 +172,7 @@ function inlineRuns(
     if (name === 'INPUT' || name === 'BUTTON' || name === 'SCRIPT' || name === 'STYLE') return;
     if (name === 'IMG') {
       if (onImage && node.getAttribute('src')) onImage(node, cleanRuns(runs.splice(0)));
+      else pushRun(runs, node.getAttribute('alt') ?? '', marks);
       return;
     }
     const next = marksForElement(node, marks);
@@ -426,7 +327,8 @@ function convertElement(element: Element, out: Block[], media: boolean): void {
     case 'IMG': {
       const src = element.getAttribute('src');
       const alt = element.getAttribute('alt');
-      if (src) out.push(createBlock('image', { props: { src, ...(alt && { alt }) } }));
+      if (src && media) out.push(createBlock('image', { props: { src, ...(alt && { alt }) } }));
+      else if (alt) out.push(createBlock('paragraph', { text: alt }));
       return;
     }
     case 'TABLE': {
@@ -485,20 +387,13 @@ function convertElement(element: Element, out: Block[], media: boolean): void {
   }
 }
 
-export function htmlToBlocks(html: string, inert = false): Block[] {
+export function htmlToBlocks(html: string, includeImages = false): Block[] {
   if (!html.trim()) return [];
   const out: Block[] = [];
-  let body: HTMLElement | DocumentFragment;
-  if (inert) {
-    // Template contents do not load resources while decoding clipboard HTML.
-    const template = document.createElement('template');
-    template.innerHTML = html;
-    body = template.content;
-  } else {
-    body = new DOMParser().parseFromString(html, 'text/html').body;
-  }
-
-  convertChildren(body, out, inert);
+  // A template keeps external resources inert even when no media policy is set.
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  convertChildren(template.content, out, includeImages);
   return out;
 }
 

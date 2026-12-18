@@ -8,8 +8,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
 
-const PINNED_REVISION = 'fe7a0184328546b2abe9289397d76e196dcf5480';
-const PINNED_TREE = '79d685753a328138370ae481c778e2a2578b9628';
+const PINNED_REVISION = '028e57c57e24d353c4fbacc8ab1ecc95be6c8997';
+const PINNED_TREE = 'f8ba93039a038402371c3f2b70228e2378034eca';
 const ESBUILD_VERSION = '0.28.2';
 
 const here = dirname(fileURLToPath(import.meta.url));

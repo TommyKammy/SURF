@@ -67,6 +67,12 @@ export interface JournalScope {
 }
 export type JournalItem = (index: number, fingerprint: string, send: (key: string) => Promise<JsonObject>, scope?: JournalScope) => Promise<JsonObject>;
 export interface NodeType {
+    /** Trusted host declaration for strict workflows. Change the implementation ID when
+     * semantics change without a new typeVersion. External results cannot feed decisions. */
+    determinism?: {
+        kind: 'input' | 'pure' | 'external';
+        implementationId: string;
+    };
     /**
      * The `settings.onError` modes this node type supports. Omitted means all of them.
      * `'stop'` is always allowed. Declare this when an error mode would misroute items,
@@ -100,7 +106,11 @@ export interface NodeType {
         inputs: PortDef[];
         outputs: PortDef[];
     };
+    /** At a join, treat connected branches skipped due to empty output as empty inputs. */
+    acceptSkippedInputs?: boolean;
     parameters: ParamSchema[];
+    /** Values written when adding a new node in the editor. Existing documents keep their schema defaults. */
+    initialParameters?: WorkflowNode['parameters'];
     credentials?: CredentialSlot[];
     execute?: (ctx: NodeContext) => Promise<NodeOutput> | NodeOutput;
     trigger?: (ctx: TriggerContext) => Promise<TriggerHandle> | TriggerHandle;
@@ -273,7 +283,10 @@ export interface DisplayOptions {
     hide?: Record<string, Condition[]>;
 }
 export type FilterOperator = 'equals' | 'notEquals' | 'contains' | 'notContains' | 'startsWith' | 'endsWith' | 'regex' | 'gt' | 'gte' | 'lt' | 'lte' | 'isEmpty' | 'isNotEmpty' | 'isTrue' | 'isFalse' | 'exists' | 'notExists';
+export type EvidenceKind = 'dependency' | 'decision';
 export interface NodeContext {
+    /** Record an immutable decision dependency for an opted-in host. */
+    recordEvidence?(kind: EvidenceKind, value: unknown): void;
     /** Input row of the callable entry associated with this output row. */
     callablePairing?(index: number): PairedItem[];
     resume?: WaitResult;

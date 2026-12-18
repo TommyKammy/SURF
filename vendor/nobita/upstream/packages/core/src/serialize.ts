@@ -126,6 +126,7 @@ export function parseDoc(input: unknown): Doc {
     }
   }
   if (!isRecord(value)) return createDoc();
+  if (Number(value.version) > 1) throw new RangeError('Unsupported document version');
   const seen = new Set<string>();
   const blocks: Block[] = [];
   if (Array.isArray(value.blocks)) {
@@ -191,65 +192,64 @@ function blockInnerHtml(block: Block): string {
 export function blocksToHtml(blocks: readonly Block[], context = documentEvaluation(blocks)): string {
   const out: string[] = [];
   for (const block of blocks) {
+    const id = `data-block-id="${escapeHtml(block.id)}"`;
     const inner = blockInnerHtml(block);
     const align = block.props.align ? ` style="text-align:${block.props.align}"` : '';
     const children = block.children.length > 0 ? `\n${blocksToHtml(block.children, context)}` : '';
     switch (block.type) {
       case 'heading': {
         const level = block.props.level ?? 1;
-        out.push(`<h${level} data-block-id="${block.id}"${align}>${inner}</h${level}>`);
+        out.push(`<h${level} ${id}${align}>${inner}</h${level}>${children}`);
         break;
       }
       case 'bulleted':
-        out.push(`<ul><li data-block-id="${block.id}"${align}>${inner}${children}</li></ul>`);
+        out.push(`<ul><li ${id}${align}>${inner}${children}</li></ul>`);
         break;
       case 'numbered':
-        out.push(`<ol><li data-block-id="${block.id}"${align}>${inner}${children}</li></ol>`);
+        out.push(`<ol><li ${id}${align}>${inner}${children}</li></ol>`);
         break;
       case 'todo':
         out.push(
-          `<ul class="nb-todo"><li data-block-id="${block.id}"${align}>` +
+          `<ul class="nb-todo"><li ${id}${align}>` +
             `<input type="checkbox" disabled${block.props.checked ? ' checked' : ''}> ${inner}${children}</li></ul>`
         );
         break;
       case 'quote':
-        out.push(`<blockquote data-block-id="${block.id}"${align}>${inner}${children}</blockquote>`);
+        out.push(`<blockquote ${id}${align}>${inner}${children}</blockquote>`);
         break;
       case 'code':
         out.push(
-          `<pre data-block-id="${block.id}"><code data-language="${escapeHtml(
+          `<pre ${id}><code data-language="${escapeHtml(
             block.props.language ?? 'text'
-          )}">${escapeHtml(blockInnerText(block))}</code></pre>`
+          )}">${escapeHtml(blockInnerText(block))}</code></pre>${children}`
         );
         break;
       case 'divider':
-        out.push(`<hr data-block-id="${block.id}">`);
+        out.push(`<hr ${id}>${children}`);
         break;
       case 'callout':
         out.push(
-          `<aside class="nb-callout nb-callout-${block.props.tone ?? 'info'}" data-block-id="${block.id}">${inner}${children}</aside>`
+          `<aside class="nb-callout nb-callout-${block.props.tone ?? 'info'}" ${id}>${inner}${children}</aside>`
         );
         break;
       case 'image':
         out.push(
-          `<figure data-block-id="${block.id}"><img src="${escapeHtml(safeImageSrc(block.props.src) ?? '')}" alt="${escapeHtml(
+          `<figure ${id}><img src="${escapeHtml(safeImageSrc(block.props.src) ?? '')}" alt="${escapeHtml(
             block.props.alt ?? ''
           )}">${
             block.props.caption
               ? `<figcaption>${escapeHtml(block.props.caption)}</figcaption>`
               : ''
-          }</figure>`
+          }</figure>${children}`
         );
         break;
       case 'database':
         out.push(
-          block.props.database
-            ? `<div data-block-id="${block.id}">${databaseToHtml(context.project(block.props.database))}</div>`
-            : `<div data-block-id="${block.id}"></div>`
+          `<div ${id}>${block.props.database ? databaseToHtml(context.project(block.props.database)) : ''}</div>${children}`
         );
         break;
       case 'table':
-        out.push(`${tableToHtml(block)}${children}`);
+        out.push(`${tableToHtml(block, id)}${children}`);
         break;
       case 'page': {
         const pageId = block.props.pageId ?? '';
@@ -258,7 +258,7 @@ export function blocksToHtml(blocks: readonly Block[], context = documentEvaluat
           ? `<span aria-hidden="true">${escapeHtml(block.props.pageIcon)}</span> `
           : '';
         out.push(
-          `<a class="nb-page-link" data-block-id="${block.id}" data-page-id="${escapeHtml(
+          `<a class="nb-page-link" ${id} data-page-id="${escapeHtml(
             pageId
           )}" data-page-title="${escapeHtml(pageTitle)}" href="#page-${encodeURIComponent(
             pageId
@@ -267,7 +267,7 @@ export function blocksToHtml(blocks: readonly Block[], context = documentEvaluat
         break;
       }
       default:
-        out.push(`<p data-block-id="${block.id}"${align}>${inner}${children}</p>`);
+        out.push(`<p ${id}${align}>${inner}${children}</p>`);
         break;
     }
   }
@@ -280,9 +280,9 @@ function blockInnerText(block: Block): string {
   return out;
 }
 
-function tableToHtml(block: Block): string {
+function tableToHtml(block: Block, id: string): string {
   const table = block.props.table;
-  if (!table) return `<table data-block-id="${block.id}"></table>`;
+  if (!table) return `<table ${id}></table>`;
   const rows = table.rows
     .map((row, r) => {
       const cells = table.columns
@@ -291,8 +291,8 @@ function tableToHtml(block: Block): string {
           if (span && (span.rowStart !== r || span.columnStart !== c)) return '';
           const cell = row.cells[column.id];
           const color = column.backgroundColor ?? row.backgroundColor;
-          const style = color
-            ? ` style="background-color:${escapeHtml(color)}"`
+          const style = color && /^(?:#[a-f\d]{3,4}|#[a-f\d]{6}(?:[a-f\d]{2})?|[a-z]+)$/iu.test(color)
+            ? ` style="background-color:${color}"`
             : '';
           const content =
             cell?.runs && cell.runs.length > 0
@@ -306,7 +306,7 @@ function tableToHtml(block: Block): string {
       return `<tr>${cells}</tr>`;
     })
     .join('');
-  return `<table data-block-id="${block.id}">${rows}</table>`;
+  return `<table ${id}>${rows}</table>`;
 }
 
 function databaseToHtml(data: NonNullable<Block['props']['database']>): string {

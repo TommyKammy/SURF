@@ -26,6 +26,8 @@ export interface WorkflowNode {
     id: string;
     type: string;
     typeVersion: number;
+    /** Pinned by strict publication. */
+    implementationId?: string;
     name: string;
     position: {
         x: number;
@@ -52,6 +54,10 @@ export interface NodePortRef {
     index: number;
 }
 export interface WorkflowSettings {
+    /** Reject uncontrolled decision inputs before publication and execution. */
+    determinism?: 'strict';
+    /** Tie-break ready joins by UTF-16 node ID. canvas-v1 preserves pre-upgrade publications. */
+    joinOrder?: 'id-v1' | 'canvas-v1';
     timezone?: string;
     executionTimeout?: number;
     maxItemsPerNode?: number;

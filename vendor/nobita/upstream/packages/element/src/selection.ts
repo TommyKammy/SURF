@@ -1,53 +1,58 @@
 import {
   duplicateBlockTree,
   flattenBlocks,
+  normalizeRuns,
+  removeBlocks,
   runsLength,
   sliceRuns,
+  updateBlock,
 } from '@nobita/core';
-import type { Block, EditorSelection, Point } from '@nobita/core';
-import { compareTextPositions } from './dom.js';
+import type { Block, Doc, EditorSelection, Point } from '@nobita/core';
 
-export interface OrderedRange {
+export interface BlockRange {
   flat: Block[];
   start: Point;
   end: Point;
-}
-
-export interface BlockRange extends OrderedRange {
   startIndex: number;
   endIndex: number;
 }
 
-/** Normalize a selection into document order and flatten the tree once. */
-export function orderedRange(
-  blocks: readonly Block[],
-  selection: EditorSelection
-): OrderedRange {
-  const flat = flattenBlocks(blocks);
-  const order = flat.map(block => block.id);
-  const forward =
-    compareTextPositions(order, selection.anchor, selection.focus) <= 0;
-  return {
-    flat,
-    start: forward ? selection.anchor : selection.focus,
-    end: forward ? selection.focus : selection.anchor,
-  };
-}
-
-/** Resolve the start and end block indexes for a non-empty selection. */
+/** Resolve both endpoints once and return them in document order. */
 export function blockRange(
   blocks: readonly Block[],
-  selection: EditorSelection
+  { anchor, focus }: EditorSelection
 ): BlockRange | null {
-  const range = orderedRange(blocks, selection);
-  const startIndex = range.flat.findIndex(
-    block => block.id === range.start.blockId
-  );
-  const endIndex = range.flat.findIndex(
-    block => block.id === range.end.blockId
-  );
-  if (startIndex < 0 || endIndex < 0) return null;
-  return { ...range, startIndex, endIndex };
+  const flat = flattenBlocks(blocks);
+  const a = flat.findIndex(block => block.id === anchor.blockId);
+  const b = anchor.blockId === focus.blockId ? a : flat.findIndex(block => block.id === focus.blockId);
+  if (a < 0 || b < 0) return null;
+  return a < b || (a === b && anchor.offset <= focus.offset)
+    ? { flat, start: anchor, end: focus, startIndex: a, endIndex: b }
+    : { flat, start: focus, end: anchor, startIndex: b, endIndex: a };
+}
+
+export function replaceBlockText(doc: Doc, blockId: string, runs: Block['text']): Doc {
+  return updateBlock(doc, blockId, block => block.text === runs ? block : { ...block, text: runs });
+}
+
+/** Delete one continuous range, retaining the trailing block’s descendants. */
+export function applyDeletion(doc: Doc, selection: EditorSelection): { doc: Doc; caret: Point | null } {
+  const range = blockRange(doc.blocks, selection);
+  if (!range) return { doc, caret: null };
+  const { flat, start, end, startIndex, endIndex } = range;
+  const startBlock = flat[startIndex]!;
+  const endBlock = flat[endIndex]!;
+  const text = normalizeRuns([
+    ...sliceRuns(startBlock.text, 0, start.offset),
+    ...sliceRuns(endBlock.text, end.offset, runsLength(endBlock.text)),
+  ]);
+  const caret = { blockId: start.blockId, offset: Math.min(start.offset, runsLength(text)) };
+  if (startIndex === endIndex) return { doc: replaceBlockText(doc, start.blockId, text), caret };
+  const next = updateBlock(doc, start.blockId, block => ({
+    ...block, text, children: [...block.children, ...endBlock.children],
+  }));
+  const removed = new Set(flat.slice(startIndex + 1, endIndex + 1).map(block => block.id));
+  return { doc: removeBlocks(next, removed).doc, caret };
 }
 
 /** Slice a selection into clipboard-ready blocks, keeping partial first/last runs. */
@@ -58,22 +63,51 @@ export function selectionBlocks(
   const range = blockRange(blocks, selection);
   if (!range) return [];
   const { flat, start, end, startIndex, endIndex } = range;
-  const partial = (block: Block, from: number, to: number): Block => {
-    const copy = duplicateBlockTree(block);
-    return { ...copy, text: sliceRuns(block.text, from, to), children: [] };
+  const selected = new Set(flat.slice(startIndex, endIndex + 1));
+  // Parents precede descendants. Consume each selected subtree once, skipping unrelated branches.
+  const visit = (block: Block): Block => {
+    selected.delete(block);
+    const children = block.children.filter(child => selected.has(child)).map(visit);
+    const from = block.id === start.blockId ? start.offset : 0;
+    const to = block.id === end.blockId ? end.offset : runsLength(block.text);
+    return { ...block, text: sliceRuns(block.text, from, to), children };
   };
-  if (startIndex === endIndex) {
-    const block = flat[startIndex];
-    return block ? [partial(block, start.offset, end.offset)] : [];
-  }
+  const result: Block[] = [];
+  for (const block of selected) result.push(duplicateBlockTree(visit(block)));
+  return result;
+}
+
+export function isCollapsed(selection: EditorSelection): boolean {
+  return (
+    selection.anchor.blockId === selection.focus.blockId &&
+    selection.anchor.offset === selection.focus.offset
+  );
+}
+
+export function offsetInSelection(blockId: string, selection: EditorSelection): number {
+  if (selection.focus.blockId === blockId) return selection.focus.offset;
+  if (selection.anchor.blockId === blockId) return selection.anchor.offset;
+  return 0;
+}
+
+export function selectionKey(selection: EditorSelection): string {
+  return `${selection.anchor.blockId}:${selection.anchor.offset}:${selection.focus.blockId}:${selection.focus.offset}`;
+}
+
+export function caretSelection(point: Point): EditorSelection {
+  return { anchor: point, focus: point };
+}
+
+export function visibleBlocks(blocks: readonly Block[], revealed: WeakSet<Block['props']>): Block[] {
   const out: Block[] = [];
-  const first = flat[startIndex];
-  if (first) out.push(partial(first, start.offset, runsLength(first.text)));
-  for (let index = startIndex + 1; index < endIndex; index += 1) {
-    const block = flat[index];
-    if (block) out.push(duplicateBlockTree(block));
-  }
-  const last = flat[endIndex];
-  if (last) out.push(partial(last, 0, end.offset));
+  const visit = (list: readonly Block[]): void => {
+    for (const block of list) {
+      out.push(block);
+      if (block.children.length && (!block.props.collapsed || revealed.has(block.props))) {
+        visit(block.children);
+      }
+    }
+  };
+  visit(blocks);
   return out;
 }

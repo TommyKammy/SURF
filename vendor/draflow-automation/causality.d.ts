@@ -32,6 +32,9 @@ export type AutomationPlan = {
     operation: string;
     input: HostCommand['input'];
 });
+export declare function extendTrace(cause: AutomationCause, id: string, revision: number, parent?: AutomationParent): AutomationTrace;
+/** Skips and scheduled operations compete for the same event identity, across revisions. */
+export declare function operationKey(trace: AutomationTrace): Promise<string>;
 /**
  * Plan one operation per event and pinned automation. The host supplies an authorized
  * publication, resolved input and the *committed* parent, never a client-provided trace.

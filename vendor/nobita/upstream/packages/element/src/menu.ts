@@ -51,12 +51,13 @@ export class Menu {
   #query = '';
   #onClose: (() => void) | undefined;
   #dismiss: (() => void) | null = null;
-  #width = 322;
+  #owner: Element | null = null;
 
   constructor(root: ShadowRoot, overlay: HTMLElement, private readonly t: Translate, private readonly composing: (event: KeyboardEvent) => boolean) {
     this.#root = root;
     this.#overlay = overlay;
     this.element = el('div', 'nb-menu');
+    this.element.id = 'nb-menu';
     this.element.setAttribute('role', 'menu');
     this.element.tabIndex = -1;
     this.element.addEventListener('mousemove', event => {
@@ -66,14 +67,20 @@ export class Menu {
       if (index >= 0) this.#setActive(index);
     });
     this.element.addEventListener('pointerdown', event => {
-      // Keep focus in the document while clicking an item.
+      // A native click on touch follows release and is suppressed for scroll/cancel.
+      if (event.pointerType === 'touch') return;
       event.preventDefault();
-      const target = (event.target as Element | null)?.closest<HTMLElement>('[data-index]');
-      if (!target) return;
-      const index = Number(target.dataset.index ?? '-1');
-      const item = this.#filtered[index];
-      if (item) this.#run(item);
+      this.#activate(event);
     });
+    this.element.addEventListener('click', event => this.#activate(event));
+  }
+
+  #activate(event: Event): void {
+    const target = (event.target as Element | null)?.closest<HTMLElement>('[data-index]');
+    if (!target) return;
+    const index = Number(target.dataset.index ?? '-1');
+    const item = this.#filtered[index];
+    if (item) this.#run(item);
   }
 
   get query(): string {
@@ -89,9 +96,10 @@ export class Menu {
     this.#items = options.items;
     this.#filterable = options.filterable ?? false;
     this.#query = options.query ?? '';
-    this.#width = options.width ?? 322;
+    this.#owner = this.#root.activeElement;
+    this.#owner?.setAttribute('aria-controls', this.element.id);
     this.#onClose = options.onClose;
-    this.element.style.width = `${this.#width}px`;
+    this.element.style.width = `${options.width ?? 322}px`;
     this.element.style.visibility = 'hidden';
     this.element.style.left = '0px';
     this.element.style.top = '0px';
@@ -129,6 +137,9 @@ export class Menu {
   close(notify = true): void {
     if (!this.#open) return;
     this.#open = false;
+    this.#announce();
+    this.#owner?.removeAttribute('aria-controls');
+    this.#owner = null;
     this.element.remove();
     this.#root.removeEventListener('keydown', this.#onKeyDown as EventListener, true);
     this.#dismiss?.();
@@ -171,6 +182,7 @@ export class Menu {
   #render(): void {
     const fragment = document.createDocumentFragment();
     if (this.#filtered.length === 0) {
+      this.#announce();
       fragment.append(el('div', 'nb-menu-empty', this.t('No results')));
       this.element.replaceChildren(fragment);
       return;
@@ -205,12 +217,20 @@ export class Menu {
       fragment.append(row);
     });
     this.element.replaceChildren(fragment);
-    this.element.setAttribute('aria-activedescendant', `nb-menu-item-${this.#active}`);
+    this.#announce(this.#active);
+  }
+
+  #announce(index?: number): void {
+    for (const node of [this.element, this.#owner]) {
+      if (index === undefined) node?.removeAttribute('aria-activedescendant');
+      else node?.setAttribute('aria-activedescendant', `nb-menu-item-${index}`);
+    }
   }
 
   #setActive(index: number): void {
     if (index === this.#active) return;
     this.#active = index;
+    this.#announce(index);
     for (const child of Array.from(this.element.querySelectorAll<HTMLElement>('[data-index]'))) {
       child.dataset.active = String(Number(child.dataset.index) === index);
     }
@@ -226,46 +246,17 @@ export class Menu {
   #onKeyDown = (event: KeyboardEvent): void => {
     if (!this.#open || this.composing(event)) return;
     const count = this.#filtered.length;
-    switch (event.key) {
-      case 'ArrowDown':
-        event.preventDefault();
-        event.stopPropagation();
-        if (count > 0) this.#setActive((this.#active + 1) % count);
-        break;
-      case 'ArrowUp':
-        event.preventDefault();
-        event.stopPropagation();
-        if (count > 0) this.#setActive((this.#active - 1 + count) % count);
-        break;
-      case 'Home':
-        event.preventDefault();
-        event.stopPropagation();
-        this.#setActive(0);
-        break;
-      case 'End':
-        event.preventDefault();
-        event.stopPropagation();
-        this.#setActive(Math.max(0, count - 1));
-        break;
-      case 'Enter':
-        event.preventDefault();
-        event.stopPropagation();
-        {
-          const item = this.#filtered[this.#active];
-          if (item) this.#run(item);
-        }
-        break;
-      case 'Escape':
-        event.preventDefault();
-        event.stopPropagation();
-        this.close();
-        break;
-      case 'Tab':
-        event.preventDefault();
-        event.stopPropagation();
-        break;
-      default:
-        break;
+    const key = event.key;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', 'Escape', 'Tab'].includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (key === 'Escape') this.close();
+    else if (key === 'Enter') {
+      const item = this.#filtered[this.#active];
+      if (item) this.#run(item);
+    } else if (count && key !== 'Tab') {
+      const delta = key === 'ArrowDown' ? 1 : -1;
+      this.#setActive(key === 'Home' ? 0 : key === 'End' ? count - 1 : (this.#active + delta + count) % count);
     }
   };
 }

@@ -71,7 +71,7 @@ export function sanitizeDatabaseMedia(
       if (!cell || (cell === old?.cells[id] && oldTypes.get(id) === type)) continue;
       const next = databaseCell(cell, type, check);
       if (next !== cell) {
-        if (cells === row.cells) cells = { ...cells };
+        if (cells === row.cells) cells = Object.assign(Object.create(null), cells);
         cells[id] = next;
       }
     }

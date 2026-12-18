@@ -1,3 +1,4 @@
+import { idRecord } from './id.js';
 import type { InlineRun, TableCell, TableData, TableRow } from './types.js';
 import { normalizeRuns, plainText } from './text.js';
 
@@ -109,7 +110,7 @@ function writer(data: TableData) {
       if (!cell?.text && !cell?.colspan && !cell?.rowspan) cell = undefined;
       if (row.cells[id] === cell) return;
       if (rows === data.rows) rows = rows.slice();
-      if (row === data.rows[r]) rows[r] = row = { ...row, cells: { ...row.cells } };
+      if (row === data.rows[r]) rows[r] = row = { ...row, cells: idRecord(row.cells) };
       if (cell) row.cells[id] = cell;
       else delete row.cells[id];
     },

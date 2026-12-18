@@ -13,7 +13,7 @@ const cwd = path.resolve(here, '../..');
 const upstream = path.join(here, 'upstream');
 const outDir = path.join(cwd, 'public/vendor/nobita');
 const outfile = path.join(outDir, 'nobita.js');
-const commit = '0bf531ecb19c18d1414ec15b55e8b7d31df619aa';
+const commit = 'a834d3b4c73e804751e0531b3e4a947e0310b5f4';
 const esbuildVersion = JSON.parse(
   await readFile(path.join(cwd, 'node_modules/esbuild/package.json'), 'utf8'),
 ).version;

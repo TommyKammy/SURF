@@ -1,5 +1,5 @@
 import type { JsonObject, TraceEntry } from './rules';
-import type { WorkflowRef } from './types.js';
+import { type WorkflowRef } from './types.js';
 import { type AutomationCancellation, type AutomationOccurrence, type AutomationSource, type AutomationState } from './schedule.js';
 export type TrialChange = {
     at: number;
@@ -35,6 +35,11 @@ export interface TrialResult {
     status: 'waiting' | 'skipped' | 'stopped' | 'simulated';
     path: TrialStep[];
     reason?: string;
+    /** First rejected location in the request, as a JSON Pointer. Never includes the value. */
+    issue?: {
+        path: string;
+        reason: string;
+    };
     dueAt?: number;
     planned?: {
         at: number;

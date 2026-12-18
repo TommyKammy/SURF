@@ -6,10 +6,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
-const PINNED_REVISION = 'c6474ddcd1315f4c4aefc330a5298e052a757c59';
+const PINNED_REVISION = '4f3e1981aa61fb4522462a0e99b44860e8bb704e';
 const here = dirname(fileURLToPath(import.meta.url));
 const source = resolve(
-  process.argv[2] ?? process.env.TIMELINEKIT_SOURCE ?? '/tmp/tmp.JATRApHuhu/TimelineKit',
+  process.argv[2] ?? process.env.TIMELINEKIT_SOURCE ?? '/tmp/TimelineKit',
 );
 const output = resolve(here, '../../public/vendor/timelinekit/timelinekit.js');
 
@@ -48,6 +48,9 @@ try {
     legalComments: 'none',
     alias: {
       '@timelinekit/core': join(source, 'packages/core/src/index.ts'),
+      '@timelinekit/core/controller/activity-summary': join(source, 'packages/core/src/controller/activity-summary.ts'),
+      '@timelinekit/core/controller/bookmark': join(source, 'packages/core/src/controller/bookmark.ts'),
+      '@timelinekit/core/controller/history': join(source, 'packages/core/src/controller/history.ts'),
       '@timelinekit/core/controller': join(source, 'packages/core/src/controller/index.ts'),
     },
   });

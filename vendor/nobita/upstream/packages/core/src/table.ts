@@ -1,5 +1,5 @@
 import { MAX_CELL_TEXT_LENGTH, buildTableOccupancyGrid, clearTableRange, withSpan, reconcileTableAxis, tableSpanAt } from './table-spans.js';
-import { createId } from './id.js';
+import { createId, idRecord } from './id.js';
 import {
   cloneRuns,
   marksEqual,
@@ -74,7 +74,7 @@ export function createTableRow(init?: { id?: string; backgroundColor?: string })
   return {
     id: init?.id ?? createId('tr'),
     ...(init?.backgroundColor ? { backgroundColor: init.backgroundColor } : {}),
-    cells: {},
+    cells: idRecord<TableCell>(),
   };
 }
 
@@ -143,7 +143,7 @@ export function normalizeTableData(value: unknown): TableData {
       const rawId = typeof item.id === 'string' && item.id.length > 0 ? item.id : '';
       const id = rawId && !rowIds.has(rawId) ? rawId : createId('tr');
       rowIds.add(id);
-      const cells: Record<string, TableCell> = {};
+      const cells = idRecord<TableCell>();
       if (isRecord(item.cells)) {
         for (const [c, column] of columns.entries()) {
           if (occupiedUntil[c]! > rows.length) continue;
@@ -192,7 +192,7 @@ function cloneTableCell(cell: TableCell): TableCell {
 }
 
 function cloneCells(cells: Record<string, TableCell>, columns: readonly TableColumn[]): Record<string, TableCell> {
-  const out: Record<string, TableCell> = {};
+  const out = idRecord<TableCell>();
   for (const column of columns) {
     const cell = cells[column.id];
     if (cell && (cell.text || cell.colspan || cell.rowspan || cell.runs?.length)) {
@@ -226,7 +226,7 @@ export function duplicateTableData(data: TableData): TableData {
     };
   });
   const rows = data.rows.map(row => {
-    const cells: Record<string, TableCell> = {};
+    const cells = idRecord<TableCell>();
     for (const [oldId, cell] of Object.entries(row.cells)) {
       const nextId = columnMap.get(oldId);
       if (nextId && (cell.text || cell.colspan || cell.rowspan || cell.runs?.length)) {
@@ -276,7 +276,7 @@ function updatePlainCell(
   const value = asString(text);
   const current = cells[columnId];
   if ((current?.text ?? '') === value && !current?.runs) return cells;
-  if (cells === original) cells = { ...cells };
+  if (cells === original) cells = idRecord(cells);
   if (value || current?.rowspan || current?.colspan) cells[columnId] = withSpan({ text: value }, current?.rowspan ?? 1, current?.colspan ?? 1);
   else delete cells[columnId];
   return cells;
@@ -327,7 +327,7 @@ export function setTableCellRuns(
       ...data,
       rows: data.rows.map(item => {
         if (item.id !== rowId) return item;
-        const cells = { ...item.cells };
+        const cells = idRecord(item.cells);
         delete cells[columnId];
         return { ...item, cells };
       }),
@@ -394,7 +394,7 @@ export function deleteTableColumn(data: TableData, columnId: string): TableData 
   return reconcileTableAxis(data, {
     columns: data.columns.filter(column => column.id !== columnId),
     rows: data.rows.map(row => {
-      const cells = { ...row.cells };
+      const cells = idRecord(row.cells);
       delete cells[columnId];
       return { ...row, cells };
     }),

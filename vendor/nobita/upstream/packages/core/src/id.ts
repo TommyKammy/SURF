@@ -17,3 +17,8 @@ export function createId(prefix = 'b'): string {
 }
 
 export const createDocId = (): string => createId('d');
+
+/** Document IDs are opaque. Even inherited property names are valid keys. */
+export function idRecord<T>(source?: Record<string, T>): Record<string, T> {
+  return Object.assign(Object.create(null), source);
+}
