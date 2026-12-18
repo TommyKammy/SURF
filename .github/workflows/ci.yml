@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly Monday 04:00 JST (Sunday 19:00 UTC) to catch date/SLA boundary or runner drift.
+    - cron: '0 19 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  build-and-verify:
+    name: Build & Static Verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck and build Worker bundle
+        run: npm run build
+      - name: Run static syntax, migration, vendor and test-classification checks
+        run: npm run ci:verify
+
+  test-core:
+    name: Core Tests (${{ matrix.shard }}/2)
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build Worker bundle
+        run: npm run build
+      - name: Run core API, DB, SLA, security and budget tests
+        run: node test/run-suite.mjs core --shard=${{ matrix.shard }}/2 --concurrency=4 --forbid-skip
+
+  test-browser:
+    name: Browser E2E (${{ matrix.shard }}/4)
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Locate Google Chrome
+        shell: bash
+        run: |
+          CHROME="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$CHROME" ]; then
+            echo "::error::Google Chrome not found on ubuntu-latest runner"
+            exit 1
+          fi
+          echo "SURF_CHROME_BIN=$CHROME" >> "$GITHUB_ENV"
+          "$CHROME" --version
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build Worker bundle
+        run: npm run build
+      - name: Run headless Chrome browser tests
+        run: node test/run-suite.mjs browser --shard=${{ matrix.shard }}/4 --concurrency=2 --forbid-skip
+
+  test-ocr:
+    name: Policy OCR & Browser
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Locate Google Chrome
+        shell: bash
+        run: |
+          CHROME="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$CHROME" ]; then
+            echo "::error::Google Chrome not found on ubuntu-latest runner"
+            exit 1
+          fi
+          echo "SURF_CHROME_BIN=$CHROME" >> "$GITHUB_ENV"
+          "$CHROME" --version
+      - name: Install root dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Cache Policy OCR dependencies
+        id: ocr-cache
+        uses: actions/cache@v4
+        with:
+          path: local/policy-ocr/node_modules
+          key: policy-ocr-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('local/policy-ocr/package-lock.json') }}
+      - name: Install Policy OCR dependencies
+        if: steps.ocr-cache.outputs.cache-hit != 'true'
+        run: npm run setup:policy-ocr
+      - name: Build Worker bundle
+        run: npm run build
+      - name: Run Policy OCR and browser integration tests
+        run: node test/run-suite.mjs ocr --concurrency=1 --forbid-skip
+
+  test-workload:
+    name: Workload Baseline E2E
+    needs: build-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Locate Google Chrome
+        shell: bash
+        run: |
+          CHROME="$(command -v google-chrome || command -v google-chrome-stable || true)"
+          if [ -z "$CHROME" ]; then
+            echo "::error::Google Chrome not found on ubuntu-latest runner"
+            exit 1
+          fi
+          echo "SURF_CHROME_BIN=$CHROME" >> "$GITHUB_ENV"
+          "$CHROME" --version
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build Worker bundle
+        run: npm run build
+      - name: Run 15-scenario helpdesk workload regression baseline
+        run: node test/run-suite.mjs --files test/workload-baseline.mjs --concurrency=1 --forbid-skip
+
+  ci:
+    name: CI Gate
+    needs:
+      - build-and-verify
+      - test-core
+      - test-browser
+      - test-ocr
+      - test-workload
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all CI jobs to succeed
+        shell: bash
+        env:
+          BUILD_RESULT: ${{ needs.build-and-verify.result }}
+          CORE_RESULT: ${{ needs.test-core.result }}
+          BROWSER_RESULT: ${{ needs.test-browser.result }}
+          OCR_RESULT: ${{ needs.test-ocr.result }}
+          WORKLOAD_RESULT: ${{ needs.test-workload.result }}
+        run: |
+          echo "build-and-verify: $BUILD_RESULT"
+          echo "test-core:        $CORE_RESULT"
+          echo "test-browser:     $BROWSER_RESULT"
+          echo "test-ocr:         $OCR_RESULT"
+          echo "test-workload:    $WORKLOAD_RESULT"
+          for result in "$BUILD_RESULT" "$CORE_RESULT" "$BROWSER_RESULT" "$OCR_RESULT" "$WORKLOAD_RESULT"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::One or more required CI jobs did not succeed."
+              exit 1
+            fi
+          done
