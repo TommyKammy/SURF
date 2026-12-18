@@ -23,11 +23,13 @@ env:
 jobs:
   build-and-verify:
     name: Build & Static Verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -41,15 +43,17 @@ jobs:
   test-core:
     name: Core Tests (${{ matrix.shard }}/2)
     needs: build-and-verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -63,15 +67,17 @@ jobs:
   test-browser:
     name: Browser E2E (${{ matrix.shard }}/4)
     needs: build-and-verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -80,7 +86,7 @@ jobs:
         run: |
           CHROME="$(command -v google-chrome || command -v google-chrome-stable || true)"
           if [ -z "$CHROME" ]; then
-            echo "::error::Google Chrome not found on ubuntu-latest runner"
+            echo "::error::Google Chrome not found on ubuntu-24.04 runner"
             exit 1
           fi
           echo "SURF_CHROME_BIN=$CHROME" >> "$GITHUB_ENV"
@@ -95,11 +101,13 @@ jobs:
   test-ocr:
     name: Policy OCR & Browser
     needs: build-and-verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -108,7 +116,7 @@ jobs:
         run: |
           CHROME="$(command -v google-chrome || command -v google-chrome-stable || true)"
           if [ -z "$CHROME" ]; then
-            echo "::error::Google Chrome not found on ubuntu-latest runner"
+            echo "::error::Google Chrome not found on ubuntu-24.04 runner"
             exit 1
           fi
           echo "SURF_CHROME_BIN=$CHROME" >> "$GITHUB_ENV"
@@ -117,7 +125,7 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Cache Policy OCR dependencies
         id: ocr-cache
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: local/policy-ocr/node_modules
           key: policy-ocr-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('local/policy-ocr/package-lock.json') }}
@@ -132,11 +140,13 @@ jobs:
   test-workload:
     name: Workload Baseline E2E
     needs: build-and-verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -145,7 +155,7 @@ jobs:
         run: |
           CHROME="$(command -v google-chrome || command -v google-chrome-stable || true)"
           if [ -z "$CHROME" ]; then
-            echo "::error::Google Chrome not found on ubuntu-latest runner"
+            echo "::error::Google Chrome not found on ubuntu-24.04 runner"
             exit 1
           fi
           echo "SURF_CHROME_BIN=$CHROME" >> "$GITHUB_ENV"
@@ -166,7 +176,7 @@ jobs:
       - test-ocr
       - test-workload
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require all CI jobs to succeed
