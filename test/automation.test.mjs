@@ -284,9 +284,10 @@ test('proposal acceptance uses the portal routing, assignment, priority and SLA 
   ]},'PUT'));
   await json(await s.call('automation/publish',admin,{draftVersion:saved.draft.version}));
   assert.equal((await s.decide(stale,agent)).status,409);
-  const reviewed=await s.review(id,agent);
   const {externalRef,...input}=example;
   const normal=await json(await s.call('tickets',agent,input));
+  const reviewed=await s.review(id,agent);
+  assert.equal(reviewed.related[0]?.id,normal.targetId);
   const via=await json(await s.decide(reviewed,agent));
   const profile=tid=>s.db.prepare(`SELECT t.priority,t.group_id,t.assignee_id,t.requester_id,t.kind,t.status,
     i.state,s.priority sla,s.first_response_minutes,s.resolution_minutes FROM tickets t
@@ -298,5 +299,47 @@ test('proposal acceptance uses the portal routing, assignment, priority and SLA 
   assert.equal((await s.propose()),id);
   assert.equal(await s.count('automation_runs','ticket_id=?',via.targetId),1);
   assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",via.targetId),1);
+  assert.equal((await json(await s.machine('/'+id))).incidentId,via.targetId);
+});
+
+test('proposal acceptance rejects a stale review after an intervening matching ticket and succeeds once re-reviewed',async t=>{
+  const {setup,example}=await import('./proposal-helpers.mjs');
+  const s=await setup(t);
+  const agent=await s.login('agent'),admin=await s.login('admin'),requester=await s.login('requester');
+  const current=await json(await s.call('automation',admin));
+  const saved=await json(await s.call('automation/draft',admin,{version:current.draft.version,rules:[
+    rule('VPN', 'ticket.created',{keywords:['vpn']},{groupId:'helpdesk',assign:'fixed',assigneeId:'agent',priority:2}),
+  ]},'PUT'));
+  await json(await s.call('automation/publish',admin,{draftVersion:saved.draft.version}));
+  const id=await s.propose();
+  const reviewed=await s.review(id,agent);
+  assert.ok(!reviewed.related.some(r=>r.sameTitle));
+  const {externalRef,...input}=example;
+  const intervening=await json(await s.call('tickets',requester,input));
+  const ticketsBefore=await s.count('tickets');
+  const runsBefore=await s.count('automation_runs');
+  const noticesBefore=await s.count('delivery_events',"event_type='ticket.created'");
+  assert.equal((await s.decide(reviewed,agent)).status,409);
+  assert.equal(await s.count('tickets'),ticketsBefore);
+  assert.equal(await s.count('surf_case_links'),0);
+  assert.equal(await s.count('automation_runs'),runsBefore);
+  assert.equal(await s.count('delivery_events',"event_type='ticket.created'"),noticesBefore);
+  assert.equal((await json(await s.machine('/'+id))).incidentId ?? null,null);
+  const renewed=await s.review(id,agent);
+  assert.equal(renewed.related[0]?.id,intervening.targetId);
+  assert.equal(renewed.related[0]?.sameTitle,1);
+  assert.equal((await s.decide(reviewed,agent)).status,409);
+  const via=await json(await s.decide(renewed,agent));
+  const profile=tid=>s.db.prepare(`SELECT t.priority,t.group_id,t.assignee_id,t.kind,t.status,
+    i.state,s.priority sla,s.first_response_minutes,s.resolution_minutes FROM tickets t
+    JOIN surf_incidents i ON t.id=i.ticket_id JOIN ticket_sla s ON s.ticket_id=t.id WHERE t.id=?`).bind(tid).first();
+  assert.deepEqual(await profile(via.targetId),await profile(intervening.targetId));
+  assert.equal(await s.count('tickets'),ticketsBefore+1);
+  assert.equal(await s.count('surf_case_links'),1);
+  assert.equal(await s.count('automation_runs','ticket_id=?',via.targetId),1);
+  assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",via.targetId),1);
+  assert.equal((await s.decide(renewed,agent)).status,404);
+  assert.equal(await s.count('tickets'),ticketsBefore+1);
+  assert.equal((await s.propose()),id);
   assert.equal((await json(await s.machine('/'+id))).incidentId,via.targetId);
 });

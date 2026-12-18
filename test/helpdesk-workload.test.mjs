@@ -77,7 +77,7 @@ test('Teams recovers before and after commit, and a later intentional repeat is 
       if(stage==='new') await evaluate("location.hash='#home'");
       else if(stage!=='before') await cdp.send('Page.reload',{});
       await click('#main [data-action=new-ticket]');
-      await until('!!'+el('#create-ticket [name=channel]'));
+      await until("Boolean(document.querySelector('#dialog')?.open) && !!"+el('#create-ticket [name=channel]'));
       if(stage==='before'||stage==='new') await fill('description',body);
       else assert.equal(await evaluate(form+'.elements.description.value'),body);
       await fill('channel','teams');
@@ -189,7 +189,7 @@ test('pending Teams retries distinguish changed text and another case without pe
   const a=await create('VPN 接続不可'), b=await create('VPN 接続障害');
   await visit(t,s,'requester',async({click,until,evaluate,el})=>{
     await click('#main [data-action=new-ticket]');
-    await until('!!'+el('#create-ticket [name=channel]'));
+    await until("Boolean(document.querySelector('#dialog')?.open) && !!"+el('#create-ticket [name=channel]'));
     await evaluate(`(()=>{
       const original=window.fetch;
       window.attempts=[];
@@ -288,7 +288,7 @@ for (const recovery of ['history','closed dialog']) {
     await visit(t,s,'requester',async({click,until,evaluate,el})=>{
       const send=async()=>{
         await click('#main [data-action=new-ticket]');
-        await until('!!'+el('#create-ticket [name=channel]'));
+        await until("Boolean(document.querySelector('#dialog')?.open) && !!"+el('#create-ticket [name=channel]'));
         await evaluate(`(()=>{
           const fields=document.querySelector('#create-ticket').elements;
           fields.description.value=${JSON.stringify(body)};
@@ -385,7 +385,7 @@ test('Teams prioritizes active work, shows definitive refusals and retains an un
     topic:'network',intakeVersion:'1',impact:2,urgency:2}));
   await visit(t,s,'requester',async({click,until,evaluate,el})=>{
     await click('#main [data-action=new-ticket]');
-    await until('!!'+el('#create-ticket [name=channel]'));
+    await until("Boolean(document.querySelector('#dialog')?.open) && !!"+el('#create-ticket [name=channel]'));
     await evaluate(`(()=>{
       const original=window.fetch;
       window.requests=[];
