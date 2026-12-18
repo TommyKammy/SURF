@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { classifyTests, shardFiles } from '../test/run-suite.mjs';
 
@@ -106,11 +106,53 @@ function checkMigrations() {
   console.log(`[ci-verify] Migrations OK (${files.length} files, 0001..${String(maxNumber).padStart(4, '0')})`);
 }
 
+async function checkDraflowEditorProvenance() {
+  const provenancePath = join(repoRoot, 'vendor/draflow-editor/provenance.json');
+  const provenance = JSON.parse(readFileSync(provenancePath, 'utf8'));
+  const artifactPath = join(repoRoot, provenance.artifact);
+  const licensePath = join(repoRoot, provenance.licenseFile);
+  const bytes = readFileSync(artifactPath);
+  const license = readFileSync(licensePath);
+  const text = bytes.toString('utf8');
+
+  if (provenance.artifact !== 'public/vendor/draflow-editor.js') {
+    throw new Error(`Unexpected Draflow artifact path: ${provenance.artifact}`);
+  }
+  if (provenance.artifactSha256 !== sha256(bytes)) {
+    throw new Error('Draflow artifact SHA-256 does not match provenance');
+  }
+  if (provenance.bytes !== bytes.length) {
+    throw new Error(`Draflow artifact byte count mismatch: expected ${provenance.bytes}, got ${bytes.length}`);
+  }
+  if (provenance.licenseSha256 !== sha256(license) || !/^MIT License\n/.test(license.toString('utf8'))) {
+    throw new Error('Draflow LICENSE checksum or MIT header mismatch');
+  }
+  if (!text.startsWith('/*! Draflow workflow editor | MIT License |')) {
+    throw new Error('Draflow artifact is missing MIT/provenance banner');
+  }
+  for (const [pattern, label] of [
+    [/\bnew\s+Worker\b/, 'Worker'],
+    [/\bworker_threads\b/, 'worker_threads'],
+    [/\bimportScripts\b/, 'importScripts'],
+    [/\bimport\.meta\b/, 'import.meta'],
+    [/(?:^|[;\n])import\s*(?:[\w*{"']|\()/, 'module import'],
+    [/sourceMappingURL/, 'sourceMappingURL'],
+  ]) {
+    if (pattern.test(text)) throw new Error(`Draflow artifact contains forbidden ${label}`);
+  }
+  const mod = await import(`${pathToFileURL(artifactPath).href}?sha256=${provenance.artifactSha256}`);
+  if (JSON.stringify(Object.keys(mod)) !== JSON.stringify(provenance.exports)) {
+    throw new Error(`Unexpected Draflow exports: ${JSON.stringify(Object.keys(mod))}`);
+  }
+  if (typeof mod.createWorkflowEditor !== 'function') {
+    throw new Error('Draflow createWorkflowEditor export is not a function');
+  }
+}
+
 async function checkVendorIntegrity() {
-  // 1. Draflow editor provenance, SHA-256, license, and bundle safety scan.
-  await execFileAsync(process.execPath, [join(repoRoot, 'vendor/draflow-editor/verify.mjs')], {
-    cwd: repoRoot,
-  });
+  // 1. Draflow editor provenance, raw SHA-256, license, bundle safety scan, and exports
+  // (cross-platform: avoids host zlib gzipSync byte differences between macOS and Linux).
+  await checkDraflowEditorProvenance();
 
   // 2. Nobita upstream source snapshot SHA256SUMS.
   const nobitaUpstreamDir = join(repoRoot, 'vendor/nobita/upstream');
