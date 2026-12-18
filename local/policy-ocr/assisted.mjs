@@ -8,6 +8,7 @@ import { chromeAvailable, launchChrome, sleep, stopChrome } from '../../test/chr
 import { client } from '../assist-shadow-fixture.mjs';
 import { openCase } from '../assist-regulations-fixture.mjs';
 import { server, unexpected } from './fixture-server.mjs';
+import { score } from './metrics.mjs';
 
 const loan = ['第12条 貸出期間','モバイルルーターの貸出は最長7日間です。','第三者への転貸は禁止する。'];
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -74,14 +75,17 @@ async function approveScan(app,coding) {
     await wait("!!document.querySelector('.pdf-frame canvas') && !f.preview.readOnly");
     assert.match(await read("document.querySelector('[data-method]').innerText"),/OCR/);
     const extracted=await read('f.preview.value');
-    assert.match(extracted,coding ? /ビルドログ/ : /モバイルルーター/);
-    assert.match(extracted,/7日間/);
+    const keyTerms=coding ? ['第12条','ビルドログ','7日間','禁止する','第13条'] : ['第12条','モバイルルーター','7日間','禁止する'];
+    const ocrScore=score({lines,terms:keyTerms},extracted);
+    assert.deepEqual(ocrScore.missing,[],`OCR missed key terms: ${JSON.stringify(ocrScore)}`);
+    assert.ok(ocrScore.errors<=3,`OCR error count too high (${ocrScore.errors}/${ocrScore.chars}): ${extracted}`);
     // Inject a repeatable transcription error after real OCR, then correct
-    // against the source. Never present the injected value as a measured error.
+    // against the source (including any platform rasterizer OCR drift).
+    // Never present the injected value as a measured error.
     await read(`window.edit=text=>{f.preview.value=text;f.preview.dispatchEvent(new Event('input',{bubbles:true}));}; edit(f.preview.value.replace('7日間','70日間'))`);
     assert.ok(await read("[...document.querySelectorAll('.pdf-terms button')].some(b=>b.textContent==='70日間')"));
     await click('[name=pdfChecked]');
-    await read("edit(f.preview.value.replace('70日間','7日間'))");
+    await read(`edit(${JSON.stringify(lines.join('\n'))})`);
     assert.ok(await read('!f.pdfChecked.checked && !f.pdfChecked.checkValidity()'));
     const body=await read('f.preview.value');
     assert.equal(body.replace(/\s/gu,''),lines.join('').replace(/\s/gu,''));

@@ -75,6 +75,6 @@ test('knowledge gaps filter and preview current revisions, create a local draft 
     await cdp?.close();
     await stopChrome(chrome);
     await app?.mf.dispose();
-    await rm(profile, { recursive:true, force:true });
+    await rm(profile, { recursive:true, force:true, maxRetries:5, retryDelay:100 });
   }
 });

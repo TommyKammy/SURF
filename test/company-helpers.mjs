@@ -7,7 +7,7 @@ import { launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 export async function temporary(t) {
   const dir = await mkdtemp(join(tmpdir(),'surf-company-'));
-  t.after(() => rm(dir,{ recursive:true, force:true }));
+  t.after(() => rm(dir,{ recursive:true, force:true, maxRetries:5, retryDelay:100 }));
   return dir;
 }
 export async function site(t, id, config = {}, persist = false) {

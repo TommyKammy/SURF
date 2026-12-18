@@ -99,6 +99,18 @@ class CDP {
   }
 }
 
+const detached = process.platform !== 'win32';
+const cleanupHandlers = new WeakMap();
+
+function killGroup(pid, signal) {
+  if (!pid) return;
+  try {
+    process.kill(detached ? -pid : pid, signal);
+  } catch {
+    // Process or process group already exited.
+  }
+}
+
 export async function launchChrome(profile) {
   const args = [
     '--headless=new',
@@ -127,7 +139,17 @@ export async function launchChrome(profile) {
     '--force-device-scale-factor=1',
     'about:blank',
   ];
-  const chrome = spawn(CHROME_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const chrome = spawn(CHROME_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'], detached });
+  const onParentExit = () => killGroup(chrome.pid, 'SIGKILL');
+  cleanupHandlers.set(chrome, onParentExit);
+  process.once('exit', onParentExit);
+  chrome.once('exit', () => {
+    const handler = cleanupHandlers.get(chrome);
+    if (handler) {
+      process.off('exit', handler);
+      cleanupHandlers.delete(chrome);
+    }
+  });
   let stderr = '';
   chrome.stderr.on('data', (chunk) => {
     if (stderr.length < 16_384) stderr += chunk.toString();
@@ -166,10 +188,31 @@ export async function launchChrome(profile) {
 }
 
 export async function stopChrome(chrome) {
-  if (!chrome || chrome.exitCode !== null || chrome.signalCode !== null) return;
-  const exited = new Promise((resolve) => chrome.once('exit', resolve));
-  chrome.kill('SIGTERM');
-  const timed = await Promise.race([exited.then(() => true), sleep(3000).then(() => false)]);
-  if (!timed && chrome.exitCode === null && chrome.signalCode === null) chrome.kill('SIGKILL');
+  if (!chrome) return;
+  const pid = chrome.pid;
+  if (chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = new Promise((resolve) => chrome.once('exit', resolve));
+    killGroup(pid, 'SIGTERM');
+    const timed = await Promise.race([exited.then(() => true), sleep(3000).then(() => false)]);
+    if (!timed && chrome.exitCode === null && chrome.signalCode === null) killGroup(pid, 'SIGKILL');
+  }
+  // Ensure Chrome helper subprocesses (GPU/Crashpad/Storage) release profile files before rm().
+  if (detached && pid) {
+    killGroup(pid, 'SIGKILL');
+    const deadline = Date.now() + 1000;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(-pid, 0);
+        await sleep(25);
+      } catch {
+        break;
+      }
+    }
+  }
+  const handler = cleanupHandlers.get(chrome);
+  if (handler) {
+    process.off('exit', handler);
+    cleanupHandlers.delete(chrome);
+  }
 }
 
