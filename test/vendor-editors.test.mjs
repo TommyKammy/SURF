@@ -51,6 +51,57 @@ test('Nobita edits a personal draft and saves the reflected Markdown through SUR
   });
 });
 
+test('Nobita code containing backticks survives saving, preview and publication',
+  {skip:!chromeAvailable},async t=>{
+  const s=await site(t,'alpha');
+  const agent=await s.login('agent');
+  const path='desk/article-drafts';
+  const original=['```text','手順','ABC','# 確認用','```','','注意事項','`AXB`'].join('\n');
+  const expected=['````text','手順','```','# 確認用','````','','注意事項','``A`B``'].join('\n');
+  const html='<pre><code>手順\n```\n# 確認用</code></pre><p>注意事項</p><p><code>A`B</code></p>';
+  const {draft}=await ok(await s.call(path,agent,{
+    title:'コード例',category:'IT',body:original,visibility:'company',
+  }));
+  await visit(t,s,'agent','#knowledge?mode=drafts&draft='+draft.id,async({cdp,evaluate,until,click,el})=>{
+    await click('#draft-save [data-action=rich-draft]');
+    const editor=el('[data-nobita-editor]')+"?.shadowRoot?.querySelector('[role=textbox][aria-multiline=true]')";
+    await until('!!'+editor+'?.offsetWidth');
+    for(const [from,text] of [['ABC','```'],['X','`']]){
+      await evaluate(`(()=>{
+        const body=${editor};
+        body.focus();
+        const walk=document.createTreeWalker(body,NodeFilter.SHOW_TEXT);
+        while(walk.nextNode()){
+          const node=walk.currentNode;
+          const i=node.data.indexOf(${JSON.stringify(from)});
+          if(i<0) continue;
+          window.getSelection().setBaseAndExtent(node,i,node,i+${from.length});
+          return;
+        }
+        throw Error(body.innerText);
+      })()`);
+      await cdp.send('Input.insertText',{text});
+    }
+    await click('#draft-save .form-actions .primary');
+    await until('!document.querySelector("#draft-save[aria-busy]") && !!document.querySelector("#draft-save [name=body]")?.offsetWidth');
+    await click('#draft-save details summary');
+    await until('!!'+el('#markdown-preview')+'?.offsetWidth');
+    assert.equal(await evaluate(el('#markdown-preview')+'.innerHTML'),html);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#markdown-preview p code')).whiteSpace"),'pre-wrap');
+  });
+  const {draft:saved}=await ok(await s.call(path+'/'+draft.id,agent));
+  assert.equal(saved.version,draft.version+1);
+  assert.equal(saved.body,expected);
+  const {targetId}=await ok(await s.call('articles',await s.login('admin'),{
+    title:saved.title,category:saved.category,body:saved.body,visibility:'company',publication:'publish',
+  }));
+  await visit(t,s,'requester','#knowledge?id='+targetId,async({el,evaluate,until})=>{
+    const article=el('.article-panel .markdown, .article .markdown');
+    await until('!!'+article+'?.offsetWidth');
+    assert.equal(await evaluate(article+'.innerHTML'),html);
+  });
+});
+
 test('Draflow renders an approval canvas and returns its layout to the service form',
   {skip:!chromeAvailable},async t=>{
   const s=await site(t,'alpha');

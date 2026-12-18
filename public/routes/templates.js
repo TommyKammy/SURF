@@ -7,7 +7,8 @@
  * box of a ticket; this page only manages them. Loaded only for #templates.
  */
 import { api, notify, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
-import { escape as e, getLanguage, icon, markdown, time } from '../ui.js';
+import { escape as e, getLanguage, icon, time } from '../ui.js';
+import { markdown } from '../markdown.js';
 import { empty } from '../views/common.js';
 import { templateVariables, variableToken } from '../reply-template-vars.js';
 

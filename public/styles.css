@@ -558,7 +558,7 @@ dd { margin: 0 0 8px; overflow-wrap: anywhere; }
 .markdown { overflow-wrap: anywhere; }
 .markdown :is(p,h2,h3,h4,h5,h6,ul,ol,pre) { margin: 0 0 1rem; }
 .markdown pre, .audit-list pre { padding: 9px; border-radius: 6px; background: var(--ui-neutral); white-space: pre-wrap; overflow-wrap: anywhere; }
-.markdown code { padding: 2px; border-radius: 3px; background: var(--ui-neutral); }
+.markdown code { padding: 2px; border-radius: 3px; background: var(--ui-neutral); white-space: pre-wrap; }
 .feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--ui-edge); }
 .feedback strong { margin-right: 7px; }
 .service-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%,272px),1fr)); gap: var(--panel-gap); }

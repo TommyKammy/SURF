@@ -1,7 +1,8 @@
 import {
   api, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, submit, update,
 } from '../core.js';
-import { escape as e, markdown, t } from '../ui.js';
+import { escape as e, t } from '../ui.js';
+import { markdown } from '../markdown.js';
 import * as view from '../views/knowledge.js';
 
 let citationSource = null;

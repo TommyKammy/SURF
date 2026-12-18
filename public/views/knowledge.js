@@ -1,4 +1,5 @@
-import { escape as e, icon, markdown, options, number, t, visibility } from '../ui.js';
+import { escape as e, icon, options, number, t, visibility } from '../ui.js';
+import { markdown } from '../markdown.js';
 import { empty, errorSlot, header } from './common.js';
 import { articleLinks } from './lists.js';
 

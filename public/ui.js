@@ -33,59 +33,6 @@ export function number(value,kind) {
   return (kind === 'request' ? 'REQ-' : 'INC-') + String(value).padStart(4, '0');
 }
 
-export function markdown(source) {
-  const output = [];
-  let list = '';
-  let fence = false;
-  let code = [];
-  const closeList = () => {
-    if (list) output.push(`</${list}>`);
-    list = '';
-  };
-  for (const line of source.split(/\r?\n/)) {
-    if (line.startsWith('```')) {
-      closeList();
-      if (fence) {
-        output.push(`<pre><code>${escape(code.join('\n'))}</code></pre>`);
-        code = [];
-      }
-      fence = !fence;
-      continue;
-    }
-    if (fence) { code.push(line); continue; }
-    const item = /^(?:([-*])|(\d+\.))\s+(.+)$/.exec(line);
-    if (item) {
-      const type = item[1] ? 'ul' : 'ol';
-      if (list !== type) {
-        closeList();
-        list = type;
-        output.push(`<${list}>`);
-      }
-      output.push(`<li>${inline(item[3])}</li>`);
-      continue;
-    }
-    closeList();
-    const heading = /^(#{1,5})\s+(.+)$/.exec(line);
-    if (heading) {
-      const level = heading[1].length + 1;
-      output.push(`<h${level}>${inline(heading[2])}</h${level}>`);
-    } else if (line.trim()) {
-      output.push(`<p>${inline(line)}</p>`);
-    }
-  }
-  closeList();
-  if (fence) output.push(`<pre><code>${escape(code.join('\n'))}</code></pre>`);
-  return output.join('');
-}
-
-function inline(content) {
-  return content.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, index) => {
-    if (index % 2 === 0) return escape(part);
-    if (part.startsWith('`')) return `<code>${escape(part.slice(1, -1))}</code>`;
-    return `<strong>${escape(part.slice(2, -2))}</strong>`;
-  }).join('');
-}
-
 // ---- Interface language ----
 // Japanese strings are the keys. The English core dictionary covers the shell,
 // login, home and account menu; screen dictionaries load only for English
