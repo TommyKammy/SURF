@@ -272,54 +272,79 @@ test('an unchanged draft cannot be published twice and revisions are append-only
   await assert.rejects(app.db.prepare('DELETE FROM automation_runs').run());
 });
 
+const proposalProfile = (db, tid) => db.prepare(`SELECT t.priority,t.group_id,t.assignee_id,t.requester_id,t.kind,t.status,
+  i.state,COALESCE(i.impact,t.impact) impact,COALESCE(i.urgency,t.urgency) urgency,
+  s.priority sla,s.first_response_minutes,s.resolution_minutes FROM tickets t
+  JOIN surf_incidents i ON t.id=i.ticket_id JOIN ticket_sla s ON s.ticket_id=t.id WHERE t.id=?`).bind(tid).first();
+
+async function assertSlaPromoted(db, profile, expectedPriority = 2, initialPriority = 3) {
+  const expected = await db.prepare(
+    'SELECT first_response_minutes,resolution_minutes FROM sla_policies WHERE priority=?',
+  ).bind(expectedPriority).first();
+  const initial = await db.prepare(
+    'SELECT first_response_minutes,resolution_minutes FROM sla_policies WHERE priority=?',
+  ).bind(initialPriority).first();
+  assert.ok(expected && initial);
+  assert.notDeepEqual(expected, initial);
+  assert.equal(profile.priority, expectedPriority);
+  assert.equal(profile.sla, expectedPriority);
+  assert.equal(profile.first_response_minutes, expected.first_response_minutes);
+  assert.equal(profile.resolution_minutes, expected.resolution_minutes);
+  assert.equal(profile.impact, 2);
+  assert.equal(profile.urgency, 2);
+}
+
+async function publishVpnRule(s, admin) {
+  const current = await json(await s.call('automation', admin));
+  const saved = await json(await s.call('automation/draft', admin, {
+    version: current.draft.version,
+    rules: [rule('VPN', 'ticket.created', { keywords: ['vpn'] }, { groupId: 'helpdesk', assign: 'fixed', assigneeId: 'agent', priority: 2 })],
+  }, 'PUT'));
+  await json(await s.call('automation/publish', admin, { draftVersion: saved.draft.version }));
+}
+
 test('proposal acceptance uses the portal routing, assignment, priority and SLA exactly once',async t=>{
   const {setup,example}=await import('./proposal-helpers.mjs');
   const s=await setup(t);
   const agent=await s.login('agent'),admin=await s.login('admin');
-  const id=await s.propose();
+  // Start below P2 (1*2 -> P3) so the VPN rule visibly promotes priority and SLA to P2.
+  const proposal={...example,impact:1,urgency:2};
+  const id=await s.propose(proposal);
   const stale=await s.review(id,agent);
-  const current=await json(await s.call('automation',admin));
-  const saved=await json(await s.call('automation/draft',admin,{version:current.draft.version,rules:[
-    rule('VPN', 'ticket.created',{keywords:['vpn']},{groupId:'helpdesk',assign:'fixed',assigneeId:'agent',priority:2}),
-  ]},'PUT'));
-  await json(await s.call('automation/publish',admin,{draftVersion:saved.draft.version}));
+  await publishVpnRule(s,admin);
   assert.equal((await s.decide(stale,agent)).status,409);
-  const {externalRef,...input}=example;
+  const {externalRef,...input}=proposal;
   const normal=await json(await s.call('tickets',agent,input));
   const reviewed=await s.review(id,agent);
   assert.equal(reviewed.related[0]?.id,normal.targetId);
   const via=await json(await s.decide(reviewed,agent));
-  const profile=tid=>s.db.prepare(`SELECT t.priority,t.group_id,t.assignee_id,t.requester_id,t.kind,t.status,
-    i.state,s.priority sla,s.first_response_minutes,s.resolution_minutes FROM tickets t
-    JOIN surf_incidents i ON t.id=i.ticket_id JOIN ticket_sla s ON s.ticket_id=t.id WHERE t.id=?`).bind(tid).first();
-  const actual=await profile(via.targetId);
-  assert.deepEqual(actual,await profile(normal.targetId));
+  const actual=await proposalProfile(s.db,via.targetId);
+  assert.deepEqual(actual,await proposalProfile(s.db,normal.targetId));
   assert.equal(actual.assignee_id,'agent');
-  assert.equal(actual.priority,2);
-  assert.equal((await s.propose()),id);
+  await assertSlaPromoted(s.db,actual);
+  assert.equal((await s.propose(proposal)),id);
   assert.equal(await s.count('automation_runs','ticket_id=?',via.targetId),1);
   assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",via.targetId),1);
   assert.equal((await json(await s.machine('/'+id))).incidentId,via.targetId);
 });
 
-test('proposal acceptance rejects a stale review after an intervening matching ticket and succeeds once re-reviewed',async t=>{
+test('proposal acceptance rejects a stale review after an intervening matching ticket and allows only the re-reviewer once',async t=>{
   const {setup,example}=await import('./proposal-helpers.mjs');
   const s=await setup(t);
   const agent=await s.login('agent'),admin=await s.login('admin'),requester=await s.login('requester');
-  const current=await json(await s.call('automation',admin));
-  const saved=await json(await s.call('automation/draft',admin,{version:current.draft.version,rules:[
-    rule('VPN', 'ticket.created',{keywords:['vpn']},{groupId:'helpdesk',assign:'fixed',assigneeId:'agent',priority:2}),
-  ]},'PUT'));
-  await json(await s.call('automation/publish',admin,{draftVersion:saved.draft.version}));
-  const id=await s.propose();
-  const reviewed=await s.review(id,agent);
-  assert.ok(!reviewed.related.some(r=>r.sameTitle));
-  const {externalRef,...input}=example;
-  const intervening=await json(await s.call('tickets',requester,input));
+  await publishVpnRule(s,admin);
+  const proposal={...example,impact:1,urgency:2};
+  const id=await s.propose(proposal);
+  const agentStale=await s.review(id,agent);
+  const adminStale=await s.review(id,admin);
+  assert.ok(!agentStale.related.some(r=>r.sameTitle));
+  const {externalRef,...input}=proposal;
+  const intervening=await json(await s.call('tickets',requester,{...input,title:'  vpn connection  '}));
   const ticketsBefore=await s.count('tickets');
   const runsBefore=await s.count('automation_runs');
   const noticesBefore=await s.count('delivery_events',"event_type='ticket.created'");
-  assert.equal((await s.decide(reviewed,agent)).status,409);
+  assert.equal((await s.decide(agentStale,agent)).status,409);
+  assert.equal((await s.decide(adminStale,admin)).status,409);
   assert.equal(await s.count('tickets'),ticketsBefore);
   assert.equal(await s.count('surf_case_links'),0);
   assert.equal(await s.count('automation_runs'),runsBefore);
@@ -328,18 +353,127 @@ test('proposal acceptance rejects a stale review after an intervening matching t
   const renewed=await s.review(id,agent);
   assert.equal(renewed.related[0]?.id,intervening.targetId);
   assert.equal(renewed.related[0]?.sameTitle,1);
-  assert.equal((await s.decide(reviewed,agent)).status,409);
-  const via=await json(await s.decide(renewed,agent));
-  const profile=tid=>s.db.prepare(`SELECT t.priority,t.group_id,t.assignee_id,t.kind,t.status,
-    i.state,s.priority sla,s.first_response_minutes,s.resolution_minutes FROM tickets t
-    JOIN surf_incidents i ON t.id=i.ticket_id JOIN ticket_sla s ON s.ticket_id=t.id WHERE t.id=?`).bind(tid).first();
-  assert.deepEqual(await profile(via.targetId),await profile(intervening.targetId));
+  assert.equal(renewed.related[0]?.sameRequester,0);
+  // Neither reviewer can reuse a stale review, and another staff member cannot use agent's fresh review.
+  assert.equal((await s.decide(agentStale,agent)).status,409);
+  assert.equal((await s.decide(adminStale,admin)).status,409);
+  assert.equal((await s.decide(renewed,admin)).status,409);
+  assert.equal(await s.count('tickets'),ticketsBefore);
+  assert.equal(await s.count('surf_case_links'),0);
+  // Concurrent retries with the same fresh review must create at most one ticket.
+  const race=await Promise.all([s.decide(renewed,agent),s.decide(renewed,agent)]);
+  assert.equal(race.filter(r=>r.status===201).length,1);
+  assert.ok(race.filter(r=>r.status!==201).every(r=>[404,409].includes(r.status)));
+  const via=await json(race.find(r=>r.status===201));
+  const viaProfile=await proposalProfile(s.db,via.targetId);
+  const {requester_id:viaReq,...viaMeta}=viaProfile;
+  const {requester_id:intReq,...intMeta}=await proposalProfile(s.db,intervening.targetId);
+  assert.equal(viaReq,'agent');
+  assert.equal(intReq,'requester');
+  assert.deepEqual(viaMeta,intMeta);
+  await assertSlaPromoted(s.db,viaProfile);
   assert.equal(await s.count('tickets'),ticketsBefore+1);
   assert.equal(await s.count('surf_case_links'),1);
   assert.equal(await s.count('automation_runs','ticket_id=?',via.targetId),1);
   assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",via.targetId),1);
   assert.equal((await s.decide(renewed,agent)).status,404);
   assert.equal(await s.count('tickets'),ticketsBefore+1);
-  assert.equal((await s.propose()),id);
-  assert.equal((await json(await s.machine('/'+id))).incidentId,via.targetId);
+  assert.equal((await s.propose(proposal)),id);
+  const machine=await json(await s.machine('/'+id));
+  assert.equal(machine.status,'created');
+  assert.equal(machine.incidentId,via.targetId);
+});
+
+test('proxy proposal conflicts on normalized same-title tickets and matches normal proxy routing and SLA',async t=>{
+  const {setup,example}=await import('./proposal-helpers.mjs');
+  const s=await setup(t,{proxies:{agent:['requester'],admin:['requester']}});
+  const agent=await s.login('agent'),admin=await s.login('admin');
+  await publishVpnRule(s,admin);
+  const proposal={...example,impact:1,urgency:2};
+  const id=await s.propose(proposal);
+  const target={onBehalfOf:'requester'};
+  const stale=await s.review(id,agent,target);
+  const {externalRef,...input}=proposal;
+  const normalProxy=await json(await s.call('tickets',admin,{...input,title:'  VPN CONNECTION  ',...target}));
+  const ticketsBefore=await s.count('tickets');
+  const runsBefore=await s.count('automation_runs');
+  const noticesBefore=await s.count('delivery_events',"event_type='ticket.created'");
+  assert.equal((await s.decide(stale,agent)).status,409);
+  assert.equal(await s.count('tickets'),ticketsBefore);
+  assert.equal(await s.count('surf_case_links'),0);
+  assert.equal(await s.count('automation_runs'),runsBefore);
+  assert.equal(await s.count('delivery_events',"event_type='ticket.created'"),noticesBefore);
+  const renewed=await s.review(id,agent,target);
+  assert.equal(renewed.onBehalfOf,'requester');
+  assert.equal(renewed.related[0]?.id,normalProxy.targetId);
+  assert.equal(renewed.related[0]?.sameTitle,1);
+  assert.equal(renewed.related[0]?.sameRequester,1);
+  const via=await json(await s.decide(renewed,agent));
+  assert.notEqual(via.targetId,normalProxy.targetId);
+  const actual=await proposalProfile(s.db,via.targetId);
+  assert.deepEqual(actual,await proposalProfile(s.db,normalProxy.targetId));
+  assert.equal(actual.requester_id,'requester');
+  assert.equal(actual.assignee_id,'agent');
+  await assertSlaPromoted(s.db,actual);
+  assert.equal(await s.count('tickets'),ticketsBefore+1);
+  assert.equal(await s.count('surf_case_links'),1);
+  assert.equal(await s.count('automation_runs','ticket_id=?',via.targetId),1);
+  assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",via.targetId),1);
+  const machine=await json(await s.machine('/'+id));
+  assert.equal(machine.status,'created');
+  assert.equal(machine.incidentId,undefined);
+});
+
+test('concurrent distinct-reference proposals across different requesters serialize with automation and SLA parity',async t=>{
+  const {setup,example}=await import('./proposal-helpers.mjs');
+  const s=await setup(t,{proxies:{agent:['requester']}});
+  const agent=await s.login('agent'),admin=await s.login('admin');
+  await publishVpnRule(s,admin);
+  const proposal={...example,impact:1,urgency:2};
+  const first=await s.propose(proposal);
+  const second=await s.propose({...proposal,externalRef:'event-18'});
+  const revA=await s.review(first,agent,{onBehalfOf:'requester'});
+  const revB=await s.review(second,admin);
+  const ticketsBefore=await s.count('tickets');
+  const race=await Promise.all([s.decide(revA,agent),s.decide(revB,admin)]);
+  assert.deepEqual(race.map(r=>r.status).sort(),[201,409]);
+  const winnerIdx=race[0].status===201 ? 0 : 1;
+  const winner=await json(race[winnerIdx]);
+  assert.equal(await s.count('tickets'),ticketsBefore+1);
+  assert.equal(await s.count('surf_case_links'),1);
+  assert.equal(await s.count('automation_runs','ticket_id=?',winner.targetId),1);
+  assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",winner.targetId),1);
+  const [loserId,loserCookie,loserStale,loserOpts]=winnerIdx===0
+    ? [second,admin,revB,{}]
+    : [first,agent,revA,{onBehalfOf:'requester'}];
+  assert.equal((await json(await s.machine('/'+loserId))).incidentId ?? null,null);
+  const fresh=await s.review(loserId,loserCookie,loserOpts);
+  assert.equal(fresh.related[0]?.id,winner.targetId);
+  assert.equal(fresh.related[0]?.sameTitle,1);
+  assert.equal(fresh.related[0]?.sameRequester,0);
+  assert.equal((await s.decide(loserStale,loserCookie)).status,409);
+  const secondCreated=await json(await s.decide(fresh,loserCookie));
+  const firstTicketId=winnerIdx===0 ? winner.targetId : secondCreated.targetId;
+  const secondTicketId=winnerIdx===0 ? secondCreated.targetId : winner.targetId;
+  const firstProfile=await proposalProfile(s.db,firstTicketId);
+  const secondProfile=await proposalProfile(s.db,secondTicketId);
+  const {requester_id:firstReq,...firstMeta}=firstProfile;
+  const {requester_id:secondReq,...secondMeta}=secondProfile;
+  assert.equal(firstReq,'requester');
+  assert.equal(secondReq,'admin');
+  assert.deepEqual(firstMeta,secondMeta);
+  assert.equal(firstMeta.assignee_id,'agent');
+  await assertSlaPromoted(s.db,firstProfile);
+  await assertSlaPromoted(s.db,secondProfile);
+  assert.equal(await s.count('tickets'),ticketsBefore+2);
+  assert.equal(await s.count('surf_case_links'),2);
+  assert.equal(await s.count('automation_runs','ticket_id=?',secondCreated.targetId),1);
+  assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",secondCreated.targetId),1);
+  // Proxy-created incident (event-17) keeps incidentId private externally; self-filed (event-18) exposes it.
+  const firstMachine=await json(await s.machine('/'+first));
+  const secondMachine=await json(await s.machine('/'+second));
+  assert.equal(firstMachine.status,'created');
+  assert.equal(firstMachine.incidentId,undefined);
+  assert.equal(secondMachine.status,'created');
+  assert.equal(secondMachine.incidentId,secondTicketId);
 });
