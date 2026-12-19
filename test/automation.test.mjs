@@ -409,11 +409,13 @@ test('proxy proposal conflicts on normalized same-title tickets and matches norm
   assert.equal(renewed.related[0]?.sameTitle,1);
   assert.equal(renewed.related[0]?.sameRequester,1);
   const via=await json(await s.decide(renewed,agent));
+  assert.notEqual(via.targetId,normalProxy.targetId);
   const actual=await proposalProfile(s.db,via.targetId);
   assert.deepEqual(actual,await proposalProfile(s.db,normalProxy.targetId));
   assert.equal(actual.requester_id,'requester');
   assert.equal(actual.assignee_id,'agent');
   await assertSlaPromoted(s.db,actual);
+  assert.equal(await s.count('tickets'),ticketsBefore+1);
   assert.equal(await s.count('surf_case_links'),1);
   assert.equal(await s.count('automation_runs','ticket_id=?',via.targetId),1);
   assert.equal(await s.count('delivery_events',"aggregate_id=? AND event_type='ticket.created'",via.targetId),1);
