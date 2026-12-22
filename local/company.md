@@ -6,6 +6,10 @@ Node.js 24、Miniflare、合成データ用。通常起動のデータを流用�
 
 `SURF_COMPANY_ID` と `SURF_OIDC` を指定すると、会社ごとに OIDC Authorization Code + PKCE（S256）の SSO を有効にできる。設定例、セキュリティ境界、`mock-idp` Docker 検証手順、実 Okta / Entra ID テナントへ差し替える際の確認項目は [会社別 OIDC SSO](oidc-sso.md) を参照。`locked` ではローカルログインとアカウント一覧が常に 404 になり、`/api/v1/integrations/*` は従来どおり遮断される。`SURF_OIDC` 未設定時の会社別動作は変わらない。
 
+## 会社別 SCIM 2.0 受信プロビジョニング（4.4-02 / 4.5-06 / 4.8-03）
+
+`SURF_COMPANY_ID` と `SURF_SCIM`（JSON 文字列）を指定すると、会社ごとに RFC 7643 / 7644 準拠の SCIM 2.0 受信サーバー（`/api/v1/scim/v2/*`）を有効にできる。設定例（`keys[].digest = SHA-256(company.id + ':' + token)`、有効期限 epoch ms）、Okta / Entra 両方言、OIDC セッション即時失効と承認ルーティング連動、セキュリティ境界、`mock-idp` Docker 検証手順は [会社別 SCIM 2.0 受信プロビジョニング](scim-v2.md) を参照。`SURF_SCIM` 未設定時の既存会社別動作は変わらない。
+
 ## Phase 2 のノーコード自動化を試す（4.4-06）
 
 会社別のポータル受付を有効にする。既存の会社と別のIDとポートを使う。

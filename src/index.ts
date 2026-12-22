@@ -37,7 +37,9 @@ import { externalCases } from './external-cases.js';
 import { externalProposals, proposalDesk } from './incident-proposals.js';
 import { pairViewer } from './case-viewers.js';
 import { externalDrafts, personalDrafts } from './request-drafts.js';
-import { companyGate, draftPath, proposalPath, externalCasePath, externalSummary, restrictCompanyAccess, type Company } from './company.js';
+import { companyGate, draftPath, proposalPath, externalCasePath, externalSummary, restrictCompanyAccess, scimPath, type Company } from './company.js';
+import { oidcLogout, oidcRoute } from './oidc.js';
+import { scimRoute } from './scim.js';
 import { teamsCases } from './channel-demo.js';
 import { incidentOptions } from './incident-intake.js';
 import { chatEventRoute } from './integrations/chat.js';
@@ -47,7 +49,6 @@ import { moduleRoute } from './module-routes.js';
 import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
 import { serviceOperationsRoute } from './service-operations-routes.js';
-import { oidcLogout, oidcRoute } from './oidc.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 
@@ -294,6 +295,10 @@ export default {
       if (!company && env.SURF_UNSCOPED_PERSISTENCE &&
           await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_company'").first()) {
         return harden(json({code:'COMPANY_NOT_READY'},503));
+      }
+      if (scimPath.test(url.pathname)) {
+        if (!company?.scim) missing();
+        return harden(await scimRoute(request, db, company, url, correlation));
       }
       if (request.headers.has('x-surf-viewer') && !externalCasePath.test(url.pathname)) forbidden();
       if (url.pathname === '/api/v1/external/summary') {

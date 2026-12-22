@@ -8,6 +8,7 @@ import { companyOptions } from './company.mjs';
 if (!['0','1'].includes(process.env.SURF_INTAKE ?? '0')) throw new Error('Invalid SURF_INTAKE');
 const company = process.env.SURF_COMPANY_ID === undefined ? undefined : {
   oidc: process.env.SURF_OIDC ? JSON.parse(process.env.SURF_OIDC) : undefined,
+  scim: process.env.SURF_SCIM ? JSON.parse(process.env.SURF_SCIM) : undefined,
   requestDrafts: process.env.SURF_REQUEST_DRAFTS === undefined ? undefined : JSON.parse(process.env.SURF_REQUEST_DRAFTS),
   proposals: process.env.SURF_PROPOSAL_INTAKE,
   intake: process.env.SURF_INTAKE === '1',
@@ -33,7 +34,7 @@ if (!company && (
   process.env.SURF_MANAGER_ALTERNATES || process.env.SURF_COMPANY_MODE || process.env.SURF_APPROVERS ||
   process.env.SURF_REPORT_CLIENT || process.env.SURF_REPORT_CLIENTS || process.env.SURF_INTAKE === '1' ||
   process.env.SURF_INTAKE_PROXIES || process.env.SURF_INTAKE_PRIORITIES || process.env.SURF_OIDC ||
-  process.env.SURF_INTAKE_CONTACTS || process.env.SURF_INTAKE_TREE
+  process.env.SURF_SCIM || process.env.SURF_INTAKE_CONTACTS || process.env.SURF_INTAKE_TREE
 )) {
   throw new Error('SURF_COMPANY_ID is required for company settings');
 }

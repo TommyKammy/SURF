@@ -22,12 +22,21 @@ export interface OidcConfig {
   disableLocalLogin: boolean;
 }
 
+export interface ScimConfig {
+  provider: 'okta' | 'entra' | 'scim';
+  keys: { digest: string; expiresAt: number }[];
+  perMinute: number;
+  linkOidc: boolean;
+  allowReactivation: boolean;
+}
+
 export interface Company {
   requestDrafts?:DraftPolicy[];
   id: string;
   mode: 'demo' | 'locked';
   run: string;
   oidc?: OidcConfig;
+  scim?: ScimConfig;
   approvers: string[];
   managerAlternates?: string[];
   contractorDemo?: boolean;
@@ -62,6 +71,7 @@ export function ticketParticipant(scoped:boolean, user:string) {
 export const draftPath = /^\/api\/v1\/external\/(catalog-items|request-drafts)(?:\/([^/]+))?$/;
 export const proposalPath = /^\/api\/v1\/external\/incident-proposals(?:\/([^/]+))?$/;
 export const externalCasePath = /^\/api\/v1\/external\/(incidents|requests)(?:\/([^/]+))?$/;
+export const scimPath = /^\/api\/v1\/scim\/v2(?:\/.*)?$/;
 
 // Only the launcher's server-side binding selects a site. Neither a URL
 // parameter nor the browser's session determines which persistence is mounted.
@@ -69,6 +79,10 @@ export async function companyGate(db: D1DatabaseSession, company: Company, path:
   if (!await db.prepare('SELECT 1 FROM surf_company WHERE singleton=1 AND company=? AND run=?')
     .bind(company.id, company.run).first()) {
     throw new HttpError(503, 'COMPANY_NOT_READY', '会社別の環境を確認できません。');
+  }
+  if (scimPath.test(path)) {
+    if (!company.scim) missing();
+    return;
   }
   if (path === '/api/v1/external/summary' || externalCasePath.test(path) || proposalPath.test(path) || draftPath.test(path)) return;
   if (/^\/api\/v1\/integrations(?:\/|$)/.test(path)) missing();
