@@ -64,7 +64,7 @@ class CDP {
     this.listeners.set(method, list);
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, sessionId) {
     if (this.closed) return Promise.reject(new Error(`CDP ${method}: not connected`));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -74,7 +74,9 @@ class CDP {
       }, TIMEOUT);
       this.pending.set(id, { resolve, reject, timer, method });
       try {
-        this.ws.send(JSON.stringify({ id, method, params }));
+        const message = { id, method, params };
+        if (sessionId) message.sessionId = sessionId;
+        this.ws.send(JSON.stringify(message));
       } catch (error) {
         clearTimeout(timer);
         this.pending.delete(id);

@@ -16,6 +16,7 @@
     "test:ocr": "npm run build && node test/run-suite.mjs ocr --forbid-skip",
     "test:workload": "npm run build && node test/run-suite.mjs --files test/workload-baseline.mjs --concurrency=1 --forbid-skip",
     "test:docker": "npm run build && node test/run-suite.mjs --files test/summary-transfer-docker.mjs --concurrency=1 --forbid-skip",
+    "test:oidc-docker": "npm run build && node test/run-suite.mjs --files test/oidc-mock-idp-docker.mjs --concurrency=1 --forbid-skip",
     "test:ci": "npm run build && npm run ci:verify && node test/run-suite.mjs all --forbid-skip",
     "dev:assist": "npm run build && node local/assist-demo.mjs",
     "dev:escalation": "npm run build && node local/assist-demo.mjs --escalation",

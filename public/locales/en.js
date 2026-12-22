@@ -76,6 +76,7 @@ export default {
 
   // Account menu
   'サインイン': 'Sign in',
+  'SSO でサインイン': 'Sign in with SSO',
   'サインアウト': 'Sign out',
   '担当者切り替え（モック）': 'Switch account (demo)',
   'アカウントを選択': 'Choose an account',

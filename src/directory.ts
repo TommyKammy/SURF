@@ -222,7 +222,11 @@ export async function meRead(ctx: Context) {
   const row = await userRecord(ctx, ctx.actor.id);
   if (!row) missing();
   const clients=company ? viewerClients(company,ctx.actor.id).map(g=>g.client) : [];
-  return json({ user: { ...mapUser(row), ...(clients.length?{case_viewers:clients}:{}), ...(company ? {
+  const authMethod = company?.oidc
+    ? (await statement(ctx, 'SELECT 1 FROM surf_oidc_sessions WHERE token = ?', ctx.session).first() ? 'oidc' : 'local')
+    : undefined;
+  return json({ user: { ...mapUser(row), ...(clients.length?{case_viewers:clients}:{}),
+    ...(authMethod ? { auth_method: authMethod } : {}), ...(company ? {
     company:company.id, approval_only:company.approvers.includes(ctx.actor.id),
     ...(ctx.actor.role==='requester' && company.requestDrafts?.some(p=>p.recipients.some(r=>
       r.userId===ctx.actor.id && r.department===ctx.actor.department)) ? {request_drafts:true} : {}),
@@ -406,7 +410,7 @@ export async function userList(ctx: Context, url: URL) {
   ctx.actor.id, active, active, selectedRole, selectedRole,
   selectedDepartment, selectedDepartment, q, q, q));
   const users = result.slice(0, 100).map(row => ({ ...mapUser(row), asset_count: row.asset_count }));
-  const sync=ctx.company?.entraLinks && Object.keys(ctx.company.entraLinks).length
+  const sync=ctx.company?.mode === 'demo' && ctx.company.entraLinks && Object.keys(ctx.company.entraLinks).length
     ? await statement(ctx,'SELECT COALESCE(MAX(revision),0) AS revision FROM surf_entra_runs').first<{revision:number}>() : null;
   return json({ users, items: users, truncated: result.length > 100,
     ...(sync ? {entra:{company:ctx.company!.id,revision:sync.revision}} : {}) });

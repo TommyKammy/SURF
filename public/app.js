@@ -102,8 +102,12 @@ function disposeActiveModule() {
   try { module?.dispose?.(); } catch (error) { console.error(error); }
 }
 
+let ssoLogin = false;
+
 function accountChoices() {
+  const sso = ssoLogin ? `<div class="form-actions"><a class="button primary" href="/api/v1/auth/sso/start">${e(t('SSO でサインイン'))}</a></div>` : '';
   if (!state.accounts.length) {
+    if (ssoLogin) return sso;
     return `<p class="form-error" role="alert">${e(state.accountsError?.message ?? t('アカウントを取得できませんでした。'))}</p>
       <div class="form-actions"><button class="button secondary" type="button" data-action="retry">${e(t('再試行'))}</button></div>`;
   }
@@ -115,10 +119,17 @@ function accountChoices() {
 async function loadLoginAccounts(signal) {
   try {
     await loadAccounts(signal);
+    ssoLogin = false;
   } catch (error) {
     if (signal.aborted) return;
     state.accounts = [];
     state.accountsError = error;
+    if (error.status === 404) {
+      try {
+        const status = await api('auth/sso/status', { signal });
+        ssoLogin = status?.enabled === true;
+      } catch { /* keep the local error */ }
+    }
   }
 }
 
@@ -146,8 +157,15 @@ async function loadSession() {
   state.loadingSession = true;
   const signal = state.signal;
   try {
-    const session = await api('me', { signal });
+    let session = await api('me', { signal });
     if (signal.aborted) return;
+    const syncCookie = session.user?.auth_method === 'oidc' && session.user.company ? `surf_sso_sync_${session.user.company}` : '';
+    if (syncCookie && document.cookie.split('; ').includes(`${syncCookie}=1`)) {
+      document.cookie = `${syncCookie}=; Path=/; Max-Age=0; SameSite=Strict`;
+      channel.postMessage('session-changed');
+      session = await api('me', { signal });
+      if (signal.aborted) return;
+    }
     state.user = session.user;
     // Session boundary: load before render() replaces state.signal (reset()
     // would abort a deferred load and could hide auditor links).
@@ -246,7 +264,7 @@ async function authenticate(id) {
   const container = dialog.open ? dialogContent : main;
   container.querySelectorAll('button').forEach((button) => { button.disabled = true; });
   try {
-    await api(id ? 'local/login' : 'local/logout', { method:'POST', payload: id ? { persona:id } : {} });
+    await api(id ? 'local/login' : (state.user?.auth_method === 'oidc' ? 'auth/sso/logout' : 'local/logout'), { method:'POST', payload: id ? { persona:id } : {} });
     history.replaceState(null, '', id && ['manager','service-owner','alternate-manager'].includes(id) ? '#requests?mode=approval' : '#home');
     rememberLocation();
     channel.postMessage('session-changed');

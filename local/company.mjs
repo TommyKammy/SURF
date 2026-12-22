@@ -5,7 +5,7 @@ export const marker = 'surf-organization-v1';
 const validId = /^[a-z][a-z0-9-]{1,31}$/;
 
 export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients, caseClients,
-  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree } = {}) {
+  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput } = {}) {
   if (typeof id !== 'string' || !validId.test(id) || !['demo', 'locked'].includes(mode)) {
     throw new Error('Invalid SURF company or mode');
   }
@@ -107,7 +107,60 @@ export function companyOptions({ id, mode = 'locked', approvers = [], managerAlt
   });
   if (!['off','open','paused'].includes(proposals) || (proposals!=='off' && !intake)) throw new Error('Invalid SURF_PROPOSAL_INTAKE');
   const machineClients=caseClientsFor(id,caseClients);
-  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, run: randomUUID() };
+  const oidc = oidcInput === undefined ? undefined : oidcOptions(oidcInput, mode);
+  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), run: randomUUID() };
+}
+
+const oidcFields = new Set(['provider','issuer','clientId','clientSecret','subjectClaim','tenantId','scopes','requireMfa','requireVerifiedEmail','clockSkewSeconds','disableLocalLogin']);
+
+function oidcEndpoint(value) {
+  if (typeof value !== 'string' || !value || value.length > 500 || /[\s\x00-\x1f\x7f]/.test(value)) return false;
+  let url;
+  try { url = new URL(value); } catch { return false; }
+  if (url.username || url.password || url.hash || url.search) return false;
+  if (url.protocol === 'https:') return Boolean(url.hostname);
+  const port = Number(url.port);
+  return url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname === 'localhost')
+    && /^\d+$/.test(url.port) && Number.isInteger(port) && port > 0 && port < 65536;
+}
+
+// OIDC configuration is validated before any listener opens. The client
+// secret stays in the company binding and is never copied into responses or
+// audit records.
+function oidcOptions(input, mode) {
+  const invalid = () => { throw new Error('Invalid SURF OIDC settings'); };
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+      || Object.keys(input).some(key => !oidcFields.has(key))) invalid();
+  const { provider, issuer, clientId, clientSecret, subjectClaim, tenantId, scopes, requireMfa, requireVerifiedEmail, clockSkewSeconds, disableLocalLogin } = input;
+  if (!['okta','entra','oidc'].includes(provider)) invalid();
+  if (!oidcEndpoint(issuer)) invalid();
+  if (typeof clientId !== 'string' || !clientId.trim() || clientId.length > 200 || /[\x00-\x1f\x7f]/.test(clientId)) invalid();
+  if (clientSecret !== undefined && (typeof clientSecret !== 'string' || !clientSecret.length
+      || clientSecret.length > 1000 || /[\x00-\x1f\x7f]/.test(clientSecret))) invalid();
+  const claim = subjectClaim === undefined ? (provider === 'entra' ? 'oid_tid' : 'sub') : subjectClaim;
+  if (!['sub','oid_tid'].includes(claim)) invalid();
+  if (tenantId !== undefined && (typeof tenantId !== 'string' || !tenantId.trim()
+      || tenantId.length > 200 || /[\x00-\x1f\x7f]/.test(tenantId))) invalid();
+  const scopeList = scopes === undefined ? ['openid','profile','email'] : scopes;
+  if (!Array.isArray(scopeList) || scopeList.length > 20 || !scopeList.includes('openid')
+      || new Set(scopeList).size !== scopeList.length
+      || scopeList.some(scope => typeof scope !== 'string' || !/^[A-Za-z0-9._:/-]{1,64}$/.test(scope))) invalid();
+  if (requireMfa !== undefined && typeof requireMfa !== 'boolean') invalid();
+  if (requireVerifiedEmail !== undefined && typeof requireVerifiedEmail !== 'boolean') invalid();
+  if (clockSkewSeconds !== undefined && (!Number.isInteger(clockSkewSeconds) || clockSkewSeconds < 0 || clockSkewSeconds > 300)) invalid();
+  if (disableLocalLogin !== undefined && typeof disableLocalLogin !== 'boolean') invalid();
+  const normalized = {
+    provider, issuer, clientId,
+    ...(clientSecret === undefined ? {} : { clientSecret }),
+    subjectClaim: claim,
+    ...(tenantId === undefined ? {} : { tenantId }),
+    scopes: [...scopeList],
+    requireMfa: requireMfa === undefined ? true : requireMfa,
+    requireVerifiedEmail: requireVerifiedEmail === undefined ? false : requireVerifiedEmail,
+    clockSkewSeconds: clockSkewSeconds === undefined ? 60 : clockSkewSeconds,
+    disableLocalLogin: mode === 'locked' ? true : (disableLocalLogin === undefined ? false : disableLocalLogin),
+  };
+  return normalized;
 }
 
 export async function upgradeCompany(db) {

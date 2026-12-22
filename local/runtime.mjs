@@ -61,6 +61,7 @@ export async function start({
     port,
     cf: false,
     compatibilityDate: '2026-12-08',
+    compatibilityFlags: ['fetch_redirect_error'],
     modules: workerModules,
     modulesRoot: workerModulesRoot,
     d1Databases: { DB: 'surf-local' },
@@ -104,6 +105,10 @@ export async function start({
     }
     if (company) {
       await upgradeCompany(db);
+      await apply(db, new URL('./oidc-sso.sql', import.meta.url), 'local-oidc-sso-v1');
+      if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_oidc_sessions'").first()) {
+        await db.prepare('CREATE TABLE surf_oidc_sessions (token TEXT PRIMARY KEY NOT NULL)').run();
+      }
       await apply(db, new URL('./incident-workflow.sql', import.meta.url), 'local-incident-workflow-v1');
       await apply(db, new URL('./incident-transfer.sql', import.meta.url), 'local-incident-transfer-v1');
       await apply(db, new URL('./incident-notices.sql', import.meta.url), 'local-incident-notices-v1');
@@ -138,6 +143,10 @@ export async function start({
         `);
       }
       if (company.contractorDemo) await apply(db, new URL('./device-seed.sql', import.meta.url), 'local-device-seed-v1');
+      if (company.intake && (company.mode === 'demo' || company.oidc)) {
+        await db.prepare(`INSERT OR IGNORE INTO support_groups(id,name) VALUES
+          ('security','セキュリティ'),('app-lg','業務アプリ L&G'),('app-cs','業務アプリ CS')`).run();
+      }
       if (company.intake && company.mode === 'demo') {
         await apply(db, new URL('./incident-seed.sql', import.meta.url), 'local-incident-intake-v1');
         await applyMigration(db, 'local-incident-colleague-v1', `
@@ -155,12 +164,15 @@ export async function start({
         db.prepare(`CREATE TRIGGER IF NOT EXISTS surf_end_session AFTER UPDATE OF active,role ON users
           WHEN OLD.active <> NEW.active OR OLD.role <> NEW.role
           BEGIN DELETE FROM local_sessions WHERE user_id=NEW.id; END`),
+        db.prepare(`CREATE TRIGGER IF NOT EXISTS surf_clean_oidc_session AFTER DELETE ON local_sessions
+          BEGIN DELETE FROM surf_oidc_sessions WHERE token=OLD.token; END`),
         db.prepare('DELETE FROM local_sessions'),
+        db.prepare('DELETE FROM surf_oidc_sessions'),
         db.prepare(`DELETE FROM surf_draft_payloads WHERE draft_id IN
           (SELECT id FROM surf_request_drafts WHERE expires_at<=CAST(unixepoch('subsec')*1000 AS INTEGER))`),
-        ...(company.mode==='demo' ? [db.prepare('UPDATE surf_catalog_owner_policy SET owners=? WHERE singleton=1')
+        ...(company.mode==='demo' || company.oidc ? [db.prepare('UPDATE surf_catalog_owner_policy SET owners=? WHERE singleton=1')
           .bind(JSON.stringify(company.catalogOwners))] : []),
-        ...(company.mode==='demo' ? [db.prepare(`INSERT INTO surf_routing_resets(request_id,version,reason,occurred_at)
+        ...(company.mode==='demo' || company.oidc ? [db.prepare(`INSERT INTO surf_routing_resets(request_id,version,reason,occurred_at)
           SELECT id,version,'alternate',strftime('%FT%H:%M:%fZ','now') FROM surf_pending_managers
           WHERE manual=nominated AND registered IS NOT nominated
           AND nominated NOT IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(company.managerAlternates))] : []),
@@ -171,7 +183,7 @@ export async function start({
         ...Object.entries(company.contacts).map(([department,{email,owner}]) =>
           db.prepare('INSERT INTO surf_app_contacts(department,email,owner) VALUES(?,?,?)').bind(department,email,owner)),
         db.prepare('INSERT OR REPLACE INTO surf_reply_policy(singleton,enabled,approvers) VALUES(1,?,?)')
-          .bind(Number(company.intake && company.mode==='demo'),JSON.stringify(company.approvers)),
+          .bind(Number(company.intake && (company.mode === 'demo' || Boolean(company.oidc))),JSON.stringify(company.approvers)),
         db.prepare('UPDATE surf_company SET run=? WHERE singleton=1 AND company=?').bind(company.run,company.id),
       ]);
     }

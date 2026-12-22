@@ -47,6 +47,7 @@ import { moduleRoute } from './module-routes.js';
 import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
 import { serviceOperationsRoute } from './service-operations-routes.js';
+import { oidcLogout, oidcRoute } from './oidc.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 
@@ -321,6 +322,8 @@ export default {
       // signature is checked before anything else is read.
       const chat = await chatEventRoute(request, env, db, url, correlation);
       if (chat !== undefined) return harden(chat);
+      const oidc = await oidcRoute(request, db, company, url, correlation);
+      if (oidc !== undefined) return harden(oidc);
       if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
         throw new HttpError(403, 'ORIGIN_DENIED', '同じオリジンから送信してください。');
       }
@@ -339,6 +342,9 @@ export default {
         const response = json({ ok: true });
         response.headers.set('set-cookie', name + '=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
         return harden(response);
+      }
+      if (url.pathname === '/api/v1/auth/sso/logout' && request.method === 'POST') {
+        return harden(await oidcLogout(db, company!, session, actor.id, correlation));
       }
       let postIntake: (() => Promise<void>) | undefined;
       if (company) restrictCompanyAccess(company, actor, url, request.method);
