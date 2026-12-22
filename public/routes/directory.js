@@ -311,7 +311,7 @@ export function submitForm(form, values) {
   if (form.id==='entra-apply' && previews.has(form)) {
     submit(form,'directory-sync/entra','POST',previews.get(form),async result=>{
       form.closest('dialog')?.close();
-      await loadAccounts();
+      try { await loadAccounts(); } catch (error) { if (error.status !== 404) throw error; }
       await update(t('同期を反映しました。承認先の再確認件数')+' '+result.held);
     });
     return true;

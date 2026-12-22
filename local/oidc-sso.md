@@ -50,7 +50,11 @@ node local/start.mjs
 - `company.oidc` がある場合、`mode: 'locked'` でも `/api/v1/auth/sso/*`、`/company/<id>`、認証済みの業務 API と画面を許可する。
 - `mode: 'locked'` または `oidc.disableLocalLogin === true` のとき、`/api/v1/local/login` と `/api/v1/local/accounts` は常に 404。`/api/v1/integrations/*` は従来どおり `companyGate` で 404 に遮断する。
 - `company.oidc` 未設定の `locked` は従来どおりインタラクティブ経路をすべて 404 にする。
+- `locked` + OIDC でも起動時の `managerAlternates` 再評価と `catalogOwners` 再評価を適用し、候補から外れた手動指名の代替上長は申請を `routing` に、旧オーナーの承認待ちは `returned` に戻す。`locked` かつ OIDC 未設定では従来どおり実行しない。
+- `locked` + OIDC + `intake: true` でも `security` / `app-lg` / `app-cs` の担当グループと返信ポリシーを有効にする。模擬担当ユーザー（`security-agent` / `lg-agent` / `cs-agent` / `desk-peer`）は従来どおり `demo` + `intake` のみで投入する。
 - 画面は未認証時に `/api/v1/local/accounts` が 404 の場合だけ `/api/v1/auth/sso/status` を確認し、`enabled: true` ならログインカードに「SSO でサインイン」リンク（`/api/v1/auth/sso/start`）を表示する。通常のローカルデモアカウント切替には影響しない。
+- `company.oidc` がある場合、`GET /api/v1/me` の `user.auth_method` は `oidc` または `local` になる（OIDC セッション追跡テーブルに現在のセッショントークンがあるかで判定）。画面のサインアウトは `auth_method === 'oidc'` なら `POST /api/v1/auth/sso/logout`、それ以外は `POST /api/v1/local/logout` を使う。`company.oidc` 未設定時の `me` 応答は変更しない。
+- 別タブで OIDC SSO が完了したときは callback / logout 応答の短命な非 HttpOnly Cookie `surf_sso_sync_<companyId>` を、`auth_method === 'oidc'` の `loadSession()` だけが完全一致で検知して即消去し、`BroadcastChannel` で他タブへ `session-changed` を 1 回通知し、自身も `me` を再取得して最新状態へ更新する（秘密情報・PII は含めない）。
 
 ## HTTP エンドポイント
 
@@ -82,11 +86,11 @@ node local/start.mjs
 - `token_endpoint` に `application/x-www-form-urlencoded` で `grant_type=authorization_code`、`code`、`redirect_uri`、`client_id`、`code_verifier` を POST する。`clientSecret` があれば `Authorization: Basic ...` を付ける。タイムアウト 5 秒、`redirect: 'error'`、サイズ上限 64 KB。5xx・通信障害は 503（`OIDC_UPSTREAM_UNAVAILABLE`）、4xx・トークンエラーは 401（`OIDC_TOKEN_ERROR`）。
 - ID トークンを厳格に検証する（下表）。
 - 検証後の利用者は `users` の `(issuer, subject)` だけで照合する。未登録は 403（`OIDC_SUBJECT_UNMAPPED`）、`active !== 1` は 401（`OIDC_SUBJECT_INACTIVE`）。メールアドレスによる自動リンク・自動作成はしない。
-- 成功時は既存の会社別セッション Cookie を無効化し、新しい `local_sessions` トークン（8 時間）を発行する。`access_events` に `action='oidc.login'`、`reason_code='OK'` を記録し、`surf_session_<companyId>`（`Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`）を設定し、tx Cookie を消去して 303 で `Location: /<returnTo>` にリダイレクトする。
+- 成功時は既存の会社別セッション Cookie を無効化し、新しい `local_sessions` トークン（8 時間）を発行する。同じバッチで `surf_oidc_sessions` の旧トークンを削除し、新しいトークンを `local_sessions` と同時に記録する。`access_events` に `action='oidc.login'`、`reason_code='OK'` を記録し、`surf_session_<companyId>`（`Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`）を設定し、tx Cookie を消去して 303 で `Location: /<returnTo>` にリダイレクトする。
 
 ### `POST /api/v1/auth/sso/logout`
 
-認証済み・同一オリジン（`Origin` がリクエストのオリジンと一致）必須。`company.oidc` 未設定なら 404。現在の `local_sessions` を削除してセッション Cookie を `Max-Age=0` で消去し、`{ "ok": true, "endSessionUrl": <discovery.end_session_endpoint または null> }` を返す。
+認証済み・同一オリジン（`Origin` がリクエストのオリジンと一致）必須。`company.oidc` 未設定なら 404。現在の `local_sessions` と `surf_oidc_sessions` を削除してセッション Cookie を `Max-Age=0` で消去し、`{ "ok": true, "endSessionUrl": <discovery.end_session_endpoint または null> }` を返す。
 
 ## ID トークン検証
 
@@ -111,7 +115,7 @@ Discovery・JWKS の取得失敗や不正な形式は 503（`OIDC_UPSTREAM_UNAVA
 
 ## D1 スキーマ
 
-会社別起動時に `local/oidc-sso.sql` を `local-oidc-sso-v1` として一度だけ適用する。既存の `users(issuer, subject)` UNIQUE 制約、`local_sessions(token, user_id, expires_at)`、`surf_end_session` トリガー（`active` / `role` 変更時の即時セッション削除）を利用する。
+会社別起動時に `local/oidc-sso.sql` を `local-oidc-sso-v1` として一度だけ適用する。既存の `users(issuer, subject)` UNIQUE 制約、`local_sessions(token, user_id, expires_at)`、`surf_end_session` トリガー（`active` / `role` 変更時の即時セッション削除）を利用する。起動時は `local_sessions` と `surf_oidc_sessions` を両方消去する。
 
 ```sql
 CREATE TABLE surf_oidc_states (
@@ -126,6 +130,11 @@ CREATE TABLE surf_oidc_states (
   created_at TEXT NOT NULL
 );
 CREATE INDEX surf_oidc_states_expiry ON surf_oidc_states(expires_at);
+CREATE TABLE surf_oidc_sessions (
+  token TEXT PRIMARY KEY NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS surf_clean_oidc_session AFTER DELETE ON local_sessions
+BEGIN DELETE FROM surf_oidc_sessions WHERE token=OLD.token; END;
 ```
 
 ## セキュリティ境界
@@ -158,14 +167,14 @@ node test/run-suite.mjs --files test/oidc-sso.test.mjs --concurrency=1 --forbid-
 - `POST /api/v1/auth/sso/logout` と Cookie 消去
 - ホーム初回 JS バジェットは `test/home-today.test.mjs` で維持を確認する
 
-### `ghcr.io/ssojet/mock-idp` Docker 結合テスト
+### `ghcr.io/ssojet/mock-idp` Docker 結合テスト（digest 固定）
 
-`ghcr.io/ssojet/mock-idp:latest` をローカルの Docker コンテキストで `--pull=never` 起動し、`127.0.0.1` の空きポートだけを公開する。コンテナは `--read-only`・`--cap-drop=ALL`・`--security-opt no-new-privileges` で実行し、テスト終了時に `docker rm -f` で削除する。Docker デーモンとイメージが必要。
+`ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14` をローカルの Docker コンテキストで `--pull=never` 起動し、`127.0.0.1` の空きポートだけを公開する。コンテナは `--read-only`・`--cap-drop=ALL`・`--security-opt no-new-privileges` で実行し、テスト終了時に `docker rm -f` で削除する。Docker デーモンとイメージが必要。
 
 ```sh
 export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
 export SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-docker pull ghcr.io/ssojet/mock-idp:latest
+docker pull ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14
 npm run test:oidc-docker
 ```
 

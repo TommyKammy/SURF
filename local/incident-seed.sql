@@ -1,5 +1,5 @@
 -- Synthetic groups for an explicitly enabled company demo only.
-INSERT INTO support_groups (id,name) VALUES
+INSERT OR IGNORE INTO support_groups (id,name) VALUES
   ('security','セキュリティ'),('app-lg','業務アプリ L&G'),('app-cs','業務アプリ CS');
 INSERT INTO users (id,issuer,subject,name,role,department) VALUES
   ('security-agent','urn:surf:local','security-agent','セキュリティ担当','agent','IT'),

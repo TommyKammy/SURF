@@ -442,6 +442,10 @@ function sessionCookieName(companyId: string) {
   return `surf_session_${companyId}`;
 }
 
+function syncCookieName(companyId: string) {
+  return `surf_sso_sync_${companyId}`;
+}
+
 function txCookie(companyId: string, value: string, maxAge: number) {
   return `${txCookieName(companyId)}=${value}; Path=/api/v1/auth/sso; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
 }
@@ -550,13 +554,16 @@ async function callbackFlow(request: Request, db: D1DatabaseSession, company: Co
     const issuedAt = new Date().toISOString();
     const results = await db.batch([
       db.prepare('DELETE FROM local_sessions WHERE expires_at <= unixepoch() OR token = ?').bind(oldHash),
+      db.prepare('DELETE FROM surf_oidc_sessions WHERE token = ?').bind(oldHash),
       db.prepare(`INSERT INTO local_sessions(token,user_id,expires_at)
         SELECT ?,id,unixepoch()+28800 FROM users WHERE id=? AND active=1`).bind(tokenHash, user.id),
+      db.prepare(`INSERT INTO surf_oidc_sessions(token)
+        SELECT ? WHERE EXISTS (SELECT 1 FROM local_sessions WHERE token=?)`).bind(tokenHash, tokenHash),
       db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,reason_code,occurred_at)
         SELECT ?,?, 'oidc.login','OK',? WHERE EXISTS (SELECT 1 FROM local_sessions WHERE token=?)`)
         .bind(correlation, user.id, issuedAt, tokenHash),
     ]);
-    if (results[1]?.meta.changes !== 1 || results[2]?.meta.changes !== 1) {
+    if (results[2]?.meta.changes !== 1 || results[3]?.meta.changes !== 1 || results[4]?.meta.changes !== 1) {
       throw new HttpError(401, 'OIDC_SUBJECT_INACTIVE', 'このアカウントは無効です。');
     }
     const response = new Response(null, {
@@ -565,6 +572,7 @@ async function callbackFlow(request: Request, db: D1DatabaseSession, company: Co
     });
     response.headers.append('set-cookie', sessionCookie(company.id, token, 28800));
     response.headers.append('set-cookie', clearTx);
+    response.headers.append('set-cookie', `${syncCookieName(company.id)}=1; Path=/; SameSite=Strict; Max-Age=60`);
     return response;
   } catch (error) {
     if (error instanceof HttpError) return fail(error);
@@ -606,6 +614,7 @@ export async function oidcLogout(db: D1DatabaseSession, company: Company, sessio
   if (!company.oidc) missing();
   await db.batch([
     db.prepare('DELETE FROM local_sessions WHERE token = ?').bind(session),
+    db.prepare('DELETE FROM surf_oidc_sessions WHERE token = ?').bind(session),
     db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,reason_code,occurred_at)
       VALUES (?,?, 'oidc.logout','OK',?)`).bind(correlation, actorId, new Date().toISOString()),
   ]);
@@ -618,5 +627,6 @@ export async function oidcLogout(db: D1DatabaseSession, company: Company, sessio
   }
   const response = oidcJson({ ok: true, endSessionUrl }, 200);
   response.headers.append('set-cookie', sessionCookie(company.id, '', 0));
+  response.headers.append('set-cookie', `${syncCookieName(company.id)}=; Path=/; SameSite=Strict; Max-Age=0`);
   return response;
 }

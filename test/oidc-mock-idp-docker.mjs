@@ -1,5 +1,5 @@
 // Explicit opt-in Docker integration test for company OIDC SSO against the
-// synthetic Okta / Entra ID provider in ghcr.io/ssojet/mock-idp:latest.
+// synthetic Okta / Entra ID provider in ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14.
 // No host network publication, source mount, or image pull.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -9,7 +9,13 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { start } from '../local/runtime.mjs';
 
+const MOCK_IDP_IMAGE = 'ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14';
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 20000, stdio: 'pipe' }).trim();
+
+function portConflict(error) {
+  const text = `${error?.code ?? ''} ${error?.message ?? ''} ${error?.stderr ?? ''} ${String(error)}`;
+  return /EADDRINUSE|address already in use|port is already allocated|already allocated|failed to bind/i.test(text);
+}
 
 async function freePort() {
   const server = createServer().listen(0, '127.0.0.1');
@@ -49,15 +55,26 @@ test('mock-idp Docker: two-company Okta and Entra OIDC SSO, faults, isolation an
   const context = docker('context', 'inspect', '--format', '{{.Endpoints.docker.Host}}');
   assert.ok(context.startsWith('unix://') && !process.env.DOCKER_HOST && !process.env.DOCKER_CONTEXT,
     'Use a local Docker context with no endpoint overrides');
-  const port = await freePort();
-  const base = `http://127.0.0.1:${port}`;
-  const container = docker('run', '-d', '--rm', '--pull=never',
-    '--read-only', '--cap-drop=ALL', '--security-opt', 'no-new-privileges',
-    '-e', 'MOCKIDP_DATA=',
-    '-e', `MOCKIDP_BASE_URL=${base}`,
-    '-p', `127.0.0.1:${port}:7070`,
-    'ghcr.io/ssojet/mock-idp:latest');
-  assert.ok(container);
+  let port = 0;
+  let base = '';
+  let container = '';
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    port = await freePort();
+    base = `http://127.0.0.1:${port}`;
+    try {
+      container = docker('run', '-d', '--rm', '--pull=never',
+        '--read-only', '--cap-drop=ALL', '--security-opt', 'no-new-privileges',
+        '-e', 'MOCKIDP_DATA=',
+        '-e', `MOCKIDP_BASE_URL=${base}`,
+        '-p', `127.0.0.1:${port}:7070`,
+        MOCK_IDP_IMAGE);
+    } catch (error) {
+      if (attempt < 5 && portConflict(error)) { await delay(100); continue; }
+      throw error;
+    }
+    break;
+  }
+  assert.ok(container, 'mock-idp container did not start');
   t.after(() => {
     try { docker('rm', '-f', container); } catch { /* already removed */ }
   });
@@ -106,31 +123,42 @@ test('mock-idp Docker: two-company Okta and Entra OIDC SSO, faults, isolation an
   assert.equal(bob.email, '');
 
   async function launchSite(id, tenantId, appName, appOptions, buildOidc) {
-    const sitePort = await freePort();
-    const redirectUri = `http://127.0.0.1:${sitePort}/api/v1/auth/sso/callback`;
-    const app = await api('POST', `/tenants/${tenantId}/apps`, {
-      type: 'oidc', name: appName, redirectUris: [redirectUri], requirePkce: true, ...appOptions,
-    });
-    const issuer = `${base}/t/${tenantId}`;
-    const oidc = {
-      issuer,
-      clientId: app.clientId,
-      ...(app.clientSecret ? { clientSecret: app.clientSecret } : {}),
-      ...buildOidc(app, issuer),
-    };
-    const site = await start({ port: sitePort, company: { id, mode: 'locked', oidc } });
-    t.after(async () => { await site.mf.dispose(); });
-    const appSite = { ...site, id, issuer, origin: site.url.origin };
-    await site.db.prepare(`INSERT INTO users(id,issuer,subject,name,role,department)
-      VALUES (?,?,?,?,?,?)`).bind(
-      id === 'bravo' ? 'bob' : 'alice',
-      issuer,
-      id === 'bravo' ? `${bravoTenant.externalId}:${bob.id}` : alice.id,
-      id === 'bravo' ? 'Bob' : 'Alice',
-      id === 'bravo' ? 'agent' : 'admin',
-      id === 'bravo' ? 'Sales' : 'IT',
-    ).run();
-    return { ...appSite, app, redirectUri };
+    let lastError;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      const sitePort = await freePort();
+      const redirectUri = `http://127.0.0.1:${sitePort}/api/v1/auth/sso/callback`;
+      const app = await api('POST', `/tenants/${tenantId}/apps`, {
+        type: 'oidc', name: appName, redirectUris: [redirectUri], requirePkce: true, ...appOptions,
+      });
+      const issuer = `${base}/t/${tenantId}`;
+      const oidc = {
+        issuer,
+        clientId: app.clientId,
+        ...(app.clientSecret ? { clientSecret: app.clientSecret } : {}),
+        ...buildOidc(app, issuer),
+      };
+      let site;
+      try {
+        site = await start({ port: sitePort, company: { id, mode: 'locked', oidc } });
+      } catch (error) {
+        lastError = error;
+        if (attempt < 5 && portConflict(error)) { await delay(100); continue; }
+        throw error;
+      }
+      t.after(async () => { await site.mf.dispose(); });
+      const appSite = { ...site, id, issuer, origin: site.url.origin };
+      await site.db.prepare(`INSERT INTO users(id,issuer,subject,name,role,department)
+        VALUES (?,?,?,?,?,?)`).bind(
+        id === 'bravo' ? 'bob' : 'alice',
+        issuer,
+        id === 'bravo' ? `${bravoTenant.externalId}:${bob.id}` : alice.id,
+        id === 'bravo' ? 'Bob' : 'Alice',
+        id === 'bravo' ? 'agent' : 'admin',
+        id === 'bravo' ? 'Sales' : 'IT',
+      ).run();
+      return { ...appSite, app, redirectUri };
+    }
+    throw lastError ?? new Error(`Could not start OIDC test site ${id}`);
   }
 
   const alpha = await launchSite('alpha', 'alpha', 'SURF Alpha', { public: false }, () => ({

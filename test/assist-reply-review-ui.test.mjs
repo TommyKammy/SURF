@@ -72,6 +72,7 @@ test('normal-mode monitoring, filtering and two-step review work on desktop and 
     await read("document.querySelector('.reply-review select').value='verified'");
     await click('.reply-review button');
     await wait("!document.querySelector('.reply-review')");
+    await wait(`!!document.querySelector('a[href*="stage=done"]')`);
     await click('a[href*="stage=done"]');
     await wait("document.querySelector('.reply-queue')?.innerText.includes('Verified')");
     assert.equal((await summary()).counts.done,1);

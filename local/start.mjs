@@ -26,9 +26,15 @@ const company = process.env.SURF_COMPANY_ID === undefined ? undefined : {
   reportClient: process.env.SURF_REPORT_CLIENT ? JSON.parse(process.env.SURF_REPORT_CLIENT) : undefined,
   reportClients: process.env.SURF_REPORT_CLIENTS ? JSON.parse(process.env.SURF_REPORT_CLIENTS) : undefined,
 };
-if (company) companyOptions(company);
-else if (process.env.SURF_REQUEST_DRAFTS !== undefined || process.env.SURF_PROPOSAL_INTAKE !== undefined || process.env.SURF_CASE_CLIENTS !== undefined || process.env.SURF_ENTRA_LINKS || process.env.SURF_MANAGER_ALTERNATES || process.env.SURF_COMPANY_MODE || process.env.SURF_APPROVERS || process.env.SURF_REPORT_CLIENT || process.env.SURF_REPORT_CLIENTS || process.env.SURF_INTAKE === '1' || process.env.SURF_INTAKE_PROXIES || process.env.SURF_INTAKE_PRIORITIES || process.env.SURF_OIDC
-    || process.env.SURF_INTAKE_CONTACTS || process.env.SURF_INTAKE_TREE) {
+const normalizedCompany = company ? companyOptions(company) : undefined;
+if (!company && (
+  process.env.SURF_REQUEST_DRAFTS !== undefined || process.env.SURF_PROPOSAL_INTAKE !== undefined ||
+  process.env.SURF_CASE_CLIENTS !== undefined || process.env.SURF_ENTRA_LINKS ||
+  process.env.SURF_MANAGER_ALTERNATES || process.env.SURF_COMPANY_MODE || process.env.SURF_APPROVERS ||
+  process.env.SURF_REPORT_CLIENT || process.env.SURF_REPORT_CLIENTS || process.env.SURF_INTAKE === '1' ||
+  process.env.SURF_INTAKE_PROXIES || process.env.SURF_INTAKE_PRIORITIES || process.env.SURF_OIDC ||
+  process.env.SURF_INTAKE_CONTACTS || process.env.SURF_INTAKE_TREE
+)) {
   throw new Error('SURF_COMPANY_ID is required for company settings');
 }
 
@@ -44,9 +50,11 @@ const interval = Number(process.env.SURF_OPERATIONS_INTERVAL_MS ?? process.env.S
 if (!Number.isFinite(interval) || interval < 1000) {
   throw new Error('SURF_OPERATIONS_INTERVAL_MS は 1000 以上で指定してください。');
 }
-const runnerEnabled = company?.mode !== 'locked' && !['0', 'false', 'off', 'no'].includes(
-  String(process.env.SURF_OPERATIONS_RUNNER ?? '').toLowerCase(),
-);
+const runnerEnabled = normalizedCompany?.mode !== 'locked'
+  && !normalizedCompany?.oidc?.disableLocalLogin
+  && !['0', 'false', 'off', 'no'].includes(
+    String(process.env.SURF_OPERATIONS_RUNNER ?? '').toLowerCase(),
+  );
 const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL(
   company ? '../.local/companies/' + company.id + '/data' : '../.local/data', import.meta.url));
 const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
@@ -111,9 +119,14 @@ async function shutdown() {
 }
 
 console.log(`SURF ITSM  |  ${url.origin}  |  ローカルデモ${company ? ' / ' + company.id + ' / ' + company.mode : ''}`);
+const runnerStopped = normalizedCompany?.mode === 'locked'
+  ? '会社別の locked モードにより停止中'
+  : normalizedCompany?.oidc?.disableLocalLogin
+    ? 'OIDC の disableLocalLogin（ローカルログイン無効）により停止中'
+    : 'SURF_OPERATIONS_RUNNER により停止中';
 console.log(runnerEnabled
   ? `自動処理    |  SLA期限スキャン + 自動化の時間経過 + 模擬配送/承認済み作業  |  ${interval}ms`
-  : '自動処理    |  SURF_OPERATIONS_RUNNER により停止中');
+  : `自動処理    |  ${runnerStopped}`);
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   // Miniflare's exit-hook installs its own SIGTERM listener that exits with

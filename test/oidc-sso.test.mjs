@@ -2,8 +2,14 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash, generateKeyPairSync, randomBytes, createSign } from 'node:crypto';
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { companyOptions } from '../local/company.mjs';
-import { site, ok } from './company-helpers.mjs';
+import { publishContractors } from '../local/contractor-demo.mjs';
+import { publishAdditionalForms } from '../local/phase3-catalog.mjs';
+import { site, ok, temporary } from './company-helpers.mjs';
 
 const keyPairs = {
   k1: { kid: 'kid-1', pair: generateKeyPairSync('rsa', { modulusLength: 2048 }) },
@@ -261,6 +267,21 @@ function nextLogin(stub, tokenOptions) {
   stub.tokenOptions = tokenOptions;
 }
 
+async function mapOidcUsers(app, stub, mapping) {
+  await app.db.batch(Object.entries(mapping).map(([id, subject]) =>
+    app.db.prepare('UPDATE users SET issuer=?, subject=? WHERE id=?').bind(stub.issuer, subject, id)));
+}
+
+async function loginAsSubject(app, stub, subject, tokenOptions = {}) {
+  stub.subject = subject;
+  nextLogin(stub, tokenOptions);
+  const result = await login(app);
+  assert.equal(result.response.status, 303, await result.response.clone().text());
+  const session = sessionCookie(result.response, app.id);
+  assert.ok(session);
+  return session;
+}
+
 async function expectFailure(stub, app, tokenOptions, status, code, shared = {}) {
   const sessions = await app.db.prepare('SELECT count(*) AS n FROM local_sessions').first('n');
   nextLogin(stub, tokenOptions);
@@ -423,6 +444,9 @@ test('locked Okta OIDC login issues a scoped session, audits it and keeps local 
   assert.match(txClear, /Max-Age=0/);
   assert.match(txClear, /Path=\/api\/v1\/auth\/sso/);
   assert.match(txClear, /SameSite=Lax/);
+  const syncCookie = cookieHeader(result.callbackResponse, 'surf_sso_sync_alpha');
+  assert.equal(syncCookie, 'surf_sso_sync_alpha=1; Path=/; SameSite=Strict; Max-Age=60');
+  assert.doesNotMatch(syncCookie, /HttpOnly/);
 
   const me = await ok(await app.call('me', session));
   assert.equal(me.user.id, 'alice');
@@ -445,6 +469,7 @@ test('locked Okta OIDC login issues a scoped session, audits it and keeps local 
   assert.equal(logout.status, 200);
   const logoutBody = await logout.json();
   assert.deepEqual(logoutBody, { ok: true, endSessionUrl: stub.issuer + '/logout' });
+  assert.equal(cookieHeader(logout, 'surf_sso_sync_alpha'), 'surf_sso_sync_alpha=; Path=/; SameSite=Strict; Max-Age=0');
   const logoutAudit = await app.db.prepare("SELECT actor_id,action,reason_code FROM access_events WHERE action='oidc.logout'").first();
   assert.deepEqual(logoutAudit, { actor_id: 'alice', action: 'oidc.logout', reason_code: 'OK' });
   assert.match(cookieHeader(logout, 'surf_session_alpha'), /Max-Age=0/);
@@ -773,6 +798,8 @@ test('company OIDC configuration is optional and disableLocalLogin is explicit i
   assert.equal((await fetch(demo.origin + '/api/v1/auth/sso/status')).status, 404);
   assert.equal((await demo.call('local/login', null, { persona: 'admin' })).status, 200);
   assert.equal((await demo.call('local/accounts')).status, 200);
+  const demoSession = await demo.login('admin');
+  assert.equal('auth_method' in (await ok(await demo.call('me', demoSession))).user, false);
   const locked = await site(t, 'alpha', { mode: 'locked' });
   assert.equal((await fetch(locked.origin + '/api/v1/auth/sso/status')).status, 404);
   assert.equal((await locked.call('local/login', null, { persona: 'admin' })).status, 404);
@@ -798,4 +825,285 @@ test('company OIDC configuration is optional and disableLocalLogin is explicit i
   assert.equal((await fetch(demoDisabled.origin + '/api/v1/auth/sso/logout', {
     method: 'POST', headers: { origin: demoDisabled.origin },
   })).status, 401);
+});
+
+test('start.mjs keeps the delivery runner stopped for SSO-only demo companies and exits cleanly', async t => {
+  const startScript = fileURLToPath(new URL('../local/start.mjs', import.meta.url));
+  const cwd = fileURLToPath(new URL('..', import.meta.url));
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    const dir = await temporary(t);
+    const env = {
+      ...process.env,
+      SURF_COMPANY_ID: 'alpha',
+      SURF_COMPANY_MODE: 'demo',
+      SURF_PORT: '0',
+      SURF_PERSIST: join(dir, 'data'),
+      SURF_OIDC: JSON.stringify({
+        provider: 'okta',
+        issuer: 'https://idp.example.test',
+        clientId: 'start-test-client',
+        disableLocalLogin: true,
+      }),
+    };
+    delete env.SURF_OPERATIONS_RUNNER;
+    const child = spawn(process.execPath, [startScript], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const exited = new Promise(resolve => child.once('exit', (code, exitSignal) => resolve({ code, signal: exitSignal })));
+    t.after(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    });
+    const deadline = Date.now() + 20000;
+    while (!stdout.includes('自動処理    |')) {
+      if (child.exitCode !== null) assert.fail(`start.mjs exited early (${child.exitCode}): ${stdout} ${stderr}`);
+      if (Date.now() > deadline) assert.fail(`start.mjs did not report startup: ${stdout} ${stderr}`);
+      await delay(50);
+    }
+    assert.match(stdout, /SURF ITSM\s+\|\s+http:\/\/127\.0\.0\.1:\d+\s+\|\s+ローカルデモ \/ alpha \/ demo/);
+    assert.match(stdout, /disableLocalLogin/);
+    assert.doesNotMatch(stdout, /SURF_OPERATIONS_RUNNER/);
+    await delay(2300);
+    assert.equal(child.exitCode, null, `${signal}: start.mjs was not stable: ${stdout} ${stderr}`);
+    assert.equal(child.signalCode, null);
+    assert.doesNotMatch(stdout + stderr, /\[operations-runner\]|再起動/);
+    child.kill(signal);
+    let timer;
+    const result = await Promise.race([
+      exited,
+      new Promise(resolve => { timer = setTimeout(() => resolve(null), 10000); }),
+    ]);
+    clearTimeout(timer);
+    assert.deepEqual(result, { code: 0, signal: null }, `${signal}: ${stdout} ${stderr}`);
+  }
+});
+
+test('demo OIDC companies expose auth_method and track OIDC sessions separately from local sessions', async t => {
+  const stub = await startStub(t);
+  const app = await site(t, 'alpha', {
+    mode: 'demo',
+    oidc: oidcConfig(stub, { disableLocalLogin: false, requireMfa: false, requireVerifiedEmail: false }),
+  });
+  await addUser(app, { id: 'sso-demo', issuer: stub.issuer, subject: 'sub-demo', name: 'SSO デモ', role: 'admin' });
+  const oidcSession = await loginAsSubject(app, stub, 'sub-demo');
+  const meOidc = await ok(await app.call('me', oidcSession));
+  assert.equal(meOidc.user.auth_method, 'oidc');
+  assert.equal(await app.db.prepare('SELECT count(*) AS n FROM surf_oidc_sessions').first('n'), 1);
+  const ssoLogout = await fetch(app.origin + '/api/v1/auth/sso/logout', {
+    method: 'POST', headers: { cookie: oidcSession, origin: app.origin },
+  });
+  assert.equal(ssoLogout.status, 200);
+  assert.equal(await app.db.prepare('SELECT count(*) AS n FROM surf_oidc_sessions').first('n'), 0);
+  assert.equal((await app.call('me', oidcSession)).status, 401);
+  assert.equal(await app.db.prepare("SELECT count(*) AS n FROM access_events WHERE action='oidc.logout'").first('n'), 1);
+
+  const localSession = await app.login('admin');
+  const meLocal = await ok(await app.call('me', localSession));
+  assert.equal(meLocal.user.auth_method, 'local');
+  assert.equal(await app.db.prepare('SELECT count(*) AS n FROM surf_oidc_sessions').first('n'), 0);
+  await ok(await app.call('local/logout', localSession, {}));
+  assert.equal(await app.db.prepare("SELECT count(*) AS n FROM access_events WHERE action='oidc.logout'").first('n'), 1);
+});
+
+test('locked OIDC restarts reset manually nominated alternates when managerAlternates changes', async t => {
+  const dir = await temporary(t);
+  const stub = await startStub(t);
+  const oidc = oidcConfig(stub, { requireMfa: false, requireVerifiedEmail: false });
+  const config = {
+    mode: 'locked', oidc,
+    approvers: ['manager', 'service-owner'],
+    managerAlternates: ['alt-boss'],
+  };
+  let app = await site(t, 'alpha', config, dir);
+  await mapOidcUsers(app, stub, {
+    requester: 'sub-requester',
+    agent: 'sub-agent',
+    admin: 'sub-admin',
+    manager: 'sub-manager',
+    'service-owner': 'sub-owner',
+    'platform-agent': 'sub-platform',
+  });
+  await addUser(app, { id: 'alt-boss', issuer: stub.issuer, subject: 'sub-alt-boss', name: '代替 上長', role: 'agent' });
+  const admin = await loginAsSubject(app, stub, 'sub-admin');
+  await publishContractors((path, body, method = 'POST') => app.call(path, admin, body, method).then(ok));
+  await app.db.prepare("UPDATE users SET manager_id=NULL WHERE id='requester'").run();
+  const owner = await loginAsSubject(app, stub, 'sub-requester');
+  const desk = await loginAsSubject(app, stub, 'sub-agent');
+  const start = {
+    itemId: 'contract-start', revision: 1,
+    answers: {
+      subject: 'Private contractor', dept: 'Sample', supervisor: 'Synthetic',
+      start: '2028-01-01', end: '2028-06-30', pesv: true,
+    },
+  };
+  const { targetId: id } = await ok(await app.call('requests', owner, start));
+  const held = await ok(await app.call('requests/' + id, desk));
+  assert.equal(held.request.state, 'routing');
+  assert.deepEqual(held.request.alternates.map(a => a.id), ['alt-boss']);
+  await ok(await app.call('requests/' + id + '/route', desk, {
+    version: held.request.version, approverId: 'alt-boss', reason: '代替上長へ',
+  }));
+  const active = await ok(await app.call('requests/' + id, owner));
+  assert.equal(active.request.state, 'manager');
+  assert.equal(active.request.route.steps[0].approver_id, 'alt-boss');
+  assert.equal(active.request.route.effective_approver_id, 'alt-boss');
+  const activeVersion = active.request.version;
+  await app.close();
+
+  app = await site(t, 'alpha', { ...config, managerAlternates: [] }, dir);
+  assert.equal(await app.db.prepare('SELECT count(*) AS n FROM local_sessions').first('n'), 0);
+  assert.equal(await app.db.prepare('SELECT count(*) AS n FROM surf_oidc_sessions').first('n'), 0);
+  const desk2 = await loginAsSubject(app, stub, 'sub-agent');
+  const owner2 = await loginAsSubject(app, stub, 'sub-requester');
+  const reset = await ok(await app.call('requests/' + id, desk2));
+  assert.equal(reset.request.state, 'routing');
+  assert.equal(reset.request.held, true);
+  const oldAlternate = await loginAsSubject(app, stub, 'sub-alt-boss');
+  const attempted = await app.call('requests/' + id + '/decision', oldAlternate, {
+    version: activeVersion, decision: 'approve', reason: '旧代替者',
+  });
+  assert.ok([403, 404, 409].includes(attempted.status), `${attempted.status} ${await attempted.text()}`);
+  const final = await ok(await app.call('requests/' + id, owner2));
+  assert.equal(final.request.state, 'routing');
+});
+
+test('locked OIDC companies hide simulated Entra synchronization', async t => {
+  const stub = await startStub(t, { path: '/locked-entra' });
+  const app = await site(t, 'alpha', {
+    mode: 'locked',
+    entraLinks: { employee: 'requester', boss: 'manager' },
+    oidc: oidcConfig(stub, { requireMfa: false, requireVerifiedEmail: false }),
+  });
+  await mapOidcUsers(app, stub, { admin: 'sub-admin' });
+  const admin = await loginAsSubject(app, stub, 'sub-admin');
+  const users = await ok(await app.call('users', admin));
+  assert.equal('entra' in users, false);
+  const sync = await app.call('directory-sync/entra', admin, {
+    company: 'alpha', revision: 1, dryRun: true,
+    users: [{ externalId: 'employee', department: '開発', managerExternalId: 'boss', active: true }],
+  });
+  assert.equal(sync.status, 404);
+});
+
+test('locked OIDC restarts reset catalog owners and reject the old owner decision', async t => {
+  const dir = await temporary(t);
+  const stub = await startStub(t, { clientId: 'client-okta', clientSecret: 'secret-okta' });
+  let app = await site(t, 'alpha', {
+    mode: 'demo',
+    contractorDemo: true,
+    intake: true,
+    approvers: ['manager', 'service-owner'],
+    catalogOwners: { 'trial-zoom': { '*': 'owner-a' } },
+  }, dir);
+  await addUser(app, { id: 'owner-a', issuer: stub.issuer, subject: 'sub-owner-a', name: '旧オーナー', role: 'agent' });
+  const admin = await app.login('admin');
+  const requester = await app.login('requester');
+  const manager = await app.login('manager');
+  await publishAdditionalForms((path, body, method) => app.call(path, admin, body, method).then(ok));
+  const zoom = {
+    itemId: 'trial-zoom', revision: 1,
+    answers: { subject: 'Sample', phone: '000', license: 'sample', start: '2029-01-02', reason: 'test' },
+  };
+  const { targetId: id } = await ok(await app.call('requests', requester, zoom));
+  const submitted = await ok(await app.call('requests/' + id, requester));
+  assert.equal(submitted.request.state, 'manager');
+  assert.deepEqual(submitted.request.route.steps.map(step => step.approver_id), ['manager', 'owner-a', 'platform-agent']);
+  await ok(await app.call('requests/' + id + '/decision', manager, {
+    version: submitted.request.version, decision: 'approve', reason: '',
+  }));
+  const waiting = await ok(await app.call('requests/' + id, requester));
+  assert.equal(waiting.request.state, 'owner');
+  assert.equal(waiting.request.route.effective_approver_id, 'owner-a');
+  await app.close();
+
+  app = await site(t, 'alpha', {
+    mode: 'locked',
+    oidc: oidcConfig(stub, { requireMfa: false, requireVerifiedEmail: false }),
+    catalogOwners: {},
+  }, dir);
+  await mapOidcUsers(app, stub, { requester: 'sub-requester' });
+  const requester2 = await loginAsSubject(app, stub, 'sub-requester');
+  const returned = await ok(await app.call('requests/' + id, requester2));
+  assert.equal(returned.request.state, 'returned');
+  const oldOwner = await loginAsSubject(app, stub, 'sub-owner-a');
+  const decision = await app.call('requests/' + id + '/decision', oldOwner, {
+    version: returned.request.version, decision: 'approve', reason: '旧オーナー',
+  });
+  assert.ok([403, 404, 409].includes(decision.status), `${decision.status} ${await decision.text()}`);
+});
+
+test('locked OIDC intake companies create support groups without mock users and accept security and app-lg tickets', async t => {
+  const stub = await startStub(t, { path: '/locked-intake' });
+  const app = await site(t, 'alpha', {
+    mode: 'locked',
+    intake: true,
+    oidc: oidcConfig(stub, { requireMfa: false, requireVerifiedEmail: false }),
+  });
+  const groups = (await app.db.prepare(
+    "SELECT id FROM support_groups WHERE id IN ('security','app-lg','app-cs') ORDER BY id",
+  ).all()).results.map(row => row.id);
+  assert.deepEqual(groups, ['app-cs', 'app-lg', 'security']);
+  const mockUsers = (await app.db.prepare(
+    "SELECT id FROM users WHERE id IN ('security-agent','lg-agent','cs-agent','desk-peer') ORDER BY id",
+  ).all()).results;
+  assert.deepEqual(mockUsers, []);
+  assert.equal(await app.db.prepare('SELECT enabled FROM surf_reply_policy WHERE singleton=1').first('enabled'), 1);
+  await mapOidcUsers(app, stub, { requester: 'sub-requester' });
+  const requester = await loginAsSubject(app, stub, 'sub-requester');
+  const input = {
+    title: 'Portal issue', description: 'Synthetic example',
+    intakeVersion: '1', impact: 2, urgency: 2,
+  };
+  const security = await app.call('tickets', requester, { ...input, topic: 'security' });
+  assert.equal(security.status, 201, await security.clone().text());
+  assert.equal((await security.json()).ticket.group_id, 'security');
+  const appTicket = await app.call('tickets', requester, { ...input, topic: 'app', application: 'SAP' });
+  assert.equal(appTicket.status, 201, await appTicket.clone().text());
+  assert.equal((await appTicket.json()).ticket.group_id, 'app-lg');
+});
+
+test('OIDC session tracking rows follow local session deletion, expiry cleanup and local logout', async t => {
+  const stub = await startStub(t, { path: '/session-clean' });
+  const app = await site(t, 'alpha', {
+    mode: 'demo',
+    oidc: oidcConfig(stub, { disableLocalLogin: false, requireMfa: false, requireVerifiedEmail: false }),
+  });
+  await addUser(app, { id: 'session-user', issuer: stub.issuer, subject: 'sub-session-user', name: 'セッション利用者', role: 'admin' });
+  const tokenHash = cookie => createHash('sha256').update(cookie.split('=')[1]).digest('hex');
+  const tracked = hash => app.db.prepare('SELECT count(*) AS n FROM surf_oidc_sessions WHERE token=?')
+    .bind(hash).first('n');
+
+  const first = await loginAsSubject(app, stub, 'sub-session-user');
+  const firstHash = tokenHash(first);
+  assert.equal(await tracked(firstHash), 1);
+  await app.db.prepare("UPDATE users SET active=0 WHERE id='session-user'").run();
+  assert.equal(await tracked(firstHash), 0);
+  assert.equal((await app.call('me', first)).status, 401);
+  await app.db.prepare("UPDATE users SET active=1 WHERE id='session-user'").run();
+
+  const second = await loginAsSubject(app, stub, 'sub-session-user');
+  const secondHash = tokenHash(second);
+  assert.equal(await tracked(secondHash), 1);
+  await app.db.prepare("UPDATE users SET role='agent' WHERE id='session-user'").run();
+  assert.equal(await tracked(secondHash), 0);
+  await app.db.prepare("UPDATE users SET role='admin' WHERE id='session-user'").run();
+
+  const third = await loginAsSubject(app, stub, 'sub-session-user');
+  const thirdHash = tokenHash(third);
+  assert.equal(await tracked(thirdHash), 1);
+  await app.db.prepare('UPDATE local_sessions SET expires_at=0 WHERE token=?').bind(thirdHash).run();
+  const fourth = await loginAsSubject(app, stub, 'sub-session-user');
+  const fourthHash = tokenHash(fourth);
+  assert.equal(await tracked(thirdHash), 0);
+  assert.equal(await tracked(fourthHash), 1);
+
+  const logout = await fetch(app.origin + '/api/v1/local/logout', {
+    method: 'POST',
+    headers: { cookie: fourth, origin: app.origin, 'content-type': 'application/json' },
+    body: '{}',
+  });
+  assert.equal(logout.status, 200);
+  assert.equal(await tracked(fourthHash), 0);
+  assert.equal(await app.db.prepare('SELECT count(*) AS n FROM surf_oidc_sessions').first('n'), 0);
 });
