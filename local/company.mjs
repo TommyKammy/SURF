@@ -5,7 +5,7 @@ export const marker = 'surf-organization-v1';
 const validId = /^[a-z][a-z0-9-]{1,31}$/;
 
 export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients, caseClients,
-  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput, scim: scimInput } = {}) {
+  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput, scim: scimInput, oktaProvisioning: oktaProvisioningInput } = {}) {
   if (typeof id !== 'string' || !validId.test(id) || !['demo', 'locked'].includes(mode)) {
     throw new Error('Invalid SURF company or mode');
   }
@@ -109,7 +109,8 @@ export function companyOptions({ id, mode = 'locked', approvers = [], managerAlt
   const machineClients=caseClientsFor(id,caseClients);
   const oidc = oidcInput === undefined ? undefined : oidcOptions(oidcInput, mode);
   const scim = scimInput === undefined ? undefined : scimOptions(scimInput, oidc);
-  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), ...(scim ? { scim } : {}), run: randomUUID() };
+  const oktaProvisioning = oktaProvisioningInput === undefined ? undefined : oktaProvisioningOptions(oktaProvisioningInput);
+  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), ...(scim ? { scim } : {}), ...(oktaProvisioning ? { oktaProvisioning } : {}), run: randomUUID() };
 }
 
 const scimFields = new Set(['provider','keys','perMinute','linkOidc','allowReactivation']);
@@ -138,6 +139,53 @@ function scimOptions(input, oidc) {
   if (linked && !oidc) invalid();
   if (linked && oidc.subjectClaim === 'oid_tid' && !oidc.tenantId) invalid();
   return { provider, keys: normalizedKeys, perMinute, linkOidc: linked, allowReactivation };
+}
+
+const oktaProvisioningFields = new Set(['baseUrl','apiToken','contractorGroupId','loginDomain','activateOnCreate','timeoutMs']);
+
+function oktaProvisioningBaseUrl(value) {
+  if (typeof value !== 'string' || !value || value.length > 500 || /[\s\x00-\x1f\x7f]/.test(value)) return false;
+  let url;
+  try { url = new URL(value); } catch { return false; }
+  if (url.username || url.password || url.hash || url.search) return false;
+  if (url.protocol === 'https:') {
+    if (!url.hostname) return false;
+  } else if (url.protocol === 'http:') {
+    const port = Number(url.port);
+    if ((url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') ||
+        !/^\d+$/.test(url.port) || !Number.isInteger(port) || port <= 0 || port >= 65536) return false;
+  } else {
+    return false;
+  }
+  if (url.pathname.replace(/\/+$/, '') !== '') return false;
+  return url.origin;
+}
+
+// Okta Management API settings are validated before any listener opens. The
+// SSWS token stays in the company binding and is never copied into responses
+// or audit records.
+function oktaProvisioningOptions(input) {
+  const invalid = () => { throw new Error('Invalid SURF Okta provisioning settings'); };
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+      || Object.keys(input).some(key => !oktaProvisioningFields.has(key))) invalid();
+  const { baseUrl, apiToken, contractorGroupId, loginDomain, activateOnCreate = true, timeoutMs = 5000 } = input;
+  const normalizedBaseUrl = oktaProvisioningBaseUrl(baseUrl);
+  if (!normalizedBaseUrl) invalid();
+  if (typeof apiToken !== 'string' || apiToken.length < 16 || apiToken.length > 512
+      || /[\s\x00-\x1f\x7f]/.test(apiToken)) invalid();
+  if (typeof contractorGroupId !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(contractorGroupId)) invalid();
+  if (typeof loginDomain !== 'string' || loginDomain.length > 253 ||
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(loginDomain)) invalid();
+  if (typeof activateOnCreate !== 'boolean') invalid();
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 15000) invalid();
+  return {
+    baseUrl: normalizedBaseUrl,
+    apiToken,
+    contractorGroupId,
+    loginDomain: loginDomain.toLowerCase(),
+    activateOnCreate,
+    timeoutMs,
+  };
 }
 
 const oidcFields = new Set(['provider','issuer','clientId','clientSecret','subjectClaim','tenantId','scopes','requireMfa','requireVerifiedEmail','clockSkewSeconds','disableLocalLogin']);

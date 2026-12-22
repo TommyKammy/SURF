@@ -6,26 +6,36 @@ import { start } from './runtime.mjs';
 import { companyOptions } from './company.mjs';
 
 if (!['0','1'].includes(process.env.SURF_INTAKE ?? '0')) throw new Error('Invalid SURF_INTAKE');
+function parseEnvJson(name) {
+  const value = process.env[name];
+  if (value === undefined) return undefined;
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error(`Invalid ${name} JSON`);
+  }
+}
 const company = process.env.SURF_COMPANY_ID === undefined ? undefined : {
-  oidc: process.env.SURF_OIDC ? JSON.parse(process.env.SURF_OIDC) : undefined,
-  scim: process.env.SURF_SCIM ? JSON.parse(process.env.SURF_SCIM) : undefined,
-  requestDrafts: process.env.SURF_REQUEST_DRAFTS === undefined ? undefined : JSON.parse(process.env.SURF_REQUEST_DRAFTS),
+  oidc: process.env.SURF_OIDC ? parseEnvJson('SURF_OIDC') : undefined,
+  scim: process.env.SURF_SCIM ? parseEnvJson('SURF_SCIM') : undefined,
+  oktaProvisioning: process.env.SURF_OKTA_PROVISIONING ? parseEnvJson('SURF_OKTA_PROVISIONING') : undefined,
+  requestDrafts: parseEnvJson('SURF_REQUEST_DRAFTS'),
   proposals: process.env.SURF_PROPOSAL_INTAKE,
   intake: process.env.SURF_INTAKE === '1',
   channelDemo: process.env.SURF_CHANNEL_DEMO === '1',
-  noticeTemplates: process.env.SURF_NOTICE_TEMPLATES ? JSON.parse(process.env.SURF_NOTICE_TEMPLATES) : undefined,
-  contacts: process.env.SURF_INTAKE_CONTACTS ? JSON.parse(process.env.SURF_INTAKE_CONTACTS) : undefined,
-  classificationTree: process.env.SURF_INTAKE_TREE ? JSON.parse(process.env.SURF_INTAKE_TREE) : undefined,
-  priorities: process.env.SURF_INTAKE_PRIORITIES ? JSON.parse(process.env.SURF_INTAKE_PRIORITIES) : undefined,
-  catalogProxies: process.env.SURF_CATALOG_PROXIES ? JSON.parse(process.env.SURF_CATALOG_PROXIES) : undefined,
-  proxies: process.env.SURF_INTAKE_PROXIES ? JSON.parse(process.env.SURF_INTAKE_PROXIES) : undefined,
+  noticeTemplates: process.env.SURF_NOTICE_TEMPLATES ? parseEnvJson('SURF_NOTICE_TEMPLATES') : undefined,
+  contacts: process.env.SURF_INTAKE_CONTACTS ? parseEnvJson('SURF_INTAKE_CONTACTS') : undefined,
+  classificationTree: process.env.SURF_INTAKE_TREE ? parseEnvJson('SURF_INTAKE_TREE') : undefined,
+  priorities: process.env.SURF_INTAKE_PRIORITIES ? parseEnvJson('SURF_INTAKE_PRIORITIES') : undefined,
+  catalogProxies: process.env.SURF_CATALOG_PROXIES ? parseEnvJson('SURF_CATALOG_PROXIES') : undefined,
+  proxies: process.env.SURF_INTAKE_PROXIES ? parseEnvJson('SURF_INTAKE_PROXIES') : undefined,
   id: process.env.SURF_COMPANY_ID, mode: process.env.SURF_COMPANY_MODE ?? 'locked',
-  entraLinks: process.env.SURF_ENTRA_LINKS ? JSON.parse(process.env.SURF_ENTRA_LINKS) : undefined,
+  entraLinks: process.env.SURF_ENTRA_LINKS ? parseEnvJson('SURF_ENTRA_LINKS') : undefined,
   managerAlternates: (process.env.SURF_MANAGER_ALTERNATES ?? '').split(',').map(value => value.trim()).filter(Boolean),
   approvers: (process.env.SURF_APPROVERS ?? '').split(',').map(value => value.trim()).filter(Boolean),
-  caseClients: process.env.SURF_CASE_CLIENTS === undefined ? undefined : JSON.parse(process.env.SURF_CASE_CLIENTS),
-  reportClient: process.env.SURF_REPORT_CLIENT ? JSON.parse(process.env.SURF_REPORT_CLIENT) : undefined,
-  reportClients: process.env.SURF_REPORT_CLIENTS ? JSON.parse(process.env.SURF_REPORT_CLIENTS) : undefined,
+  caseClients: parseEnvJson('SURF_CASE_CLIENTS'),
+  reportClient: process.env.SURF_REPORT_CLIENT ? parseEnvJson('SURF_REPORT_CLIENT') : undefined,
+  reportClients: process.env.SURF_REPORT_CLIENTS ? parseEnvJson('SURF_REPORT_CLIENTS') : undefined,
 };
 const normalizedCompany = company ? companyOptions(company) : undefined;
 if (!company && (
@@ -34,7 +44,8 @@ if (!company && (
   process.env.SURF_MANAGER_ALTERNATES || process.env.SURF_COMPANY_MODE || process.env.SURF_APPROVERS ||
   process.env.SURF_REPORT_CLIENT || process.env.SURF_REPORT_CLIENTS || process.env.SURF_INTAKE === '1' ||
   process.env.SURF_INTAKE_PROXIES || process.env.SURF_INTAKE_PRIORITIES || process.env.SURF_OIDC ||
-  process.env.SURF_SCIM || process.env.SURF_INTAKE_CONTACTS || process.env.SURF_INTAKE_TREE
+  process.env.SURF_SCIM || process.env.SURF_INTAKE_CONTACTS || process.env.SURF_INTAKE_TREE ||
+  process.env.SURF_OKTA_PROVISIONING
 )) {
   throw new Error('SURF_COMPANY_ID is required for company settings');
 }

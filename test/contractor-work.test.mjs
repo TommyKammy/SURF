@@ -131,3 +131,18 @@ test('a later matched issue supersedes a pending disable without another provide
   assert.equal((await s.job(old)).status,'manual');
   assert.deepEqual(await s.account(),{active:1,contractor_group:1,version:1});
 });
+
+test('a later fault-before check does not supersede an earlier pending issue in mock mode',async t=>{
+  const s=await setup(t);
+  const old=await s.plan();
+  const later=await s.plan();
+  await ok(await s.run(later,1,'execute','before'));
+  const laterJob=await s.job(later);
+  assert.equal(laterJob.status,'check');
+  assert.equal(laterJob.result,'unreachable');
+  await ok(await s.run(old,1));
+  const oldJob=await s.job(old);
+  assert.equal(oldJob.status,'verified');
+  assert.equal(oldJob.result,'confirmed');
+  assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_contract_order').first('n'),0);
+});

@@ -20,7 +20,7 @@ import {
 } from './catalog-publication.js';
 import { validateStateDefinition, type StateDefinition } from '@draflow/rules/state';
 import { loanLines } from './equipment-loans.js';
-import { contractInput } from './contractor-work.js';
+import { contractBinding, contractInput } from './contractor-work.js';
 import { proxyTargets } from './incident-intake.js';
 import { notDecided, notSubmitter } from './request-access.js';
 import { deskOperator, holdRequest, holdReturned, submissionInput, noManager, queueEntry, routingChoices, type QueueEntry } from './manager-routing.js';
@@ -503,9 +503,11 @@ async function decisionActor(ctx: Context, row: RuntimeRequestRow, route: RouteS
 // and digest. Bind the resolved identity in the request's route snapshot.
 async function submissionWorkflow(ctx:Context,item:string,answers:Record<string,CatalogAnswer>,published:ApprovalWorkflow) {
   const workflow=await workflowWithUserHandovers(ctx,published);
-  if (!ctx.company?.contractorDemo) return workflow;
-  if (item==='trial-exception' && String(answers.start)>String(answers.end)) invalid('解除期間を確認してください。');
+  if (!ctx.company?.contractorDemo && !ctx.company?.oktaProvisioning) return workflow;
+  const demo=Boolean(ctx.company.contractorDemo);
+  if (demo && item==='trial-exception' && String(answers.start)>String(answers.end)) invalid('解除期間を確認してください。');
   contractInput(ctx,item,answers);
+  if (!demo) return workflow;
   const shared=['trial-folder','trial-mailbox','trial-mailing-list'].includes(item);
   const policies=ctx.company.catalogOwners;
   const policy=policies && Object.hasOwn(policies,item) ? policies[item] : undefined;
@@ -1140,9 +1142,15 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
       if (device && ticketId && deployTask && checkTask) writes.push(statement(ctx,`INSERT INTO surf_device_jobs
         (parent,request_id,deploy_task,check_task,asset_tag,app) SELECT ?,?,?,?,?,? WHERE ${committed}`,
         ticketId,id,deployTask.id,checkTask.id,String(device.device),String(device.app),event));
-      if (contractor && ticketId) writes.push(statement(ctx,`INSERT INTO surf_contract_jobs
-        (ticket_id,request_id,external_id,kind,updated_at) SELECT ?,?,?,?,? WHERE ${committed}`,
-        ticketId,id,contractor.target,contractor.kind,at,event));
+      if (contractor && ticketId) {
+        writes.push(statement(ctx,`INSERT INTO surf_contract_jobs
+          (ticket_id,request_id,external_id,kind,updated_at) SELECT ?,?,?,?,? WHERE ${committed}`,
+          ticketId,id,contractor.target,contractor.kind,at,event));
+        const binding=contractBinding(ctx.company);
+        writes.push(statement(ctx,`INSERT INTO surf_contract_bindings(ticket_id,provider,binding)
+          SELECT ?,?,? WHERE ${committed}`,
+          ticketId,binding.provider,binding.binding,event));
+      }
       return writes;
     },
   });

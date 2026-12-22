@@ -10,6 +10,10 @@ Node.js 24、Miniflare、合成データ用。通常起動のデータを流用�
 
 `SURF_COMPANY_ID` と `SURF_SCIM`（JSON 文字列）を指定すると、会社ごとに RFC 7643 / 7644 準拠の SCIM 2.0 受信サーバー（`/api/v1/scim/v2/*`）を有効にできる。設定例（`keys[].digest = SHA-256(company.id + ':' + token)`、有効期限 epoch ms）、Okta / Entra 両方言、OIDC セッション即時失効と承認ルーティング連動、セキュリティ境界、`mock-idp` Docker 検証手順は [会社別 SCIM 2.0 受信プロビジョニング](scim-v2.md) を参照。`SURF_SCIM` 未設定時の既存会社別動作は変わらない。
 
+## 会社別 Okta 委託者プロビジョニング（RFP 4.4-01 / 4.4-04）
+
+`SURF_COMPANY_ID` と `SURF_OKTA_PROVISIONING`（JSON 文字列）を指定すると、委託者ID発行・解除の作業票から Okta Management API v1（SSWS トークン）を呼び出す会社別アダプタを有効にできる。設定例（`baseUrl` / `apiToken` / `contractorGroupId` / `loginDomain` / `activateOnCreate` / `timeoutMs`）、Okta Management API 呼び出しフロー、障害・照合・手動対応、セキュリティ境界、実 Okta テストテナント接続時の確認項目は [会社別 Okta 委託者プロビジョニング](okta-provisioning.md) を参照。`SURF_OKTA_PROVISIONING` だけを指定して `SURF_COMPANY_ID` がない場合は起動を拒否する。`SURF_OKTA_PROVISIONING` 未設定時の既存動作（模擬モード）は変わらない。
+
 ## Phase 2 のノーコード自動化を試す（4.4-06）
 
 会社別のポータル受付を有効にする。既存の会社と別のIDとポートを使う。
@@ -204,7 +208,7 @@ node local/contractor-demo.mjs --catalog
 3. 別の合成IDで「グループ未付与」または「接続失敗」を試す。管理者の「キューを処理」で基盤担当への模擬通知を確認する。照合後に「再実行」または理由付きの「手動対応」を選択できる。照合に成功するまでは完結できない。
 4. 「委託者ID解除」で同じIDを指定し、決裁後に作業票から実行する。合成IDの無効化とグループ解除を照合する。未登録ID、無効IDの再発行、後続の処理との競合は自動実行を止めて確認する。後発の作業で既存状態の一致だけを確認した場合も、古い指示は `manual / superseded` として台帳を変更しない。
 
-`POST /api/v1/tickets/:id/contract-work` は専用デモの作業票が対象。`version` は作業版、`mode` は `execute`、`reconcile`、`manual`。`fault` は `none`、`before`、`partial`、`lost`。手動継続には `reason` が必要。ID作業は外部製品を呼び出さず、SURFのユーザーや実際のグループ所属も変更しない。
+`POST /api/v1/tickets/:id/contract-work` は専用デモの作業票が対象。`version` は作業版、`mode` は `execute`、`reconcile`、`manual`。`fault` は `none`、`before`、`partial`、`lost`。手動継続には `reason` が必要。`SURF_OKTA_PROVISIONING` 未設定時のID作業は外部製品を呼び出さず、SURFのユーザーや実際のグループ所属も変更しない。Okta Management API を使う場合は [会社別 Okta 委託者プロビジョニング](okta-provisioning.md) を参照。
 
 ## Phase 2 のポータル受付を試す
 
