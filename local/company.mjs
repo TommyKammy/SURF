@@ -5,7 +5,7 @@ export const marker = 'surf-organization-v1';
 const validId = /^[a-z][a-z0-9-]{1,31}$/;
 
 export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients, caseClients,
-  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput } = {}) {
+  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput, scim: scimInput } = {}) {
   if (typeof id !== 'string' || !validId.test(id) || !['demo', 'locked'].includes(mode)) {
     throw new Error('Invalid SURF company or mode');
   }
@@ -108,7 +108,36 @@ export function companyOptions({ id, mode = 'locked', approvers = [], managerAlt
   if (!['off','open','paused'].includes(proposals) || (proposals!=='off' && !intake)) throw new Error('Invalid SURF_PROPOSAL_INTAKE');
   const machineClients=caseClientsFor(id,caseClients);
   const oidc = oidcInput === undefined ? undefined : oidcOptions(oidcInput, mode);
-  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), run: randomUUID() };
+  const scim = scimInput === undefined ? undefined : scimOptions(scimInput, oidc);
+  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), ...(scim ? { scim } : {}), run: randomUUID() };
+}
+
+const scimFields = new Set(['provider','keys','perMinute','linkOidc','allowReactivation']);
+
+function scimOptions(input, oidc) {
+  const invalid = () => { throw new Error('Invalid SURF SCIM settings'); };
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+      || Object.keys(input).some(key => !scimFields.has(key))) invalid();
+  const { provider = 'scim', keys, perMinute = 120, linkOidc, allowReactivation = false } = input;
+  if (!['okta','entra','scim'].includes(provider)) invalid();
+  if (!Array.isArray(keys) || keys.length < 1 || keys.length > 2) invalid();
+  const digests = new Set();
+  const normalizedKeys = keys.map(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+        || Object.keys(entry).some(key => key !== 'digest' && key !== 'expiresAt')) invalid();
+    const { digest, expiresAt } = entry;
+    if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest) || digests.has(digest)
+        || !Number.isSafeInteger(expiresAt) || expiresAt <= 0) invalid();
+    digests.add(digest);
+    return { digest, expiresAt };
+  });
+  if (!Number.isInteger(perMinute) || perMinute < 1 || perMinute > 600) invalid();
+  if (linkOidc !== undefined && typeof linkOidc !== 'boolean') invalid();
+  if (allowReactivation !== undefined && typeof allowReactivation !== 'boolean') invalid();
+  const linked = linkOidc === undefined ? Boolean(oidc) : linkOidc;
+  if (linked && !oidc) invalid();
+  if (linked && oidc.subjectClaim === 'oid_tid' && !oidc.tenantId) invalid();
+  return { provider, keys: normalizedKeys, perMinute, linkOidc: linked, allowReactivation };
 }
 
 const oidcFields = new Set(['provider','issuer','clientId','clientSecret','subjectClaim','tenantId','scopes','requireMfa','requireVerifiedEmail','clockSkewSeconds','disableLocalLogin']);

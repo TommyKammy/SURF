@@ -106,6 +106,7 @@ export async function start({
     if (company) {
       await upgradeCompany(db);
       await apply(db, new URL('./oidc-sso.sql', import.meta.url), 'local-oidc-sso-v1');
+      await apply(db, new URL('./scim-v2.sql', import.meta.url), 'local-scim-v2-v1');
       if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_oidc_sessions'").first()) {
         await db.prepare('CREATE TABLE surf_oidc_sessions (token TEXT PRIMARY KEY NOT NULL)').run();
       }
