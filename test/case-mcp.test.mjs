@@ -55,13 +55,29 @@ function error(result,code) {
   assert.equal(JSON.parse(result.content[0].text).code,code);
 }
 
-test('stdio exposes just two single reads, matching HTTP by ID and reference without business writes',async t=>{
+test('stdio exposes only two read-only single reads and two read-only lists, matching HTTP without business writes',async t=>{
   const s=await setup(t),[c]=s.clients;
   const proof=await pair(s,c,s.user);
   const {mcp,call,logs}=await connect(t,c,proof);
   const {tools}=await mcp.listTools();
-  assert.deepEqual(tools.map(x=>x.name),['get_incident','get_service_request']);
-  assert.ok(tools.every(x=>x.annotations.readOnlyHint && x.outputSchema && x.inputSchema.additionalProperties===false));
+  assert.deepEqual(tools.map(x=>x.name),['get_incident','get_service_request','list_incidents','list_service_requests']);
+  for (const tool of tools) {
+    assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false});
+    assert.equal(tool.inputSchema.additionalProperties,false);
+    assert.equal(tool.outputSchema.additionalProperties,false);
+  }
+  const listIncidents=tools.find(x=>x.name==='list_incidents');
+  const listRequests=tools.find(x=>x.name==='list_service_requests');
+  for (const tool of [listIncidents,listRequests]) {
+    assert.deepEqual(Object.keys(tool.inputSchema.properties).sort(),['cursor','limit','status','updatedBefore','updatedFrom']);
+    assert.deepEqual(tool.outputSchema.required,['items','nextCursor','retrievedAt','correlationId']);
+    assert.equal(tool.inputSchema.properties.limit.minimum,1);
+    assert.equal(tool.inputSchema.properties.limit.maximum,50);
+    assert.match(tool.inputSchema.properties.cursor.pattern,/2048/);
+  }
+  assert.match(listRequests.description,/approved は承認済み/);
+  assert.match(listRequests.description,/履行完了の判定には使えません/);
+  assert.match(tools.find(x=>x.name==='get_service_request').description,/履行完了の判定には使えません/);
   const snapshot=()=>Promise.all(['tickets','catalog_requests','catalog_approvals','replies','operations','delivery_events'].map(
     async table=>(await s.db.prepare('SELECT * FROM '+table).all()).results));
   const before=await snapshot();
@@ -82,6 +98,27 @@ test('stdio exposes just two single reads, matching HTTP by ID and reference wit
       assert.doesNotMatch(JSON.stringify(result),/private|requester|manager|hidden subject|surf_(view|ext)|groupId/);
     }
   }
+  for (const [name,path,tool] of [['list_incidents','incidents','list_incidents'],
+      ['list_service_requests','requests','list_service_requests']]) {
+    const page=await ok(await read(s,c,proof,path));
+    assert.equal(page.delegated,true);
+    assert.equal(page.nextCursor,null);
+    const httpItems=page.items;
+    const result=await call(name,{}),data=result.structuredContent;
+    assert.deepEqual(Object.keys(data).sort(),['correlationId','items','nextCursor','retrievedAt']);
+    assert.deepEqual(data.items,httpItems);
+    assert.equal(data.nextCursor,null);
+    assert.deepEqual(JSON.parse(result.content[0].text),data);
+    assert.equal(result.content[0].text,JSON.stringify(data));
+    assert.ok(Date.parse(data.retrievedAt));
+    assert.doesNotMatch(JSON.stringify(result),/private|requester|manager|hidden subject|surf_(view|ext)|groupId/);
+    const row=await s.db.prepare('SELECT viewer_id,returned,result,operation FROM surf_case_reads WHERE correlation_id=?')
+      .bind(data.correlationId).first();
+    assert.deepEqual(row,{viewer_id:'requester',returned:httpItems.length,result:'OK',operation:'list'});
+    const rowLog=logs().trim().split('\n').map(JSON.parse).findLast(x=>x.tool===tool && x.count===httpItems.length);
+    assert.equal(rowLog.result,'ok');
+    assert.equal(rowLog.correlationId,data.correlationId);
+  }
   const empty=await call('get_incident',{externalRef:'not-found'});
   assert.equal(empty.structuredContent.result,'empty');
   assert.equal(empty.structuredContent.item,null);
@@ -90,7 +127,7 @@ test('stdio exposes just two single reads, matching HTTP by ID and reference wit
     {id:s.incident,limit:51},{id:s.incident,userId:'requester'},{id:s.incident,url:'https://example.invalid'},
     {externalRef:'event-1',client:'lookup-agent'},{externalRef:'event-1',cursor:'token'}])
     error(await call('get_incident',args),'INVALID_ARGUMENT');
-  for (const name of ['list_incidents','approve','close','fetch','__proto__'])
+  for (const name of ['approve','close','fetch','update_incident','resolve_incident','list_requests','__proto__'])
     error(await call(name,{id:s.request}),'UNKNOWN_TOOL');
   assert.deepEqual(await snapshot(),before);
   await mcp.close();
@@ -119,9 +156,16 @@ test('no fallback or sharing across companies, identities, groups or a reassignm
   }
   assert.equal((await s.call('case-viewers',s.agent,{client:mine.config.grant.client,action:'issue'})).status,403);
   assert.equal((await s.call('case-viewers',s.user,{client:mine.config.grant.client,action:'issue',userId:'agent'})).status,400);
-  for (const invalid of ['incidents','incidents?limit=1','incidents?externalRef=event-1&limit=51',
+  for (const invalid of ['incidents?limit=1.5','incidents?limit=51','incidents?unknown=1',
+    'incidents?externalRef=event-1&limit=1','incidents?externalRef=event-1&status=working',
+    'incidents?externalRef=event-1&cursor=token','incidents?externalRef=event-1&updatedFrom=2026-12-16T00:00:00.000Z',
+    'incidents?externalRef=','incidents?updatedFrom=2026-12-16T00:00:00Z',
     'incidents?externalRef=x&externalRef=y',path+'?externalRef=event-1'])
     assert.equal((await read(s,mine,owner,invalid)).status,400);
+  assert.equal((await read(s,mine,owner,'incidents?limit=1')).status,200);
+  const byReference=await ok(await read(s,mine,owner,'incidents?externalRef=event-1'));
+  assert.deepEqual(byReference.items.map(x=>x.id),[s.incident]);
+  assert.equal(byReference.nextCursor,null);
   const a=await connect(t,desk,assignee),b=await connect(t,peer,colleague);
   const byRef=async mcp=>(await mcp.call('get_incident',{externalRef:'event-1'})).structuredContent.result;
   assert.deepEqual(await Promise.all([byRef(a),byRef(b)]),['found','empty']);
@@ -314,4 +358,579 @@ test('closing the issuing session after selection denies the pending response at
   assert.equal(body.id,undefined);
   const audit=await app.db.prepare('SELECT returned,result FROM surf_case_reads WHERE correlation_id=?').bind(body.correlationId).first();
   assert.deepEqual(audit,{returned:0,result:'CONFLICT'});
+});
+
+const listUrl=(path,params={})=>{
+  const query=new URLSearchParams(params).toString();
+  return path+(query?'?'+query:'');
+};
+const auditRow=(s,correlationId)=>s.db.prepare(
+  'SELECT viewer_id,returned,result,operation FROM surf_case_reads WHERE correlation_id=?').bind(correlationId).first();
+const logRows=text=>text.trim()?text.trim().split('\n').map(line=>JSON.parse(line)):[];
+
+test('list tools match HTTP lists for both kinds and filters, with list audit and minimal stderr logs',async t=>{
+  const s=await setup(t,[delegated()]);
+  const [c]=s.clients;
+  const proof=await pair(s,c,s.user);
+  const createIncident=async title=>{
+    const {ticket}=await ok(await s.call('tickets',s.user,{title,description:'private body',impact:2,urgency:2,intakeVersion:'1',topic:'network'}));
+    await ok(await s.call('tickets/'+ticket.id+'/accept',s.agent,{}));
+    return ticket.id;
+  };
+  const incidentIds=[s.incident];
+  for (let i=0;i<3;i++) incidentIds.push(await createIncident('list subject '+i));
+  const requestIds=[s.request];
+  const submit=async()=>(await ok(await s.call('requests',s.user,pc))).targetId;
+  const awaiting=await submit();
+  const cancelled=await submit();
+  await ok(await s.call('requests/'+cancelled+'/cancel',s.user,{version:1}));
+  requestIds.push(awaiting,cancelled);
+  const stamp='2026-12-16T00:00:00.000Z';
+  await s.db.prepare("UPDATE tickets SET updated_at=? WHERE kind='incident'").bind(stamp).run();
+  await s.db.prepare('UPDATE catalog_requests SET updated_at=?').bind(stamp).run();
+  const {mcp,call,logs}=await connect(t,c,proof);
+  const checks=[
+    ['list_incidents','incidents',{},{}],
+    ['list_incidents','incidents',{status:'working',limit:2},{status:'working',limit:2}],
+    ['list_incidents','incidents',{updatedFrom:'2026-12-16T00:00:00.000Z',updatedBefore:'2026-12-17T00:00:00.000Z',limit:2},
+      {updatedFrom:'2026-12-16T00:00:00.000Z',updatedBefore:'2026-12-17T00:00:00.000Z',limit:2}],
+    ['list_service_requests','requests',{},{}],
+    ['list_service_requests','requests',{status:'cancelled'},{status:'cancelled'}],
+    ['list_service_requests','requests',{status:'awaiting_approval'},{status:'awaiting_approval'}],
+  ];
+  for (const [tool,path,mcpArgs,httpParams] of checks) {
+    const http=await ok(await read(s,c,proof,listUrl(path,httpParams)));
+    const result=await call(tool,mcpArgs),data=result.structuredContent;
+    assert.ok(!result.isError);
+    assert.equal(data.delegated,undefined);
+    assert.equal(data.nextCursor===null,http.nextCursor===null);
+    assert.deepEqual(data.items,http.items);
+    assert.ok(data.items.length<=(Number(httpParams.limit)||10));
+    assert.equal(result.content[0].text,JSON.stringify(data));
+    const row=await auditRow(s,data.correlationId);
+    assert.deepEqual(row,{viewer_id:'requester',returned:http.items.length,result:'OK',operation:'list'});
+  }
+  const cancelledPage=await call('list_service_requests',{status:'cancelled'});
+  assert.deepEqual(cancelledPage.structuredContent.items.map(x=>x.id),[cancelled]);
+  const awaitingPage=await call('list_service_requests',{status:'awaiting_approval'});
+  assert.ok(awaitingPage.structuredContent.items.some(x=>x.id===awaiting));
+  assert.ok(!awaitingPage.structuredContent.items.some(x=>x.id===cancelled));
+  for (const [tool,path,ids] of [['list_incidents','incidents',incidentIds],
+      ['list_service_requests','requests',requestIds]]) {
+    const expected=[...ids].sort();
+    const mt=[],ht=[];
+    let mcpCursor,httpCursor;
+    for (let page=0;page<10;page++) {
+      const m=await call(tool,{limit:1,...(mcpCursor?{cursor:mcpCursor}:{})});
+      assert.ok(!m.isError);
+      mt.push(...m.structuredContent.items.map(x=>x.id));
+      mcpCursor=m.structuredContent.nextCursor;
+      const h=await ok(await read(s,c,proof,listUrl(path,{limit:1,...(httpCursor?{cursor:httpCursor}:{})})));
+      ht.push(...h.items.map(x=>x.id));
+      httpCursor=h.nextCursor;
+      assert.deepEqual(m.structuredContent.items,h.items);
+      assert.equal(mcpCursor===null,httpCursor===null);
+      if (!mcpCursor&&!httpCursor) break;
+    }
+    assert.deepEqual(mt,expected);
+    assert.deepEqual(ht,expected);
+  }
+  await mcp.close();
+  const rawLogs=logs();
+  assert.ok(!rawLogs.includes(c.key)&&!rawLogs.includes(proof.token));
+  for (const id of [...incidentIds,...requestIds]) assert.ok(!rawLogs.includes(id));
+  assert.ok(!rawLogs.includes('2026-12-16T00:00:00.000Z'));
+  assert.doesNotMatch(rawLogs,/hidden subject|private body|event-1|order-2/);
+  for (const row of logRows(rawLogs)) {
+    assert.deepEqual(Object.keys(row).sort(),['client','correlationId','count','elapsedMs','result','tool']);
+    assert.ok(row.result==='ok'||row.result==='empty');
+    assert.ok(row.count>=0&&row.count<=50);
+  }
+});
+
+test('list pagination enforces default ten and max fifty, stable ties, empty results and argument validation before HTTP',async t=>{
+  const s=await setup(t,[delegated()]);
+  const [c]=s.clients;
+  const proof=await pair(s,c,s.user);
+  const incidentIds=[s.incident];
+  for (let i=0;i<50;i++) {
+    const {ticket}=await ok(await s.call('tickets',s.user,{title:'page incident '+i,description:'private',impact:2,urgency:2,intakeVersion:'1',topic:'network'}));
+    await ok(await s.call('tickets/'+ticket.id+'/accept',s.agent,{}));
+    incidentIds.push(ticket.id);
+  }
+  const requestIds=[s.request];
+  for (let i=0;i<50;i++) {
+    const {targetId}=await ok(await s.call('requests',s.user,pc));
+    requestIds.push(targetId);
+  }
+  const stamp='2026-12-16T00:00:00.000Z';
+  await s.db.prepare("UPDATE tickets SET updated_at=? WHERE kind='incident'").bind(stamp).run();
+  await s.db.prepare('UPDATE catalog_requests SET updated_at=?').bind(stamp).run();
+  const {mcp,call,logs}=await connect(t,c,proof);
+  const cursors=[];
+  for (const [tool,path,ids,emptyStatus] of [['list_incidents','incidents',incidentIds,'resolved'],
+      ['list_service_requests','requests',requestIds,'rejected']]) {
+    const expected=[...ids].sort();
+    assert.equal(expected.length,51);
+    for (let i=1;i<expected.length;i++) assert.ok(expected[i-1]<expected[i]);
+    const first=await call(tool,{limit:50});
+    const firstData=first.structuredContent;
+    assert.equal(firstData.items.length,50);
+    assert.deepEqual(firstData.items.map(x=>x.id),expected.slice(0,50));
+    assert.match(firstData.nextCursor,/^[A-Za-z0-9_-]{1,2048}$/);
+    cursors.push(firstData.nextCursor);
+    const second=await call(tool,{limit:50,cursor:firstData.nextCursor});
+    assert.deepEqual(second.structuredContent.items.map(x=>x.id),expected.slice(50));
+    assert.equal(second.structuredContent.nextCursor,null);
+    assert.deepEqual(await auditRow(s,firstData.correlationId),
+      {viewer_id:'requester',returned:50,result:'OK',operation:'list'});
+    const collected=[];
+    let cursor=null,pages=0;
+    for (;;) {
+      const result=cursor?await call(tool,{cursor})
+        :tool==='list_incidents'?await call(tool,undefined):await call(tool,{});
+      assert.ok(!result.isError);
+      const data=result.structuredContent;
+      const remaining=expected.length-collected.length;
+      assert.equal(data.items.length,Math.min(10,remaining));
+      collected.push(...data.items.map(x=>x.id));
+      pages++;
+      if (data.nextCursor) cursors.push(data.nextCursor);
+      cursor=data.nextCursor;
+      if (!cursor) break;
+      assert.ok(pages<10);
+    }
+    assert.equal(pages,6);
+    assert.deepEqual(collected,expected);
+    assert.equal(new Set(collected).size,51);
+    assert.equal((await call(tool,{})).structuredContent.items.length,10);
+    const oppositeEmpty=tool==='list_incidents'?await call('list_service_requests',undefined):await call('list_incidents',{});
+    assert.equal(oppositeEmpty.structuredContent.items.length,10);
+    const empty=await call(tool,{status:emptyStatus});
+    assert.ok(!empty.isError);
+    assert.deepEqual(empty.structuredContent.items,[]);
+    assert.equal(empty.structuredContent.nextCursor,null);
+    assert.deepEqual(await auditRow(s,empty.structuredContent.correlationId),
+      {viewer_id:'requester',returned:0,result:'OK',operation:'list'});
+    const emptyLog=logRows(logs()).findLast(x=>x.tool===tool&&x.result==='empty');
+    assert.equal(emptyLog.count,0);
+    assert.equal(emptyLog.correlationId,empty.structuredContent.correlationId);
+  }
+  const invalid=[
+    {limit:0},{limit:51},{limit:1.5},{limit:'10'},{limit:null},{limit:true},{limit:-1},
+    {updatedFrom:'2026-12-16T00:00:00Z'},{updatedBefore:'2026-12-16T00:00:00.000+09:00'},
+    {updatedFrom:'2026-12-16'},{updatedFrom:'2026-02-30T00:00:00.000Z'},{updatedFrom:'2026-12-16T00:00:00.000z'},
+    {updatedFrom:123},
+    {updatedFrom:'2026-12-16T00:00:00.000Z',updatedBefore:'2026-12-16T00:00:00.000Z'},
+    {updatedFrom:'2026-12-17T00:00:00.000Z',updatedBefore:'2026-12-16T00:00:00.000Z'},
+    {cursor:'bad!'},{cursor:'x'.repeat(2049)},{cursor:''},{cursor:5},
+    {unknown:1},{id:s.incident},{externalRef:'event-1'},{userId:'requester'},
+    {url:'https://example.invalid'},{company:'bravo'},{status:7},{status:''},
+  ];
+  const counts=async()=>s.db.prepare(`SELECT
+    (SELECT count(*) FROM surf_case_reads) reads,
+    (SELECT count(*) FROM surf_case_admissions) admissions`).first();
+  const beforeInvalid=await counts();
+  for (const args of invalid) error(await call('list_incidents',args),'INVALID_ARGUMENT');
+  for (const args of [...invalid,{status:'working'},{status:'open'}])
+    error(await call('list_service_requests',args),'INVALID_ARGUMENT');
+  for (const args of [{status:'approved'},{status:'awaiting_approval'}])
+    error(await call('list_incidents',args),'INVALID_ARGUMENT');
+  assert.deepEqual(await counts(),beforeInvalid);
+  await mcp.close();
+  const rawLogs=logs();
+  const ids=[...incidentIds,...requestIds];
+  for (const id of ids) assert.ok(!rawLogs.includes(id));
+  for (const cursor of cursors) assert.ok(!rawLogs.includes(cursor));
+  assert.ok(!rawLogs.includes(c.key)&&!rawLogs.includes(proof.token));
+  assert.ok(!rawLogs.includes('2026-12-16T00:00:00.000Z'));
+  assert.doesNotMatch(rawLogs,/private|hidden subject|example.invalid/);
+  for (const row of logRows(rawLogs)) {
+    assert.deepEqual(Object.keys(row).sort(),['client','correlationId','count','elapsedMs','result','tool']);
+    assert.ok(['ok','empty','INVALID_ARGUMENT'].includes(row.result));
+    assert.ok(row.count>=0&&row.count<=50);
+  }
+  assert.ok(logRows(rawLogs).some(x=>x.result==='INVALID_ARGUMENT'&&x.count===0));
+});
+
+test('delegated list cursors are bound to company, client, viewer, pairing, kind and filters',async t=>{
+  const owner=delegated();
+  const second=delegated('requester',{client:'lookup-requester-two'});
+  const desk=delegated('agent');
+  const machine=client('alpha','machine',scopes,{coverage:'group'});
+  const s=await setup(t,[owner,second,desk,machine]);
+  const ownerProof=await pair(s,owner,s.user);
+  const secondProof=await pair(s,second,s.user);
+  const deskProof=await pair(s,desk,s.agent);
+  const {ticket}=await ok(await s.call('tickets',s.user,{title:'second incident',description:'private',impact:2,urgency:2,intakeVersion:'1',topic:'network'}));
+  await ok(await s.call('tickets/'+ticket.id+'/accept',s.agent,{}));
+  await ok(await s.call('requests',s.user,pc));
+  const first=await ok(await read(s,owner,ownerProof,'incidents?limit=1'));
+  assert.equal(first.items.length,1);
+  assert.match(first.nextCursor,/^[A-Za-z0-9_-]{1,2048}$/);
+  const cursor=first.nextCursor;
+  const continuation=await ok(await read(s,owner,ownerProof,listUrl('incidents',{limit:1,cursor})));
+  assert.equal(continuation.items.length,1);
+  assert.notEqual(continuation.items[0].id,first.items[0].id);
+  assert.equal(continuation.nextCursor,null);
+  assert.equal((await read(s,second,secondProof,listUrl('incidents',{limit:1,cursor}))).status,400);
+  assert.equal((await read(s,desk,deskProof,listUrl('incidents',{limit:1,cursor}))).status,400);
+  const machinePage=await ok(await read(s,machine,null,'incidents?limit=1'));
+  assert.ok(machinePage.nextCursor);
+  assert.deepEqual(await auditRow(s,machinePage.correlationId),
+    {viewer_id:null,returned:1,result:'OK',operation:'list'});
+  assert.equal((await read(s,owner,ownerProof,listUrl('incidents',{limit:1,cursor:machinePage.nextCursor}))).status,400);
+  assert.equal((await read(s,machine,null,listUrl('incidents',{limit:1,cursor}))).status,400);
+  const bravoClient=delegated('requester',{},'bravo');
+  const bravo=await site(t,'bravo',{intake:true,caseClients:[bravoClient.config]});
+  const bravoProof=await pair(bravo,bravoClient,await bravo.login('requester'));
+  const bravoResponse=await read(bravo,bravoClient,bravoProof,listUrl('incidents',{limit:1,cursor}));
+  assert.equal(bravoResponse.status,400);
+  assert.equal((await read(s,owner,ownerProof,listUrl('requests',{limit:1,cursor}))).status,400);
+  for (const params of [{limit:1,status:'working',cursor},{limit:2,cursor},
+    {limit:1,updatedFrom:'2000-01-01T00:00:00.000Z',cursor},
+    {limit:1,updatedBefore:'2100-01-01T00:00:00.000Z',cursor}]) {
+    const response=await read(s,owner,ownerProof,listUrl('incidents',params));
+    assert.equal(response.status,400);
+    const body=await response.json();
+    assert.equal(body.code,'INVALID_INPUT');
+    assert.equal(body.items,undefined);
+    assert.deepEqual(await auditRow(s,body.correlationId),
+      {viewer_id:'requester',returned:0,result:'INVALID_INPUT',operation:'list'});
+  }
+  assert.equal((await read(s,owner,ownerProof,listUrl('incidents',{limit:1,cursor:'x'+cursor}))).status,400);
+  const newProof=await pair(s,owner,s.user);
+  assert.equal((await read(s,owner,ownerProof,listUrl('incidents',{limit:1,cursor}))).status,401);
+  assert.equal((await read(s,owner,newProof,listUrl('incidents',{limit:1,cursor}))).status,400);
+  const fresh=await ok(await read(s,owner,newProof,'incidents?limit=1'));
+  const freshNext=await ok(await read(s,owner,newProof,listUrl('incidents',{limit:1,cursor:fresh.nextCursor})));
+  assert.equal(freshNext.items.length,1);
+});
+
+test('next pages drop reassigned incidents and held requests and reject revoked, expired, reissued or logged out viewers',async t=>{
+  const owner=delegated();
+  const desk=delegated('agent');
+  const machine=client('alpha','machine',scopes,{coverage:'group'});
+  const s=await setup(t,[owner,desk,machine]);
+  const incidentIds=[s.incident];
+  for (let i=0;i<2;i++) {
+    const {ticket}=await ok(await s.call('tickets',s.user,{title:'next incident '+i,description:'private',impact:2,urgency:2,intakeVersion:'1',topic:'network'}));
+    await ok(await s.call('tickets/'+ticket.id+'/accept',s.agent,{}));
+    incidentIds.push(ticket.id);
+  }
+  const requestIds=[s.request];
+  for (let i=0;i<2;i++) requestIds.push((await ok(await s.call('requests',s.user,pc))).targetId);
+  const stamp='2026-12-16T00:00:00.000Z';
+  await s.db.prepare("UPDATE tickets SET updated_at=? WHERE kind='incident'").bind(stamp).run();
+  await s.db.prepare('UPDATE catalog_requests SET updated_at=?').bind(stamp).run();
+  const sortedIncidents=[...incidentIds].sort();
+  const sortedRequests=[...requestIds].sort();
+  const deskProof=await pair(s,desk,s.agent);
+  const deskClient=await connect(t,desk,deskProof);
+  const deskFirst=await deskClient.call('list_incidents',{limit:1});
+  assert.equal(deskFirst.structuredContent.items[0].id,sortedIncidents[0]);
+  assert.match(deskFirst.structuredContent.nextCursor,/^[A-Za-z0-9_-]{1,2048}$/);
+  await s.db.prepare("UPDATE tickets SET assignee_id='desk-peer',version=version+1 WHERE id=?")
+    .bind(sortedIncidents[2]).run();
+  const deskNext=await deskClient.call('list_incidents',{limit:1,cursor:deskFirst.structuredContent.nextCursor});
+  assert.ok(!deskNext.isError);
+  assert.deepEqual(deskNext.structuredContent.items.map(x=>x.id),[sortedIncidents[1]]);
+  assert.equal(deskNext.structuredContent.nextCursor,null);
+  assert.ok(!JSON.stringify(deskNext).includes(sortedIncidents[2]));
+  await deskClient.mcp.close();
+  assert.ok(!deskClient.logs().includes(sortedIncidents[2])&&!deskClient.logs().includes(deskFirst.structuredContent.nextCursor));
+
+  const machineFirst=await ok(await read(s,machine,null,'requests?limit=1'));
+  assert.equal(machineFirst.items[0].id,sortedRequests[0]);
+  const ownerProof=await pair(s,owner,s.user);
+  const ownerFirst=await ok(await read(s,owner,ownerProof,'requests?limit=1'));
+  assert.equal(ownerFirst.items[0].id,sortedRequests[0]);
+  await s.db.prepare("UPDATE users SET department='IT' WHERE id='requester'").run();
+  assert.ok(await s.db.prepare("SELECT count(*) n FROM surf_request_read_holds WHERE requester_id='requester'").first('n')>=3);
+  const machineNextResponse=await read(s,machine,null,listUrl('requests',{limit:1,cursor:machineFirst.nextCursor}));
+  assert.equal(machineNextResponse.status,200);
+  const machineNext=await machineNextResponse.json();
+  assert.deepEqual(machineNext.items,[]);
+  assert.equal(machineNext.nextCursor,null);
+  assert.ok(!JSON.stringify(machineNext).includes(sortedRequests[1]));
+  assert.deepEqual(await auditRow(s,machineNext.correlationId),
+    {viewer_id:null,returned:0,result:'OK',operation:'list'});
+  assert.equal((await read(s,owner,ownerProof,listUrl('requests',{limit:1,cursor:ownerFirst.nextCursor}))).status,401);
+  const freshProof=await pair(s,owner,s.user);
+  assert.equal((await read(s,owner,freshProof,listUrl('requests',{limit:1,cursor:ownerFirst.nextCursor}))).status,400);
+  const freshHeld=await ok(await read(s,owner,freshProof,'requests'));
+  assert.deepEqual(freshHeld.items,[]);
+  assert.equal(freshHeld.nextCursor,null);
+
+  const active=await connect(t,owner,freshProof);
+  const revokeFirst=await active.call('list_incidents',{limit:1});
+  assert.equal(revokeFirst.structuredContent.items[0].id,sortedIncidents[0]);
+  const revokeCursor=revokeFirst.structuredContent.nextCursor;
+  await ok(await s.call('case-viewers',s.user,{client:owner.config.grant.client,action:'revoke'}));
+  error(await active.call('list_incidents',{limit:1,cursor:revokeCursor}),'AUTH_REQUIRED');
+  await active.mcp.close();
+  assert.ok(!active.logs().includes(sortedIncidents[0])&&!active.logs().includes(revokeCursor));
+
+  const expiring=await pair(s,owner,s.user);
+  const expiryFirst=await ok(await read(s,owner,expiring,'incidents?limit=1'));
+  await s.db.prepare('UPDATE surf_case_viewers SET expires_at=0').run();
+  const expiryResponse=await read(s,owner,expiring,listUrl('incidents',{limit:1,cursor:expiryFirst.nextCursor}));
+  assert.equal(expiryResponse.status,401);
+  assert.ok(!(await expiryResponse.text()).includes(sortedIncidents[1]));
+
+  const oldProof=await pair(s,owner,s.user);
+  const reissueFirst=await ok(await read(s,owner,oldProof,'incidents?limit=1'));
+  const newProof=await pair(s,owner,s.user);
+  assert.equal((await read(s,owner,oldProof,listUrl('incidents',{limit:1,cursor:reissueFirst.nextCursor}))).status,401);
+  const reissuedCursor=await read(s,owner,newProof,listUrl('incidents',{limit:1,cursor:reissueFirst.nextCursor}));
+  assert.equal(reissuedCursor.status,400);
+  assert.equal((await ok(await read(s,owner,newProof,'incidents?limit=1'))).items.length,1);
+
+  const loggingOut=await pair(s,owner,s.user);
+  const logoutFirst=await ok(await read(s,owner,loggingOut,'incidents?limit=1'));
+  await ok(await s.call('local/logout',s.user,{}));
+  const logoutResponse=await read(s,owner,loggingOut,listUrl('incidents',{limit:1,cursor:logoutFirst.nextCursor}));
+  assert.equal(logoutResponse.status,401);
+  assert.ok(!(await logoutResponse.text()).includes(sortedIncidents[1]));
+
+  const membershipProof=await pair(s,desk,s.agent);
+  const membership=await connect(t,desk,membershipProof);
+  const membershipFirst=await membership.call('list_incidents',{limit:1});
+  assert.equal(membershipFirst.structuredContent.items[0].id,sortedIncidents[0]);
+  const membershipCursor=membershipFirst.structuredContent.nextCursor;
+  assert.match(membershipCursor,/^[A-Za-z0-9_-]{1,2048}$/);
+  await s.db.prepare("DELETE FROM memberships WHERE user_id='agent' AND group_id='helpdesk'").run();
+  error(await membership.call('list_incidents',{limit:1,cursor:membershipCursor}),'AUTH_REQUIRED');
+  const membershipResponse=await read(s,desk,membershipProof,listUrl('incidents',{limit:1,cursor:membershipCursor}));
+  assert.equal(membershipResponse.status,401);
+  const membershipBody=await membershipResponse.text();
+  assert.ok(!membershipBody.includes(sortedIncidents[1]));
+  await membership.mcp.close();
+  assert.ok(!membership.logs().includes(sortedIncidents[1]));
+  assert.ok(!membership.logs().includes(membershipCursor));
+  assert.equal(logRows(membership.logs()).at(-1).result,'AUTH_REQUIRED');
+  assert.equal(logRows(membership.logs()).at(-1).count,0);
+});
+
+test('cancelled approval delegation removes the delegated request from the next list page',async t=>{
+  const boss=delegated('manager');
+  const agent=delegated('agent');
+  const owner=delegated();
+  const s=await drafts(t,{clients:[boss,agent,owner],requestDrafts:[]});
+  const submit=async()=>(await ok(await s.call('requests',s.user,{itemId,revision:1,answers}))).targetId;
+  const firstId=await submit(),secondId=await submit();
+  const stamp='2026-12-16T00:00:00.000Z';
+  await s.db.prepare('UPDATE catalog_requests SET updated_at=?').bind(stamp).run();
+  const sorted=[firstId,secondId].sort();
+  const agentProof=await pair(s,agent,await s.login('agent'));
+  const {mcp,call,logs}=await connect(t,agent,agentProof);
+  const before=await call('list_service_requests',{});
+  assert.ok(!before.isError);
+  assert.deepEqual(before.structuredContent.items,[]);
+  const delegation=await ok(await s.call('approval-delegations',s.boss,{delegateId:'agent',reason:'away',
+    startsAt:new Date(Date.now()-60000).toISOString(),endsAt:new Date(Date.now()+3600000).toISOString()}));
+  const first=await call('list_service_requests',{limit:1});
+  assert.ok(!first.isError);
+  assert.deepEqual(first.structuredContent.items.map(x=>x.id),[sorted[0]]);
+  const cursor=first.structuredContent.nextCursor;
+  assert.match(cursor,/^[A-Za-z0-9_-]{1,2048}$/);
+  const second=await call('list_service_requests',{limit:1,cursor});
+  assert.ok(!second.isError);
+  assert.deepEqual(second.structuredContent.items.map(x=>x.id),[sorted[1]]);
+  assert.equal(second.structuredContent.nextCursor,null);
+  await ok(await s.call('approval-delegations/'+delegation.targetId+'/cancel',s.boss,{version:1,reason:'back'}));
+  const after=await call('list_service_requests',{limit:1,cursor});
+  assert.ok(!after.isError);
+  assert.deepEqual(after.structuredContent.items,[]);
+  assert.equal(after.structuredContent.nextCursor,null);
+  assert.ok(!JSON.stringify(after).includes(sorted[0])&&!JSON.stringify(after).includes(sorted[1]));
+  assert.deepEqual(await auditRow(s,after.structuredContent.correlationId),
+    {viewer_id:'agent',returned:0,result:'OK',operation:'list'});
+  const afterHttp=await ok(await read(s,agent,agentProof,listUrl('requests',{limit:1,cursor})));
+  assert.deepEqual(afterHttp.items,[]);
+  assert.equal(afterHttp.nextCursor,null);
+  assert.equal(afterHttp.delegated,true);
+  const latestLog=logRows(logs()).at(-1);
+  assert.equal(latestLog.tool,'list_service_requests');
+  assert.equal(latestLog.result,'empty');
+  assert.equal(latestLog.count,0);
+  assert.equal(latestLog.correlationId,after.structuredContent.correlationId);
+  await mcp.close();
+  const rawLogs=logs();
+  assert.ok(!rawLogs.includes(cursor));
+  assert.ok(!rawLogs.includes(sorted[0])&&!rawLogs.includes(sorted[1]));
+  assert.ok(!rawLogs.includes(agent.key)&&!rawLogs.includes(agentProof.token));
+  assert.doesNotMatch(rawLogs,/佐藤|000-1111|model-B|手渡し|private/);
+  for (const row of logRows(rawLogs)) {
+    assert.deepEqual(Object.keys(row).sort(),['client','correlationId','count','elapsedMs','result','tool']);
+  }
+});
+
+test('list tools map empty, timeout, quota, 503, redirect, oversize and invalid responses without leaking fields',async t=>{
+  const c=delegated();
+  let mode='good';
+  const calls=[],usedIds=[];
+  const validItem=(kind='incident',id=randomUUID())=>{
+    usedIds.push(id);
+    return {id,kind,status:kind==='incident'?'working':'approved',version:2,updatedAt:'2026-12-16T00:00:00.000Z'};
+  };
+  let current=validItem();
+  const server=createServer((req,res)=>{
+    calls.push(req.url);
+    if (mode==='timeout') return;
+    if (mode==='redirect') return res.writeHead(302,{location:'/private'}).end();
+    if (mode==='nonjson') return res.writeHead(200,{'content-type':'text/plain'}).end('private');
+    if (mode==='malformed') return res.writeHead(200,{'content-type':'application/json'}).end('{');
+    if (mode==='quota') return res.writeHead(429,{'content-type':'application/json'})
+      .end(JSON.stringify({schemaVersion:1,correlationId:randomUUID(),code:'CASE_LIMIT',message:'private'}));
+    if (mode==='down') return res.writeHead(503,{'content-type':'application/json'})
+      .end(JSON.stringify({schemaVersion:1,correlationId:randomUUID(),code:'CASE_UNAVAILABLE',message:'private'}));
+    if (mode==='unauthorized') return res.writeHead(401,{'content-type':'application/json'})
+      .end(JSON.stringify({schemaVersion:1,correlationId:randomUUID(),code:'VIEWER_INVALID',message:'private'}));
+    const base={schemaVersion:1,delegated:true,correlationId:randomUUID(),retrievedAt:new Date().toISOString(),
+      items:[current],nextCursor:null};
+    let response=base;
+    if (mode==='empty') response={...base,items:[]};
+    if (mode==='page') response={...base,nextCursor:'next_cursor-1'};
+    if (mode==='extra') response={...base,note:'nonpublic',answer:'private',
+      items:[{...current,note:'nonpublic',answer:'private'}]};
+    if (mode==='pad') response={...base,note:'x'.repeat(5000)};
+    if (mode==='oversize') response={...base,note:'x'.repeat(30000)};
+    if (mode==='wrong-schema') response={...base,schemaVersion:2};
+    if (mode==='unverified') delete response.delegated;
+    if (mode==='items-object') response={...base,items:{}};
+    if (mode==='too-many') response={...base,items:Array.from({length:11},()=>validItem())};
+    if (mode==='two') response={...base,items:[current,validItem()]};
+    if (mode==='bad-kind') response={...base,items:[{...current,kind:'request'}]};
+    if (mode==='bad-status') response={...base,items:[{...current,status:'unknown_state'}]};
+    if (mode==='bad-updated') response={...base,items:[{...current,updatedAt:'2026-12-16T00:00:00Z'}]};
+    if (mode==='bad-version') response={...base,items:[{...current,version:0}]};
+    if (mode==='bad-id') response={...base,items:[{...current,id:'private'}]};
+    if (mode==='bad-cursor') response={...base,nextCursor:'bad!'};
+    if (mode==='bad-retrieved') response={...base,retrievedAt:'today'};
+    if (mode==='bad-correlation') response={...base,correlationId:'private'};
+    if (mode==='empty-with-cursor') response={...base,items:[],nextCursor:'a'};
+    res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify(response));
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const proof={origin:'http://127.0.0.1:'+server.address().port,company:'alpha',client:c.config.grant.client,
+    token:'surf_view_v1_'+'a'.repeat(64),expiresAt:Date.now()+60000};
+  const {mcp,call,logs}=await connect(t,c,proof);
+  for (const args of [{limit:0},{limit:51},{limit:1.5},{limit:'10'},{status:'approved'},
+    {updatedFrom:'2026-12-16T00:00:00Z'},{updatedFrom:'2026-12-17T00:00:00.000Z',updatedBefore:'2026-12-16T00:00:00.000Z'},
+    {cursor:'bad!'},{extra:true}])
+    error(await call('list_incidents',args),'INVALID_ARGUMENT');
+  for (const args of [{limit:0},{limit:51},{status:'working'},{extra:true}])
+    error(await call('list_service_requests',args),'INVALID_ARGUMENT');
+  assert.deepEqual(calls,[]);
+  mode='good';
+  let result=await call('list_incidents',{});
+  assert.ok(!result.isError);
+  let data=result.structuredContent;
+  assert.deepEqual(Object.keys(data).sort(),['correlationId','items','nextCursor','retrievedAt']);
+  assert.deepEqual(data.items,[{id:current.id,kind:'incident',status:'working',version:2,updatedAt:current.updatedAt}]);
+  assert.equal(data.nextCursor,null);
+  assert.deepEqual(JSON.parse(result.content[0].text),data);
+  assert.equal(result.content[0].text,JSON.stringify(data));
+  assert.equal(calls.at(-1),'/api/v1/external/incidents');
+  result=await call('list_incidents');
+  assert.ok(!result.isError);
+  assert.equal(result.structuredContent.items.length,1);
+  assert.equal(calls.at(-1),'/api/v1/external/incidents');
+  mode='page';
+  result=await call('list_incidents',{status:'working',updatedFrom:'2026-12-16T00:00:00.000Z',
+    updatedBefore:'2026-12-17T00:00:00.000Z',limit:1});
+  assert.ok(!result.isError);
+  assert.equal(result.structuredContent.nextCursor,'next_cursor-1');
+  const requested=new URL('http://localhost'+calls.at(-1));
+  assert.deepEqual(Object.fromEntries(requested.searchParams),{status:'working',
+    updatedFrom:'2026-12-16T00:00:00.000Z',updatedBefore:'2026-12-17T00:00:00.000Z',limit:'1'});
+  mode='extra';
+  result=await call('list_incidents',{});
+  assert.ok(!result.isError);
+  assert.deepEqual(Object.keys(result.structuredContent.items[0]).sort(),['id','kind','status','updatedAt','version']);
+  assert.deepEqual(Object.keys(result.structuredContent).sort(),['correlationId','items','nextCursor','retrievedAt']);
+  assert.doesNotMatch(JSON.stringify(result),/nonpublic|private/);
+  mode='pad';
+  result=await call('list_incidents',{});
+  assert.ok(!result.isError);
+  assert.equal(result.structuredContent.items.length,1);
+  assert.doesNotMatch(JSON.stringify(result),/nonpublic|private/);
+  mode='empty';
+  result=await call('list_incidents',{});
+  assert.ok(!result.isError);
+  assert.deepEqual(result.structuredContent.items,[]);
+  assert.equal(result.structuredContent.nextCursor,null);
+  const emptyRow=logRows(logs()).findLast(x=>x.result==='empty');
+  assert.equal(emptyRow.count,0);
+  assert.equal(emptyRow.tool,'list_incidents');
+  for (const [state,code] of Object.entries({
+    timeout:'TIMEOUT',quota:'RATE_LIMITED',down:'UNAVAILABLE',unauthorized:'AUTH_REQUIRED',
+    redirect:'UNKNOWN',nonjson:'UNKNOWN',malformed:'UNKNOWN',oversize:'UNKNOWN',
+    'wrong-schema':'UNKNOWN',unverified:'UNKNOWN','items-object':'UNKNOWN',
+    'too-many':'UNKNOWN','bad-kind':'UNKNOWN','bad-status':'UNKNOWN','bad-updated':'UNKNOWN',
+    'bad-version':'UNKNOWN','bad-id':'UNKNOWN','bad-cursor':'UNKNOWN','bad-retrieved':'UNKNOWN',
+    'bad-correlation':'UNKNOWN','empty-with-cursor':'UNKNOWN',
+  })) {
+    mode=state;
+    error(await call('list_incidents',{}),code);
+  }
+  mode='two';
+  error(await call('list_incidents',{limit:1}),'UNKNOWN');
+  mode='bad-status';
+  error(await call('list_service_requests',{}),'UNKNOWN');
+  current=validItem('request');
+  mode='good';
+  result=await call('list_service_requests',{limit:2});
+  assert.ok(!result.isError);
+  assert.equal(result.structuredContent.items[0].id,current.id);
+  assert.equal(result.structuredContent.items[0].kind,'request');
+  mode='empty';
+  result=await call('list_service_requests',{});
+  assert.ok(!result.isError);
+  assert.deepEqual(result.structuredContent.items,[]);
+  await mcp.close();
+  const rawLogs=logs();
+  const rows=logRows(rawLogs);
+  assert.ok(rows.length>30);
+  for (const row of rows) {
+    assert.deepEqual(Object.keys(row).sort(),['client','correlationId','count','elapsedMs','result','tool']);
+    assert.ok(row.count>=0&&row.count<=1);
+    assert.ok(['ok','empty','INVALID_ARGUMENT','TIMEOUT','RATE_LIMITED','UNAVAILABLE',
+      'AUTH_REQUIRED','UNKNOWN'].includes(row.result));
+    assert.ok(row.elapsedMs>=0);
+  }
+  assert.ok(rows.some(x=>x.result==='ok'&&x.count===1));
+  assert.ok(rows.some(x=>x.result==='empty'&&x.count===0));
+  assert.ok(rows.some(x=>x.result==='INVALID_ARGUMENT'&&x.count===0));
+  assert.ok(rows.every(x=>x.tool==='list_incidents'||x.tool==='list_service_requests'));
+  assert.ok(!rawLogs.includes(c.key)&&!rawLogs.includes(proof.token));
+  for (const id of usedIds) assert.ok(!rawLogs.includes(id));
+  assert.ok(!rawLogs.includes('next_cursor-1'));
+  assert.ok(!rawLogs.includes('2026-12-16T00:00:00.000Z'));
+  assert.doesNotMatch(rawLogs,/nonpublic|private|example\.invalid|surf_view|surf_ext/);
+});
+
+test('list quota failures are audited as list errors rather than empty results',async t=>{
+  const c=delegated();
+  c.config.perMinute=1;
+  const s=await setup(t,[c]);
+  const proof=await pair(s,c,s.user);
+  const {mcp,call,logs}=await connect(t,c,proof);
+  await ok(await read(s,c,proof,'incidents'));
+  const result=await call('list_incidents',{});
+  error(result,'RATE_LIMITED');
+  const body=JSON.parse(result.content[0].text);
+  assert.ok(body.correlationId);
+  assert.deepEqual(await auditRow(s,body.correlationId),
+    {viewer_id:null,returned:0,result:'CASE_LIMIT',operation:'list'});
+  await mcp.close();
+  const last=logRows(logs()).at(-1);
+  assert.equal(last.tool,'list_incidents');
+  assert.equal(last.result,'RATE_LIMITED');
+  assert.equal(last.count,0);
+  assert.equal(last.correlationId,body.correlationId);
+  assert.ok(!logs().includes(c.key)&&!logs().includes(proof.token)&&!logs().includes(s.incident));
 });

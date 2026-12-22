@@ -16,12 +16,15 @@ const opaque = (raw:string) => btoa(raw).replaceAll('+','-').replaceAll('/','_')
 
 // A process-local key makes old continuations invalid after configuration
 // changes. Never use a browser session or a client-supplied key for cursors.
-async function pagination(company:Company, grant:Grant, kind:Kind, query:Query) {
+async function pagination(company:Company, grant:Grant, kind:Kind, query:Query, viewer:BoundViewer|null=null) {
   if (!company.caseCursorSecret || !/^[a-f0-9]{64}$/.test(company.caseCursorSecret)) throw new Error('Missing cursor material');
   const key = await crypto.subtle.importKey('raw',Uint8Array.from(company.caseCursorSecret.match(/../g)!,pair=>parseInt(pair,16)),
     'AES-GCM',false,['encrypt','decrypt']);
   const { cursor, ...filters } = query;
-  const additionalData = encoder.encode(JSON.stringify(['cases.v1',company.run,grant,kind,filters]));
+  // Bind delegated cursors to the exact viewer and pairing as well as the
+  // company, client grant, kind and filters checked before.
+  const additionalData = encoder.encode(JSON.stringify(['cases.v1',company.run,grant,kind,filters,
+    ...(viewer?[viewer.userId,viewer.hash]:[])]));
   async function encode(position:Position) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData},key,encoder.encode(JSON.stringify(position)));
@@ -141,8 +144,11 @@ const audit = `INSERT INTO surf_case_reads
   (correlation_id,company,client_id,kind,operation,result,returned,occurred_at)`;
 export async function externalCases(db:D1DatabaseSession, company:Company, request:Request,
   correlation:string, kind:Kind, id?:string) {
+  const url = new URL(request.url);
   const client = await authenticateExternal(request.headers,company.id,company.caseClients ?? [],Date.now());
-  const operation = id || client?.grant.mode==='delegated' ? 'get' : 'list';
+  // Single reads by ID and delegated reference lookups stay "get"; every
+  // collection query (including machine reference lookups) is a "list".
+  const operation = id || (client?.grant.mode==='delegated' && url.searchParams.has('externalRef')) ? 'get' : 'list';
   const run = [company.id,company.run];
   if (!client) {
     // Authentication failures have their own bounded window, independent
@@ -169,13 +175,13 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
     viewer=await boundViewer(db,company,grant,request.headers);
     if (request.method!=='GET' || !permits(grant,kind==='incident'?'incident.read':'request.read',
       company.id,viewer,Date.now())) forbidden();
-    const url = new URL(request.url);
     if (id && !uuid.test(id)) missing();
     if (id && url.search) invalid('単件照会に検索条件は指定できません。');
-    if (viewer && !id && [...url.searchParams.keys()].join(',')!=='externalRef')
-      invalid('本人照会には単一の案件IDまたは外部参照が必要です。');
+    if (viewer && !id && url.searchParams.has('externalRef')
+        && [...url.searchParams.keys()].some(key=>key!=='externalRef'))
+      invalid('外部参照の照会に他の検索条件は指定できません。');
     const query = caseQuery(kind,url.searchParams,true);
-    const {after,encode} = await pagination(company,grant,kind,query);
+    const {after,encode} = await pagination(company,grant,kind,query,viewer);
     const {sql,args} = selection(kind,grant,query,id,after,viewer);
     const snapshot = await db.prepare(sql).bind(...args).first<string>('snapshot');
     if (!snapshot) throw new Error('Missing case snapshot');
@@ -183,15 +189,18 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
     if (id && !rows.length) missing();
     const items = rows.slice(0,query.limit).map(row=>project(row,grant,kind,query,viewer));
     const last = items.at(-1);
+    const until = Math.min(grant.expiresAt, viewer ? viewer.expiresAt : grant.expiresAt, Date.now()+300000);
     const nextCursor = last && rows.length>query.limit ? await encode({
-      id:last.id,updatedAt:last.updatedAt,until:after?.until ?? Math.min(grant.expiresAt,Date.now()+300000),
+      id:last.id,updatedAt:last.updatedAt,until:after?.until ?? until,
     }) : null;
 
     // Re-read the authorized page and check the key and startup binding in
     // the very statement that authorizes release. No snapshot goes into logs.
+    const deadline = Math.min(grant.expiresAt, viewer?.expiresAt ?? grant.expiresAt,
+      after?.until ?? grant.expiresAt);
     const accepted = await db.prepare(`${readAudit} SELECT ?,?,?,?,?,?,'OK',?,unixepoch()
       WHERE ${activeRun} AND ${clock}<? ${viewer?'AND EXISTS ('+validViewer+')':''} AND (${sql})=?`)
-      .bind(...receipt,viewer?.userId ?? null,items.length,...run,Math.min(grant.expiresAt,after?.until ?? grant.expiresAt),
+      .bind(...receipt,viewer?.userId ?? null,items.length,...run,deadline,
         ...(viewer?[viewer.client,viewer.userId,viewer.hash]:[]),...args,snapshot).run();
     if (accepted.meta.changes!==1) conflict();
     const envelope = {schemaVersion:1,correlationId:correlation,
