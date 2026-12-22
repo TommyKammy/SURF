@@ -8,11 +8,26 @@ export interface DraftPolicy {
   recipients:{ref:string;userId:string;department:string}[];
 }
 
+export interface OidcConfig {
+  provider: 'okta' | 'entra' | 'oidc';
+  issuer: string;
+  clientId: string;
+  clientSecret?: string;
+  subjectClaim: 'sub' | 'oid_tid';
+  tenantId?: string;
+  scopes: string[];
+  requireMfa: boolean;
+  requireVerifiedEmail: boolean;
+  clockSkewSeconds: number;
+  disableLocalLogin: boolean;
+}
+
 export interface Company {
   requestDrafts?:DraftPolicy[];
   id: string;
   mode: 'demo' | 'locked';
   run: string;
+  oidc?: OidcConfig;
   approvers: string[];
   managerAlternates?: string[];
   contractorDemo?: boolean;
@@ -56,7 +71,14 @@ export async function companyGate(db: D1DatabaseSession, company: Company, path:
     throw new HttpError(503, 'COMPANY_NOT_READY', '会社別の環境を確認できません。');
   }
   if (path === '/api/v1/external/summary' || externalCasePath.test(path) || proposalPath.test(path) || draftPath.test(path)) return;
-  if (company.mode !== 'demo' || /^\/api\/v1\/integrations(?:\/|$)/.test(path)) missing();
+  if (/^\/api\/v1\/integrations(?:\/|$)/.test(path)) missing();
+  const localLogin = path === '/api/v1/local/login' || path === '/api/v1/local/accounts';
+  // With company OIDC configured, authenticated business routes and the SSO
+  // endpoints are available in locked mode too. Local demo login stays closed
+  // in locked mode and whenever the company disables it.
+  if (company.mode === 'demo' && !(company.oidc?.disableLocalLogin && localLogin)) return;
+  if (company.oidc && !localLogin) return;
+  missing();
 }
 
 // A restriction on top of the normal directory, request ACL and read-only

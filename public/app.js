@@ -102,8 +102,12 @@ function disposeActiveModule() {
   try { module?.dispose?.(); } catch (error) { console.error(error); }
 }
 
+let ssoLogin = false;
+
 function accountChoices() {
+  const sso = ssoLogin ? `<div class="form-actions"><a class="button primary" href="/api/v1/auth/sso/start">${e(t('SSO でサインイン'))}</a></div>` : '';
   if (!state.accounts.length) {
+    if (ssoLogin) return sso;
     return `<p class="form-error" role="alert">${e(state.accountsError?.message ?? t('アカウントを取得できませんでした。'))}</p>
       <div class="form-actions"><button class="button secondary" type="button" data-action="retry">${e(t('再試行'))}</button></div>`;
   }
@@ -115,10 +119,17 @@ function accountChoices() {
 async function loadLoginAccounts(signal) {
   try {
     await loadAccounts(signal);
+    ssoLogin = false;
   } catch (error) {
     if (signal.aborted) return;
     state.accounts = [];
     state.accountsError = error;
+    if (error.status === 404) {
+      try {
+        const status = await api('auth/sso/status', { signal });
+        ssoLogin = status?.enabled === true;
+      } catch { /* keep the local error */ }
+    }
   }
 }
 

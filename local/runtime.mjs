@@ -61,6 +61,7 @@ export async function start({
     port,
     cf: false,
     compatibilityDate: '2026-12-08',
+    compatibilityFlags: ['fetch_redirect_error'],
     modules: workerModules,
     modulesRoot: workerModulesRoot,
     d1Databases: { DB: 'surf-local' },
@@ -104,6 +105,7 @@ export async function start({
     }
     if (company) {
       await upgradeCompany(db);
+      await apply(db, new URL('./oidc-sso.sql', import.meta.url), 'local-oidc-sso-v1');
       await apply(db, new URL('./incident-workflow.sql', import.meta.url), 'local-incident-workflow-v1');
       await apply(db, new URL('./incident-transfer.sql', import.meta.url), 'local-incident-transfer-v1');
       await apply(db, new URL('./incident-notices.sql', import.meta.url), 'local-incident-notices-v1');
