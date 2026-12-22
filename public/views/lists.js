@@ -50,8 +50,11 @@ function mergeSummary(ticket) {
 
 export function ticketRow(ticket, selectedId = '', options = {}) {
   const selected = ticket.id === selectedId;
+  const bulk = options.bulk
+    ? `<td class="bulk-cell"><input type="checkbox" data-bulk-check="${e(ticket.id)}" aria-label="${e(t('選択'))}: ${e(ticket.title)}"${options.checked ? ' checked' : ''}></td>`
+    : '';
   return `<tr data-row-id="${e(ticket.id)}" class="${selected ? 'selected' : ''}">
-      ${options.due ? dueCell(ticket) : ''}<td><a class="ticket-title" href="#tickets?id=${e(ticket.id)}" data-open="${e(ticket.id)}" aria-expanded="${selected}">
+      ${bulk}${options.due ? dueCell(ticket) : ''}<td><a class="ticket-title" href="#tickets?id=${e(ticket.id)}" data-open="${e(ticket.id)}" aria-expanded="${selected}">
         <span class="ticket-subject"><strong>${e(ticket.title)}</strong>${ticketBadge(ticket)}</span>
         <small>${number(ticket.number, ticket.kind)} <span>・</span> ${e(t(categories[ticket.category]))} <span>・</span> P${e(ticket.priority)}
           ${ticket.assignee ? ` <span>・</span> ${e(ticket.assignee)}` : ''}
@@ -71,6 +74,9 @@ export function hasDueColumn(tickets) {
 export function ticketTable(tickets, truncated = false, selectedId = '', pagination = {}) {
   if (!tickets.length) return empty(t('該当するチケットはありません。'));
   const due = hasDueColumn(tickets);
+  const bulk = Boolean(pagination?.bulk);
+  const selectedIds = new Set(Array.isArray(pagination?.selectedIds) ? pagination.selectedIds : []);
+  const allChecked = bulk && tickets.length > 0 && tickets.every((ticket) => selectedIds.has(ticket.id));
   const nextCursor = pagination?.nextCursor;
   const footer = nextCursor
     ? `<div class="ticket-pagination" data-ticket-pagination>
@@ -80,8 +86,8 @@ export function ticketTable(tickets, truncated = false, selectedId = '', paginat
       ? `<p class="muted limit">${e(t('先頭の100件を表示しています。条件を絞り込んでください。'))}</p>`
       : '';
   return `<div class="ticket-table"><table>
-    <thead><tr>${due ? `<th scope="col" class="due-column">${e(t('期限'))}</th>` : ''}<th scope="col">${e(t('チケット'))}</th><th scope="col" class="label-column">${e(t('ラベル'))}</th><th scope="col" class="date-column">${e(t('更新日時'))}</th></tr></thead>
-    <tbody>${tickets.map((ticket) => ticketRow(ticket, selectedId, { due })).join('')}</tbody></table></div>${footer}`;
+    <thead><tr>${bulk ? `<th scope="col" class="bulk-column"><input type="checkbox" data-bulk-all aria-label="${e(t('表示行をすべて選択'))}"${allChecked ? ' checked' : ''}></th>` : ''}${due ? `<th scope="col" class="due-column">${e(t('期限'))}</th>` : ''}<th scope="col">${e(t('チケット'))}</th><th scope="col" class="label-column">${e(t('ラベル'))}</th><th scope="col" class="date-column">${e(t('更新日時'))}</th></tr></thead>
+    <tbody>${tickets.map((ticket) => ticketRow(ticket, selectedId, { due, bulk, checked: selectedIds.has(ticket.id) })).join('')}</tbody></table></div>${footer}`;
 }
 
 export function articleLinks(articles, selectedId = '') {

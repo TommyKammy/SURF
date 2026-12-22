@@ -27,7 +27,7 @@ const applications = [
   ['zoom','Zoom'], ['box','Box'], ['copilot','Microsoft Copilot'], ['teams-premium','Teams Premium'],
   ['power-bi','Power BI Pro'], ['acrobat-standard','Adobe Acrobat Standard'],
   ['acrobat-pro','Adobe Acrobat Pro'], ['photoshop','Adobe Photoshop'], ['illustrator','Adobe Illustrator'],
-  ['creative-cloud','Adobe Creative Cloud（原表 CreateCloud）'], ['adobe-other','Adobe その他'], ['voiceroid','VOICEROID'],
+  ['creative-cloud','Adobe Creative Cloud'], ['adobe-other','Adobe その他'], ['voiceroid','VOICEROID'],
 ];
 
 const hardware = ['subject','phone','device','start','delivery','address','contact'];

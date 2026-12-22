@@ -43,6 +43,8 @@ const dueStates = [
 ] as const;
 const dueOpenStates = new Set(['running', 'paused', 'overdue', 'due_soon', 'open']);
 const dueCompletedStates = new Set(['met', 'missed', 'completed']);
+const terminalTicketStatuses = new Set(['resolved', 'closed']);
+const isTerminalTicket = (status: unknown) => terminalTicketStatuses.has(String(status));
 const dueScanBatch = 500;
 const summaryBatch = 90;
 // A merge target is only named when the current actor can still read it under
@@ -269,11 +271,17 @@ interface DuePick {
 }
 
 // 'any' means the nearest unfinished target. When both targets are already
-// complete (only reachable through an explicit completed-state filter), the
-// earlier final deadline is used so the ordering remains deterministic.
-function pickDue(view: TicketSlaView, target: DueTarget): DuePick {
+// complete, the earlier final deadline is used so the ordering remains
+// deterministic. A resolved or closed ticket has no active work left: only a
+// completed resolution target may represent its deadline, and an unanswered
+// first response is never evaluated as an active/overdue target.
+function pickDue(view: TicketSlaView, target: DueTarget, terminal = false): DuePick | null {
   const first: DuePick = { target: 'first_response', value: view.firstResponse };
   const resolution: DuePick = { target: 'resolution', value: view.resolution };
+  if (terminal) {
+    if (target === 'first_response') return first.value.completedAt === null ? null : first;
+    return resolution.value.completedAt === null ? null : resolution;
+  }
   if (target === 'first_response') return first;
   if (target === 'resolution' || first.value.status === 'not_applicable') return resolution;
   const open = [first, resolution].filter((entry) => entry.value.completedAt === null);
@@ -281,8 +289,9 @@ function pickDue(view: TicketSlaView, target: DueTarget): DuePick {
   return candidates.reduce((best, entry) => entry.value.dueAt < best.value.dueAt ? entry : best);
 }
 
-function dueMatches(view: TicketSlaView, pick: DuePick, states: readonly DueState[],
+function dueMatches(view: TicketSlaView, pick: DuePick | null, states: readonly DueState[],
   within: number | null) {
+  if (!pick) return false;
   const value = pick.value;
   if (value.status === 'not_applicable') return false;
   if (states.length > 0) {
@@ -329,14 +338,19 @@ function dueMeta(pick: DuePick, view: TicketSlaView) {
 }
 
 // Attach the nearest unfinished deadline to rows already chosen by another
-// order (the updated list). It reads the SLA facts for one page only.
+// order (the updated list). It reads the SLA facts for one page only. A
+// resolved or closed ticket is terminal work: its open response target must
+// never draw an active overdue badge, so terminal rows show the resolution
+// result when it completed instead.
 async function attachDue(ctx: Context, tickets: TicketRecord[]) {
   const views = await readTicketSlaBatch(ctx, tickets.map((ticket) => String(ticket.id)));
   for (const ticket of tickets) {
     const view = views.get(String(ticket.id));
     if (!view) continue;
     try {
-      ticket.due = dueMeta(pickDue(view, 'any'), view);
+      const pick = pickDue(view, 'any', isTerminalTicket(ticket.status));
+      if (!pick) continue;
+      ticket.due = dueMeta(pick, view);
     } catch {
       // A ticket whose SLA facts cannot be evaluated simply has no deadline cell.
     }
@@ -358,6 +372,7 @@ async function summariesByIds(ctx: Context, ids: readonly string[]) {
 interface DueTicketRow extends Record<string, unknown> {
   id: string;
   number: number;
+  status: string;
   updated_at: string;
 }
 
@@ -500,17 +515,34 @@ function completionClause(target: DueTarget, states: readonly DueState[], within
   const allOpen = openOnly(states, within);
   const allCompleted = within === null && states.length > 0 &&
     states.every((state) => dueCompletedStates.has(state));
-  if (!allOpen && !allCompleted) return null;
   if (target === 'first_response') {
-    return allOpen ? '(s.first_response_at IS NULL AND s.first_response_waived=0)'
-      : '(s.first_response_at IS NOT NULL AND s.first_response_waived=0)';
+    if (allOpen) {
+      return "(t.status IN ('open','pending') AND s.first_response_at IS NULL AND s.first_response_waived=0)";
+    }
+    if (allCompleted) return '(s.first_response_at IS NOT NULL AND s.first_response_waived=0)';
+    // Mixed open/completed filters keep terminal tickets only when their first
+    // response actually completed; an unanswered first response is not active.
+    return "(t.status NOT IN ('resolved','closed') OR (s.first_response_at IS NOT NULL AND s.first_response_waived=0))";
   }
   if (target === 'resolution') {
-    return allOpen ? 's.resolved_at IS NULL' : 's.resolved_at IS NOT NULL';
+    if (allOpen) return 's.resolved_at IS NULL';
+    if (allCompleted) return 's.resolved_at IS NOT NULL';
+    return null;
   }
-  return allOpen
-    ? '((s.first_response_at IS NULL AND s.first_response_waived=0) OR s.resolved_at IS NULL)'
-    : '((s.first_response_at IS NOT NULL OR s.first_response_waived=1) AND s.resolved_at IS NOT NULL)';
+  // An active queue only holds live work. A resolved or closed ticket without
+  // a public first response must never stay at the top of every open list.
+  if (allOpen) {
+    return "(t.status IN ('open','pending') AND ((s.first_response_at IS NULL AND s.first_response_waived=0) OR s.resolved_at IS NULL))";
+  }
+  if (allCompleted) {
+    // Terminal tickets are evaluated by their completed resolution target even
+    // when a separate public first response never happened.
+    return "((t.status IN ('resolved','closed') AND s.resolved_at IS NOT NULL) OR (t.status NOT IN ('resolved','closed') AND (s.first_response_at IS NOT NULL OR s.first_response_waived=1) AND s.resolved_at IS NOT NULL))";
+  }
+  // Mixed open/completed states (overdue,met and similar) also use only the
+  // terminal ticket's completed resolution target; SQL excludes terminal rows
+  // whose resolution never completed, and evaluation selects resolution below.
+  return "(t.status NOT IN ('resolved','closed') OR s.resolved_at IS NOT NULL)";
 }
 
 async function dueTicketList(ctx: Context, options: {
@@ -538,7 +570,9 @@ async function dueTicketList(ctx: Context, options: {
   // Only the page and one more row are needed. Rows whose bound settles that
   // they cannot match, or (with no open pause, where the bound is the
   // deadline) that they fall before the cursor, are never evaluated.
-  const candidates = (await boundedCandidates<DueTicketRow>(ctx, where, args, options.target, open, now))
+  const candidates = (await boundedCandidates<DueTicketRow>(
+    ctx, where, args, options.target, open, now, 't.id,t.number,t.updated_at,t.status',
+  ))
     .filter((row) => {
       if (row.lb === '') return true;
       const paused = row.pause_start !== null;
@@ -553,8 +587,9 @@ async function dueTicketList(ctx: Context, options: {
       });
     });
   const { entries } = await evaluateByBound(ctx, candidates, now, (view, row) => {
-    const pick = pickDue(view, options.target);
-    return dueMatches(view, pick, options.states, options.within) && after(pick.value.dueAt, row.number) ? pick : null;
+    const pick = pickDue(view, options.target, isTerminalTicket(row.status));
+    return pick !== null && dueMatches(view, pick, options.states, options.within) &&
+      after(pick.value.dueAt, row.number) ? pick : null;
   }, (found, rest) => settledAt(found, rest, listPageSize + 1));
 
   const hasMore = entries.length > listPageSize;
@@ -1033,8 +1068,8 @@ export async function todayQueue(ctx: Context, groupId: string | null, limit: nu
   const now = new Date().toISOString();
   const candidates = await boundedCandidates<ViewCandidate>(ctx, [visibleTicket, open, scope], args, 'any', true,
     now, 't.id,t.number,t.updated_at,t.assignee_id,t.group_id,t.status');
-  const accept = (view: TicketSlaView) => {
-    const pick = pickDue(view, 'any');
+  const accept = (view: TicketSlaView, row: ViewCandidate) => {
+    const pick = pickDue(view, 'any', isTerminalTicket(row.status));
     return dueMatches(view, pick, [], null) ? pick : null;
   };
   // Evaluated until the shown rows are final, then, among the unassigned
@@ -1064,8 +1099,11 @@ export async function todayQueue(ctx: Context, groupId: string | null, limit: nu
     const near = rest.filter((row) => row.pause_start === null && row.lb >= now &&
       !(row.lb >= (horizons.get(row.calendar_revision) ?? '\uffff')));
     const views = await readTicketSlaBatch(ctx, near.map((row) => row.id), now);
-    for (const view of views.values()) {
-      const pick = accept(view);
+    const nearById = new Map(near.map((row) => [String(row.id), row]));
+    for (const [id, view] of views) {
+      const row = nearById.get(String(id));
+      if (!row) continue;
+      const pick = accept(view, row);
       if (pick && soon(dueMeta(pick, view))) restSoon += 1;
     }
   }

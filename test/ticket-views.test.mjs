@@ -235,6 +235,7 @@ test('deadline lists and the home queue match the per-ticket evaluation', async 
   const evaluated = async (cookie) => {
     const rows = [];
     for (const ticket of await listPages('', cookie)) {
+      if (!['open', 'pending'].includes(ticket.status)) continue;
       const { sla } = await body(await call('tickets/' + ticket.id + '/sla', { cookie }));
       const open = [sla.firstResponse, sla.resolution].filter((target) => target.completedAt === null);
       if (!open.length) continue;
@@ -276,4 +277,68 @@ test('deadline lists and the home queue match the per-ticket evaluation', async 
   assert.equal(today.dueSoon, queue.filter((row) => !row.sla.paused && row.due.status === 'running' &&
     row.due.remainingMinutes <= 240).length);
   assert.equal(today.nextUnassigned?.id, queue.find((row) => row.assignee === null)?.id);
+});
+
+test('resolved and closed tickets without a first response never enter active deadline views', async () => {
+  const now = new Date().toISOString();
+  const resolved = await insertTicket({ index: 21, status: 'resolved', assignee: 'agent', at: old, resolvedAt: now });
+  const closed = await insertTicket({ index: 22, status: 'closed', assignee: 'agent', at: old, resolvedAt: now });
+  const sla = await app.db.prepare('SELECT ticket_id, first_response_at FROM ticket_sla WHERE ticket_id IN (?,?)')
+    .bind(resolved, closed).all();
+  assert.equal(sla.results.length, 2);
+  assert.ok(sla.results.every((row) => row.first_response_at === null));
+
+  const searchLists = {
+    mine: 'queue=mine&due=any',
+    group: 'queue=group&due=any&groupId=helpdesk',
+    overdue: 'due=any&dueState=overdue',
+  };
+  for (const [name, search] of Object.entries(searchLists)) {
+    const listed = await listPages(search, agent);
+    assert.equal(listed.some((ticket) => ticket.id === resolved || ticket.id === closed), false, name);
+  }
+  const counts = (await body(await call('tickets/views?groupId=helpdesk', { cookie: agent }))).views;
+  for (const [name, search] of Object.entries(searchLists)) {
+    assert.equal(counts[name], (await listPages(search, agent)).length, name);
+  }
+  const today = (await body(await call('home/today', { cookie: agent }))).queue;
+  assert.equal(today.tickets.some((ticket) => ticket.id === resolved || ticket.id === closed), false);
+  assert.equal(today.total, counts.mine + counts.unassigned);
+
+  // The default updated list still shows the terminal tickets, with their
+  // resolution result instead of an active overdue response target.
+  const all = await listPages('', agent);
+  for (const id of [resolved, closed]) {
+    const row = all.find((ticket) => ticket.id === id);
+    assert.ok(row, 'terminal ticket remains in the updated list');
+    assert.notEqual(row.due?.status, 'overdue');
+    assert.ok(row.due?.completedAt);
+  }
+});
+
+test('mixed dueState queries evaluate terminal tickets by resolution, not an overdue first response', async () => {
+  const now = new Date().toISOString();
+  const terminal = await insertTicket({ index: 23, status: 'resolved', assignee: 'agent', at: old, resolvedAt: now });
+  // Old ticket with no public first response (overdue) but a completed
+  // resolution target (met): the active queue bug used to classify it overdue.
+  await app.db.batch([
+    app.db.prepare(`UPDATE ticket_sla SET first_response_minutes = 15, resolution_minutes = 100000,
+      created_at = ?, updated_at = ? WHERE ticket_id = ?`).bind(old, now, terminal),
+    app.db.prepare('DELETE FROM ticket_sla_due WHERE ticket_id = ?').bind(terminal),
+  ]);
+  const { sla } = await body(await call('tickets/' + terminal + '/sla', { cookie: agent }));
+  assert.equal(sla.firstResponse.completedAt, null);
+  assert.equal(sla.firstResponse.status, 'overdue');
+  assert.equal(sla.resolution.status, 'met');
+
+  const mixed = await listPages('due=any&dueState=overdue,met', agent);
+  const row = mixed.find((ticket) => ticket.id === terminal);
+  assert.ok(row, 'terminal ticket uses its completed resolution target');
+  assert.equal(row.due.target, 'resolution');
+  assert.equal(row.due.status, 'met');
+  assert.equal(mixed.some((ticket) => ticket.id === terminal && ticket.due.target === 'first_response'), false);
+  assert.equal((await listPages('due=any&dueState=overdue', agent))
+    .some((ticket) => ticket.id === terminal), false);
+  const met = await listPages('due=any&dueState=met', agent);
+  assert.equal(met.find((ticket) => ticket.id === terminal)?.due.target, 'resolution');
 });

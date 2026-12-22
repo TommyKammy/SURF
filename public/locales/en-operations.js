@@ -59,6 +59,8 @@ export default {
 
   // Stage 2/3 normal screens
   '集計期間': 'Reporting period',
+  '全期間': 'All time',
+  '現在のチケット権限 · 保存済み SLA スナップショット': 'Current ticket permissions · Saved SLA snapshots',
   '対象件数': 'Target records',
   '解決件数': 'Resolved records',
   'MTTR': 'MTTR',

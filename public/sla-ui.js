@@ -76,7 +76,7 @@ const copy = {
     statusPaused: '一時停止',
     statusOverdue: '超過',
     statusMet: '達成',
-    statusMissed: '未達',
+    statusMissed: '期限超過で完了',
     used: '経過',
     targetSuffix: '目標',
     pauseHistory: '一時停止履歴',
@@ -97,6 +97,7 @@ const copy = {
     running: '対応中',
     completed: '完了',
     firstWaived: '依頼者が自己解決（対象外）',
+    firstUnrecorded: '記録なし',
     guidanceWaived: '担当部門の案内で自動解決（対象外）',
     notResponded: '未応答',
     notResolved: '未解決',
@@ -198,6 +199,7 @@ const copy = {
     running: 'Running',
     completed: 'Completed',
     firstWaived: 'Not applicable (self-resolved)',
+    firstUnrecorded: 'Not recorded',
     guidanceWaived: 'Not applicable (department contact delivered)',
     notResponded: 'No response yet',
     notResolved: 'Not resolved',
@@ -275,11 +277,18 @@ function targetState(target) {
   return pieces.join(' ');
 }
 
-function overallStatus(sla) {
+function overallStatus(sla, terminal = false) {
   if (sla.paused) return 'paused';
-  if (sla.firstResponse.status === 'overdue' || sla.resolution.status === 'overdue'
-    || sla.firstResponse.status === 'missed' || sla.resolution.status === 'missed') return 'overdue';
-  if (['met','not_applicable'].includes(sla.firstResponse.status) && sla.resolution.status === 'met') return 'met';
+  const firstNotApplicable = sla.firstResponse.status === 'not_applicable';
+  const firstUnrecorded = terminal && !firstNotApplicable && sla.firstResponse.completedAt === null;
+  const firstOverdue = !firstUnrecorded && !firstNotApplicable &&
+    (sla.firstResponse.status === 'overdue' || sla.firstResponse.status === 'missed');
+  const resolutionMissed = sla.resolution.status === 'missed' && sla.resolution.completedAt !== null;
+  const resolutionOverdue = sla.resolution.status === 'overdue';
+  if (terminal && resolutionMissed) return 'missed';
+  if (firstOverdue || resolutionOverdue || resolutionMissed) return 'overdue';
+  if ((firstUnrecorded || firstNotApplicable || sla.firstResponse.status === 'met') &&
+      sla.resolution.status === 'met') return 'met';
   return 'running';
 }
 
@@ -296,37 +305,58 @@ function alertRows(alerts) {
     </tr>`).join('')}</tbody></table></div>`;
 }
 
-export function slaPanel(sla, alerts = [], user = {}, guided = false) {
+export function slaPanel(sla, alerts = [], user = {}, guided = false, ticketStatus = '') {
   if (!sla) return '';
+  if (typeof guided === 'string' && !ticketStatus) {
+    ticketStatus = guided;
+    guided = false;
+  }
   const staff = user.role !== 'requester';
+  const statusName = typeof ticketStatus === 'string' ? ticketStatus : (ticketStatus?.status ?? '');
+  const terminal = ['resolved', 'closed'].includes(statusName);
+  const waived = sla.firstResponse.status === 'not_applicable';
+  const firstUnrecorded = terminal && !waived && sla.firstResponse.completedAt === null;
+  const overall = overallStatus(sla, terminal);
   const actions = staff ? `<div class="tools">
       <button class="button secondary" type="button" data-action="sla-scan-ticket" data-id="${e(sla.ticketId)}">${e(l('scanTicket'))}</button>
       ${sla.canManage ? `<button class="button secondary" type="button" data-action="sla-route-ticket" data-id="${e(sla.ticketId)}">${e(l('routeTicket'))}</button>` : ''}
     </div>` : '';
-  const waived = sla.firstResponse.status === 'not_applicable';
   const pauses = sla.pendingPeriods ?? [];
   const pauseBody = pauses.length
-    ? `<ol class="approval-history">${pauses.map((pause) => `<li><strong>${time(pause.startedAt)}</strong>
-        → ${pause.endedAt ? time(pause.endedAt) : `<span class="urgent">${e(l('pauseNow'))}</span>`}</li>`).join('')}</ol>`
-    : `<p class="muted">${e(l('noPauses'))}</p>`;
-  return `<section class="card padded" data-sla-status="${e(overallStatus(sla))}" data-sla-ticket="${e(sla.ticketId)}">
+    ? `<section class="section"><h3>${e(l('pauseHistory'))}</h3><ol class="approval-history">${pauses.map((pause) => `<li><strong>${time(pause.startedAt)}</strong>
+        → ${pause.endedAt ? time(pause.endedAt) : `<span class="urgent">${e(l('pauseNow'))}</span>`}</li>`).join('')}</ol></section>`
+    : `<details class="section sla-diagnostic"><summary>${e(l('pauseHistory'))}</summary><p class="muted">${e(l('noPauses'))}</p></details>`;
+  const alertSection = alerts.length
+    ? `<section class="section"><h3>${e(l('alertHistory'))}</h3>${alertRows(alerts)}</section>`
+    : `<details class="section sla-diagnostic"><summary>${e(l('alertHistory'))}</summary>${alertRows(alerts)}</details>`;
+  const firstResponseLine = waived ? e(l(guided ? 'guidanceWaived' : 'firstWaived'))
+    : firstUnrecorded ? e(l('firstUnrecorded'))
+    : sla.firstResponse.completedAt ? time(sla.firstResponse.completedAt) : e(l('notResponded'));
+  const firstResponseTarget = waived ? ''
+    : firstUnrecorded
+      ? `<dt>${e(l('targetFirst'))}</dt><dd><span class="muted">${e(l('firstUnrecorded'))}</span></dd>`
+      : `<dt>${e(l('targetFirst'))}</dt><dd>${time(sla.firstResponse.dueAt)} ${targetState(sla.firstResponse)}</dd>`;
+  return `<section class="card padded" data-sla-status="${e(overall)}" data-sla-ticket="${e(sla.ticketId)}">
     <h2>SLA</h2>
-    <div class="detail-meta">${statusBadge(overallStatus(sla))}
+    <div class="detail-meta">${statusBadge(overall)}
       <span>P${e(sla.priority)}</span>
-      <span>${e(l('firstResponse'))}: ${waived ? e(l(guided ? 'guidanceWaived' : 'firstWaived')) : sla.firstResponse.completedAt ? time(sla.firstResponse.completedAt) : e(l('notResponded'))}</span>
+      <span>${e(l('firstResponse'))}: ${firstResponseLine}</span>
       <span>${e(l('resolution'))}: ${sla.resolution.completedAt ? time(sla.resolution.completedAt) : e(l('notResolved'))}</span>
     </div>
     <dl class="props">
-      ${waived ? '' : `<dt>${e(l('targetFirst'))}</dt><dd>${time(sla.firstResponse.dueAt)} ${targetState(sla.firstResponse)}</dd>`}
+      ${firstResponseTarget}
       <dt>${e(l('targetResolution'))}</dt><dd>${time(sla.resolution.dueAt)} ${targetState(sla.resolution)}</dd>
       <dt>${e(l('paused'))}</dt><dd>${sla.paused ? e(l('pauseNow')) : e(l('none'))}</dd>
       <dt>${e(l('alertLead'))}</dt><dd>${e(minutes(sla.alertLeadMinutes))}</dd>
     </dl>
     ${actions}
-    <section class="section"><h3>${e(l('pauseHistory'))}</h3>${pauseBody}</section>
-    <section class="section"><h3>${e(l('alertHistory'))}</h3>${alertRows(alerts)}</section>
+    ${pauseBody}
+    ${alertSection}
   </section>`;
 }
+
+export const renderTicketSla = slaPanel;
+export const ticketSlaPanel = slaPanel;
 
 function settingRow(id, title, subtitle) {
   return `<button type="button" class="row operation-row" data-open="${e(id)}" data-row-id="${e(id)}" aria-controls="item-detail">

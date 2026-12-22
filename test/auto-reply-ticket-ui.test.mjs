@@ -16,7 +16,8 @@ test('public auto-reply is a separate unchecked opt-in, including for local matc
   const available = ['openai', 'opencode-go'];
   const local = externalAssistConsent([], null, 'local');
   assert.match(local, /name="autoReply" value="local"/);
-  assert.match(local, /P4.*管理者.*引用元.*1回.*SLA/);
+  assert.match(local, /条件に合う公開記事.*出典付き.*1回.*担当者/);
+  assert.doesNotMatch(local, /P4 で条件|初回応答（SLA）/);
   assert.doesNotMatch(local, /checked|name="externalAssist"|name="autoEscalation"/);
   for (const provider of available) {
     const html = externalAssistConsent(available, 'openai', provider);

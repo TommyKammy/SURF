@@ -90,22 +90,29 @@ export function staffHandoff(ticket, user) {
   const progress=attemptLabel(follow?.attempt);
   const issue = exchange?.requesterReply || ticket.description;
   const openIssue = follow?.outcome==='unresolved' && !terminal && !follow.reopened;
+  const issueLabel = exchange?.requesterReply && follow?.attempt==='blocked'
+    ? copy('手順が止まった後の追記','Update after a blocked step')
+    : exchange?.requesterReply ? copy('直近の追記','Latest requester update')
+    : openIssue ? copy('未解決の相談（原文）','Unresolved issue (original)')
+    : copy('依頼時の状況','Original report');
+  const facts = [
+    progress ? `<span class="assist-brief-chip"><small>${copy('本人の申告','Reported progress')}</small><strong>${e(progress)}</strong></span>` : '',
+    `<span class="assist-brief-chip"><small>${copy('現在の担当','Current owner')}</small><span>${e(ticket.group_name)} · ${e(ticket.assignee || t('未割当'))}</span></span>`,
+    terminal ? '' : `<span class="assist-brief-chip"><small>${copy('対応期限','Deadlines')}</small><span data-brief-deadlines>${copy('期限を確認中','Checking deadlines')}</span></span>`,
+  ].join('');
+  const context = [
+    ticket.title ? `<div class="assist-brief-field" data-brief-title><small>${copy('相談内容','Issue')}</small><p>${e(ticket.title)}</p></div>` : '',
+    turns ? `<div class="assist-brief-field"><small>${copy('対話の回答','Dialogue')}</small><dl>${turns}</dl></div>` : '',
+    guidance ? `<div class="assist-brief-field"><small>${copy('案内済み','Prior guidance')}</small><p>${guidance}${revision}</p></div>` : '',
+    issue ? `<div class="assist-brief-field"><small>${e(issueLabel)}</small><p>${excerpt(issue || '')}</p></div>` : '',
+  ].join('');
   return `<section class="assist-dialogue assist-brief" data-assist-brief>
-    <div class="assist-row"><h3>${copy('一次対応の引き継ぎ','First-line handoff')}</h3>
+    <div class="assist-row assist-brief-head"><h3>${copy('一次対応の引き継ぎ','First-line handoff')}</h3>
       <strong data-brief-status>${e(status)}</strong>
       ${follow?.respondedAt ? `<small>${time(follow.respondedAt)}</small>` : ''}</div>
     ${dialog?.reason==='restricted' ? `<p data-brief-restricted>${copy('保護のため保存されなかった入力があります。機密情報を聞き直さないでください。','Sensitive input was withheld. Do not ask for confidential information.')}</p>` : ''}
-    <dl>
-      ${row(copy('相談内容','Issue'),e(ticket.title))}
-      ${turns}
-      ${row(copy('案内済み','Prior guidance'),guidance+revision)}
-      ${row(copy('本人の申告','Reported progress'),e(progress))}
-      ${row(exchange?.requesterReply && follow?.attempt==='blocked' ? copy('手順が止まった後の追記','Update after a blocked step')
-        : exchange?.requesterReply ? copy('直近の追記','Latest requester update')
-        : openIssue ? copy('未解決の相談（原文）','Unresolved issue (original)') : copy('依頼時の状況','Original report'),excerpt(issue || ''))}
-      ${row(copy('現在の担当','Current owner'),e(ticket.group_name)+' · '+e(ticket.assignee || t('未割当')))}
-      ${terminal ? '' : row(copy('対応期限','Deadlines'),`<div data-brief-deadlines>${copy('期限を確認中','Checking deadlines')}</div>`)}
-      ${terminal ? '' : row(copy('次の確認','Next check'),`<strong data-brief-next>${e(nextCheck(ticket,follow,dialog))}</strong>`)}
-    </dl>
+    <div class="assist-brief-facts">${facts}</div>
+    ${context ? `<div class="assist-brief-context">${context}</div>` : ''}
+    ${terminal ? '' : `<p class="assist-brief-next"><small>${copy('次の確認','Next check')}</small><strong data-brief-next>${e(nextCheck(ticket,follow,dialog))}</strong></p>`}
   </section>`;
 }

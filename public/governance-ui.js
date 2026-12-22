@@ -6,10 +6,46 @@
  * standard DOM and existing styles.css classes; no inline script or CDN.
  */
 
+import { isEnglish } from './ui.js';
+
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character]);
+}
+
+const MIN_REPORT_TIME = '1970-01-01T00:00:00.000Z';
+const MAX_REPORT_TIME = '9999-12-31T23:59:59.999Z';
+
+function reportTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() > 9000) return String(value);
+  const parts = new Intl.DateTimeFormat('ja-JP', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const pick = (type) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${pick('year')}/${pick('month')}/${pick('day')} ${pick('hour')}:${pick('minute')}`;
+}
+
+export function reportPeriod(filters = {}) {
+  const from = filters?.from ?? '';
+  const to = filters?.to ?? '';
+  const english = isEnglish();
+  const openFrom = !from || from === MIN_REPORT_TIME;
+  const openTo = !to || to === MAX_REPORT_TIME;
+  if (openFrom && openTo) return english ? 'All time' : '全期間';
+  const start = openFrom ? '' : reportTime(from);
+  const end = openTo ? '' : reportTime(to);
+  if (english) {
+    if (openFrom) return `Until ${end}`;
+    if (openTo) return `From ${start}`;
+    return `${start} – ${end}`;
+  }
+  if (openFrom) return `〜 ${end}`;
+  if (openTo) return `${start} 〜`;
+  return `${start} 〜 ${end}`;
 }
 
 function num(value) {
@@ -76,9 +112,13 @@ export function renderOperationsReport(report) {
         <small>解決 ${Number(entry.resolved_count ?? 0)} / SLA 初回 ${esc(achievement(entry.first_response))} · 解決 ${esc(achievement(entry.resolution))}</small>
       </li>`).join('')}</ul>`
     : '<p class="muted">該当する内訳はありません。</p>';
+  const period = reportPeriod(filters);
+  const subtitle = isEnglish()
+    ? 'Current ticket permissions · Saved SLA snapshots'
+    : '現在のチケット権限 · 保存済み SLA スナップショット';
   return `<section class="page-block" data-governance-report>
     <div class="page-heading"><div><h2>運用レポート</h2>
-      <p>${esc(filters.from)} 〜 ${esc(filters.to)} · 現在のチケット権限 · 保存済み SLA スナップショット</p></div></div>
+      <p>${esc(period)} · ${esc(subtitle)}</p></div></div>
     <div class="metrics">
       ${metric('対象件数', num(summary.target_count ?? counts.total), 'blue')}
       ${metric('解決件数', num(summary.resolved_count ?? counts.resolved_total), 'mint')}

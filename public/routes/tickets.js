@@ -50,8 +50,19 @@ let listRefreshTimer;
 let listRefreshIdle = Promise.resolve();
 let endListRefresh = () => {};
 let listRefreshController;
+let listRefreshing = 0;
+let listRefreshScheduled = false;
+let listRevalidationSeq = 0;
+let listRevalidationAbort = null;
 let currentListQuery = null;
 let viewCountQuery = null;
+let currentViewCountQuery = null;
+let viewCountsSeq = 0;
+// The displayed page count outlives the short list cache TTL so post-bulk
+// refreshes still re-fetch the pages the reader had expanded.
+let displayedListKey = '';
+let displayedListPages = 1;
+let displayedTicketIndex = new Map();
 // Unsent reply text per ticket. A status or priority change re-renders the
 // detail pane, so the composer is rebuilt from here rather than lost. It lives
 // only in this tab's memory.
@@ -70,6 +81,14 @@ let templatePickSeq = 0;
 let templateSearchTimer = 0;
 let templateSearchSeq = 0;
 let detailListPosition = null;
+const quickForms = new WeakMap();
+const bulkSelected = new Set();
+let bulkBusy = false;
+let bulkRunToken = 0;
+// Set while the list reload after a bulk action is in flight, so opening a
+// detail row on the same page does not abort that reload.
+let postBulkRefresh = null;
+const refreshSuperseded = Symbol('refresh-superseded');
 
 function failed(result) {
   return result instanceof Error;
@@ -77,6 +96,43 @@ function failed(result) {
 
 function isAbort(error) {
   return state.signal.aborted || error?.name === 'AbortError';
+}
+
+function abortFailure() {
+  const error = new Error('Aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+function listBusy() {
+  return listRefreshing > 0 || listRefreshScheduled;
+}
+
+function resetDisplayedPagesIfChanged(user, search) {
+  const key = listKey(user, search);
+  if (key !== displayedListKey) {
+    displayedListKey = key;
+    displayedListPages = 1;
+    displayedTicketIndex = new Map();
+  }
+}
+
+function indexDisplayedTickets(tickets) {
+  if (!Array.isArray(tickets)) return;
+  displayedTicketIndex = new Map(tickets.filter(Boolean).map((ticket) => [ticket.id, ticket]));
+}
+
+function rememberDisplayedPages(user, search, pages) {
+  const key = listKey(user, search);
+  if (key !== displayedListKey) {
+    displayedListKey = key;
+    displayedListPages = 1;
+  }
+  displayedListPages = Math.max(1, Number(pages) || 1);
+}
+
+function activeDisplayedPages(user, search) {
+  return listKey(user, search) === displayedListKey ? Math.max(1, displayedListPages) : 1;
 }
 
 function isAccessLost(error) {
@@ -200,6 +256,7 @@ function clearListRefresh() {
     clearTimeout(listRefreshTimer);
     listRefreshTimer = null;
   }
+  listRefreshScheduled = false;
   listRefreshController?.abort();
   listRefreshController = null;
   endListRefresh();
@@ -381,22 +438,447 @@ function selectRow(id) {
   });
 }
 
+function bulkBarEl() {
+  return document.querySelector('#main [data-bulk-bar]');
+}
+
+function bulkTickets() {
+  const query = currentListQuery;
+  const list = query ? cache.getList(query.user, query.search) : null;
+  return Array.isArray(list?.tickets) ? list.tickets : [];
+}
+
+function ticketForBulk(id) {
+  return displayedTicketIndex.get(id)
+    ?? bulkTickets().find((ticket) => ticket.id === id)
+    ?? { id, number: null, kind: 'incident', title: id };
+}
+
+function bulkRef(ticket) {
+  return ticket?.number != null ? number(ticket.number, ticket.kind) : String(ticket?.id ?? '');
+}
+
+function syncBulkUi() {
+  const bar = bulkBarEl();
+  if (!bar) return;
+  const count = bulkSelected.size;
+  bar.hidden = count === 0 && !bulkBusy;
+  const countEl = bar.querySelector('[data-bulk-count]');
+  if (countEl) countEl.textContent = t('{count} 件選択中').replace('{count}', String(count));
+  const checkAll = document.querySelector('#main [data-bulk-all]');
+  if (checkAll) {
+    const visible = [...document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]')];
+    const checkedCount = visible.filter((box) => bulkSelected.has(box.dataset.bulkCheck)).length;
+    checkAll.checked = visible.length > 0 && checkedCount === visible.length;
+    checkAll.indeterminate = checkedCount > 0 && checkedCount < visible.length;
+  }
+  const locked = bulkBusy || listBusy();
+  for (const control of bar.querySelectorAll('select, button')) {
+    control.disabled = locked || count === 0;
+  }
+  for (const box of document.querySelectorAll('[data-bulk-check], [data-bulk-all]')) {
+    box.disabled = locked;
+  }
+  if (bulkBusy) bar.setAttribute('aria-busy', 'true');
+  else bar.removeAttribute('aria-busy');
+}
+
+function setBulkResult(message, isError = false) {
+  const slot = document.querySelector('#main [data-bulk-result]');
+  if (!slot) return;
+  slot.textContent = message ?? '';
+  slot.hidden = !message;
+  slot.classList.toggle('error', Boolean(isError));
+}
+
+function clearBulkSelection() {
+  bulkSelected.clear();
+  for (const box of document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]')) box.checked = false;
+  syncBulkUi();
+}
+
+function handleBulkChange(event) {
+  const target = event.target;
+  if ((bulkBusy || listBusy()) && target?.matches?.('[data-bulk-all], [data-bulk-check]')) return true;
+  if (target?.matches?.('[data-bulk-all]')) {
+    const boxes = [...document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]')];
+    for (const box of boxes) {
+      if (target.checked) bulkSelected.add(box.dataset.bulkCheck);
+      else bulkSelected.delete(box.dataset.bulkCheck);
+      box.checked = target.checked;
+    }
+    syncBulkUi();
+    return true;
+  }
+  if (target?.matches?.('[data-bulk-check]')) {
+    const id = target.dataset.bulkCheck;
+    if (target.checked) bulkSelected.add(id);
+    else bulkSelected.delete(id);
+    syncBulkUi();
+    return true;
+  }
+  return false;
+}
+
+function visibleBulkIds() {
+  return new Set([...document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]')]
+    .map((box) => box.dataset.bulkCheck));
+}
+
+function pruneBulkSelection() {
+  const visible = visibleBulkIds();
+  for (const id of [...bulkSelected]) {
+    if (!visible.has(id)) bulkSelected.delete(id);
+  }
+}
+
+function pruneAndSyncBulkUi() {
+  pruneBulkSelection();
+  syncBulkUi();
+}
+
+function bulkStatusFor(ticket, value) {
+  if (ticket.incident_state) return value;
+  return ({ working: 'open', waiting_user: 'pending', waiting_vendor: 'pending' })[value] ?? value;
+}
+
+async function refreshAfterBulk(failedIds, success, successIds, signal, stillActive) {
+  if (!stillActive() || signal.aborted) return false;
+  const query = currentListQuery;
+  if (!query) return true;
+  const openId = state.detailRecordId;
+  // Re-read the displayed pages instead of clearing the list cache so a
+  // cursor/expanded page stays in place; failed IDs not visible after the
+  // refresh are pruned below and never mutated by a later bulk action.
+  clearListRefresh();
+  const refresh = { key: listKey(query.user, query.search) };
+  const refreshStartSeq = listRevalidationSeq;
+  postBulkRefresh = refresh;
+  let refreshed = null;
+  try {
+    refreshed = await refreshList(query.user, query.search, signal, () => stillActive(), { throwAbort: true });
+  } catch (error) {
+    if (error?.name === 'AbortError' || signal.aborted || !stillActive()) return false;
+    throw error;
+  } finally {
+    if (postBulkRefresh === refresh) postBulkRefresh = null;
+  }
+  if (!stillActive() || signal.aborted) return false;
+  // A newer openDetail/revalidation owns the list now and may still have the
+  // expanded pages hidden. Leave bulkSelected intact so its winning render can
+  // reconcile selections once those rows are visible again.
+  const superseded = refreshed === refreshSuperseded
+    || listRevalidationSeq !== refreshStartSeq + 1;
+  if (!superseded) {
+    const visible = visibleBulkIds();
+    bulkSelected.clear();
+    for (const id of failedIds) {
+      if (visible.has(id)) bulkSelected.add(id);
+    }
+    for (const box of document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]')) {
+      box.checked = bulkSelected.has(box.dataset.bulkCheck);
+    }
+    syncBulkUi();
+  }
+  if (success > 0) {
+    try {
+      await refreshViewCounts(signal, true);
+    } catch (error) {
+      if (error?.name === 'AbortError' || signal.aborted || !stillActive()) return false;
+      throw error;
+    }
+    if (!stillActive() || signal.aborted) return false;
+    if (openId && successIds.includes(openId) && state.detailRecordId === openId) {
+      await openDetail(openId);
+      if (!stillActive() || signal.aborted) return false;
+    }
+  }
+  return true;
+}
+
+async function runBulk(kind, value) {
+  const signal = state.signal;
+  const bar = bulkBarEl();
+  if (bulkBusy || !bar || bulkSelected.size === 0 || signal.aborted || listBusy()) return true;
+  pruneBulkSelection();
+  syncBulkUi();
+  if (bulkSelected.size === 0) return true;
+  const token = ++bulkRunToken;
+  const stillActive = () => token === bulkRunToken && !signal.aborted;
+  const stopAborted = () => {
+    if (token !== bulkRunToken) return;
+    bulkBusy = false;
+    const currentBar = bulkBarEl();
+    if (currentBar) currentBar.removeAttribute('aria-busy');
+    syncBulkUi();
+  };
+  const ids = [...bulkSelected];
+  clearListRefresh();
+  bulkBusy = true;
+  bar.setAttribute('aria-busy', 'true');
+  syncBulkUi();
+  setBulkResult('');
+  const failures = [];
+  const successIds = [];
+  let success = 0;
+  try {
+    for (const id of ids) {
+      if (!stillActive()) return true;
+      const item = ticketForBulk(id);
+      try {
+        if (kind === 'accept') {
+          await api('tickets/' + encodeURIComponent(id) + '/accept', {
+            method: 'POST', operation: crypto.randomUUID(), signal,
+          });
+        } else if (kind === 'status') {
+          const detail = await api('tickets/' + encodeURIComponent(id), { signal });
+          if (!stillActive()) return true;
+          const ticket = detail?.ticket;
+          if (!ticket) throw new Error(t('対象を表示できません。'));
+          await api('tickets/' + encodeURIComponent(id), {
+            method: 'PATCH', operation: crypto.randomUUID(), signal,
+            payload: {
+              version: ticket.version,
+              status: bulkStatusFor(ticket, value),
+              category: ticket.category,
+              impact: Number(ticket.impact),
+              urgency: Number(ticket.urgency),
+              groupId: ticket.group_id,
+              assigneeId: ticket.assignee_id ?? null,
+              tags: ticket.tags ?? '',
+            },
+          });
+        } else if (kind === 'label') {
+          const detail = await api('tickets/' + encodeURIComponent(id), { signal });
+          if (!stillActive()) return true;
+          const ticket = detail?.ticket;
+          if (!ticket) throw new Error(t('対象を表示できません。'));
+          const currentIds = (ticket.labels ?? []).map((label) => label.id);
+          if (!currentIds.includes(value)) {
+            await api('tickets/' + encodeURIComponent(id) + '/labels', {
+              method: 'PATCH', operation: crypto.randomUUID(), signal,
+              payload: { version: ticket.version, addLabelIds: [value] },
+            });
+          }
+        }
+        if (!stillActive()) return true;
+        success += 1;
+        successIds.push(id);
+      } catch (error) {
+        if (!stillActive()) return true;
+        if (error?.name === 'AbortError' || signal.aborted) {
+          if (!signal.aborted && token === bulkRunToken) stopAborted();
+          return true;
+        }
+        if (error.status === 401) throw error;
+        failures.push({ id, ref: bulkRef(item), message: errorMessage(error) || error.message || String(error) });
+      }
+    }
+  } catch (error) {
+    if (!stillActive()) return true;
+    if (error?.name === 'AbortError' || signal.aborted) {
+      if (!signal.aborted && token === bulkRunToken) stopAborted();
+      return true;
+    }
+    bulkBusy = false;
+    const currentBar = bulkBarEl();
+    if (currentBar) currentBar.removeAttribute('aria-busy');
+    syncBulkUi();
+    if (error.status === 401) return sessionExpired();
+    throw error;
+  }
+  if (!stillActive()) return true;
+  // Drop succeeded IDs before the reload awaits so an interaction during the
+  // reload can never re-submit them.
+  const succeededIds = new Set(successIds);
+  for (const id of succeededIds) bulkSelected.delete(id);
+  for (const box of document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]')) {
+    if (succeededIds.has(box.dataset.bulkCheck)) box.checked = false;
+  }
+  syncBulkUi();
+  const failedIds = new Set(failures.map((entry) => entry.id));
+  const refreshed = await refreshAfterBulk(failedIds, success, successIds, signal, stillActive);
+  if (refreshed === false || !stillActive() || signal.aborted) {
+    if (!signal.aborted && token === bulkRunToken) stopAborted();
+    return true;
+  }
+  bulkBusy = false;
+  const currentBar = bulkBarEl();
+  if (currentBar) currentBar.removeAttribute('aria-busy');
+  syncBulkUi();
+  const summary = failures.length === 0
+    ? t('{count} 件を更新しました').replace('{count}', String(success))
+    : t('{ok} 件成功・{failed} 件失敗: {detail}')
+        .replace('{ok}', String(success))
+        .replace('{failed}', String(failures.length))
+        .replace('{detail}', failures.map((entry) => `${entry.ref} (${entry.message})`).join(', '));
+  setBulkResult(summary, failures.length > 0);
+  notify(failures.length ? t('一部のチケットを更新できませんでした。') : summary);
+  return true;
+}
+
+function quickInitial(ticket) {
+  return {
+    status: ticket.incident_state ?? ticket.status,
+    groupId: ticket.group_id,
+    assigneeId: ticket.assignee_id ?? '',
+    impact: String(ticket.impact),
+    urgency: String(ticket.urgency),
+  };
+}
+
+function bindQuickForm(form, ticket, groups = [], agents = []) {
+  if (!form) return;
+  const existing = quickForms.get(form);
+  quickForms.set(form, {
+    ticket,
+    groups,
+    agents,
+    initial: existing?.initial ?? quickInitial(ticket),
+  });
+  syncQuickForm(form);
+}
+
+function syncQuickForm(form) {
+  const info = quickForms.get(form);
+  if (!info) return;
+  const submit = form.querySelector('[data-quick-submit]');
+  if (!submit) return;
+  const current = {
+    status: form.elements.status?.value ?? '',
+    groupId: form.elements.groupId?.value ?? '',
+    assigneeId: form.elements.assigneeId?.value ?? '',
+    impact: form.elements.impact?.value ?? '',
+    urgency: form.elements.urgency?.value ?? '',
+  };
+  submit.disabled = Boolean(form.hasAttribute('aria-busy')) ||
+    Object.keys(current).every((key) => current[key] === info.initial[key]);
+}
+
+function quickState(form) {
+  const existing = quickForms.get(form);
+  if (existing) return existing;
+  const ticket = state.current;
+  if (!ticket) return null;
+  const info = { ticket, groups: [], agents: [], initial: quickInitial(ticket) };
+  quickForms.set(form, info);
+  return info;
+}
+
+// Populate the already mounted quick form in place so a delayed
+// assignment-options response never replaces the form node, its handlers or
+// edits the user made while it was loading.
+function populateQuickAssignment(root, ticket, assignmentOptions) {
+  const form = root?.querySelector('#quick-manage-ticket');
+  if (!form || form.dataset.ticketId !== String(ticket.id)) return;
+  const groups = assignmentOptions?.groups ?? [];
+  const agents = assignmentOptions?.agents ?? [];
+  const wasLoading = form.hasAttribute('data-assignment-loading');
+  const current = {
+    status: form.elements.status?.value ?? (ticket.incident_state ?? ticket.status),
+    groupId: form.elements.groupId?.value || ticket.group_id,
+    assigneeId: form.elements.assigneeId?.value ?? (ticket.assignee_id ?? ''),
+    impact: form.elements.impact?.value ?? String(ticket.impact),
+    urgency: form.elements.urgency?.value ?? String(ticket.urgency),
+  };
+  const lockedGroup = Boolean(ticket.incident_state && ['resolved', 'closed'].includes(ticket.status));
+  const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
+  if (!groupNames[ticket.group_id]) groupNames[ticket.group_id] = ticket.group_name;
+  const selectedGroup = !lockedGroup && Object.hasOwn(groupNames, current.groupId)
+    ? current.groupId : ticket.group_id;
+  if (form.elements.groupId) {
+    form.elements.groupId.innerHTML = options(
+      lockedGroup ? { [ticket.group_id]: ticket.group_name } : groupNames, selectedGroup,
+    );
+    form.elements.groupId.value = selectedGroup;
+  }
+  const moving = Boolean(ticket.incident_state && selectedGroup !== ticket.group_id);
+  const groupAgents = agents.filter((person) => person.group_id === selectedGroup);
+  if (ticket.assignee_id && selectedGroup === ticket.group_id &&
+      !groupAgents.some((person) => person.id === ticket.assignee_id)) {
+    groupAgents.unshift({ id: ticket.assignee_id, name: ticket.assignee ?? ticket.assignee_id, group_id: selectedGroup });
+  }
+  const agentOptions = Object.fromEntries(groupAgents.map((person) => [person.id, view.agentLabel(person)]));
+  if (current.assigneeId && selectedGroup === ticket.group_id &&
+      !Object.hasOwn(agentOptions, current.assigneeId) && ticket.assignee) {
+    agentOptions[current.assigneeId] = ticket.assignee;
+  }
+  if (form.elements.assigneeId) {
+    form.elements.assigneeId.innerHTML = options(agentOptions, '', t('未割り当て'));
+    form.elements.assigneeId.value = !moving && current.assigneeId &&
+      Object.hasOwn(agentOptions, current.assigneeId) ? current.assigneeId : '';
+  }
+  if (form.elements.status) form.elements.status.value = current.status;
+  if (form.elements.impact) form.elements.impact.value = current.impact;
+  if (form.elements.urgency) form.elements.urgency.value = current.urgency;
+  quickForms.set(form, {
+    ticket,
+    groups,
+    agents,
+    initial: quickForms.get(form)?.initial ?? quickInitial(ticket),
+  });
+  const notice = form.querySelector('[data-move-notice]');
+  if (notice) notice.hidden = !moving;
+  if (wasLoading) {
+    form.removeAttribute('aria-busy');
+    form.removeAttribute('data-assignment-loading');
+    form.dataset.assignmentReady = 'true';
+  }
+  if (form.elements.groupId) form.elements.groupId.disabled = lockedGroup;
+  if (form.elements.status) form.elements.status.disabled = moving;
+  if (form.elements.assigneeId) form.elements.assigneeId.disabled = moving;
+  if (form.elements.impact) form.elements.impact.disabled = false;
+  if (form.elements.urgency) form.elements.urgency.disabled = false;
+  syncQuickForm(form);
+}
+
+function handleQuickChange(form, target) {
+  if (form.hasAttribute('aria-busy')) return;
+  const info = quickState(form);
+  if (!info) return;
+  const { ticket, agents } = info;
+  if (target?.name === 'groupId' && form.elements.groupId) {
+    const groupId = form.elements.groupId.value;
+    const moving = Boolean(ticket.incident_state && groupId !== ticket.group_id);
+    const notice = form.querySelector('[data-move-notice]');
+    if (notice) notice.hidden = !moving;
+    if (form.elements.assigneeId) {
+      const optionsForGroup = Object.fromEntries(agents
+        .filter((agent) => agent.group_id === groupId)
+        .map((agent) => [agent.id, view.agentLabel(agent)]));
+      form.elements.assigneeId.innerHTML = options(optionsForGroup, '', t('未割り当て'));
+      form.elements.assigneeId.value = '';
+      if (ticket.incident_state) form.elements.assigneeId.disabled = moving;
+    }
+    if (form.elements.status && ticket.incident_state) form.elements.status.disabled = moving;
+  }
+  syncQuickForm(form);
+}
+
 function replaceListItem(ticket) {
   const row = [...document.querySelectorAll('#main [data-row-id]')]
     .find((element) => element.dataset.rowId === ticket.id);
   if (!row) return;
   const selected = row.classList.contains('selected');
   const dueCell = row.querySelector('.due-cell');
-  row.insertAdjacentHTML('beforebegin', view.ticketRow(ticket, selected ? ticket.id : '', { due: Boolean(dueCell) }));
+  const bulk = Boolean(row.querySelector('[data-bulk-check]'));
+  row.insertAdjacentHTML('beforebegin', view.ticketRow(ticket, selected ? ticket.id : '', {
+    due: Boolean(dueCell), bulk, checked: bulk && bulkSelected.has(ticket.id),
+  }));
   // A detail payload has no list deadline; keep the one the list computed.
   if (dueCell && !ticket.due) row.previousElementSibling?.querySelector('.due-cell')?.replaceWith(dueCell);
   row.remove();
+  displayedTicketIndex.set(ticket.id, ticket);
+  pruneAndSyncBulkUi();
 }
 
 function removeListItem(id) {
   const row = [...document.querySelectorAll('#main [data-row-id]')]
     .find((element) => element.dataset.rowId === id);
-  row?.remove();
+  if (!row) return;
+  row.remove();
+  displayedTicketIndex.delete(id);
+  pruneAndSyncBulkUi();
 }
 
 function assignmentChanged(ticketId, accessLost) {
@@ -479,10 +961,12 @@ function refreshAutoReply(root, ticket, signal, isCurrent) {
 }
 
 async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
+  const token = detailSequence;
   let extras = '';
   let sla;
+  let assignment = null;
   try {
-    ({html:extras, sla} = await ticketExtras(ticket, signal));
+    ({html:extras, sla, assignment} = await ticketExtras(ticket, signal));
   } catch (error) {
     if (isAbort(error)) return;
     if (error.status === 401) {
@@ -491,13 +975,15 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
     }
     extras = `<p class="form-error" role="alert">${e(t('処理を完了できませんでした。'))}</p>`;
   }
-  if (signal.aborted || !isCurrent()) return;
+  if (signal.aborted || !isCurrent() || token !== detailSequence || state.current?.id !== ticket.id) return;
   const root = document.querySelector(selector);
   if (!root) return;
   const host = root.querySelector('[data-ticket-extras]');
   if (host) host.innerHTML = extras;
+  const liveTicket = state.current?.id === ticket.id ? state.current : ticket;
+  populateQuickAssignment(root, liveTicket, assignment);
   const deadlines = root.querySelector('[data-ticket-deadlines]');
-  if (deadlines) deadlines.innerHTML = sla ? view.ticketDeadlines(sla) : '';
+  if (deadlines) deadlines.innerHTML = sla ? view.ticketDeadlines(sla, liveTicket.status) : '';
   showHandoffDeadlines(root);
   bindCitationContext(root, params, signal, isCurrent);
   const assist = root.querySelector('[data-ticket-assist], [data-ticket-handoff]');
@@ -559,10 +1045,10 @@ function pageRequest(search, cursor) {
   return query;
 }
 
-function validationTarget(meta, cached) {
+function validationTarget(meta, cached, desiredPages = 1) {
   const loaded = Array.isArray(cached?.tickets) ? cached.tickets.length : 0;
   return {
-    minPages: Math.max(1, meta?.pageCount ?? 1),
+    minPages: Math.max(1, meta?.pageCount ?? 1, desiredPages),
     minRows: Math.max(loaded, meta?.firstPageCount ?? 0),
   };
 }
@@ -614,7 +1100,10 @@ function listHost() {
 }
 
 function selectedListId() {
-  return state.params.get('id') ?? state.detailRecordId ?? '';
+  // Closing the detail pane clears detailRecordId but leaves state.params
+  // untouched on the same route; only a visible pane has an expanded row.
+  if (dom.detailPane?.hidden) return '';
+  return state.detailRecordId ?? '';
 }
 
 function captureListUi(user, search) {
@@ -693,9 +1182,13 @@ function renderListData(list, user, search, snapshot) {
     Array.isArray(list?.tickets) ? list.tickets : [],
     Boolean(nextCursor || list?.truncated),
     selected,
-    { nextCursor },
+    { nextCursor, bulk: user.role !== 'requester', selectedIds: [...bulkSelected] },
   );
   restoreListUi(snapshot, user, search);
+  const meta = cache.getListMeta(user, search);
+  if (meta) rememberDisplayedPages(user, search, meta.pageCount);
+  indexDisplayedTickets(list?.tickets);
+  pruneAndSyncBulkUi();
 }
 
 // Keep the first page, whose revision is still checked by the normal detail
@@ -711,54 +1204,96 @@ function hideUnvalidatedPages(user, search) {
   const firstPage = rows.slice(0, Math.max(0, meta.firstPageCount));
   host.setAttribute('aria-busy', 'true');
   host.innerHTML = (firstPage.length
-    ? view.ticketTable(firstPage, false, selectedListId())
+    ? view.ticketTable(firstPage, false, selectedListId(), {
+        bulk: user.role !== 'requester', selectedIds: [...bulkSelected],
+      })
     : '') + `<p class="loading" role="status">${e(t('読み込み中…'))}</p>`;
   dom.main.scrollTop = snapshot.top;
+  syncBulkUi();
   return snapshot;
 }
 
 function listUnavailable() {
   cache.invalidateLists();
   const host = document.querySelector('#main [data-ticket-list]');
-  if (host) host.innerHTML = `<p class="form-error" role="alert">${e(t('チケット一覧を確認できませんでした。再読み込みしてください。'))}</p>`;
+  if (host) {
+    host.removeAttribute('aria-busy');
+    host.innerHTML = `<p class="form-error" role="alert">${e(t('チケット一覧を確認できませんでした。再読み込みしてください。'))}</p>`;
+  }
+  pruneAndSyncBulkUi();
 }
 
 function listLoading() {
   cache.invalidateLists();
   const host = document.querySelector('#main [data-ticket-list]');
   if (host) host.innerHTML = `<p class="loading" role="status">${e(t('読み込み中…'))}</p>`;
+  syncBulkUi();
 }
 
-async function refreshList(user, search, signal, isCurrent) {
+async function refreshList(user, search, signal, isCurrent, { throwAbort = false } = {}) {
+  // A refresh is also a list revalidation generation: abort and supersede any
+  // detail-triggered page revalidation so its late failure cannot touch the DOM.
+  const revalidationSeq = ++listRevalidationSeq;
+  listRevalidationAbort?.abort();
+  listRevalidationAbort = null;
+  const staleRevalidation = () => revalidationSeq !== listRevalidationSeq;
+  listRefreshing += 1;
+  syncBulkUi();
   const controller = new AbortController();
   listRefreshController = controller;
   const combined = AbortSignal.any([signal, controller.signal]);
   const cached = cache.getList(user, search);
   const meta = cached ? cache.getListMeta(user, search) : null;
-  const multiPage = Boolean(cached && meta && meta.pageCount > 1);
-  const snapshot = multiPage ? hideUnvalidatedPages(user, search) : null;
+  const desiredPages = activeDisplayedPages(user, search);
+  const targetPages = Math.max(1, meta?.pageCount ?? 1, desiredPages);
+  const multiPage = targetPages > 1;
+  const validation = {
+    minPages: targetPages,
+    minRows: cached
+      ? Math.max(Array.isArray(cached.tickets) ? cached.tickets.length : 0, meta?.firstPageCount ?? 0)
+      : 0,
+  };
+  const snapshot = multiPage && cached && meta ? hideUnvalidatedPages(user, search) : null;
   const generation = cache.generation;
+  const abort = (error) => {
+    if (error?.name === 'AbortError') return error;
+    return abortFailure();
+  };
   try {
     if (multiPage) {
-      const result = await fetchListPages(search, combined, validationTarget(meta, cached));
-      if (signal.aborted || controller.signal.aborted ||
-        generation !== cache.generation || !isCurrent()) return null;
+      const result = await fetchListPages(search, combined, validation);
+      if (signal.aborted || controller.signal.aborted) {
+        if (throwAbort) throw abort();
+        return null;
+      }
+      if (staleRevalidation()) return refreshSuperseded;
+      if (generation !== cache.generation || !isCurrent()) return null;
       cache.setList(user, search, result.data, { pages: result.pages });
+      rememberDisplayedPages(user, search, result.pages?.length ?? 1);
       renderListData(result.data, user, search, snapshot);
       return result.data;
     }
 
     const data = await api(listPath(search), { signal: combined });
-    if (signal.aborted || controller.signal.aborted ||
-      generation !== cache.generation || !isCurrent()) return null;
+    if (signal.aborted || controller.signal.aborted) {
+      if (throwAbort) throw abort();
+      return null;
+    }
+    if (staleRevalidation()) return refreshSuperseded;
+    if (generation !== cache.generation || !isCurrent()) return null;
     const previous = cache.getList(user, search);
     const listSnapshot = previous && listHost() ? captureListUi(user, search) : null;
     const merged = mergeListPage(previous, data);
     cache.setList(user, search, merged);
+    rememberDisplayedPages(user, search, 1);
     renderListData(merged, user, search, listSnapshot);
     return merged;
   } catch (error) {
-    if (isAbort(error) || signal.aborted || controller.signal.aborted || !isCurrent()) return null;
+    if (staleRevalidation()) return refreshSuperseded;
+    if (error?.name === 'AbortError' || isAbort(error) || signal.aborted || controller.signal.aborted) {
+      if (throwAbort) throw abort(error);
+      return null;
+    }
     if (error.status === 401) {
       cache.clear();
       sessionExpired();
@@ -768,6 +1303,8 @@ async function refreshList(user, search, signal, isCurrent) {
     return null;
   } finally {
     if (listRefreshController === controller) listRefreshController = null;
+    listRefreshing = Math.max(0, listRefreshing - 1);
+    syncBulkUi();
   }
 }
 
@@ -778,9 +1315,16 @@ function scheduleListRefresh(user, search, signal, isCurrent = () => true) {
   let end;
   listRefreshIdle = new Promise((resolve) => { end = resolve; });
   endListRefresh = end;
+  listRefreshScheduled = true;
+  syncBulkUi();
   listRefreshTimer = setTimeout(() => {
     listRefreshTimer = null;
-    if (signal.aborted || generation !== cache.generation || !isCurrent()) return end();
+    listRefreshScheduled = false;
+    if (signal.aborted || generation !== cache.generation || !isCurrent()) {
+      syncBulkUi();
+      return end();
+    }
+    syncBulkUi();
     void refreshList(user, search, signal,
       () => generation === cache.generation && isCurrent()).finally(end);
   }, 0);
@@ -801,6 +1345,8 @@ async function loadMoreTickets(button) {
   const expected = filterKey(query.search);
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
+  listRefreshing += 1;
+  syncBulkUi();
   try {
     const search = new URLSearchParams(query.search);
     search.set('cursor', cursor);
@@ -814,8 +1360,12 @@ async function loadMoreTickets(button) {
     const appended = (data.tickets ?? []).filter((ticket) => !previousIds.has(ticket.id));
     const host = document.querySelector('#main [data-ticket-list]');
     if (host) {
-      host.innerHTML = view.ticketTable(merged.tickets, merged.truncated, state.params.get('id') ?? '',
-        { nextCursor: merged.nextCursor });
+      host.innerHTML = view.ticketTable(merged.tickets, merged.truncated, selectedListId(),
+        { nextCursor: merged.nextCursor, bulk: query.user.role !== 'requester', selectedIds: [...bulkSelected] });
+      const meta = cache.getListMeta(query.user, query.search);
+      if (meta) rememberDisplayedPages(query.user, query.search, meta.pageCount);
+      indexDisplayedTickets(merged.tickets);
+      pruneAndSyncBulkUi();
     }
     const first = appended[0]
       ? document.querySelector(`#main [data-row-id="${CSS.escape(appended[0].id)}"] [data-open]`)
@@ -831,6 +1381,9 @@ async function loadMoreTickets(button) {
     button.disabled = false;
     button.removeAttribute('aria-busy');
     notify(error.message);
+  } finally {
+    listRefreshing = Math.max(0, listRefreshing - 1);
+    syncBulkUi();
   }
   return true;
 }
@@ -893,23 +1446,27 @@ async function ticketExtras(ticket, signal) {
   const mergeRecords = hasMergeHistory
     ? api('tickets/' + encodeURIComponent(ticket.id) + '/merge-records', { signal }).catch((error) => error)
     : Promise.resolve(null);
-  const [sla, alerts, linked, suggestions] = await Promise.all([
+  const assignment = ticket.can_manage && staff() && !ticket.merged
+    ? api('assignment-options', { signal }).catch((error) => error)
+    : Promise.resolve(null);
+  const [sla, alerts, linked, suggestions, assignmentOptions] = await Promise.all([
     api('tickets/' + encodeURIComponent(ticket.id) + '/sla', { signal }).catch((error) => error),
     api('sla/alerts?' + new URLSearchParams({ ticketId: ticket.id, state: 'all' }), { signal })
       .catch((error) => error),
     api('tickets/' + encodeURIComponent(ticket.id) + '/assets', { signal }).catch((error) => error),
     suggestion,
+    assignment,
   ]);
   const merged = await mergeRecords;
   if (signal.aborted) return {};
-  for (const result of [sla, alerts, linked, suggestions, merged]) {
+  for (const result of [sla, alerts, linked, suggestions, merged, assignmentOptions]) {
     if (result instanceof Error && result.status === 401) throw result;
   }
   let html = '';
   if (!failed(sla)) {
     const ui = await slaUi();
     const alertList = failed(alerts) ? [] : (alerts.alerts ?? []);
-    html += ui.slaPanel(sla.sla, alertList, state.user, ticket.guidance_delivered);
+    html += ui.slaPanel(sla.sla, alertList, state.user, ticket.guidance_delivered, ticket.status);
   }
   if (!failed(linked)) {
     const ui = await assetsUi();
@@ -922,7 +1479,10 @@ async function ticketExtras(ticket, signal) {
     html += `<section class="card padded" data-ticket-delivery aria-label="${e(t('支援提案と作業実行'))}"></section>`;
     html += `<section class="card padded" data-ticket-automation hidden></section>`;
   }
-  return { html, sla:failed(sla) ? null : sla.sla };
+  return {
+    html, sla:failed(sla) ? null : sla.sla,
+    assignment: failed(assignmentOptions) ? null : assignmentOptions,
+  };
 }
 
 function mountWhenVisible(host, signal, isCurrent, run) {
@@ -1297,6 +1857,7 @@ async function renderListPage(params, signal, user) {
   }
   const activeUser = verified ?? userNow;
   currentListQuery = { user: activeUser, search };
+  resetDisplayedPagesIfChanged(activeUser, search);
 
   const cachedMeta = cachedList ? cache.getListMeta(activeUser, search) : null;
   const cachedMultiPage = Boolean(cachedList && cachedMeta && cachedMeta.pageCount > 1);
@@ -1317,6 +1878,8 @@ async function renderListPage(params, signal, user) {
   const [list, detail] = await Promise.all([listPromise, detailPromise]);
   if (signal.aborted) return null;
   if (!cachedList && !validatedList) cache.setList(activeUser, search, list);
+  rememberDisplayedPages(activeUser, search, cache.getListMeta(activeUser, search)?.pageCount ?? 1);
+  indexDisplayedTickets(list?.tickets);
 
   let detailVisible = false;
   if (id) {
@@ -1356,19 +1919,30 @@ async function renderListPage(params, signal, user) {
   }
   const selected = detailVisible ? id : '';
   const filterContext = { role: activeUser.role, intake: activeUser.incident_intake, groups: navigation.groups, labels: navigation.labels, queue, groupId };
-  viewCountQuery = { groupId: groupId || navigation.groups[0]?.id || '' };
+  const bulkList = activeUser.role !== 'requester';
+  currentViewCountQuery = { groupId: groupId || navigation.groups[0]?.id || '' };
+  viewCountQuery = currentViewCountQuery;
   const actions = activeUser.incident_proposals && !state.auditor?.granted
     ? `<div class="form-actions"><button class="button secondary" data-action="incident-proposals">${locale().startsWith('en')?'Incident proposals':'起票候補'}</button>${newTicket()}</div>`
     : newTicket();
   return header('チケット', '受け付けた問い合わせと対応状況を確認できます。', actions) +
     view.ticketViews(params, { ...filterContext, groupId: groupId || navigation.groups[0]?.id || '' }) +
-    `<section class="card">${view.ticketFilters(params, filterContext)}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor })}</div></section>`;
+    `<section class="card">${view.ticketFilters(params, filterContext)}${bulkList ? view.bulkBar(filterContext) + '<p class="bulk-result" data-bulk-result role="status" hidden></p>' : ''}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor, bulk: bulkList, selectedIds: [...bulkSelected] })}</div></section>`;
 }
 
 export async function render() {
   const { params, page, pathId, signal, user } = state;
+  bulkRunToken += 1;
+  bulkSelected.clear();
+  bulkBusy = false;
+  viewCountsSeq += 1;
+  currentViewCountQuery = null;
+  listRevalidationSeq += 1;
+  listRevalidationAbort?.abort();
+  listRevalidationAbort = null;
   view.setDraftUser(user);
   cancelDetail();
+  postBulkRefresh = null;
   clearListRefresh();
   currentListQuery = null;
   cache.activate(user);
@@ -1383,7 +1957,13 @@ export async function openDetail(id) {
   cache.activate(state.user);
   const sequence = ++detailSequence;
   detailRequest?.abort();
-  clearListRefresh();
+  const listContextKey = currentListQuery
+    ? listKey(currentListQuery.user, currentListQuery.search)
+    : '';
+  const samePostBulkRefresh = Boolean(listContextKey && postBulkRefresh?.key === listContextKey);
+  // A post-bulk reload is already validating this list; opening a detail row
+  // on the same page must not abort it.
+  if (!samePostBulkRefresh) clearListRefresh();
   const controller = new AbortController();
   detailRequest = controller;
   const signal = AbortSignal.any([controller.signal, state.signal]);
@@ -1394,7 +1974,14 @@ export async function openDetail(id) {
   const cachedMeta = cachedList
     ? cache.getListMeta(currentListQuery.user, currentListQuery.search)
     : null;
-  const multiPage = Boolean(cachedList && cachedMeta && cachedMeta.pageCount > 1);
+  const displayedPages = currentListQuery
+    ? activeDisplayedPages(currentListQuery.user, currentListQuery.search)
+    : 1;
+  // The expanded page count outlives the 5-minute list cache TTL, so TTL
+  // expiry must not downgrade ownership of the revalidation.
+  const multiPage = Boolean(
+    (cachedList && cachedMeta && cachedMeta.pageCount > 1) || displayedPages > 1
+  );
   // The first page's revision cannot see an expanded page losing a row. For
   // a multi-page list, re-read every page the reader has displayed with the
   // current session and the same filter, then replace the cache.
@@ -1414,29 +2001,85 @@ export async function openDetail(id) {
     label:'チケット詳細', id, ref: ticketRef(previous), title: t('チケット詳細'),
     body: `<p class="loading" role="status">${e(t('読み込み中…'))}</p>`,
   });
-  const snapshot = listContext?.multiPage
-    ? hideUnvalidatedPages(listContext.user, listContext.search)
-    : null;
-  const revisionRequest = listContext && !listContext.multiPage
-    ? api(revisionPath(listContext.search), { signal }).catch((error) => error)
-    : Promise.resolve(null);
-  const pageListRequest = listContext?.multiPage
-    ? fetchListPages(listContext.search, signal,
-        validationTarget(listContext.meta, listContext.cached)).catch((error) => error)
-    : Promise.resolve(null);
+  const multiPageList = Boolean(listContext?.multiPage);
+  const revalidationSeq = multiPageList ? ++listRevalidationSeq : 0;
+  let revalidationController = null;
+  let listSignal = state.signal;
+  if (multiPageList) {
+    listRevalidationAbort?.abort();
+    revalidationController = new AbortController();
+    listRevalidationAbort = revalidationController;
+    listSignal = AbortSignal.any([state.signal, revalidationController.signal]);
+  }
+  const staleRevalidation = () => multiPageList && revalidationSeq !== listRevalidationSeq;
+  let listLockAcquired = false;
+  let snapshot = null;
+  let pageListResult = null;
+  let pageListReady = false;
+  let listFinished = false;
+  let listPageFailed = false;
+  const finishListRevalidation = () => {
+    if (!multiPageList || listFinished) return listPageFailed;
+    listFinished = true;
+    if (staleRevalidation()) {
+      listPageFailed = true;
+      return listPageFailed;
+    }
+    if (state.signal.aborted || state.loadingSession || !listContext || !currentListQuery
+      || listKey(currentListQuery.user, currentListQuery.search)
+        !== listKey(listContext.user, listContext.search)) {
+      listPageFailed = true;
+      return listPageFailed;
+    }
+    listPageFailed = !pageListReady || !pageListResult || pageListResult instanceof Error;
+    if (listPageFailed) {
+      listUnavailable();
+      return listPageFailed;
+    }
+    cache.setList(state.user, listContext.search, pageListResult.data, { pages: pageListResult.pages });
+    renderListData(cache.getList(state.user, listContext.search),
+      state.user, listContext.search, snapshot);
+    return listPageFailed;
+  };
   try {
+    if (staleRevalidation()) return true;
+    if (multiPageList) {
+      // Keep bulk actions locked while the expanded pages are hidden and
+      // revalidated against the current session.
+      listRefreshing += 1;
+      listLockAcquired = true;
+      syncBulkUi();
+      snapshot = hideUnvalidatedPages(listContext.user, listContext.search);
+    }
+    const revisionRequest = listContext && !multiPageList && !samePostBulkRefresh
+      ? api(revisionPath(listContext.search), { signal }).catch((error) => error)
+      : Promise.resolve(null);
+    // Expanded-page revalidation belongs to the list lifecycle, not the detail
+    // pane: closing the pane cancels only its own detail fetch and still lets
+    // the list restore its pages and bulk selection.
+    const pageListRequest = listContext?.multiPage
+      ? fetchListPages(listContext.search, listSignal,
+          validationTarget(listContext.meta, listContext.cached, displayedPages)).catch((error) => error)
+      : Promise.resolve(null);
     const [detail, revision, pageList] = await Promise.all([
       api('tickets/' + encodeURIComponent(id), { signal }).catch((error) => error),
       revisionRequest,
       pageListRequest,
     ]);
-    if (sequence !== detailSequence || signal.aborted) return true;
+    pageListResult = pageList;
+    pageListReady = true;
+    if (staleRevalidation()) return true;
+    if (state.signal.aborted) return true;
     for (const result of [detail, revision, pageList]) {
       if (result instanceof Error && result.status === 401) {
         cache.clear();
         sessionExpired();
         return true;
       }
+    }
+    if (sequence !== detailSequence || signal.aborted) {
+      finishListRevalidation();
+      return true;
     }
     // Successful detail reads carry the actor they just authorized, so the
     // second /me stays removed. A failed read has no viewer: re-check /me
@@ -1445,21 +2088,17 @@ export async function openDetail(id) {
     const viewer = detail instanceof Error
       ? await verifyUser(signal)
       : detail.viewer ? adoptViewer(detail.viewer) : await verifyUser(signal);
-    if (signal.aborted || !viewer) return true;
+    if (staleRevalidation() || signal.aborted || !viewer) return true;
     if (currentListQuery) currentListQuery.user = viewer;
 
-    const multiPageList = Boolean(listContext?.multiPage);
-    const pageFailed = multiPageList && (!pageList || pageList instanceof Error);
-    const revisionFailed = !multiPageList && Boolean(listContext) && revision instanceof Error;
-    const revisionChanged = !multiPageList && Boolean(listContext) && !revisionFailed
-      && (!revision?.revision || revision.revision !== listContext.revision);
-    if (multiPageList) {
-      if (pageFailed) listUnavailable();
-      else cache.setList(state.user, listContext.search, pageList.data, { pages: pageList.pages });
-    } else if (revisionFailed) {
-      listUnavailable();
-    } else if (revisionChanged) {
-      listLoading();
+    const pageFailed = multiPageList ? finishListRevalidation() : false;
+    const revisionFailed = !multiPageList && Boolean(listContext) && !samePostBulkRefresh
+      && revision instanceof Error;
+    const revisionChanged = !multiPageList && Boolean(listContext) && !samePostBulkRefresh
+      && !revisionFailed && (!revision?.revision || revision.revision !== listContext.revision);
+    if (!multiPageList) {
+      if (revisionFailed) listUnavailable();
+      else if (revisionChanged) listLoading();
     }
 
     if (detail instanceof Error) {
@@ -1468,7 +2107,8 @@ export async function openDetail(id) {
         removeListItem(id);
       }
       showDetailError({ label:'チケット詳細', id, ref:'', title:t('チケット詳細'), error:detail });
-      if (!multiPageList && detail.status === 404 && !revisionFailed && !revisionChanged) {
+      if (!multiPageList && detail.status === 404 && !revisionFailed && !revisionChanged
+        && !samePostBulkRefresh) {
         scheduleCurrentListRefresh(signal, () => sequence === detailSequence && !signal.aborted);
       }
     } else {
@@ -1487,14 +2127,12 @@ export async function openDetail(id) {
       const current = () => sequence === detailSequence && !signal.aborted
         && state.detailRecordId === detail.ticket.id;
       scheduleExtras(detail.ticket, state.params, '#item-detail', signal, current);
-      if (!multiPageList && changed && !revisionFailed && !revisionChanged) {
+      if (!multiPageList && changed && !revisionFailed && !revisionChanged && !samePostBulkRefresh) {
         scheduleCurrentListRefresh(signal, () => sequence === detailSequence && !signal.aborted);
       }
     }
-    if (multiPageList && !pageFailed) {
-      renderListData(cache.getList(state.user, listContext.search),
-        state.user, listContext.search, snapshot);
-      if (!(detail instanceof Error && detail.status === 404)) selectRow(id);
+    if (multiPageList) {
+      if (!pageFailed && !(detail instanceof Error && detail.status === 404)) selectRow(id);
     }
     if (!multiPageList && revisionChanged) {
       await refreshList(state.user, listContext.search, state.signal,
@@ -1502,7 +2140,7 @@ export async function openDetail(id) {
     }
     return true;
   } catch (error) {
-    if (sequence !== detailSequence || isAbort(error)) return true;
+    if (staleRevalidation() || sequence !== detailSequence || isAbort(error)) return true;
     if (error.status === 401) {
       cache.clear();
       sessionExpired();
@@ -1511,7 +2149,18 @@ export async function openDetail(id) {
     showDetailError({ label:'チケット詳細', id, ref:'', title:t('チケット詳細'), error });
     return true;
   } finally {
-    if (sequence === detailSequence) detailRequest = null;
+    try {
+      if (multiPageList && pageListReady && !staleRevalidation()) finishListRevalidation();
+    } finally {
+      if (listLockAcquired) {
+        listRefreshing = Math.max(0, listRefreshing - 1);
+        syncBulkUi();
+      }
+      if (revalidationController && listRevalidationAbort === revalidationController) {
+        listRevalidationAbort = null;
+      }
+      if (sequence === detailSequence) detailRequest = null;
+    }
   }
 }
 
@@ -1678,6 +2327,29 @@ export async function action(name, button) {
       notify(getLanguage()==='en'?'Omit passwords and confidential details from your reply.':'パスワードや機密情報を除いて返信してください。');
     }
     return true;
+  }
+  if (name === 'bulk-clear') {
+    clearBulkSelection();
+    setBulkResult('');
+    return true;
+  }
+  if (['bulk-accept', 'bulk-status-apply', 'bulk-label-add'].includes(name)) {
+    const bar = bulkBarEl();
+    if (name === 'bulk-accept') return runBulk('accept');
+    const status = bar?.querySelector('[data-bulk-status]')?.value ?? '';
+    const label = bar?.querySelector('[data-bulk-label]')?.value ?? '';
+    if (name === 'bulk-status-apply') {
+      if (!status) {
+        setBulkResult(t('ステータスを選択してください。'), true);
+        return true;
+      }
+      return runBulk('status', status);
+    }
+    if (!label) {
+      setBulkResult(t('ラベルを選択してください。'), true);
+      return true;
+    }
+    return runBulk('label', label);
   }
   if (['assist-outcome', 'assist-outcome-cancel', 'assist-outcome-submit'].includes(name)) {
     return respondToAssist(name, button);
@@ -2079,6 +2751,27 @@ export function submitForm(form, values, formData) {
     });
     return true;
   }
+  if (form.id === 'quick-manage-ticket') {
+    if (form.hasAttribute('aria-busy') || form.dataset.assignmentReady !== 'true') return true;
+    const ticket = state.current;
+    if (!ticket) return true;
+    submit(form, 'tickets/' + encodeURIComponent(ticket.id), 'PATCH', {
+      version: ticket.version,
+      status: values.status ?? (ticket.incident_state ?? ticket.status),
+      category: ticket.category,
+      impact: Number(values.impact ?? ticket.impact),
+      urgency: Number(values.urgency ?? ticket.urgency),
+      groupId: values.groupId ?? ticket.group_id,
+      assigneeId: values.assigneeId || null,
+      tags: ticket.tags ?? '',
+    }, () => {
+      cache.invalidateLists();
+      return update(t('チケットを更新しました。'));
+    }, () => {
+      setTimeout(() => { if (form.isConnected) syncQuickForm(form); }, 0);
+    });
+    return true;
+  }
   if (form.id === 'reply') {
     void (async () => {
       const citation = await replyCitation(form);
@@ -2185,8 +2878,22 @@ export function submitForm(form, values, formData) {
   return false;
 }
 
+export function change(event) {
+  const form = event.target.form;
+  if (form?.id === 'quick-manage-ticket') {
+    handleQuickChange(form, event.target);
+    return true;
+  }
+  if (handleBulkChange(event)) return true;
+  return false;
+}
+
 export function input(event) {
   const form = event.target.form;
+  if (form?.id === 'quick-manage-ticket') {
+    handleQuickChange(form, event.target);
+    return true;
+  }
   if (form?.id === 'reply') {
     const target = event.target;
     if (target.name === 'nextStatus') showTemplateStatus(form);
@@ -2221,27 +2928,55 @@ export function input(event) {
 }
 
 // Tab counts never hold up the list: they are read after the page is in place
-// and simply stay blank if the read fails or the page has moved on.
-async function loadViewCounts(signal) {
-  const query = viewCountQuery;
-  viewCountQuery = null;
-  if (!query || !document.querySelector('#main [data-view-count]')) return;
-  await listRefreshIdle;
-  if (signal.aborted) return;
+// and simply stay blank if the read fails or the page has moved on. Every
+// request takes a monotonic sequence number so a slow earlier response cannot
+// overwrite a fresher count, for example after a bulk action.
+async function fillViewCounts(query, signal, seq, throwAbort = false) {
+  if (!query || signal.aborted || !document.querySelector('#main [data-view-count]')) return false;
   try {
     const data = await api('tickets/views' + (query.groupId ? '?' + new URLSearchParams(query) : ''), { signal });
-    if (signal.aborted) return;
+    if (signal.aborted) {
+      if (throwAbort) throw abortFailure();
+      return false;
+    }
+    if (seq !== viewCountsSeq) return false;
     for (const slot of document.querySelectorAll('#main [data-view-count]')) {
       const value = data?.views?.[slot.dataset.viewCount];
       slot.textContent = typeof value === 'number' ? String(value) : '';
     }
+    return true;
   } catch (error) {
-    if (!isAbort(error)) console.warn(error);
+    if (error?.name === 'AbortError' || signal.aborted) {
+      if (throwAbort) throw error?.name === 'AbortError' ? error : abortFailure();
+      return false;
+    }
+    console.warn(error);
+    return false;
   }
+}
+
+async function loadViewCounts(signal) {
+  const query = viewCountQuery;
+  viewCountQuery = null;
+  const seq = ++viewCountsSeq;
+  if (!query || !document.querySelector('#main [data-view-count]')) return;
+  await listRefreshIdle;
+  if (signal.aborted || seq !== viewCountsSeq) return;
+  await fillViewCounts(query, signal, seq);
+}
+
+async function refreshViewCounts(signal, throwAbort = true) {
+  const seq = ++viewCountsSeq;
+  await fillViewCounts(currentViewCountQuery, signal, seq, throwAbort);
 }
 
 export function mount() {
   if (state.page === 'tickets') void loadViewCounts(state.signal);
+  const quick = document.querySelector('#quick-manage-ticket');
+  if (quick && !quickForms.has(quick) && state.current?.id === quick.dataset.ticketId) {
+    bindQuickForm(quick, state.current, [], []);
+  }
+  pruneAndSyncBulkUi();
   if (state.page !== 'tickets' || !savedListPosition || !currentListQuery) return;
   const key = listKey(currentListQuery.user, currentListQuery.search);
   if (key !== savedListPosition.key) {
@@ -2268,11 +3003,19 @@ export function mount() {
 }
 
 export function dispose() {
+  bulkRunToken += 1;
+  bulkSelected.clear();
+  bulkBusy = false;
+  postBulkRefresh = null;
+  listRevalidationSeq += 1;
+  listRevalidationAbort?.abort();
+  listRevalidationAbort = null;
+  viewCountsSeq += 1;
   if (state.page === 'tickets' && currentListQuery) {
     savedListPosition = {
       key: listKey(currentListQuery.user, currentListQuery.search),
       top: matchingDetailTop(currentListQuery.user, currentListQuery.search) ?? dom.main.scrollTop,
-      focusId: state.params.get('id') ?? state.detailRecordId ?? '',
+      focusId: selectedListId(),
     };
   }
   detailListPosition = null;
