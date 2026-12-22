@@ -30,6 +30,15 @@ export interface ScimConfig {
   allowReactivation: boolean;
 }
 
+export interface OktaProvisioningConfig {
+  baseUrl: string;
+  apiToken: string;
+  contractorGroupId: string;
+  loginDomain: string;
+  activateOnCreate: boolean;
+  timeoutMs: number;
+}
+
 export interface Company {
   requestDrafts?:DraftPolicy[];
   id: string;
@@ -37,6 +46,7 @@ export interface Company {
   run: string;
   oidc?: OidcConfig;
   scim?: ScimConfig;
+  oktaProvisioning?: OktaProvisioningConfig;
   approvers: string[];
   managerAlternates?: string[];
   contractorDemo?: boolean;

@@ -122,6 +122,7 @@ export async function start({
       await apply(db, new URL('./approval-mail.sql', import.meta.url), 'local-approval-mail-v1');
       await apply(db, new URL('./phase3-routing.sql', import.meta.url), 'local-phase3-routing-v1');
       await apply(db, new URL('./contractor-work.sql', import.meta.url), 'local-contract-work-v1');
+      await apply(db, new URL('./okta-provisioning.sql', import.meta.url), 'local-okta-provisioning-v1');
       await apply(db, new URL('./channel-demo.sql', import.meta.url), 'local-channel-demo-v1');
       await apply(db, new URL('./asset-ledger.sql', import.meta.url), 'local-asset-ledger-v1');
       await apply(db, new URL('./equipment-loans.sql', import.meta.url), 'local-equipment-loans-v1');

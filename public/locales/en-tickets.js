@@ -3,6 +3,7 @@
 export default {
   '該当件数': 'Matching items',
   '委託者ID作業（模擬）':'Contractor identity (simulation)',
+  '委託者ID作業（Okta）':'Contractor identity (Okta)',
   '発行・グループ付与':'Provision and add to group',
   '照合済み':'Verified', '既に反映済み':'Already applied', '手動対応を照合済み':'Manual change verified',
   'グループ未付与':'Group assignment pending', '照合済み・未反映':'Checked, incomplete',

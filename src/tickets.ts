@@ -4,7 +4,7 @@ import { relatedTickets, staffedTeam } from './ticket-transfer.js';
 import { inbound, channelThreads } from './channel-demo.js';
 import { loanDetail, loanGate } from './equipment-loans.js';
 import { deviceGate, deviceJob } from './device-work.js';
-import { contractJob } from './contractor-work.js';
+import { contractJob, contractorEnabled } from './contractor-work.js';
 import { completionGate, completionInfo } from './incident-closure.js';
 import { queueGuidance } from './incident-guidance.js';
 import { classificationPath, intakeFields, readIntake } from './incident-intake.js';
@@ -1232,10 +1232,14 @@ export async function ticketDetail(ctx: Context, id: string, env?: Env) {
   if (ctx.company?.contractorDemo && data.ticket.kind==='request') {
     data.ticket.equipment=await loanDetail(ctx,id);
   }
-  if (ctx.company?.contractorDemo && data.ticket.can_manage) {
-    const [job,device]=await Promise.all([contractJob(ctx,id),deviceJob(ctx,id)]);
-    if (device) data.ticket.deviceJob=device;
-    if (job) data.ticket.contractJob={kind:job.kind,target:job.external_id,status:job.status,result:job.result,version:job.version};
+  if (contractorEnabled(ctx.company) && data.ticket.can_manage) {
+    const job = await contractJob(ctx, id);
+    if (job) data.ticket.contractJob={kind:job.kind,target:job.external_id,status:job.status,result:job.result,version:job.version,
+      provider:job.provider};
+    if (ctx.company?.contractorDemo) {
+      const device=await deviceJob(ctx,id);
+      if (device) data.ticket.deviceJob=device;
+    }
   }
   if (related) data.ticket.related = related;
   // The detail request already resolved and revalidated the actor. Returning

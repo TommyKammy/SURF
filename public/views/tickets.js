@@ -691,18 +691,19 @@ function deviceWork(job) {
 function contractWork(ticket) {
   const job=ticket.contractJob;
   if (!job) return '';
+  const okta=job.provider==='okta';
   const result={pending:'実行待ち',confirmed:'照合済み',matched:'既に反映済み',manual_match:'手動対応を照合済み',
     unreachable:'接続失敗',group_pending:'グループ未付与',unknown:'応答なし',retry:'照合済み・未反映',
     disabled:'無効なIDです。再発行には別のIDが必要です。',missing:'対象IDが見つかりません。',superseded:'後続の作業を確認してください。'};
   const verify=job.status!=='ready';
   return `<section class="card padded" data-contract-job>
-    <h2>${e(t('委託者ID作業（模擬）'))}</h2>
+    <h2>${e(t(okta?'委託者ID作業（Okta）':'委託者ID作業（模擬）'))}</h2>
     <p>${e(t(job.kind==='issue'?'発行・グループ付与':'無効化'))} · ${e(job.target)}</p>
     <strong>${e(t(result[job.result]))}</strong>
     ${job.status==='verified'?'':`<form id="contract-work" class="form-stack" data-version="${e(job.version)}">
       ${verify?'<input type="hidden" name="mode" value="reconcile">':`
         ${field('処理',select('mode',job.result==='retry'?{execute:'再実行',manual:'手動対応'}:{execute:'実行'},'execute'))}
-        ${field('模擬条件',select('fault',{none:'正常',before:'接続失敗',lost:'応答なし',
+        ${okta?'':field('模擬条件',select('fault',{none:'正常',before:'接続失敗',lost:'応答なし',
           ...(job.kind==='issue'?{partial:'グループ未付与'}:{})},'none'))}
         ${job.result==='retry'?field('手動対応の理由','<input name="reason" maxlength="400">'):''}`}
       ${errorSlot}<button class="button primary">${e(t(verify?'処理結果を照合':'作業を実行'))}</button></form>`}
