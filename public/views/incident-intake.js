@@ -66,6 +66,7 @@ export function bindIntake(form, config, draft, save) {
       const sync=()=>{
         if (!proxy.value) source.value='portal';
         source.disabled=!proxy.value;
+        source.parentElement.hidden=!proxy.value;
       };
       proxy.addEventListener('change',sync);
       sync();

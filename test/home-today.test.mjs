@@ -126,6 +126,39 @@ test('accepting from home is limited to the group and a second accept conflicts'
   assert.equal(latest.ticket.assignee_id, 'agent');
 });
 
+test('resolved and closed tickets without a first response are excluded from home and active queues', async () => {
+  const now = new Date().toISOString();
+  const ids = [];
+  for (const [index, status] of [[10, 'resolved'], [11, 'closed']]) {
+    const id = `c7000000-0000-4000-8000-0000000000${index}`;
+    await app.db.prepare(`INSERT INTO tickets
+      (id,requester_id,title,description,category,impact,urgency,status,group_id,assignee_id,
+       tags,created_at,updated_at,resolved_at,kind)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).bind(
+      id, 'requester', `完了済み ${index}`, '完了済みチケットの試験です。', 'other',
+      2, 2, status, 'helpdesk', 'agent', '', '2026-11-01T00:00:00.000Z', now, now, 'incident',
+    ).run();
+    ids.push(id);
+  }
+  const sla = await app.db.prepare('SELECT ticket_id, first_response_at FROM ticket_sla WHERE ticket_id IN (?,?)')
+    .bind(...ids).all();
+  assert.equal(sla.results.length, 2);
+  assert.ok(sla.results.every((row) => row.first_response_at === null));
+
+  const home = await json(await call('home/today', { cookie: cookies.agent }));
+  assert.equal(home.queue.tickets.some((ticket) => ids.includes(ticket.id)), false);
+  const views = (await json(await call('tickets/views?groupId=' + home.group.id, { cookie: cookies.agent }))).views;
+  assert.equal(home.queue.total, views.mine + views.unassigned);
+  for (const search of [
+    { queue: 'mine', due: 'any' },
+    { queue: 'group', due: 'any', groupId: home.group.id },
+    { due: 'any', dueState: 'overdue' },
+  ]) {
+    const listed = await listAll(search, cookies.agent);
+    assert.equal(listed.some((ticket) => ids.includes(ticket.id)), false, JSON.stringify(search));
+  }
+});
+
 test('the today view links each count to its view and offers accept only when unassigned', () => {
   const due = { target: 'first_response', dueAt: '2026-12-11T01:00:00.000Z', status: 'overdue', remainingMinutes: 0,
     overdueMinutes: 75, completedAt: null, paused: false, soon: false, targetMinutes: 240, usedMinutes: 315 };

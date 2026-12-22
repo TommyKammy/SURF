@@ -102,6 +102,38 @@ function viewHref(key, context) {
   return '#tickets' + (query.size ? '?' + query : '');
 }
 
+export function bulkStatusOptions(intake) {
+  if (intake) {
+    return {
+      working: isEnglish() ? 'In progress' : '対応中',
+      waiting_user: isEnglish() ? 'Waiting for requester' : 'ユーザー確認中',
+      waiting_vendor: isEnglish() ? 'Waiting for vendor' : 'ベンダー確認中',
+      resolved: isEnglish() ? 'Resolved' : '完結済み',
+      closed: isEnglish() ? 'Closed' : 'クローズ済み',
+    };
+  }
+  return { ...statuses };
+}
+
+export function bulkBar(context = {}) {
+  const statusChoices = bulkStatusOptions(context.intake);
+  const labels = context.labels ?? [];
+  const labelChoices = Object.fromEntries(labels.map((label) => [label.id, label.name]));
+  return `<div class="bulk-bar" data-bulk-bar hidden>
+    <div class="bulk-row">
+      <strong data-bulk-count>0 ${e(t('件選択中'))}</strong>
+      <button type="button" class="button secondary small" data-action="bulk-clear">${e(t('選択解除'))}</button>
+      <button type="button" class="button secondary small" data-action="bulk-accept">${e(t('まとめて引き受ける'))}</button>
+    </div>
+    <div class="bulk-row">
+      <label>${e(t('ステータス変更'))}<select data-bulk-status>${options(statusChoices, '', t('変更しない'))}</select></label>
+      <button type="button" class="button secondary small" data-action="bulk-status-apply">${e(t('適用'))}</button>
+      <label>${e(t('ラベル追加'))}<select data-bulk-label>${options(labelChoices, '', t('ラベルを選択'))}</select></label>
+      <button type="button" class="button secondary small" data-action="bulk-label-add">${e(t('追加'))}</button>
+    </div>
+  </div>`;
+}
+
 export function ticketViews(params, context = {}) {
   const active = activeTicketView(params, context.role);
   const hasGroups = (context.groups ?? []).length > 0;
@@ -210,11 +242,11 @@ export function newTicketForm(intake = null, guided = false) {
   const urgency = values.includes(String(draft.urgency)) ? String(draft.urgency) : '2';
   const description = field('詳細', `<textarea name="description" rows="5" required maxlength="8000" placeholder="${e(t('発生時刻、影響範囲、試したことを入力してください'))}">${e(draft.description)}</textarea>`);
   return `<form id="create-ticket" class="form-stack">
-    ${guided ? description + guidancePanel() : ''}
     ${intake ? `<div class="form-stack" data-intake><input type="hidden" name="intakeVersion" value="${e(intake.version)}"></div>` : ''}
     ${field('受付種別', select('kind', kinds, draft.kind ?? 'incident'))}
     ${field('件名', `<input name="title" required maxlength="140" value="${e(draft.title)}" placeholder="${e(t('例：社内 VPN に接続できない'))}">`)}
-    ${guided ? '' : description}
+    ${description}
+    ${guided ? guidancePanel() : ''}
     <div id="suggestions" class="suggestions" aria-live="polite" hidden></div>
     ${intake ? '' : field('カテゴリ', select('category', categories, draft.category ?? 'other'))}${effort(impact, urgency, intake?.priorities)}
     ${errorSlot}<div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button>
@@ -253,7 +285,7 @@ export function externalAssistConsent(providers = [], autoProvider = null, autoR
     const local = autoReplyProvider === 'local';
     const label = local ? t('社内ルールによる自動返信を受け取る（任意）')
       : t('{provider} の判定で自動返信を受け取る（任意）').replace('{provider}', names[autoReplyProvider]);
-    const notes = [t('P4 で条件に合う場合のみ、管理者が承認した全社公開記事の抜粋を引用元付きでそのまま1回だけ公開返信します。チケットは閉じず、担当者の初回応答（SLA）にも含めません。')];
+    const notes = [t('対象の一般問い合わせ（P4・アカウント以外）で条件に合う公開記事がある場合のみ、その抜粋を出典付きで最大1回自動返信します。チケットは閉じず、解決しない場合はそのまま担当者が対応します。')];
     if (!local) {
       notes.push(t('判定のため、マスク処理した件名・詳細、カテゴリ、受付種別、記事の抜粋・タイトル・ID・版を外部AIに送信します。テストデータのみ入力してください。'));
       if (ids.includes(autoProvider)) notes.push(t('自動振り分けと両方を選んでも、外部AIへの自動送信は合計1回までです。'));
@@ -484,9 +516,13 @@ function deadlineItem(label, target, sla) {
   return `<span class="deadline-item" data-due="${state}"><small>${e(t(label))}</small><strong>${e(text)}</strong><small>${when}</small></span>`;
 }
 
-export function ticketDeadlines(sla) {
+export function ticketDeadlines(sla, status = '') {
   if (!sla?.firstResponse || !sla?.resolution) return '';
-  return deadlineItem('初回応答', sla.firstResponse, sla) + deadlineItem('解決', sla.resolution, sla);
+  const ticketStatus = typeof status === 'string' ? status : (status?.status ?? '');
+  const terminal = ['resolved', 'closed'].includes(ticketStatus);
+  const first = terminal && sla.firstResponse.completedAt === null
+    ? '' : deadlineItem('初回応答', sla.firstResponse, sla);
+  return first + deadlineItem('解決', sla.resolution, sla);
 }
 
 // The line under the heading: state, priority, who has it, the deadlines and
@@ -538,6 +574,7 @@ function ticketInformation(ticket, user) {
       ${staff ? outageRow(ticket, merged) : ''}
       ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}
       ${staff && ticket.survey ? `<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>` : ''}</dl>
+    ${staff && ticket.can_manage && !merged ? `<section class="quick-manage-section" data-quick-manage>${quickManageForm(ticket, [], [], true)}</section>` : ''}
     ${tools(ticket, staff)}
     ${transferControls(ticket,user)}
   </aside>`;
@@ -793,6 +830,35 @@ export function ticketManageForm(ticket, groups, agents) {
       : '完結・クローズには担当者とカテゴリの指定、関連作業・関連先・子チケットの完了が必要です。'}</small>` : ''}
     ${field('タグ（カンマ区切り）', `<input name="tags" maxlength="160" value="${e(ticket.tags)}">`)}
     ${errorSlot}<div class="form-actions"><button class="button primary">${e(t('変更を保存'))}</button></div>
+  </form>`;
+}
+
+export function quickManageForm(ticket, groups = [], agents = [], loading = false) {
+  const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
+  if (!groupNames[ticket.group_id]) groupNames[ticket.group_id] = ticket.group_name;
+  const groupAgents = agents.filter((person) => person.group_id === ticket.group_id);
+  if (ticket.assignee_id && !groupAgents.some((person) => person.id === ticket.assignee_id)) {
+    groupAgents.unshift({ id: ticket.assignee_id, name: ticket.assignee ?? ticket.assignee_id, group_id: ticket.group_id });
+  }
+  const agentOptions = Object.fromEntries(groupAgents.map((person) => [person.id, agentLabel(person)]));
+  const statusChoices = ticket.incident_state ? incidentChoices(ticket)
+    : Object.fromEntries((transitions[ticket.status] ?? [ticket.status]).map((state) => [state, statuses[state]]));
+  const lockedGroup = Boolean(ticket.incident_state && ['resolved', 'closed'].includes(ticket.status));
+  const priorities = ticket.priorities ? { ...levels, 4: locale().startsWith('en') ? 'Urgent' : '緊急' } : levels;
+  const quickSelect = (name, entries, value, placeholder) =>
+    `<select name="${name}"${loading ? ' disabled' : ''}>${options(entries, value, placeholder ? t(placeholder) : undefined)}</select>`;
+  const groupSelect = `<select name="groupId"${loading || lockedGroup ? ' disabled' : ''}>${options(lockedGroup ? { [ticket.group_id]: ticket.group_name } : groupNames, ticket.group_id)}</select>`;
+  return `<form id="quick-manage-ticket" class="form-stack quick-manage"${loading ? ' aria-busy="true" data-assignment-loading="true"' : ''} aria-label="${e(t('属性をすばやく更新'))}" data-ticket-id="${e(ticket.id)}" data-version="${e(ticket.version)}">
+    <div class="form-grid quick-manage-grid">
+      ${field('ステータス', quickSelect('status', statusChoices, ticket.incident_state ?? ticket.status))}
+      ${field('担当グループ', groupSelect)}
+      ${field('担当者', quickSelect('assigneeId', agentOptions, ticket.assignee_id, '未割り当て'))}
+      ${field('影響度', quickSelect('impact', priorities, ticket.impact))}
+      ${field('緊急度', quickSelect('urgency', priorities, ticket.urgency))}
+    </div>
+    ${ticket.incident_state ? `<small class="muted" data-move-notice hidden>${locale().startsWith('en') ?
+      'The new team receives the ticket open and unassigned.' : 'グループを変更すると未割当のオープンに戻り、移管先で再受付します。'}</small>` : ''}
+    ${errorSlot}<div class="form-actions quick-manage-actions"><button class="button primary" type="submit" data-quick-submit disabled>${e(t('属性を更新'))}</button></div>
   </form>`;
 }
 

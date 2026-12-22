@@ -1,5 +1,7 @@
-import { field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
+import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, rows, staffTicket, statement, type Context } from './store.js';
+
+const labelCapacity = 20;
 
 const namedColors: Record<string, string> = {
   紫: '#8063ac', 青: '#467db0', 緑: '#428267', 橙: '#ae743b', 赤: '#b75560',
@@ -108,10 +110,16 @@ export async function labelCreate(ctx: Context) {
 
 export async function ticketLabelsUpdate(ctx: Context, id: string) {
   staff(ctx);
-  const body = await jsonInput(ctx.request, ['version', 'labelIds', 'newLabels']);
+  const body = await jsonInput(ctx.request, ['version', 'labelIds', 'newLabels', 'addLabelIds']);
   const version = integer(body.version, 1, 2_147_483_647);
-  const requestedIds = stringList(body.labelIds, 'ラベル', 20);
+  const additive = Object.hasOwn(body, 'addLabelIds');
   const additions = newLabels(body.newLabels);
+  if (additive && (Object.hasOwn(body, 'labelIds') || additions.length > 0)) {
+    return invalid('追加と置換は同時に指定できません。');
+  }
+  const addIds = additive ? stringList(body.addLabelIds, '追加ラベル', labelCapacity) : [];
+  const requestedIds = additive ? [] : stringList(body.labelIds, 'ラベル', labelCapacity);
+  const lookupIds = additive ? addIds : requestedIds;
 
   const current = await statement(ctx, `SELECT t.id,t.version,t.merged_into_id,
     ${staffTicket} AS can_manage
@@ -121,8 +129,92 @@ export async function ticketLabelsUpdate(ctx: Context, id: string) {
   if (!current.can_manage) return forbidden();
 
   const existing = await rows<LabelRow>(statement(ctx, `SELECT id,name,color FROM ticket_labels
-    WHERE id IN (${requestedIds.length ? requestedIds.map(() => '?').join(',') : "''"})`, ...requestedIds));
-  if (existing.length !== requestedIds.length) return invalid('選択したラベルが見つかりません。');
+    WHERE id IN (${lookupIds.length ? lookupIds.map(() => '?').join(',') : "''"})`, ...lookupIds));
+  if (existing.length !== lookupIds.length) return invalid('選択したラベルが見つかりません。');
+
+  if (additive) {
+    if (current.merged_into_id !== null) return conflict();
+    const currentLabels = await rows<LabelRow>(statement(ctx, `SELECT l.id,l.name,l.color
+      FROM ticket_label_links tl JOIN ticket_labels l ON l.id = tl.label_id
+      WHERE tl.ticket_id = ? ORDER BY l.name,l.id`, id));
+    const currentIds = new Set(currentLabels.map((label) => label.id));
+    const newIds = addIds.filter((labelId) => !currentIds.has(labelId));
+    if (currentLabels.length + newIds.length > labelCapacity) {
+      return invalid('ラベルは1チケットあたり20件までです。');
+    }
+    const addJson = JSON.stringify(addIds);
+    let result;
+    try {
+      result = await commit(ctx, {
+        action: 'ticket.labels',
+        target: id,
+        input: [id, version, { addLabelIds: addIds }],
+        gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
+          WHERE t.id = ? AND t.version = ? AND t.merged_into_id IS NULL
+          AND ${staffTicket}
+          AND (SELECT COUNT(*) FROM ticket_label_links tl WHERE tl.ticket_id = t.id)
+            + (SELECT COUNT(*) FROM json_each(?) j
+               WHERE NOT EXISTS (SELECT 1 FROM ticket_label_links tl
+                 WHERE tl.ticket_id = t.id AND tl.label_id = j.value))
+            <= ${labelCapacity}
+          AND EXISTS (SELECT 1 FROM json_each(?) m
+            WHERE NOT EXISTS (SELECT 1 FROM ticket_label_links tl
+              WHERE tl.ticket_id = t.id AND tl.label_id = m.value))`,
+        gateArgs: [ctx.actor.id, id, version, addJson, addJson],
+        // The audit detail is computed in the same batch as the inserts, so
+        // it lists exactly the labels that are not present before this
+        // transaction. A concurrent identical request inserts 0 links and
+        // fails the gate, leaving no duplicate audit row behind.
+        detail: `json_object('added',
+          COALESCE((SELECT json_group_array(name) FROM (
+            SELECT l.name AS name FROM ticket_labels l
+            WHERE l.id IN (SELECT value FROM json_each(?))
+              AND NOT EXISTS (SELECT 1 FROM ticket_label_links tl
+                WHERE tl.ticket_id = ? AND tl.label_id = l.id)
+            ORDER BY l.name,l.id
+          )), '[]'),
+          'removed','[]','created','[]')`,
+        detailArgs: [addJson, id],
+        write: (event, now) => addIds.map((labelId) => statement(ctx,
+          `INSERT OR IGNORE INTO ticket_label_links
+            (ticket_id,label_id,assigned_by,assigned_at) SELECT ?,?,?,? WHERE ${committed}`,
+          id, labelId, ctx.actor.id, now, event)),
+      });
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 409) {
+        const operationId = ctx.request.headers.get('idempotency-key') ?? '';
+        const existingOperation = operationId
+          ? await statement(ctx, `SELECT 1 FROM operations
+            WHERE actor_id = ? AND operation_id = ?`, ctx.actor.id, operationId).first()
+          : null;
+        if (!existingOperation) {
+          const linkedRows = await rows<{ label_id: string }>(statement(ctx,
+            'SELECT label_id FROM ticket_label_links WHERE ticket_id = ?', id));
+          const linked = new Set(linkedRows.map((row) => row.label_id));
+          const missing = addIds.filter((labelId) => !linked.has(labelId)).length;
+          if (linkedRows.length + missing > labelCapacity) {
+            return invalid('ラベルは1チケットあたり20件までです。');
+          }
+          const latest = await statement(ctx, `SELECT t.version,t.merged_into_id,
+            ${staffTicket} AS can_manage
+            FROM tickets t JOIN users u ON ${activeActor} WHERE t.id = ?`, ctx.actor.id, id)
+            .first<{ version: number; merged_into_id: string | null; can_manage: number }>();
+          if (missing === 0 && latest?.can_manage && latest.merged_into_id === null &&
+              Number(latest.version) === version) {
+            const labels = await rows<LabelRow>(statement(ctx, `SELECT l.id,l.name,l.color,l.created_at
+              FROM ticket_label_links tl JOIN ticket_labels l ON l.id = tl.label_id
+              WHERE tl.ticket_id = ? ORDER BY l.name,l.id`, id));
+            return json({ operationId, targetId: id, replay: false, labels });
+          }
+        }
+      }
+      throw error;
+    }
+    const labels = await rows<LabelRow>(statement(ctx, `SELECT l.id,l.name,l.color,l.created_at
+      FROM ticket_label_links tl JOIN ticket_labels l ON l.id = tl.label_id
+      WHERE tl.ticket_id = ? ORDER BY l.name,l.id`, id));
+    return json({ ...result, labels });
+  }
 
   const allLabels = await rows<LabelRow>(statement(ctx, 'SELECT id,name,color FROM ticket_labels'));
   const byName = new Map(allLabels.map((label) => [label.name.toLocaleLowerCase(), label]));

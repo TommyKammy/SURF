@@ -76,13 +76,16 @@ function deadline(item) {
 function row(item, selected) {
   const label = stateLabel[item.state] ?? item.state;
   const work = workLabel[item.work] ?? item.work;
-  return `<button type="button" class="row operation-row${selected ? ' active' : ''}" data-open="${e(item.id)}" data-row-id="${e(item.id)}" aria-controls="item-detail" aria-expanded="${selected}">
-    <span class="${item.unread ? 'urgent' : 'normal'}" aria-hidden="true">${item.unread ? '●' : '◇'}</span>
-    <span class="operation-info"><strong>${e(item.title)}</strong>
-      <span class="operation-state${attention.test(label) || item.overdue ? ' needs-attention' : ''}">${e(t(label))}</span>
-      <small><span class="mono">${e(item.number)}</span> · ${e(t(work))} · ${e(t(item.unread ? '新着' : '既読'))}${deadline(item)}</small>
-    </span>
-  </button>`;
+  return `<div class="inbox-row${selected ? ' active' : ''}">
+    <button type="button" class="row operation-row${selected ? ' active' : ''}" data-open="${e(item.id)}" data-row-id="${e(item.id)}" aria-controls="item-detail" aria-expanded="${selected}">
+      <span class="${item.unread ? 'urgent' : 'normal'}" aria-hidden="true">${item.unread ? '●' : '◇'}</span>
+      <span class="operation-info"><strong>${e(item.title)}</strong>
+        <span class="operation-state${attention.test(label) || item.overdue ? ' needs-attention' : ''}">${e(t(label))}</span>
+        <small><span class="mono">${e(item.number)}</span> · ${e(t(work))} · ${e(t(item.unread ? '新着' : '既読'))}${deadline(item)}</small>
+      </span>
+    </button>
+    <a class="button secondary small inbox-open-link" href="${e(item.link)}">${e(t('開く'))}</a>
+  </div>`;
 }
 
 export function inboxPage(data, filter, q, selectedId = '') {

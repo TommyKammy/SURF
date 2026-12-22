@@ -128,6 +128,65 @@ test('zero-denominator breakdowns show 母数0件 instead of 0%', () => {
   assert.doesNotMatch(list, /解決 0%/);
 });
 
+test('drilldown detail shows 全期間 and JST bounds instead of raw filter timestamps', () => {
+  const slice = slices(fixture())[0];
+  const all = sliceDetail({
+    filters: { from: '1970-01-01T00:00:00.000Z', to: '9999-12-31T23:59:59.999Z' },
+  }, slice);
+  assert.match(all, /全期間/);
+  assert.doesNotMatch(all, /1970-01-01|9999-12-31/);
+  const bounded = sliceDetail({
+    filters: { from: '2026-12-01T00:00:00.000Z', to: '2026-12-23T14:59:59.999Z' },
+  }, slice);
+  const periodLine = bounded.slice(0, bounded.indexOf('</p>') + 4);
+  assert.match(periodLine, /2026\/12\/01 09:00 〜 2026\/12\/23 23:59/);
+  assert.doesNotMatch(periodLine, /\.000Z|\.999Z/);
+  const tail = sliceDetail({
+    filters: { from: '1970-01-01T00:00:00.000Z', to: '2026-12-23T14:59:59.999Z' },
+  }, slice);
+  assert.match(tail, /〜 2026\/12\/23 23:59/);
+});
+
+test('English operations report period header contains zero Japanese characters', async () => {
+  const ui = await import('../public/ui.js');
+  const governance = await import('../public/governance-ui.js');
+  const japanese = /[\u3000-\u30ff\u4e00-\u9fff\uff00-\uffef]/;
+  ui.setLanguage('en');
+  try {
+    const periods = [
+      { from: '1970-01-01T00:00:00.000Z', to: '9999-12-31T23:59:59.999Z', label: 'All time' },
+      { from: '2026-12-01T00:00:00.000Z', to: '9999-12-31T23:59:59.999Z', fromOnly: true },
+      { from: '1970-01-01T00:00:00.000Z', to: '2026-12-23T14:59:59.999Z', toOnly: true },
+      { from: '2026-12-01T00:00:00.000Z', to: '2026-12-23T14:59:59.999Z', both: true },
+    ];
+    for (const entry of periods) {
+      const filters = { from: entry.from, to: entry.to };
+      const period = governance.reportPeriod(filters);
+      assert.doesNotMatch(period, japanese, period);
+      if (entry.label) assert.equal(period, entry.label);
+      if (entry.fromOnly) assert.match(period, /^From 2026\/12\/01 09:00$/);
+      if (entry.toOnly) assert.match(period, /^Until 2026\/12\/23 23:59$/);
+      if (entry.both) assert.match(period, /^2026\/12\/01 09:00 – 2026\/12\/23 23:59$/);
+      const html = governance.renderOperationsReport({
+        filters,
+        summary: { target_count: 0, resolved_count: 0, unresolved_count: 0 },
+        counts: { total: 0, unresolved: 0, resolved_total: 0, mttr_hours: null },
+        sla: {
+          first_response: { met: 0, denominator: 0, achievement_percent: 0, breached_open: 0, open: 0 },
+          resolution: { met: 0, denominator: 0, achievement_percent: 0, breached_open: 0, open: 0 },
+        },
+        mttr: { sample: 0, hours: null }, byCategory: [], byGroup: [], byAssignee: [],
+      });
+      const header = /<p>([^<]*)<\/p>/.exec(html)?.[1] ?? '';
+      assert.match(header, /Current ticket permissions · Saved SLA snapshots/);
+      assert.doesNotMatch(header, japanese, header);
+      assert.equal(header, `${period} · Current ticket permissions · Saved SLA snapshots`);
+    }
+  } finally {
+    ui.setLanguage('ja');
+  }
+});
+
 test('operations report rows also preserve the zero-denominator meaning', async () => {
   const ui = await import('../public/governance-ui.js');
   const html = ui.renderOperationsReport({

@@ -11,6 +11,9 @@ import { categories, escape as e, getLanguage, t } from '../ui.js';
 import { localizeOperations } from '../operations-labels.js';
 import { header } from '../views/common.js';
 
+const MIN_REPORT_TIME = '1970-01-01T00:00:00.000Z';
+const MAX_REPORT_TIME = '9999-12-31T23:59:59.999Z';
+
 let uiPromise;
 let optionsPromise;
 let monthlyPromise;
@@ -100,7 +103,11 @@ export function sliceFilterHash(report, slice) {
   const selected = Object.entries(slice.filter ?? {}).find(([, value]) => value);
   if (!selected) return '';
   const search = new URLSearchParams();
-  for (const key of ['from', 'to']) if (report.filters?.[key]) search.set(key, report.filters[key]);
+  for (const key of ['from', 'to']) {
+    const value = report.filters?.[key];
+    if (!value || value === MIN_REPORT_TIME || value === MAX_REPORT_TIME) continue;
+    search.set(key, value);
+  }
   for (const [source, target] of reportFilterKeys) {
     const value = report.filters?.[source];
     if (value) search.set(target, value);
@@ -115,13 +122,44 @@ function achievementText(target) {
     : t('母数0件');
 }
 
+function reportTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() > 9000) return String(value);
+  const parts = new Intl.DateTimeFormat('ja-JP', {
+    timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(date);
+  const pick = (type) => parts.find((part) => part.type === type)?.value ?? '';
+  return `${pick('year')}/${pick('month')}/${pick('day')} ${pick('hour')}:${pick('minute')}`;
+}
+
+export function reportPeriod(filters = {}) {
+  const from = filters?.from ?? '';
+  const to = filters?.to ?? '';
+  const english = getLanguage() === 'en';
+  const openFrom = !from || from === MIN_REPORT_TIME;
+  const openTo = !to || to === MAX_REPORT_TIME;
+  if (openFrom && openTo) return english ? 'All time' : '全期間';
+  const start = openFrom ? '' : reportTime(from);
+  const end = openTo ? '' : reportTime(to);
+  if (english) {
+    if (openFrom) return `Until ${end}`;
+    if (openTo) return `From ${start}`;
+    return `${start} – ${end}`;
+  }
+  if (openFrom) return `〜 ${end}`;
+  if (openTo) return `${start} 〜`;
+  return `${start} 〜 ${end}`;
+}
+
 export function sliceDetail(report, slice) {
   const row = slice.row;
   const first = row.first_response ?? {};
   const resolution = row.resolution ?? {};
   const drilldown = sliceFilterHash(report, slice);
   return `<div class="report-slice">
-    <p class="muted">${e(t('集計期間'))}: ${e(report.filters?.from ?? '')} 〜 ${e(report.filters?.to ?? '')}</p>
+    <p class="muted">${e(t('集計期間'))}: ${e(reportPeriod(report.filters))}</p>
     <dl class="props">
       <dt>${e(t('対象件数'))}</dt><dd>${e(row.count ?? row.target_count ?? 0)}</dd>
       <dt>${e(t('解決件数'))}</dt><dd>${e(row.resolved_count ?? 0)}</dd>
