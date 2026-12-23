@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { autoReplyEditor, replyExcluded, replyIssue } from '../public/views/auto-reply.js';
+import { autoReplyEditor, replyExcluded, replyIssue, replyModeCopy, trialResultHTML } from '../public/views/auto-reply.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const title = 'TypeScript の初回ビルドで TS2307 が出る場合';
@@ -32,6 +32,38 @@ test('reply approvals validate normalized keywords and never substitute updated 
   assert.match(stale, /data-version="1"/);
   assert.match(stale, /reply-stale/);
   assert.doesNotMatch(stale, /Unapproved content/);
+});
+
+test('trial result renders code notes, related article, provider-off suppression and mode-aware save effects', () => {
+  const off = trialResultHTML({
+    outcome: 'no_reply', reason: 'priority_not_p4', mode: 'normal', externalCheck: true,
+    notes: ['provider_off', 'external_check', 'consent_required', 'unknown_code'],
+    related: { id: 'rel-1', version: 2, title: 'Related Guide' },
+  });
+  assert.match(off, /原因の記事/);
+  assert.match(off, /href="#article\/rel-1\?version=2"/);
+  assert.match(off, /Related Guide v2/);
+  assert.match(off, /判定方法が停止中のため、実際は自動返信されません/);
+  assert.match(off, /補足情報があります/);
+  assert.doesNotMatch(off, /全対象です/);
+  assert.doesNotMatch(off, /実際に送信され得ます/);
+  assert.equal((off.match(/外部AIの確認が加わります/g) ?? []).length, 1);
+  const shadow = trialResultHTML({
+    outcome: 'no_reply', reason: 'policy_review', mode: 'shadow', externalCheck: false,
+    notes: ['policy_not_checked_in_shadow'],
+  });
+  assert.match(shadow, /観測のみでは規程の照合をしないため、観測結果では返信候補として記録される場合があります/);
+  assert.match(shadow, /観測のみ/);
+  const first = replyModeCopy('local', true, { mode: 'normal', active: false });
+  assert.match(first.effect, /初回の有効化は観測のみから始まる/);
+  assert.doesNotMatch(first.effect, /自動返信され得ます/);
+  assert.match(replyModeCopy('local', true, { mode: 'normal', active: true }).effect, /自動返信され得ます/);
+  assert.doesNotMatch(replyModeCopy('local', true, { mode: 'shadow', active: true }).effect, /自動返信され得ます/);
+  assert.match(replyModeCopy('local', true, { mode: 'shadow', active: true }).effect, /観測のみ/);
+  assert.doesNotMatch(replyModeCopy('local', true, { mode: 'paused', active: true }).effect, /自動返信され得ます/);
+  assert.match(replyModeCopy('local', true, { mode: 'paused', active: true }).effect, /停止中/);
+  assert.doesNotMatch(replyModeCopy('local', true, { mode: 'limited', active: true }).effect, /自動返信され得ます/);
+  assert.match(replyModeCopy('local', true, { mode: 'limited', active: true }).effect, /限定運用の承認が外れる/);
 });
 
 test('excluded article panel escapes titles and shows human-readable reason labels', () => {
@@ -100,6 +132,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     }
     const host = 'document.querySelector("#auto-reply")';
     const form = 'document.querySelector("#auto-reply-policy")';
+    const candidates = `${form}.querySelector('[data-candidate-host]')`;
     const read = () => evaluate("fetch('/api/v1/assist/auto-reply').then(r => r.json())");
     const set = (name, value) => evaluate(`(() => {
       const input = ${form}.elements.${name};
@@ -107,6 +140,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
       input.dispatchEvent(new Event('input', { bubbles:true }));
     })()`);
     const click = selector => evaluate(`${form}.querySelector('${selector}').click()`);
+    const addRow = id => evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"] [data-add]').click()`);
     const save = () => evaluate(`${form}.requestSubmit()`);
     const saved = () => wait(`!${host}.hasAttribute('data-dirty')`);
     await cdp.send('Page.navigate', { url:app.url.origin });
@@ -116,41 +150,36 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await evaluate("location.hash='#assist?view=reply'");
     await wait(`!!${form}`);
     await evaluate(`${host}.open=true; window.confirm = message => { window.question = message; return false; }`);
-    const excludedHost = `${form}.querySelector('[data-excluded-host]')`;
-    assert.ok(await evaluate(`${excludedHost}.querySelectorAll('.auto-reply-excluded li').length`) >= 2);
-    assert.equal(await evaluate(`${excludedHost}.querySelector('.auto-reply-excluded').open`), false);
-    const excludedText = await evaluate(`${excludedHost}.querySelector('.auto-reply-excluded').textContent`);
-    const initialExcludedCount = await evaluate(`${excludedHost}.querySelectorAll('.auto-reply-excluded li').length`);
-    assert.match(excludedText, new RegExp(`候補外になっている全社公開記事（${initialExcludedCount} 件）— 選べない理由を確認`));
-    assert.match(excludedText, /ExcludedUrlAlpha 手順 \(v1\)/);
-    assert.match(excludedText, /ExcludedLongBeta 手順 \(v1\)/);
-    assert.match(excludedText, /認証・パスワード/);
-    assert.match(excludedText, /1,200 文字を超えています/);
-    assert.match(excludedText, /全社公開・1,200 文字以内・本文 6 行以内/);
+    const initialRows = await evaluate(`[...${candidates}.querySelectorAll('[data-candidate][data-state="unavailable"]')].map(row => row.innerText)`);
+    assert.ok(initialRows.length >= 2);
+    assert.ok(initialRows.some(text => text.includes('ExcludedUrlAlpha 手順') && text.includes('認証・パスワード')));
+    assert.ok(initialRows.some(text => text.includes('ExcludedLongBeta 手順') && text.includes('1,200 文字を超えています')));
+    assert.match(await evaluate(`${candidates}.innerText`), /選べない|認証・パスワード/);
     await set('query', 'Excluded');
     await click('[data-search]');
-    await wait(`!!${excludedHost}.querySelector('.auto-reply-excluded[open]')`);
-    assert.equal(await evaluate(`${excludedHost}.querySelectorAll('.auto-reply-excluded li').length`), 2);
-    assert.match(await evaluate(`${excludedHost}.textContent`), /ExcludedLongBeta 手順 \(v1\)/);
-    assert.equal(await evaluate(`${form}.querySelector('select[name="candidate"]').value`), '');
+    await wait(`!!${form}.querySelector('[data-candidate][data-id="excluded-url"]') && !${candidates}.innerText.includes('Guide for workspace')`);
+    const excludedRows = await evaluate(`[...${form}.querySelectorAll('[data-candidate][data-state="unavailable"]')].map(row => row.innerText)`);
+    assert.equal(excludedRows.length, 2);
+    assert.ok(excludedRows.some(text => text.includes('ExcludedLongBeta 手順') && text.includes('1,200 文字を超えています')));
+    assert.ok(excludedRows.every(text => text.includes('記事を開いて直す')));
+    assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="excluded-url"] [data-add]')`), null);
     for (const width of [1440, 768, 375, 320]) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 860, deviceScaleFactor: 1, mobile: false });
       assert.ok(await evaluate(`${host}.scrollWidth <= ${host}.clientWidth + 1`), 'Excluded overflow at ' + width);
     }
     await set('query', 'TypeScript');
     await click('[data-search]');
-    await wait(`!!${form}.querySelector('option[value=typescript]') && !${excludedHost}.querySelector('.auto-reply-excluded')`);
+    await wait(`!!${form}.querySelector('[data-candidate][data-id="typescript"][data-state="available"]') && !${candidates}.innerText.includes('ExcludedUrlAlpha')`);
     assert.ok(!(await read()).candidates.some(x => x.id === approval.id));
-    await set('candidate', approval.id);
-    await click('[data-add]');
+    await addRow(approval.id);
     await set('keyword', approval.keyword);
     await set('provider', 'openai');
     assert.match(await evaluate(`${host}.innerText`), /外部AI/);
     await set('provider', 'local');
     await set('query', 'Guide');
     await click('[data-search]');
-    await wait(`!!${form}.querySelector('option[value=guide-1]')`);
-    assert.equal(await evaluate(`${form}.querySelector('.reply-excerpt').textContent`), body);
+    await wait(`!!${form}.querySelector('[data-candidate][data-id="guide-1"][data-state="available"]')`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] .reply-excerpt').textContent`), body);
     await save();
     await wait("typeof window.question === 'string'");
     assert.match(await evaluate('window.question'), /TypeScript.*v1/);
@@ -181,11 +210,11 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await save();
     assert.match(await evaluate(`${form}.querySelector('.form-error').textContent`), /unavailable/);
     await click('[data-remove]');
-    await set('candidate', approval.id);
-    await click('[data-add]');
+    await wait(`!!${form}.querySelector('[data-candidate][data-id="typescript"][data-version="2"] [data-add]')`);
+    await addRow(approval.id);
     await set('keyword', approval.keyword);
     assert.equal(await evaluate(`${form}.querySelector('.form-error').hidden`), true);
-    assert.equal(await evaluate(`${form}.querySelector('.reply-excerpt').textContent`), revised);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] .reply-excerpt').textContent`), revised);
     assert.equal(await evaluate(`${host}.scrollWidth <= ${host}.clientWidth + 1`), true);
     await evaluate('window.confirm = message => { window.question = message; return true; }');
     await save();

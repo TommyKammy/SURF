@@ -91,9 +91,17 @@ export function knowledge(params, articles, admin, edit, truncated, selectedId =
     </section>`;
 }
 
+function autoReplyLink(article, context) {
+  if (!context.canAutoReply || article.visibility !== 'company') return '';
+  if (context.fixed && article.version !== article.published_version) return '';
+  return `<a class="button secondary" data-auto-reply-link href="#assist?view=reply&article=${encodeURIComponent(article.id)}">${e(t('自動返信に使う'))}</a>`;
+}
+
 function articleTools(article, context) {
+  const autoReply = autoReplyLink(article, context);
   if (!context.staff) return `<div class="tools"><a class="button secondary" href="#tickets?new=1">${e(t('起票フォームへ'))}</a></div>`;
   return `<div class="tools">
+    ${autoReply}
     <button type="button" class="button secondary" data-action="cite-version" data-article="${e(article.id)}" data-version="${e(article.version)}" data-title="${e(article.title)}">${e(t('この版を返信に引用'))}</button>
     <button type="button" class="button secondary" data-action="draft-from-article" data-article="${e(article.id)}">${e(t('この記事の下書きを作成'))}</button>
     <a class="button secondary" href="#tickets?new=1">${e(t('起票フォームへ'))}</a>

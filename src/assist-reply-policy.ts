@@ -2,6 +2,7 @@ import { inScope, assistProviders, keywordIn, providers, type Provider } from '.
 import { restrictedText } from './assist-restricted.js';
 export { restrictedText } from './assist-restricted.js';
 import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
+import { replyKeywords } from './assist-search.js';
 import { articleDraft, mask, unsafe } from './assist-provider.js';
 import { choice, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
@@ -99,7 +100,7 @@ export function approvedText(article: Publication) {
   return articleDraft(article.body);
 }
 
-function parse(raw: unknown) {
+export function parseReplyArticles(raw: unknown) {
   if (!Array.isArray(raw) || raw.length > 8) return invalid('自動返信に使える記事は8件までです。');
   const ids = new Set<string>();
   const terms = new Set<string>();
@@ -124,26 +125,39 @@ function parse(raw: unknown) {
 const shortPublished = `SELECT a.id,v.title,v.version,v.body,v.created_at FROM articles a
   JOIN article_versions v ON v.article_id=a.id AND v.version=a.published_version
   WHERE v.visibility='company' AND length(v.body)<=1200
-    AND (a.id IN (SELECT json_extract(value,'$.id') FROM json_each(?)) OR instr(lower(v.title),lower(?))>0)
-  ORDER BY (a.id IN (SELECT json_extract(value,'$.id') FROM json_each(?))) DESC,v.created_at DESC,a.id LIMIT 100`;
+    AND (a.id IN (SELECT json_extract(value,'$.id') FROM json_each(?)) OR instr(lower(v.title),lower(?))>0 OR a.id=?)
+  ORDER BY (a.id IN (SELECT json_extract(value,'$.id') FROM json_each(?))) DESC,(a.id=?) DESC,v.created_at DESC,a.id LIMIT 100`;
 const longPublished = `SELECT a.id,v.title,v.version,v.created_at FROM articles a
   JOIN article_versions v ON v.article_id=a.id AND v.version=a.published_version
   WHERE v.visibility='company' AND length(v.body)>1200
-    AND instr(lower(v.title),lower(?))>0
-  ORDER BY v.created_at DESC,a.id LIMIT 100`;
+    AND (instr(lower(v.title),lower(?))>0 OR a.id=?)
+  ORDER BY (a.id=?) DESC,v.created_at DESC,a.id LIMIT 100`;
+
+function compareExcluded(a: { id: string; created_at: string }, b: { id: string; created_at: string }) {
+  return a.created_at === b.created_at ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    : (a.created_at < b.created_at ? 1 : -1);
+}
 
 export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
   if (ctx.actor.role !== 'admin') return forbidden();
   const available = assistProviders(env);
   const read = async () => {
     const q = field(url.searchParams.get('q') ?? '', '検索語', 100, 0);
+    const focusArticle = field(url.searchParams.get('article') ?? '', '記事', 80, 0);
     const current = await ctx.db.prepare('SELECT version,provider,articles FROM assist_reply_policies ORDER BY version DESC LIMIT 1')
       .first<Policy>();
     if (!current) return missing();
     const articles: Selection[] = JSON.parse(current.articles);
-    const [shortRows, longRows] = await Promise.all([
-      rows<PublicationRow>(statement(ctx, shortPublished, current.articles, q, current.articles)),
-      rows<LongPublicationRow>(statement(ctx, longPublished, q)),
+    const modeInfoQuery = ctx.db.prepare(`SELECT CASE WHEN m.scopes IS NOT NULL THEN 'limited' ELSE m.mode END AS mode,
+        CASE WHEN m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
+          WHERE json_extract(x.value,'$.action')='answer' AND json_extract(x.value,'$.policy')=r.version)
+          THEN r.provider ELSE 'off' END AS scopedReply
+      FROM assist_modes m JOIN assist_reply_policies r ON r.version=(SELECT max(version) FROM assist_reply_policies)
+      ORDER BY m.version DESC LIMIT 1`).first<{ mode: string; scopedReply: string }>();
+    const [shortRows, longRows, modeInfo] = await Promise.all([
+      rows<PublicationRow>(statement(ctx, shortPublished, current.articles, q, focusArticle, current.articles, focusArticle)),
+      rows<LongPublicationRow>(statement(ctx, longPublished, q, focusArticle, focusArticle)),
+      modeInfoQuery,
     ]);
     const approved: Publication[] = [];
     const excludedShort: (Pick<Publication, 'id' | 'version' | 'title'> & { reasons: EligibilityReason[]; created_at: string })[] = [];
@@ -162,17 +176,28 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
     const evaluated=candidates.map(article=>{
       const live=check.articles.find(a=>a.id===article.id && a.version===article.version);
       const blocked=live ? check.blocked.get(article.id) : 'changed';
-      return {...article,...blocked?{blocked}:{},...live?.stopped ? {stoppedVersion:live.stopped}:{}};
+      return {...article,keywords:replyKeywords(article.title),...blocked?{blocked}:{},...live?.stopped ? {stoppedVersion:live.stopped}:{}};
     });
     const suspended=articles.filter(item=>evaluated.some(a=>a.id===item.id &&
       (a.blocked || a.stoppedVersion===item.version))).length;
     const excludedLong = longRows.flatMap(row =>
       articles.some(item => item.id === row.id && item.version === row.version) ? [] :
       [{ id: row.id, version: row.version, title: row.title, reasons: ['too_long'] as EligibilityReason[], created_at: row.created_at }]);
-    const excludedAll = [...excludedShort, ...excludedLong].sort((a, b) =>
-      a.created_at === b.created_at ? (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-        : (a.created_at < b.created_at ? 1 : -1));
+    const excludedAll = [...excludedShort, ...excludedLong].sort((a, b) => {
+      if (focusArticle && a.id === focusArticle) return -1;
+      if (focusArticle && b.id === focusArticle) return 1;
+      return compareExcluded(a, b);
+    });
+    const operatingMode = modeInfo?.mode ?? 'normal';
+    const usable = (p: string | undefined) => p === 'local'
+      || Boolean(p && p !== 'off' && available.includes(p as (typeof available)[number]));
+    const replyEffective = operatingMode !== 'paused' && usable(modeInfo?.scopedReply);
+    const focusMissing = Boolean(focusArticle)
+      && !articles.some(item => item.id === focusArticle)
+      && !evaluated.some(a => a.id === focusArticle)
+      && !excludedAll.some(a => a.id === focusArticle);
     return json({ ...current, articles, providers:available, candidates:evaluated, suspended,
+      focusArticle: focusArticle || null, focusMissing, operatingMode, replyEffective,
       excluded: excludedAll.slice(0, 10).map(({ id, version, title, reasons }) => ({ id, version, title, reasons })),
       excludedTotal: excludedAll.length });
   };
@@ -181,7 +206,7 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
   const body = await jsonInput(ctx.request, ['version','provider','articles']);
   const version = integer(body.version, 1, 2147483646);
   const provider = choice(body.provider, ['off','local', ...providers] as const);
-  const articles = parse(body.articles);
+  const articles = parseReplyArticles(body.articles);
   const action = 'automation.reply.configure';
   const input = [version, provider, articles];
   if (await replayed(ctx, action, input)) return read();
