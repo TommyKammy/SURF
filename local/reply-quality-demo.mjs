@@ -17,6 +17,6 @@ try {
   assert.equal((await api('admin','assist/mode')).mode,'normal');
   assert.equal(calls,0);
   console.log({totals,counts,calls});
-  if(demo) console.log('合成事例・高橋 蓮',app.url.origin+'/#reports?view=monitor&scope=normal');
+  if(demo) console.log('合成事例・高橋 蓮',app.url.origin+'/#assist?view=monitor&scope=normal');
   keep=demo;
 } finally {if(!keep) await app.mf.dispose();}

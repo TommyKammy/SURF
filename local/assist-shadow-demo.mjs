@@ -5,8 +5,8 @@ const app=await start({port:Number(process.env.SURF_PORT ?? 8805),assist:{enable
 try {
   const {api}=await seedAssistShadow(app);
   const {counts}=await api('admin','reports/shadow');
-  console.log('SURF シャドーモード（合成事例・外部AI無効）',counts);
-  console.log('高橋 蓮  '+app.url.origin+'/#reports?view=shadow');
+  console.log('SURF 観測のみ（合成事例・外部AI無効）',counts);
+  console.log('高橋 蓮  '+app.url.origin+'/#assist?view=shadow');
 } catch (error) {
   await app.mf.dispose();
   throw error;

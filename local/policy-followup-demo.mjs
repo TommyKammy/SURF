@@ -27,7 +27,7 @@ try {
   assert.equal(calls,0);
   console.log({total,calls});
   if(demo) {
-    console.log('規程別の実績',app.url.origin+'/#reports?view=assist&source=policy');
+    console.log('規程別の実績',app.url.origin+'/#assist?view=report&source=policy');
     console.log('転送設定',app.url.origin+'/#automation');
   }
   keep=demo;

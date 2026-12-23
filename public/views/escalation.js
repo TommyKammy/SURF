@@ -33,6 +33,24 @@ const copy = {
     unknown: '反映状況が不明です。同じ内容でもう一度保存するか、再読み込みで現在の設定を確認してください。',
     check: '要確認',
     saveError: '保存できませんでした。入力を確認して、もう一度保存してください。',
+    featureReply: '自動一次返信', featureRouting: '自動転送', featurePolicy: '規程による自動一次返信',
+    saveQuestion: '自動転送の設定を保存しますか？',
+    methodLabel: '判定方法', targetLabel: '転送先', noTargets: 'なし',
+    behaviorOff: '保存後はこの機能が停止中で、依頼者への返信・転送は行いません。',
+    behaviorShadow: '保存後は観測のみで動作し、依頼者への返信・転送は行いません。',
+    behaviorFirstShadow: 'まず観測のみで始まり、依頼者には返信・転送しない状態で保存します。',
+    behaviorPaused: '保存後は停止中で、依頼者への返信・転送は行いません。',
+    behaviorNormal: '保存後は全対象で直ちに適用されます。',
+    behaviorLimitedInactive: '保存後は限定運用のままです。',
+    modeUnavailable: 'モードを確認できないため、有効にする設定は保存できません。停止する設定は保存できます。',
+    modeSwitchFailed: '観測のみへの切替に失敗したため、設定は保存していません。',
+    modeSwitchConflict: '他の操作でモードが変更されたため、観測のみへ切り替えられませんでした。設定は保存していません。',
+    modeSwitchUnknown: '観測のみへの切替結果が不明です。設定は保存していません。状態を確認してから再試行してください。',
+    firstEnableOthers: '現在有効な他の自動対応（{features}）も観測のみになり停止します。',
+    limitedWarning: '限定運用中に設定を保存すると設定の版が変わり、この機能の限定承認が外れます。保存後はこの機能が動作しなくなります。再承認するには、ホームで観測のみに切り替えて一致事例を集める必要があります。観測のみに切り替えると、他の機能の限定承認も解除されます。保存しますか？',
+    limitedGuide: '設定を保存しました。この機能の限定承認が外れました。ホームで観測のみに切り替え、一致事例を集めてから再承認してください。観測のみに切り替えると、他の機能の限定承認も解除されます。',
+    reapproveLink: 'ホームでモードを変更',
+    shadowSavedButFailed: '観測のみへの切替は完了しましたが、設定の保存に失敗しました。自動対応は観測のみのまま停止しています。',
   },
   en: {
     title: 'Automatic first-line escalation',
@@ -64,13 +82,31 @@ const copy = {
     unknown: 'Save status unknown. Retry with the same settings or reload to check the current policy.',
     check: 'Check settings',
     saveError: 'Could not save your changes. Check the form and try again.',
+    featureReply: 'Automatic first reply', featureRouting: 'Automatic transfer', featurePolicy: 'Policy-based automatic first reply',
+    saveQuestion: 'Save automatic transfer settings?',
+    methodLabel: 'Decision method', targetLabel: 'Destinations', noTargets: 'None',
+    behaviorOff: 'After saving, this feature is off and does not reply to or transfer tickets for requesters.',
+    behaviorShadow: 'After saving, it runs in Observe only and does not reply to or transfer tickets for requesters.',
+    behaviorFirstShadow: 'It starts in Observe only and is saved without replying to or transferring tickets for requesters.',
+    behaviorPaused: 'After saving, automation remains paused and does not reply to or transfer tickets for requesters.',
+    behaviorNormal: 'After saving, it applies immediately in All tickets.',
+    behaviorLimitedInactive: 'After saving, it remains in Limited mode.',
+    modeUnavailable: 'Unable to check the mode, so settings that enable automation cannot be saved. Settings that turn it off can still be saved.',
+    modeSwitchFailed: 'Could not switch to Observe only, so the settings were not saved.',
+    modeSwitchConflict: 'The mode changed in another operation, so it could not switch to Observe only. The settings were not saved.',
+    modeSwitchUnknown: 'The result of switching to Observe only is unknown. The settings were not saved. Check the state and try again.',
+    firstEnableOthers: 'Other active automation ({features}) will also become Observe only and stop.',
+    limitedWarning: 'Saving settings during Limited mode changes the policy revision and clears the limited approval for this feature. After saving, this feature will stop running. To approve it again, switch to Observe only on Home and collect matching cases. Switching to Observe only also clears limited approvals for other features. Save anyway?',
+    limitedGuide: 'Settings saved. The limited approval for this feature was cleared. Switch to Observe only on Home, collect matching cases, then approve it again. Switching to Observe only also clears limited approvals for other features.',
+    reapproveLink: 'Change mode on Home',
+    shadowSavedButFailed: 'Switched to Observe only, but saving the settings failed. Automation remains stopped in Observe only.',
   },
 };
 export const escalationCopy = () => getLanguage() === 'en' ? copy.en : copy.ja;
 
-export function escalationPanel() {
+export function escalationPanel(open = false) {
   const c = escalationCopy();
-  return `<details class="card escalation" id="escalation">
+  return `<details class="card escalation" id="escalation"${open ? ' open' : ''}>
     <summary><strong>${c.title}</strong> <span class="muted" data-current aria-live="polite">${c.loading}</span></summary>
     <div data-policy></div>
   </details>`;
@@ -78,13 +114,13 @@ export function escalationPanel() {
 
 export function routeRow(groups, route = { groupId: '', keywords: [] }) {
   const c = escalationCopy();
-  const options = groups.map(group => `<option value="${e(group.id)}"${group.id === route.groupId ? ' selected' : ''}>${e(group.name)}</option>`);
+  const options = groups.map(group => `<option value="${e(group.id)}" data-no-i18n${group.id === route.groupId ? ' selected' : ''}>${e(group.name)}</option>`);
   if (route.groupId && !groups.some(group => group.id === route.groupId)) {
     options.push(`<option selected value="${e(route.groupId)}">${c.unavailable} (${e(route.groupId)})</option>`);
   }
   return `<div data-destination>
     <label>${c.group}<select name="groupId" required><option value="">${c.select}</option>${options.join('')}</select></label>
-    <label>${c.keywords}<textarea name="keywords" rows="2" required aria-describedby="keyword-hint">${e(route.keywords.join(', '))}</textarea></label>
+    <label>${c.keywords}<textarea name="keywords" rows="2" required aria-describedby="keyword-hint" data-no-i18n>${e(route.keywords.join(', '))}</textarea></label>
     <button type="button" class="button secondary" data-remove>${c.remove}</button>
   </div>`;
 }

@@ -7,7 +7,7 @@ import { empty, header } from './common.js';
 const ja = {
   source:'返信の根拠',knowledge:'ナレッジ記事',policy:'社内規程',policies:'規程別の実績',policyVersion:'規程・版',
   hiddenPolicy:'旧版・非公開の規程',policyPage:'このページには規程がありません。',
-  title:'AI 一次対応の実績',
+  title:'効果レポート',
   intro:'自動返信を送った日で集計します。現在担当できるチケットが対象です。',
   filters:'自動返信の集計条件', from:'開始日（日本時間）', to:'終了日（日本時間）', kind:'チケット種別', provider:'判定方法',
   all:'すべて', incident:'障害・問い合わせ', request:'サービス依頼', local:'ローカル判定', apply:'集計する', reset:'直近30日',
@@ -30,7 +30,7 @@ const ja = {
 const en = {
   source:'Reply source',knowledge:'Knowledge articles',policy:'Policies',policies:'Policy performance',policyVersion:'Policy and version',
   hiddenPolicy:'Previous or unavailable policy',policyPage:'No policies on this page.',
-  title:'AI first-line support', intro:'Grouped by automatic reply date. Only tickets your teams can manage are included.',
+  title:'Impact report', intro:'Grouped by automatic reply date. Only tickets your teams can manage are included.',
   filters:'Automatic reply filters', from:'Start date (JST)', to:'End date (JST)', kind:'Ticket type', provider:'Decision method',
   all:'All', incident:'Incident', request:'Service request', local:'Local rules', apply:'Apply', reset:'Last 30 days',
   invalid:'Check the filters. The date range can cover up to 366 days.', failed:'Could not load the report. Please try again.',
@@ -118,10 +118,11 @@ function pages(c, data) {
   const last = Math.ceil(versions / pageSize);
   if (last <= 1 && page === 1) return '';
   const href = n => {
-    const params = new URLSearchParams({ view:'assist' });
+    const onAssist = state.page === 'assist';
+    const params = new URLSearchParams({ view: onAssist ? 'report' : 'assist' });
     for (const k of keys) if (filters[k]) params.set(k, filters[k]);
     params.set('page', n);
-    return '#reports?' + e(params.toString());
+    return (onAssist ? '#assist?' : '#reports?') + e(params.toString());
   };
   if (page > last) return `<div class="card-footer">${data.policies?c.policyPage:c.noPage}<a href="${href(1)}">${c.first}</a></div>`;
   return `<div class="card-footer">

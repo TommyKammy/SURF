@@ -280,10 +280,11 @@ test('UX-2 automation renders unified tabs and hides dead-end AI panels in compa
     core.state.user = { role: 'admin' };
     core.state.params = new URLSearchParams('');
     const standardHtml = await automation.render();
-    assert.match(standardHtml, /id="escalation"/);
-    assert.match(standardHtml, /id="auto-reply"/);
-    assert.match(standardHtml, /id="assist-mode"/);
-    assert.match(standardHtml, /依頼者への自動返信は「一次回答の自動返信」で設定します。/);
+    assert.doesNotMatch(standardHtml, /id="escalation"|id="auto-reply"|id="assist-mode"/);
+    assert.match(standardHtml, /data-automation-ai-guide/);
+    assert.match(standardHtml, /href="#assist"/);
+    assert.match(standardHtml, /AI の自動返信・自動転送は「<a href="#assist">AI 運用<\/a>」で設定します。/);
+    assert.match(standardHtml, /依頼者への自動返信は「AI 運用」で設定します。/);
     assert.doesNotMatch(standardHtml, /data-automation-company-note/);
     assert.doesNotMatch(standardHtml, /href="#automation\?view=draflow"/);
 
@@ -1168,6 +1169,7 @@ test('Chrome: company intake automation tabs, notice card, two Draflow rules, vi
       assert.ok(tabs.text.includes('カテゴリ別初期ルートは「SLA・ルーティング (#sla)」、定期タスクは「定期起票 (#schedules)」で設定します。'));
       assert.equal(await evaluate("!!document.querySelector('#escalation, #auto-reply, #assist-mode')"), false);
       assert.equal(await evaluate("[...document.querySelectorAll('#main *')].some((el) => el.children.length === 0 && el.textContent === 'AI 一次対応のモード')"), false);
+      assert.equal(await evaluate("!!document.querySelector('[data-automation-ai-guide]')"), false);
       assert.equal(await evaluate("!!document.querySelector('[data-automation-company-note]')"), true);
       await sleep(250);
       assert.deepEqual(requests.filter((url) => /\/api\/v1\/assist\/(mode|escalation|auto-reply)/.test(url)), []);

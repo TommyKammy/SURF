@@ -14,7 +14,7 @@ const ja={
   verdict:'回答候補の評価',better:'改善',same:'同等',worse:'悪化',choose:'評価を選択',record:'評価を記録',
   confirm:'この評価は取り消せません。記録しますか？',saved:'評価を記録しました。',rated:'この版は評価済みです。',
   note:'同じ返信と改訂版の組み合わせにつき1回記録できます。改善状況と自動返信の設定は変わりません。',
-  stats:'通常運用の実績',sample:'各版の直近30件まで',metric:'指標',before:'返信時の版',after:'現行版',diff:'差',
+  stats:'全対象の実績',sample:'各版の直近30件まで',metric:'指標',before:'返信時の版',after:'現行版',diff:'差',
   self:'自己解決率',help:'有人希望率',reopen:'再開率',few:'件数不足',unknown:'未回答',period:'返信期間（日本時間）',
   limits:n=>`自己解決率は再開を除く解決件数を全返信数で割ります。有人希望率の分母は結果の回答数、再開率は解決申告数です。どちらかの分母が${n}件未満なら差を表示しません。対象者や期間が異なるため、差だけで改訂の効果は判断できません。`,
   history:'評価履歴',recent:'直近10件まで',version:'評価した版',reviewer:'評価者',at:'記録日時',
@@ -29,7 +29,7 @@ const en={
   verdict:'Rate the candidate',better:'Better',same:'Same',worse:'Worse',choose:'Choose a rating',record:'Record rating',
   confirm:'Record this rating? It cannot be undone.',saved:'Rating recorded.',rated:'This revision has already been rated.',
   note:'One rating per reply and revision. Ratings leave the review status and auto-reply settings unchanged.',
-  stats:'Observed outcomes in normal mode',sample:'Up to 30 latest replies per revision',metric:'Metric',before:'Original revision',
+  stats:'Observed outcomes in All tickets mode',sample:'Up to 30 latest replies per revision',metric:'Metric',before:'Original revision',
   after:'Current revision',diff:'Change',self:'Self-resolution',help:'Help requested',reopen:'Reopen rate',few:'Too few cases',
   unknown:'Unanswered',period:'Reply dates (JST)',
   limits:n=>`Self-resolution excludes reopened tickets and uses all replies. Help requests use reported outcomes. Reopenings use reported resolutions. Changes require both denominators to reach ${n}. Different dates and populations prevent causal conclusions.`,
@@ -88,7 +88,7 @@ export async function render(tabs) {
   const c=copy(),q=new URLSearchParams(params);
   q.set('scope','normal');
   q.delete('replyId');
-  return header(c.title,c.intro,`<a class="button secondary" href="#reports?${e(q.toString())}">${c.back}</a>`)+tabs+
+  return header(c.title,c.intro,`<a class="button secondary" href="#assist?${e(q.toString())}">${c.back}</a>`)+tabs+
     `<div class="assist-row"><a href="#tickets?id=${e(d.ticketId)}">${c.ticket}　${e(number(d.number,d.kind))}</a></div>
     <div class="effect-answers">${answer(c,d,d.before,false)}${answer(c,d,d.after,true)}</div>`+
     outcomes(c,d)+judgement(c,d);

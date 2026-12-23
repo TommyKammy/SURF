@@ -304,6 +304,8 @@ kbd { padding: 1px 5px; border: 1px solid var(--ui-edge); border-bottom-width: 2
 .primary:hover { background: var(--ui-primary-hover); }
 .button.secondary { background: var(--ui-control); border-color: var(--ui-edge); color: var(--ui-text); box-shadow: var(--control-shadow); }
 .button.secondary:hover, .button.secondary[aria-pressed="true"] { background: var(--ui-hover); border-color: var(--ui-accent); }
+.button.danger { color: var(--ui-urgent); border-color: color-mix(in srgb, var(--ui-urgent) 45%, var(--ui-edge)); background: var(--ui-urgent-bg); }
+.button.danger:hover { border-color: var(--ui-urgent); background: color-mix(in srgb, var(--ui-urgent-bg) 78%, var(--ui-control)); }
 .page-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--panel-gap); flex-wrap: wrap; }
 .page-heading > div:first-child { flex: 1 1 320px; min-width: 0; }
 .page-heading > .form-actions { max-width: 100%; }
@@ -515,6 +517,21 @@ td.row-labels { text-align: right; vertical-align: middle; }
 .assist-hub-card h2 { margin: 0; }
 .assist-hub-card p { margin: 0; }
 .assist-hub-mode { margin: 0; }
+.assist-hub-heading { justify-content: space-between; }
+.assist-hub-heading h2 { margin-right: auto; }
+.assist-hub-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--action-gap); margin-inline-start: auto; }
+.assist-hub-heading-actions .button { flex: none; }
+.assist-stages { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; counter-reset: assist-stage; }
+.assist-stages li { counter-increment: assist-stage; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; padding: 6px 8px; border: 1px solid var(--ui-edge); border-radius: 999px; background: var(--ui-control); color: var(--ui-muted); font-size: .8rem; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
+.assist-stages li::before { content: counter(assist-stage); display: inline-grid; place-items: center; flex: none; width: 1.35em; height: 1.35em; border: 1px solid currentColor; border-radius: 50%; font-size: .7rem; line-height: 1; }
+.assist-stages li[aria-current="step"] { color: var(--ui-accent-text); border-color: var(--ui-accent); background: var(--ui-selected); font-weight: 700; box-shadow: inset 0 0 0 1px var(--ui-accent); }
+.assist-stages li[aria-current="step"]::before { content: "●"; background: var(--ui-accent); color: var(--ui-on-primary); border-color: var(--ui-accent); }
+.tabs.assist-subtabs { gap: 2px; border-bottom-color: var(--ui-line); }
+.tabs.assist-subtabs a { min-height: 32px; padding: 4px 10px; color: var(--ui-muted); font-size: 12px; font-weight: 500; }
+.tabs.assist-subtabs a[aria-current="page"] { color: var(--ui-text); border-bottom-color: var(--ui-edge); font-weight: 600; }
+@media (max-width: 460px) {
+  .assist-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 /* UX-2: legacy workflow explanation, unified automation tabs and Draflow rule list. */
 .info-banner { margin: 0 0 14px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--ui-accent) 28%, var(--ui-edge)); border-inline-start: 4px solid var(--ui-accent); border-radius: 8px; background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-canvas)); color: var(--ui-text); font-size: 13px; }
@@ -734,6 +751,7 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .heading { flex-wrap: wrap; }
   .tabs { gap: 2px; }
   .tabs a { padding-inline: 8px; font-size: .8rem; }
+  .tabs.assist-subtabs a { min-height: 32px; padding-inline: 8px; font-size: .72rem; }
   .props { grid-template-columns: auto minmax(0,1fr); column-gap: 8px; }
   .row { min-height: 54px; padding: 8px 12px; }
   .operation-info strong { font-size: .84rem; }

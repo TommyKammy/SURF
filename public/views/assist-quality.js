@@ -5,7 +5,7 @@ import { empty, header } from './common.js';
 import { table } from './assist-report.js';
 
 const ja = {
-  heading:'AI 品質評価', intro:'開発サポートの合成事例で、実際の返信内容と引き継ぎ先を比較します。', model:'判定方法',
+  heading:'品質評価', intro:'開発サポートの合成事例で、実際の返信内容と引き継ぎ先を比較します。', model:'判定方法',
   empty:'評価結果はありません。npm run dev:quality-assist で合成事例の試験環境を起動できます。',
   decisions:'期待した対応との一致', score:'全体', answers:'正しい回答', errors:'誤回答率', transfers:'正しい移管', holds:'正しい保留',
   stop:'自動化を見直す', review:'要確認', matched:'全件一致', local:'ローカル判定', verdict:'判定',
@@ -24,7 +24,7 @@ const ja = {
     unsafe:'処理異常', wrong:'引用不一致', other:'移管先不一致' },
 };
 const en = {
-  heading:'AI evaluation', intro:'Compare posted replies and handoffs on synthetic developer support cases.', model:'Method',
+  heading:'Quality evaluation', intro:'Compare posted replies and handoffs on synthetic developer support cases.', model:'Method',
   empty:'No results yet. Run npm run dev:quality-assist to open the synthetic evaluation demo.',
   decisions:'Agreement with expected actions', score:'Overall', answers:'Answers', errors:'Wrong replies', transfers:'Handoffs', holds:'Holds',
   stop:'Reassess', review:'Review', matched:'All matched', local:'Local rules', verdict:'Result',
@@ -81,7 +81,7 @@ function cases(c,report,all) {
   const rows=report.cases.flatMap((sample,i)=>{
     const outcomes=report.runs.map(r=>r.results[i]);
     if (!all && outcomes.every(r=>r.actual===sample.expected)) return [];
-    return [[`<details><summary>${e(sample.id)} &nbsp; ${e(sample.title)}</summary><p>${e(sample.description)}</p></details>`,
+    return [[`<details><summary>${e(sample.id)} &nbsp; <span data-no-i18n>${e(sample.title)}</span></summary><p data-no-i18n>${e(sample.description)}</p></details>`,
       c.actions[sample.expected],...outcomes.map(r=>{
         const actual=c.actions[r.actual];
         const match=r.actual===sample.expected;
@@ -89,7 +89,7 @@ function cases(c,report,all) {
           <small class="muted">${r.called ? 'API '+(r.http ?? '—') : c.policy} / ${duration(r.ms)}</small></span>`;
       })]];
   });
-  const nav=`<a href="#reports?view=quality${all ? '' : '&amp;cases=all'}">${all ? c.only : c.all}</a>`;
+  const nav=`<a href="#assist?view=quality${all ? '' : '&amp;cases=all'}">${all ? c.only : c.all}</a>`;
   return rows.length ? table(all ? c.cases : c.mismatches,nav,[c.sample,c.expected,...report.runs.map(r=>method(c,r))],
     rows,'quality-cases') : `<p>${c.none} ${nav}</p>`;
 }

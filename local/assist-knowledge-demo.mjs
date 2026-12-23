@@ -11,7 +11,7 @@ try {
   console.log('青木 直樹  有人対応で解決 ' + origin + '/#tickets?id=' + helpdeskId);
   console.log('青木 直樹  再オープン後に解決 ' + origin + '/#tickets?id=' + reopenedId);
   console.log('杉山 遥  基盤チームへの移管後に解決 ' + origin + '/#tickets?id=' + platformId);
-  console.log('高橋 蓮  AI 一次対応のレポート ' + origin + '/#reports?view=assist');
+  console.log('高橋 蓮  効果レポート ' + origin + '/#assist?view=report');
 } catch (error) {
   await mf.dispose();
   throw error;

@@ -34,12 +34,14 @@ test('AI evaluation filters the synthetic snapshot without starting a new evalua
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
-    const report='#reports?view=quality';
+    const report='#assist?view=quality';
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
     await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
     await click('#nav a[href="#assist"]');
+    await wait(`!!document.querySelector('.tabs a[href="#assist?view=report"]')`);
+    await click('.tabs a[href="#assist?view=report"]');
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
     const rows=`document.querySelectorAll('.quality-cases tbody tr').length`;
@@ -52,7 +54,7 @@ test('AI evaluation filters the synthetic snapshot without starting a new evalua
     await read(`import('/ui.js').then(ui=>ui.loadLanguage('en'))`);
     await read(`document.documentElement.dataset.theme='dark'`);
     await click('.quality-cases a');
-    await wait(`${rows}===1 && document.querySelector('#main h1')?.textContent==='AI evaluation'`);
+    await wait(`${rows}===1 && document.querySelector('#main h1')?.textContent==='Quality evaluation'`);
     await click('.assist-method summary');
     assert.match(await read(`document.querySelector('.assist-method').innerText`), /denominator|posted replies/);
     for (const width of [1440,768,375,320]) {
@@ -62,9 +64,9 @@ test('AI evaluation filters the synthetic snapshot without starting a new evalua
     }
     await read(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'requester'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url:origin + '/?requester=1' + report });
+    await cdp.send('Page.navigate', { url:origin + '/?requester=1#reports?view=quality' });
     await wait(`location.search==='?requester=1' && !!document.querySelector('#report-filters')`);
-    assert.equal(await read(`!!document.querySelector('.quality-matrix,.tabs a[href="${report}"]')`), false);
+    assert.equal(await read(`!!document.querySelector('.quality-matrix,.tabs a[href="#reports?view=quality"]')`), false);
   } finally {
     await cdp?.close();
     await stopChrome(chrome);

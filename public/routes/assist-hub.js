@@ -1,10 +1,33 @@
-// Dedicated AI Operations hub (#assist). Read-only overview with the staff
-// copilot status and admin-only automation controls.
-import { api, closeDetail, refreshChrome, state, submit, update } from '../core.js';
-import { escape as e, t } from '../ui.js';
+// Dedicated AI Operations hub (#assist). Consolidates status, automatic
+// reply/transfer settings, observation results and reports under one menu.
+import { api, closeDetail, errorMessage, refreshChrome, sessionExpired, setHash, state, submit, update } from '../core.js';
+import { escape as e, getLanguage, t } from '../ui.js';
 import { errorSlot, header } from '../views/common.js';
+import { assistTabs } from '../views/assist-tabs.js';
+import { assistCopy, assistState } from '../views/assist-state.js';
+import { localizeOperations } from '../operations-labels.js';
 
-const modeLabels = { normal: '通常', shadow: 'シャドー', limited: '限定運用', paused: '一時停止' };
+const lang = () => (getLanguage() === 'en' ? 'en' : 'ja');
+const pageCopy = {
+  ja: {
+    replyTitle: '自動返信',
+    replyIntro: '自動一次返信の方式と対象記事を設定します。',
+    replyGuide: '規程の条文ごとの自動返信の許可は',
+    replyGuideLink: '社内規程',
+    replyGuideSuffix: 'で設定します。',
+    transferTitle: '自動転送',
+    transferIntro: '自動エスカレーションの転送先と判定方法を設定します。',
+  },
+  en: {
+    replyTitle: 'Automatic replies',
+    replyIntro: 'Configure the automatic first reply method and target articles.',
+    replyGuide: 'Clause-level automatic reply permissions are configured in',
+    replyGuideLink: 'Internal policies',
+    replyGuideSuffix: '.',
+    transferTitle: 'Automatic transfers',
+    transferIntro: 'Configure automatic escalation destinations and the decision method.',
+  },
+};
 const providerLabels = { off: '停止（off）', local: 'ローカル（社内検索）', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const providerLabel = (id) => providerLabels[id] ?? id;
 
@@ -12,27 +35,6 @@ function fill(key, values) {
   let text = t(key);
   for (const [name, value] of Object.entries(values ?? {})) text = text.split('{' + name + '}').join(String(value));
   return text;
-}
-
-function aiTabs(current, role) {
-  const tab = (name, href, label) => `<a href="${href}"${current === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
-  if (state.user?.company && state.user?.incident_intake) {
-    return `<nav class="tabs" aria-label="${e(t('AI 運用'))}">${
-      tab('overview', '#assist', '概要・モード')
-    }${tab('gaps', '#reports?view=gaps', 'ナレッジ改善')}</nav>`;
-  }
-  if (role === 'admin') {
-    return `<nav class="tabs" aria-label="${e(t('AI 運用'))}">${
-      tab('overview', '#assist', '概要・モード')
-    }${tab('shadow', '#reports?view=shadow', 'シャドーモード')}${
-      tab('improvement', '#reports?view=improvement', '判断差と限定運用')
-    }${tab('monitor', '#reports?view=monitor', 'AI 運用品質')}${
-      tab('quality', '#reports?view=quality', 'AI 品質評価')
-    }${tab('gaps', '#reports?view=gaps', 'ナレッジ改善')}</nav>`;
-  }
-  return `<nav class="tabs" aria-label="${e(t('AI 運用'))}">${
-    tab('overview', '#assist', '担当者コパイロット')
-  }${tab('gaps', '#reports?view=gaps', 'ナレッジ改善')}</nav>`;
 }
 
 function copilotCard() {
@@ -43,8 +45,131 @@ function copilotCard() {
   </section>`;
 }
 
+function gapsCard() {
+  return `<section class="card padded assist-hub-card" data-assist-hub-gaps>
+    <h2>${e(t('ナレッジ改善'))}</h2>
+    <p>${e(t('直近30日の問い合わせから記事の改善候補を確認します。'))}</p>
+    <p><a class="button secondary" href="#assist?view=gaps">${e(t('ナレッジ改善を開く'))}</a></p>
+    <p class="muted">${e(t('自動返信・自動転送のモードは管理者が管理します。'))}</p>
+  </section>`;
+}
+
+function companyDisabled(tabs) {
+  return header('AI 運用', '担当者コパイロットと自動対応の状態を確認します。') + tabs +
+    `<section class="card padded" data-ai-company-notice>
+      <h2>${e(t('自律自動返信・自動転送'))}</h2>
+      <p>${e(t('会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。'))}</p>
+      <p><a class="button secondary" href="#assist">${e(t('AI 運用に戻る'))}</a></p>
+    </section>`;
+}
+
+function rewriteTabGaps(params) {
+  const next = new URLSearchParams();
+  let hasView = false;
+  for (const [key, value] of params) {
+    if (key === 'tab') {
+      if (!hasView) { next.append('view', 'gaps'); hasView = true; }
+    } else if (key === 'view') {
+      if (!hasView) { next.append('view', 'gaps'); hasView = true; }
+    } else {
+      next.append(key, value);
+    }
+  }
+  if (!hasView) next.set('view', 'gaps');
+  return next;
+}
+
+async function renderHome(tabs, role, companyIntake) {
+  const { signal } = state;
+  const top = header('AI 運用', '担当者コパイロットと自動対応の状態を確認します。',
+    `<button class="button secondary" data-action="assist-hub-refresh">${e(t('更新'))}</button>`) + tabs;
+  if (role === 'agent') {
+    return top + copilotCard() + gapsCard();
+  }
+  if (companyIntake) {
+    const automation = `<section class="card padded assist-hub-card" data-assist-hub-automation>
+      <div class="assist-row assist-hub-heading"><h2>${e(t('自律自動返信・自動転送'))}</h2><div class="assist-hub-heading-actions"><span class="badge rejected">${e(t('無効'))}</span></div></div>
+      <p data-assist-hub-company-note>${e(t('会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。'))}</p>
+      <p><a href="#policies">${e(t('社内規程'))}</a></p>
+    </section>`;
+    return top + automation + copilotCard();
+  }
+  const [mode, monitor] = await Promise.all([
+    api('assist/mode', { signal }), api('reports/monitor?page=1', { signal }),
+  ]);
+  if (signal.aborted) return null;
+  const stateInfo = assistState(mode, monitor);
+  const copy = assistCopy();
+  const rawMode = stateInfo.rawMode;
+  const replyProvider = mode.reply ?? 'off';
+  const routingProvider = mode.routing ?? 'off';
+  const replyArticles = Number(mode.replyArticles ?? 0);
+  const routingRoutes = Number(mode.routingRoutes ?? 0);
+  const activeReply = stateInfo.activeReply;
+  const activeRouting = stateInfo.activeRouting;
+  const activePolicy = stateInfo.activePolicy;
+  const needsApproval = stateInfo.needsApproval;
+  const stage = stateInfo.stage;
+  const displayMode = copy.mode[stage];
+  const options = ['normal', 'shadow', 'paused'].filter((id) => id !== rawMode && !(needsApproval && id === 'normal'));
+  const warning = needsApproval
+    ? `<p class="copilot-caution" role="alert" data-assist-hub-stop>${e(t('限定運用は自動停止中です。原因を確認して再承認してください。'))} <a href="#assist?view=monitor">${e(t('運用品質'))}</a></p>`
+    : '';
+  const inactive = stage === 'unset'
+    ? `<p class="copilot-caution" role="note" data-assist-hub-inactive>${e(t('有効にするには自動返信・自動転送の設定を行ってください。'))} <a href="#assist?view=reply">${e(t('自動返信の設定'))}</a> · <a href="#assist?view=transfer">${e(t('自動転送の設定'))}</a></p>`
+    : stage === 'inactive'
+      ? `<p class="copilot-caution" role="note" data-assist-hub-inactive>${e(copy.reason[stateInfo.reason])}</p>`
+      : '';
+  const badge = stage === 'paused'
+    ? `<span class="badge pending" data-assist-hub-status="paused">${e(copy.mode.paused)}</span>`
+    : needsApproval
+      ? `<span class="badge rejected" data-assist-hub-status="stopped">${e(copy.status.stopped)}</span>`
+      : stage === 'unset' || stage === 'inactive'
+        ? `<span class="badge rejected" data-assist-hub-status="inactive">${e(copy.mode[stage])}</span>`
+        : stage === 'shadow'
+          ? `<span class="badge pending" data-assist-hub-status="shadow">${e(copy.mode.shadow)}</span>`
+          : stage === 'limited'
+            ? `<span class="badge pending" data-assist-hub-status="active">${e(copy.mode.limited)}</span>`
+            : `<span class="badge resolved" data-assist-hub-status="active">${e(copy.mode.normal)}</span>`;
+  const stages = ['paused', 'shadow', 'limited', 'normal'];
+  const stageList = `<ol class="assist-stages" data-assist-hub-stages>${stages.map((id) =>
+    `<li data-stage="${id}"${stateInfo.currentStage === id ? ' aria-current="step"' : ''}>${e(copy.stage[id])}</li>`).join('')}</ol>`;
+  const effect = `<p class="muted" data-assist-hub-effect>${e(copy.effect[stateInfo.effect])}</p>`;
+  const replyValue = fill('{provider}（承認記事 {count} 件）', { provider: t(providerLabel(replyProvider)), count: replyArticles })
+    + (replyProvider !== 'off' && !activeReply && rawMode !== 'paused' ? ' · ' + t('現在未適用') : '');
+  const routingValue = fill('{provider}（転送先 {count} 件）', { provider: t(providerLabel(routingProvider)), count: routingRoutes })
+    + (routingProvider !== 'off' && !activeRouting && rawMode !== 'paused' ? ' · ' + t('現在未適用') : '');
+  const policyValue = t(activePolicy ? '有効' : '停止');
+  const form = `<form id="assist-hub-mode" class="filters assist-hub-mode"
+      data-current-mode="${e(rawMode)}" data-reply="${stateInfo.ready.reply ? '1' : '0'}"
+      data-routing="${stateInfo.ready.routing ? '1' : '0'}" data-policy="${stateInfo.ready.policy ? '1' : '0'}">
+    <input type="hidden" name="version" value="${e(mode.version)}">
+    <label>${e(t('モードを変更'))}<select name="mode" required><option value="">—</option>${
+      options.map((id) => `<option value="${id}">${e(copy.mode[id])}</option>`).join('')
+    }</select></label>
+    <button type="submit" class="button secondary">${e(t('変更する'))}</button>${errorSlot}
+  </form>`;
+  const stopButton = rawMode !== 'paused'
+    ? `<button type="button" class="button danger" data-action="assist-hub-stop" data-version="${e(mode.version)}">${e(t('緊急停止'))}</button>`
+    : '';
+  const automation = `<section class="card padded assist-hub-card" data-assist-hub-automation>
+    <div class="assist-row assist-hub-heading"><h2>${e(t('自律自動返信・自動転送'))}</h2><div class="assist-hub-heading-actions">${badge}${stopButton}</div></div>
+    <p>${e(t('現在のモード'))}: <strong data-assist-hub-mode>${e(displayMode)}</strong></p>
+    ${stageList}${effect}${inactive}${warning}${form}
+    <p class="form-error" role="alert" data-assist-hub-error hidden></p>
+    <dl class="props">
+      <dt>${e(t('自動一次返信'))}</dt><dd><span data-assist-hub-reply>${e(replyValue)}</span> <a href="#assist?view=reply">${e(t('設定'))}</a></dd>
+      <dt>${e(t('自動転送'))}</dt><dd><span data-assist-hub-routing>${e(routingValue)}</span> <a href="#assist?view=transfer">${e(t('設定'))}</a></dd>
+      <dt>${e(t('規程による自動一次返信'))}</dt><dd data-assist-hub-policy-reply>${e(policyValue)}</dd>
+      <dt>${e(t('24時間の外部 API 予約枠'))}</dt><dd data-assist-hub-quota>${e(Number(monitor.reserved ?? 0))} / 20</dd>
+    </dl>
+    <p><a href="#policies">${e(t('社内規程'))}</a></p>
+  </section>`;
+  return top + automation + copilotCard();
+}
+
 export async function render() {
-  const { signal, params } = state;
+  const { signal } = state;
   const role = state.user?.role;
   if (!['agent', 'admin'].includes(role) || state.user?.approval_only) {
     const error = new Error(t('権限がありません。'));
@@ -73,105 +198,190 @@ export async function render() {
     throw error;
   }
   closeDetail(false);
+  let params = state.params;
   if (params.get('tab') === 'gaps') {
-    const view = await import('../views/assist-gaps.js');
+    const next = rewriteTabGaps(params);
+    history.replaceState(null, '', '#assist?' + next);
+    state.params = next;
+    params = next;
+  }
+  const view = params.get('view') || 'home';
+  const scope = params.get('scope') || '';
+  const companyIntake = Boolean(state.user?.company && state.user?.incident_intake);
+  const admin = role === 'admin';
+  const tabs = assistTabs({ view, scope, role, companyIntake });
+  if (companyIntake && ['reply', 'transfer', 'shadow', 'improvement', 'monitor', 'quality'].includes(view)) {
+    return companyDisabled(tabs);
+  }
+  if (!admin) {
+    if (view === 'home') return renderHome(tabs, role, companyIntake);
+    if (view === 'gaps') {
+      const gaps = await import('../views/assist-gaps.js');
+      if (signal.aborted) return null;
+      return gaps.render(tabs);
+    }
+    if (view === 'report') {
+      const report = await import('../views/assist-report.js');
+      if (signal.aborted) return null;
+      return report.render(tabs);
+    }
+    if (['reply', 'transfer', 'shadow', 'improvement', 'monitor', 'quality'].includes(view)) {
+      const error = new Error(t('権限がありません。'));
+      error.status = 403;
+      throw error;
+    }
+    return renderHome(tabs, role, companyIntake);
+  }
+  if (view === 'home') return renderHome(tabs, role, companyIntake);
+  if (view === 'reply') {
+    const { autoReplyPanel } = await import('../views/auto-reply.js');
     if (signal.aborted) return null;
-    return view.render(aiTabs('gaps', role));
+    const c = pageCopy[lang()];
+    return header(c.replyTitle, c.replyIntro) + tabs +
+      `<p class="muted" data-assist-reply-policies>${e(c.replyGuide)} <a href="#policies">${e(c.replyGuideLink)}</a>${e(c.replyGuideSuffix)}</p>` +
+      autoReplyPanel(true);
   }
-  const top = header('AI 運用', '担当者コパイロットと自動対応の状態を確認します。',
-    `<button class="button secondary" data-action="assist-hub-refresh">${e(t('更新'))}</button>`) + aiTabs('overview', role);
-  if (role === 'agent') {
-    return top + copilotCard() + `<section class="card padded assist-hub-card" data-assist-hub-gaps>
-      <h2>${e(t('ナレッジ改善'))}</h2>
-      <p>${e(t('直近30日の問い合わせから記事の改善候補を確認します。'))}</p>
-      <p><a class="button secondary" href="#reports?view=gaps">${e(t('ナレッジ改善を開く'))}</a></p>
-      <p class="muted">${e(t('自動返信・自動転送のモードは管理者が管理します。'))}</p>
-    </section>`;
+  if (view === 'transfer') {
+    const { escalationPanel } = await import('../views/escalation.js');
+    if (signal.aborted) return null;
+    const c = pageCopy[lang()];
+    return header(c.transferTitle, c.transferIntro) + tabs + escalationPanel(true);
   }
-  if (state.user?.company && state.user?.incident_intake) {
-    return top + copilotCard() + `<section class="card padded assist-hub-card" data-assist-hub-automation>
-      <div class="assist-row"><h2>${e(t('自律自動返信・自動転送'))}</h2><span class="badge rejected">${e(t('無効'))}</span></div>
-      <p data-assist-hub-company-note>${e(t('会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。'))}</p>
-      <p><a href="#automation">${e(t('自動化ルール'))}</a> · <a href="#policies">${e(t('社内規程'))}</a></p>
-    </section>`;
+  if (view === 'shadow') {
+    const shadow = await import('../views/assist-shadow.js');
+    if (signal.aborted) return null;
+    return shadow.render(tabs);
   }
-  const [mode, monitor] = await Promise.all([
-    api('assist/mode', { signal }), api('reports/monitor?page=1', { signal }),
-  ]);
-  if (signal.aborted) return null;
-  const current = mode.mode === 'limited' ? 'limited' : mode.mode;
-  const label = modeLabels[current] ?? current;
-  const replyProvider = mode.reply ?? 'off';
-  const routingProvider = mode.routing ?? 'off';
-  const replyArticles = Number(mode.replyArticles ?? 0);
-  const routingRoutes = Number(mode.routingRoutes ?? 0);
-  const activeReply = (mode.effectiveReply ?? 'off') !== 'off';
-  const activeRouting = (mode.effectiveRouting ?? 'off') !== 'off';
-  const activePolicy = Boolean(mode.policyAutoReply);
-  const activeFeatures = activeReply || activeRouting || activePolicy;
-  const needsApproval = Boolean(mode.needsApproval || monitor.needsApproval);
-  const options = ['normal', 'shadow', 'paused'].filter((id) => id !== current && !(needsApproval && id === 'normal'));
-  const warning = needsApproval
-    ? `<p class="copilot-caution" role="alert" data-assist-hub-stop>${e(t('限定運用は自動停止しています。原因を確認して再承認してください。'))} <a href="#reports?view=monitor">${e(t('AI 運用品質'))}</a></p>`
-    : '';
-  const bothOff = replyProvider === 'off' && routingProvider === 'off';
-  const inactive = current !== 'paused' && !needsApproval && !activeFeatures
-    ? `<p class="copilot-caution" role="note" data-assist-hub-inactive>${e(fill(
-        bothOff
-          ? '運用モードは「{mode}」ですが、自動一次返信・自動転送のどちらも停止中のため自動実行されません。有効にするには自動化ルールで方式と対象記事を設定してください。'
-          : '運用モードは「{mode}」ですが、設定された自動一次返信・自動転送は承認された範囲または利用可能な方式に一致しないため実行されません。限定運用の承認範囲と方式を確認してください。',
-        { mode: t(label) },
-      ))} <a href="#automation">${e(t('自動化ルールで設定する'))}</a></p>`
-    : '';
-  const badge = current === 'paused'
-    ? `<span class="badge pending">${e(t('一時停止'))}</span>`
-    : needsApproval
-      ? `<span class="badge rejected" data-assist-hub-status="stopped">${e(t('自動停止中'))}</span>`
-      : !activeFeatures
-        ? `<span class="badge rejected" data-assist-hub-status="inactive">${e(t('未有効化（機能停止中）'))}</span>`
-        : current === 'shadow'
-          ? `<span class="badge pending" data-assist-hub-status="shadow">${e(t('シャドー（観測のみ）'))}</span>`
-          : current === 'limited'
-            ? `<span class="badge pending" data-assist-hub-status="active">${e(t('限定運用'))}</span>`
-            : `<span class="badge resolved" data-assist-hub-status="active">${e(t('通常'))}</span>`;
-  const replyValue = fill('{provider}（承認記事 {count} 件）', { provider: t(providerLabel(replyProvider)), count: replyArticles })
-    + (replyProvider !== 'off' && !activeReply && current !== 'paused' ? ' · ' + t('現在未適用') : '');
-  const routingValue = fill('{provider}（転送先 {count} 件）', { provider: t(providerLabel(routingProvider)), count: routingRoutes })
-    + (routingProvider !== 'off' && !activeRouting && current !== 'paused' ? ' · ' + t('現在未適用') : '');
-  const policyValue = t(activePolicy ? '有効' : '停止');
-  const form = `<form id="assist-hub-mode" class="filters assist-hub-mode">
-    <input type="hidden" name="version" value="${e(mode.version)}">
-    <label>${e(t('モードを変更'))}<select name="mode" required><option value="">—</option>${
-      options.map((id) => `<option value="${id}">${e(t(modeLabels[id] ?? id))}</option>`).join('')
-    }</select></label>
-    <button type="submit" class="button secondary">${e(t('変更する'))}</button>${errorSlot}
-  </form>`;
-  const automation = `<section class="card padded assist-hub-card" data-assist-hub-automation>
-    <div class="assist-row"><h2>${e(t('自律自動返信・自動転送'))}</h2>${badge}</div>
-    <p>${e(t('現在のモード'))}: <strong data-assist-hub-mode>${e(t(label))}</strong></p>
-    ${inactive}${warning}${form}
-    <dl class="props">
-      <dt>${e(t('自動一次返信'))}</dt><dd data-assist-hub-reply>${e(replyValue)}</dd>
-      <dt>${e(t('自動転送'))}</dt><dd data-assist-hub-routing>${e(routingValue)}</dd>
-      <dt>${e(t('規程による自動一次返信'))}</dt><dd data-assist-hub-policy-reply>${e(policyValue)}</dd>
-      <dt>${e(t('24時間の外部 API 予約枠'))}</dt><dd data-assist-hub-quota>${e(Number(monitor.reserved ?? 0))} / 20</dd>
-    </dl>
-    <p><a href="#automation">${e(t('自動化ルール'))}</a> · <a href="#policies">${e(t('社内規程'))}</a></p>
-  </section>`;
-  return top + copilotCard() + automation;
+  if (view === 'improvement') {
+    const improvement = await import('../views/assist-improvement.js');
+    if (signal.aborted) return null;
+    return improvement.render(tabs);
+  }
+  if (view === 'monitor') {
+    const monitor = scope === 'effect' ? await import('../views/assist-reply-effect.js')
+      : scope === 'normal' ? await import('../views/assist-reply-review.js')
+      : await import('../views/assist-monitor.js');
+    if (signal.aborted) return null;
+    return monitor.render(tabs);
+  }
+  if (view === 'gaps') {
+    const gaps = await import('../views/assist-gaps.js');
+    if (signal.aborted) return null;
+    return gaps.render(tabs);
+  }
+  if (view === 'report') {
+    const report = await import('../views/assist-report.js');
+    if (signal.aborted) return null;
+    return report.render(tabs);
+  }
+  if (view === 'quality') {
+    const quality = await import('../views/assist-quality.js');
+    if (signal.aborted) return null;
+    return quality.render(tabs);
+  }
+  return renderHome(tabs, role, companyIntake);
 }
 
 export function submitForm(form, values) {
-  if (form.id !== 'assist-hub-mode') return false;
-  const mode = String(values.mode ?? '');
-  if (!mode) return true;
-  if (!form.isConnected) return true;
-  if (mode === 'normal' && !confirm(t('通常に戻すと、設定に従って新規チケットに自動で返信・転送します。続けますか？'))) return true;
-  void submit(form, 'assist/mode', 'PUT', { version: Number(values.version), mode }, () => update(t('モードを変更しました。')));
-  return true;
+  if (form.id === 'assist-hub-mode') {
+    const mode = String(values.mode ?? '');
+    if (!mode) return true;
+    if (!form.isConnected) return true;
+    const current = form.dataset.currentMode ?? '';
+    const names = [];
+    if (form.dataset.reply === '1') names.push(t('自動一次返信'));
+    if (form.dataset.routing === '1') names.push(t('自動転送'));
+    if (form.dataset.policy === '1') names.push(t('規程による自動一次返信'));
+    if (mode === 'normal') {
+      let message = `${t('全対象に戻すと、設定に従って新規チケットに自動で返信・転送します。続けますか？')}\n${t('有効になる機能')}: ${names.length ? names.join(' / ') : t('なし')}`;
+      if (current === 'limited') message += `\n${t('限定運用の承認は解除されます。')}`;
+      if (!confirm(message)) return true;
+    } else if (current === 'limited') {
+      if (!confirm(t('限定運用の承認は解除されます。続けますか？'))) return true;
+    }
+    void submit(form, 'assist/mode', 'PUT', { version: Number(values.version), mode }, () => update(t('モードを変更しました。')));
+    return true;
+  }
+  if (form.classList.contains('reply-evaluation')) {
+    void import('../views/assist-reply-effect.js').then(view => view.record(form, values));
+    return true;
+  }
+  if (form.classList.contains('reply-review')) {
+    void import('../views/assist-reply-review.js').then(view => view.record(form, values));
+    return true;
+  }
+  if (form.classList.contains('assist-monitor')) {
+    void import('../views/assist-monitor.js').then(view => view.review(form, values));
+    return true;
+  }
+  if (form.classList.contains('assist-scope')) {
+    void import('../views/assist-improvement.js').then(view => view.changeScope(form, values));
+    return true;
+  }
+  if (form.id === 'assist-report-filters') {
+    if (values.last30) {
+      setHash('#assist?view=report' + (values.source === 'policy' ? '&source=policy' : ''));
+      return true;
+    }
+    const search = new URLSearchParams({ view: 'report' });
+    for (const key of ['from', 'to', 'kind', 'provider', 'source']) if (values[key]) search.set(key, values[key]);
+    setHash('#assist?' + search);
+    return true;
+  }
+  return false;
 }
 
 export async function action(name, button) {
+  if (name === 'assist-hub-stop') {
+    if (!confirm(t('緊急停止します。よろしいですか？'))) return true;
+    const card = button.closest('[data-assist-hub-automation]');
+    const error = card?.querySelector('[data-assist-hub-error]');
+    if (error) { error.hidden = true; error.textContent = ''; }
+    button.disabled = true;
+    const showError = (err) => {
+      if (!error) return;
+      error.textContent = err?.status === 409
+        ? t('他の操作でモードが変更されました。最新の状態を確認してください。')
+        : errorMessage(err);
+      error.hidden = false;
+      error.focus?.();
+    };
+    const stopMode = (version) => api('assist/mode', {
+      method: 'PUT', payload: { version: Number(version), mode: 'paused' },
+      operation: crypto.randomUUID(), signal: state.signal,
+    });
+    try {
+      try {
+        await stopMode(button.dataset.version);
+      } catch (err) {
+        if (state.signal.aborted) return true;
+        if (err.status === 401) { await sessionExpired(); return true; }
+        if (err.status !== 409) { showError(err); return true; }
+        const latest = await api('assist/mode', { signal: state.signal });
+        if (state.signal.aborted) return true;
+        if (latest?.mode === 'paused') {
+          await update(t('緊急停止しました。'));
+          return true;
+        }
+        try {
+          await stopMode(latest.version);
+        } catch (retryErr) {
+          if (state.signal.aborted) return true;
+          if (retryErr.status === 401) { await sessionExpired(); return true; }
+          showError(retryErr);
+          return true;
+        }
+      }
+      await update(t('緊急停止しました。'));
+    } catch (err) {
+      if (state.signal.aborted) return true;
+      if (err.status === 401) { await sessionExpired(); return true; }
+      showError(err);
+    } finally {
+      if (button.isConnected) button.disabled = false;
+    }
+    return true;
+  }
   if (name === 'gap-preview') {
     const view = await import('../views/assist-gaps.js');
     await view.previewGap(button);
@@ -184,4 +394,19 @@ export async function action(name, button) {
   return false;
 }
 
-export const assistHubRoute = Object.freeze({ hashes: ['#assist', '#assist?tab=gaps'] });
+export async function mount() {
+  localizeOperations(document.querySelector('#main'));
+  localizeOperations(document.querySelector('#item-detail'));
+  const view = state.params.get('view') || 'home';
+  if (state.user?.role === 'admin' && !(state.user?.company && state.user?.incident_intake)
+    && (view === 'reply' || view === 'transfer')) {
+    const { mountPolicies } = await import('../views/assist-policies.js');
+    if (!state.signal.aborted) mountPolicies(view);
+  }
+}
+
+export const assistHubRoute = Object.freeze({
+  hashes: ['#assist', '#assist?view=reply', '#assist?view=transfer', '#assist?view=shadow',
+    '#assist?view=improvement', '#assist?view=monitor', '#assist?view=gaps', '#assist?view=report',
+    '#assist?view=quality', '#assist?tab=gaps'],
+});

@@ -32,12 +32,14 @@ test('review drills into gaps and confirms a limited scope before enabling live 
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
-    const report='#reports?view=improvement';
+    const report='#assist?view=improvement';
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
     await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
     await click('#nav a[href="#assist"]');
+    await wait(`!!document.querySelector('.tabs a[href="#assist?view=shadow"]')`);
+    await click('.tabs a[href="#assist?view=shadow"]');
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
     const proposals=`document.querySelectorAll('.improvement-approve form').length`;
@@ -61,7 +63,7 @@ test('review drills into gaps and confirms a limited scope before enabling live 
     await read(`import('/ui.js').then(ui=>ui.loadLanguage('en'))`);
     await read(`document.documentElement.dataset.theme='dark'`);
     await click('.improvement-approve button');
-    await wait(`${proposals}===2 && document.querySelector('#main h1')?.textContent==='Review & rollout'`);
+    await wait(`${proposals}===2 && document.querySelector('#main h1')?.textContent==='AI vs staff differences & limited rollout'`);
     for (const width of [1440,768,375,320]) {
       await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:840,deviceScaleFactor:1,mobile:false});
       assert.ok(await read(`[...document.querySelectorAll('#main,.ticket-table,td,th,.tabs')]
@@ -69,9 +71,9 @@ test('review drills into gaps and confirms a limited scope before enabling live 
     }
     await read(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'requester'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url:origin + '/?requester=1' + report });
+    await cdp.send('Page.navigate', { url:origin + '/?requester=1#reports?view=improvement' });
     await wait(`location.search==='?requester=1' && !!document.querySelector('#report-filters')`);
-    assert.equal(await read(`!!document.querySelector('.improvement-reasons,.tabs a[href="${report}"]')`), false);
+    assert.equal(await read(`!!document.querySelector('.improvement-reasons,.tabs a[href="#reports?view=improvement"]')`), false);
     await read("location.hash='#home'");
     await wait(`!!document.querySelector('#main [data-action="new-ticket"]')`);
     await click('#main [data-action="new-ticket"]');

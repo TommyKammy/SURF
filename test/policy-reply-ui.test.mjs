@@ -48,7 +48,7 @@ test('admin sees policy hold in both languages and explicitly restores a reviewe
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await evaluate(`document.querySelector('[data-action="login"][data-id="admin"]').click()`);
     await wait("!!document.querySelector('#nav a')");
-    await evaluate("location.hash='#automation'");
+    await evaluate("location.hash='#assist?view=reply'");
     await wait(`!!${form}`);
     await evaluate(`${host}.open=true; window.confirm = message => { window.question = message; return false; }`);
     const fits=async()=>{
@@ -65,7 +65,7 @@ test('admin sees policy hold in both languages and explicitly restores a reviewe
     assert.equal(await evaluate(`${form}.querySelector('option[value="${id}"]').disabled`),true);
     await repair(api,id);
     await evaluate("window.confirm=()=>true;import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await evaluate("location.hash='#automation?review=1'");
+    await evaluate("location.hash='#assist?view=reply&review=1'");
     await wait(`${form}?.querySelector('[data-policy-hold]')?.textContent.includes('Revised publication')`);
     await evaluate(`${host}.open=true`);
     await fits();

@@ -6,6 +6,8 @@ import { escalationCopy } from './escalation.js';
 const copy = {
   ja: {
     title: '一次回答の自動返信',
+    saveQuestion: '自動返信の設定を保存しますか？',
+    targetLabel: '対象記事',
     contradiction:'記事と根拠条文で数値や許可・禁止などの条件が異なります。', inspect:'記事を確認',
     broken:'根拠条文が変更されたか、参照できなくなりました。', links:'根拠を再確認',
     expiry:'参照規程の有効期限が切れています。記事の根拠を確認してください。', calendar:'期限と見直しを開く',
@@ -45,6 +47,8 @@ const copy = {
   },
   en: {
     title: 'Automatic first reply',
+    saveQuestion: 'Save automatic reply settings?',
+    targetLabel: 'Target articles',
     contradiction:'The article and its source differ on limits or permissions.', inspect:'Check article',
     broken:'A linked clause has changed or is unavailable.', links:'Check linked clauses',
     expiry:'The referenced policy has expired. Check the article sources.', calendar:'Review deadlines',
@@ -86,9 +90,9 @@ const copy = {
 
 export const replyCopy = () => ({ ...escalationCopy(), ...copy[getLanguage() === 'en' ? 'en' : 'ja'] });
 
-export function autoReplyPanel() {
+export function autoReplyPanel(open = false) {
   const c = replyCopy();
-  return `<details class="card escalation" id="auto-reply">
+  return `<details class="card escalation" id="auto-reply"${open ? ' open' : ''}>
     <summary><strong>${c.title}</strong> <span class="muted" data-current aria-live="polite">${c.loading}</span></summary>
     <div data-policy></div>
   </details>`;
@@ -105,12 +109,12 @@ export function replyArticle(article, candidate, current=candidate) {
   const reason=current?.blocked ? (c[current.blocked]??c.impact) : c.reapprove;
   return `<section class="reply-article" data-article="${e(article.id)}" data-version="${e(article.version)}">
     <div class="reply-article-heading">
-      <strong>${e(candidate?.title ?? (held ? current.title : article.id))} (v${e(article.version)})</strong>
+      <strong data-no-i18n>${e(candidate?.title ?? (held ? current.title : article.id))} (v${e(article.version)})</strong>
       <button class="button secondary" type="button" data-remove>${c.remove}</button>
     </div>
     ${held ? `<p class="reply-stale" data-policy-hold>${reason}
       ${current.blocked==='contradiction'?`<a href="#article/${encodeURIComponent(article.id)}?version=${e(current.version)}">${c.inspect}</a>`:current.blocked==='broken'?`<a href="#policies?view=links&stale=1">${c.links}</a>`:current.blocked==='expiry'?`<a href="#policies?view=reviews">${c.calendar}</a>`:`<a href="#policies?view=impact">${c.impactLink}</a>`}</p>` : ''}
-    ${candidate && !held ? `<div><span class="muted">${c.excerpt}</span><p class="reply-excerpt">${e(candidate.body)}</p></div>`
+    ${candidate && !held ? `<div><span class="muted">${c.excerpt}</span><p class="reply-excerpt" data-no-i18n>${e(candidate.body)}</p></div>`
       : held ? '' : `<p class="reply-stale">${c.stale}</p>`}
     <label>${c.keyword}<input name="keyword" required maxlength="48" aria-describedby="reply-hint" value="${e(article.keyword ?? '')}"${candidate ? '' : ' readonly'}></label>
   </section>`;
@@ -120,7 +124,7 @@ export function replyOptions(candidates, selected) {
   const c = replyCopy();
   const available = candidates.filter(a => !selected.some(item => item.id === a.id));
   return `<option value="">${available.length ? c.choose : c.empty}</option>` + available.map(a =>
-    `<option value="${e(a.id)}"${a.blocked?' disabled':''}>${e(a.title)} (v${e(a.version)})${a.blocked?' — '+(a.blocked==='contradiction'?c.contradiction:c.suspended):''}</option>`).join('');
+    `<option value="${e(a.id)}" data-no-i18n${a.blocked?' disabled':''}>${e(a.title)} (v${e(a.version)})${a.blocked?' — '+(a.blocked==='contradiction'?c.contradiction:c.suspended):''}</option>`).join('');
 }
 
 export function replyExcluded(excluded = [], total = excluded.length, open = false) {
@@ -130,7 +134,7 @@ export function replyExcluded(excluded = [], total = excluded.length, open = fal
   const items = excluded.map(item => {
     const reasons = (item.reasons ?? []).map(reason =>
       `<span class="auto-reply-excluded-reason" data-reason="${e(reason)}">${e(c['reason_' + reason] ?? c.reason_unknown)}</span>`).join(' ');
-    return `<li><a href="#article/${encodeURIComponent(item.id)}?version=${e(item.version)}">${e(item.title)} (v${e(item.version)})</a>${reasons ? ' ' + reasons : ''}</li>`;
+    return `<li><a data-no-i18n href="#article/${encodeURIComponent(item.id)}?version=${e(item.version)}">${e(item.title)} (v${e(item.version)})</a>${reasons ? ' ' + reasons : ''}</li>`;
   }).join('');
   return `<details class="auto-reply-excluded"${open ? ' open' : ''}>
     <summary>${e(summary)}</summary>

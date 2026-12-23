@@ -8,7 +8,7 @@ const app=await start({port:Number(process.env.SURF_PORT ?? 8809),dialogComparis
 try {
   await seedDialogueWatch(app);
   console.log('SURF 対話の品質（合成事例・外部送信なし）');
-  console.log('高橋 蓮  '+app.url.origin+'/#reports?view=monitor');
+  console.log('高橋 蓮  '+app.url.origin+'/#assist?view=monitor');
 } catch(error) {
   await app.mf.dispose();
   throw error;

@@ -31,7 +31,7 @@ test('knowledge gaps filter and preview current revisions, create a local draft 
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
-    const report='#reports?view=gaps';
+    const report='#assist?view=gaps';
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="agent"]')`);
     await click('[data-action="login"][data-id="agent"]');

@@ -33,7 +33,7 @@ test('AI report links to the cited revision and case, filters, resets and stays 
     const click = selector => read(`document.querySelector('${selector}').click()`);
     const form = `document.querySelector('#assist-report-filters')`;
     const cards = `[...document.querySelectorAll('.assist-metrics strong')].map(x=>x.innerText)`;
-    const report = '#reports?view=assist';
+    const report = '#assist?view=report';
     const open = async () => {
       await read(`location.hash='${report}'`);
       await wait(`${cards}[0]==='16 件'`);
@@ -41,8 +41,8 @@ test('AI report links to the cited revision and case, filters, resets and stays 
     await cdp.send('Page.navigate', { url:origin });
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
-    await wait(`!!document.querySelector('#nav a[href="#reports"]')`);
-    await click('#nav a[href="#reports"]');
+    await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
+    await click('#nav a[href="#assist"]');
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
     await wait(`!!document.querySelector('.assist-articles')`);
@@ -70,7 +70,7 @@ test('AI report links to the cited revision and case, filters, resets and stays 
     assert.equal(await read(form + '.elements.provider.value'), '');
     await read(`import('/ui.js').then(ui=>ui.loadLanguage('en'))`);
     await read(`document.documentElement.dataset.theme='dark'; ${form}.requestSubmit()`);
-    await wait(`document.querySelector('#main h1')?.textContent==='AI first-line support'`);
+    await wait(`document.querySelector('#main h1')?.textContent==='Impact report'`);
     assert.deepEqual(await read(cards), ['16','56.3%','18.8%','18.2%']);
     await click('.assist-method summary');
     assert.match(await read(`document.querySelector('.assist-method').innerText`), /denominator/);
@@ -83,9 +83,9 @@ test('AI report links to the cited revision and case, filters, resets and stays 
     // A requester opening the bookmarked URL has no access to this tab.
     await read(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'requester'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url:origin + '/?requester=1' + report });
+    await cdp.send('Page.navigate', { url:origin + '/?requester=1#reports?view=assist' });
     await wait(`location.search==='?requester=1' && !!document.querySelector('#report-filters')`);
-    assert.equal(await read(`!!document.querySelector('.assist-articles,.tabs a[href="${report}"]')`), false);
+    assert.equal(await read(`!!document.querySelector('.assist-articles,.tabs a[href="#reports?view=assist"]')`), false);
   } finally {
     await cdp?.close();
     await stopChrome(chrome);

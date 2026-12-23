@@ -67,7 +67,7 @@ test('administrator confirms live routing, preserves edits on conflict and stops
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await evaluate(`document.querySelector('[data-action="login"][data-id="admin"]').click()`);
     await wait(`!!document.querySelector('#nav a')`);
-    await evaluate(`location.hash='#automation'`);
+    await evaluate(`location.hash='#assist?view=transfer'`);
     await wait(`!!${mode}`);
     await evaluate(`${query}.open=true`);
     assert.equal((await read()).followUp, false);
@@ -85,12 +85,13 @@ test('administrator confirms live routing, preserves edits on conflict and stops
       form.elements.keywords.dispatchEvent(new Event('input',{bubbles:true}));
       window.confirm = message => { window.question=message; return false; };
     })(); ${save}`);
+    await wait("typeof window.question === 'string'");
     assert.match(await evaluate('window.question'), /自動転送/);
     assert.match(await evaluate('window.question'), /未解決.*外部AIを使わず/);
     assert.equal((await read()).followUp, false);
     assert.equal((await read()).provider, 'off');
     await evaluate("location.hash='#home'");
-    await wait("location.hash==='#automation' && window.question.includes('破棄')");
+    await wait("location.hash==='#assist?view=transfer' && window.question.includes('破棄')");
     assert.equal(await evaluate(`${query}.querySelector('textarea').value`), 'VPN、DNS');
     // A lost response after commit must allow a retry without a second version.
     const version = (await read()).version;
@@ -130,7 +131,7 @@ test('administrator confirms live routing, preserves edits on conflict and stops
     await wait(`${mode}.value === 'local'`);
     await evaluate(`import('/ui.js').then(ui => ui.loadLanguage('en'))`);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:375, height:860, deviceScaleFactor:1, mobile:false });
-    await evaluate(`location.hash='#automation?mobile=1'`);
+    await evaluate(`location.hash='#assist?view=transfer&mobile=1'`);
     await wait(`!!${mode} && ${query}.innerText.includes('Automatic first-line')`);
     await evaluate(`${query}.open=true`);
     assert.match(await evaluate(`${query}.innerText`), /Waiting alone never triggers a transfer/);
@@ -148,9 +149,11 @@ test('administrator confirms live routing, preserves edits on conflict and stops
     assert.equal((await read()).followUp, false);
     await evaluate(`window.confirm = message => { window.question = message; return false; };
       ${followUp}.click(); ${save}`);
+    await wait("window.question?.includes('Transfers are off')");
     assert.match(await evaluate('window.question'), /Transfers are off.*without external AI/s);
     await setMode('openai');
     await evaluate(save);
+    await wait("window.question?.includes('OpenAI')");
     assert.match(await evaluate('window.question'), /without external AI.*OpenAI/s);
     assert.equal((await read()).followUp, false);
   } finally {

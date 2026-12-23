@@ -41,7 +41,7 @@ function row(g,c) {
   const action=p?`<button class="button secondary" data-action="gap-preview" data-source="${e(JSON.stringify(p))}">${c.preview}</button>
       <small>${c.source}　${ticketLink(source)}</small>`
     :g.draftId?`<a href="#knowledge?mode=drafts&amp;draft=${encodeURIComponent(g.draftId)}">${c.open}</a>`:'—';
-  return [`<span><strong data-no-i18n>${e(g.terms.join(' / '))}</strong><small>${e(t(categories[g.category]))}　${e(g.team)}</small>
+  return [`<span><strong data-no-i18n>${e(g.terms.join(' / '))}</strong><small>${e(t(categories[g.category]))}　<span data-no-i18n>${e(g.team)}</span></small>
     <small>${time(g.latest)}</small></span>`,tickets,`${g.resolutions} / ${g.count}`,
     `<span>${c[g.status]}${label}</span>`,`<div>${action}</div>`];
 }
@@ -55,7 +55,7 @@ export async function render(tabs) {
   const selected=filters.includes(params.get('status'))?params.get('status'):'all';
   const matches=(g,f)=>f==='all'||(f==='ready'?g.proposed:g.status===f);
   const groups=data.groups.filter(g=>matches(g,selected));
-  const links=filters.map(f=>`<a class="button secondary" href="#reports?view=gaps&amp;status=${f}" ${f===selected?'aria-current="page"':''}>${c[f]} (${data.groups.filter(g=>matches(g,f)).length})</a>`);
+  const links=filters.map(f=>`<a class="button secondary" href="#assist?view=gaps&amp;status=${f}" ${f===selected?'aria-current="page"':''}>${c[f]} (${data.groups.filter(g=>matches(g,f)).length})</a>`);
   return header(c.title,c.intro,`<button class="button secondary" data-action="shadow-refresh">${c.refresh}</button>`)+tabs+
     `<nav class="gap-filters" aria-label="${c.cases}">${links.join('')}</nav>`+
     (data.truncated?`<p class="muted">${c.limit(data.limit)}</p>`:'')+

@@ -28,27 +28,30 @@ function reportsTabs(view) {
   const tab = (name, href, label) => `<a href="${href}"${view === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
   const staff = ['admin','agent'].includes(state.user?.role);
   const monthly = state.user?.company && state.auditor?.granted ? '' : tab('monthly', '#reports?view=monthly', '月次レポート');
-  const assist = staff ? tab('assist', '#reports?view=assist', 'AI 効果レポート') : '';
-  const hub = staff && state.auditor?.granted === false ? `<a class="button secondary ai-hub-link" href="#assist">${e(t('AI 運用ハブ →'))}</a>` : '';
+  const assist = state.auditor?.granted ? tab('assist', '#reports?view=assist', 'AI 効果レポート') : '';
+  const hub = staff && state.auditor?.granted === false ? `<a class="button secondary ai-hub-link" href="#assist">${e(t('AI 運用 →'))}</a>` : '';
   return `<div class="reports-tabs"><nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${monthly}${assist}</nav>${hub}</div>`;
 }
 
-function opsTabs(view) {
-  const tab = (name, href, label) => `<a href="${href}"${view === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
-  const admin = state.user?.role === 'admin';
-  const staff = ['admin','agent'].includes(state.user?.role);
-  if (state.user?.company && state.user?.incident_intake) {
-    return `<nav class="tabs" aria-label="${e(t('AI 運用'))}">${
-      tab('overview', '#assist', '概要・モード')
-    }${staff ? tab('gaps', '#reports?view=gaps', 'ナレッジ改善') : ''}</nav>`;
+function rewriteView(params, view) {
+  const next = new URLSearchParams();
+  let replaced = false;
+  for (const [key, value] of params) {
+    if (key === 'view') {
+      if (!replaced) { next.append('view', view); replaced = true; }
+    } else {
+      next.append(key, value);
+    }
   }
-  return `<nav class="tabs" aria-label="${e(t('AI 運用'))}">${
-    admin ? tab('overview', '#assist', '概要・モード') : ''
-  }${admin ? tab('shadow', '#reports?view=shadow', 'シャドーモード') : ''}${
-    admin ? tab('improvement', '#reports?view=improvement', '判断差と限定運用') : ''
-  }${admin ? tab('monitor', '#reports?view=monitor', 'AI 運用品質') : ''}${
-    admin ? tab('quality', '#reports?view=quality', 'AI 品質評価') : ''
-  }${staff ? tab('gaps', '#reports?view=gaps', 'ナレッジ改善') : ''}</nav>`;
+  if (!replaced) next.set('view', view);
+  return next;
+}
+
+function redirectToAssist(params, view) {
+  const next = rewriteView(params, view);
+  const hash = '#assist?' + next.toString();
+  location.replace(location.pathname + location.search + hash);
+  return `<p class="loading" role="status">${e(t('読み込み中…'))}</p>`;
 }
 
 function reportUi() {
@@ -217,50 +220,15 @@ function filterForm(params, options) {
 
 export async function render() {
   const { params, signal } = state;
-  const companyIntake = Boolean(state.user?.company && state.user?.incident_intake);
-  if (companyIntake && state.user?.role === 'admin' && !state.auditor?.granted
-    && ['shadow', 'improvement', 'monitor', 'quality'].includes(params.get('view') ?? '')) {
-    closeDetail(false);
-    return header('AI 運用', '担当者コパイロットと自動対応の状態を確認します。') + opsTabs('overview') +
-      `<section class="card padded" data-ai-company-notice>
-        <h2>${e(t('自律自動返信・自動転送'))}</h2>
-        <p>${e(t('会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。'))}</p>
-        <p><a class="button secondary" href="#assist">${e(t('AI 運用に戻る'))}</a></p>
-      </section>`;
+  const view = params.get('view') ?? '';
+  const staff = ['admin', 'agent'].includes(state.user?.role);
+  if (staff && state.auditor?.granted === false) {
+    if (['shadow', 'improvement', 'monitor', 'quality', 'gaps'].includes(view)) {
+      return redirectToAssist(params, view);
+    }
+    if (view === 'assist') return redirectToAssist(params, 'report');
   }
-  if (params.get('view') === 'gaps' && ['admin','agent'].includes(state.user?.role) && !state.auditor?.granted) {
-    closeDetail(false);
-    const view = await import('../views/assist-gaps.js');
-    if (signal.aborted) return null;
-    return view.render(opsTabs('gaps'));
-  }
-  if (params.get('view') === 'monitor' && state.user?.role === 'admin' && !state.auditor?.granted) {
-    closeDetail(false);
-    const view = params.get('scope')==='effect' ? await import('../views/assist-reply-effect.js')
-      : params.get('scope')==='normal' ? await import('../views/assist-reply-review.js')
-      : await import('../views/assist-monitor.js');
-    if (signal.aborted) return null;
-    return view.render(opsTabs('monitor'));
-  }
-  if (params.get('view') === 'improvement' && state.user?.role === 'admin' && !state.auditor?.granted) {
-    closeDetail(false);
-    const view = await import('../views/assist-improvement.js');
-    if (signal.aborted) return null;
-    return view.render(opsTabs('improvement'));
-  }
-  if (params.get('view') === 'shadow' && state.user?.role === 'admin' && !state.auditor?.granted) {
-    closeDetail(false);
-    const shadow = await import('../views/assist-shadow.js');
-    if (signal.aborted) return null;
-    return shadow.render(opsTabs('shadow'));
-  }
-  if (params.get('view') === 'quality' && state.user?.role === 'admin' && !state.auditor?.granted) {
-    closeDetail(false);
-    const quality = await import('../views/assist-quality.js');
-    if (signal.aborted) return null;
-    return quality.render(opsTabs('quality'));
-  }
-  if (params.get('view') === 'assist' && ['admin','agent'].includes(state.user?.role)) {
+  if (view === 'assist' && ['admin','agent'].includes(state.user?.role)) {
     closeDetail(false);
     const assist = await import('../views/assist-report.js');
     if (signal.aborted) return null;
@@ -330,34 +298,15 @@ export async function render() {
 }
 
 export function submitForm(form, values) {
-  if (form.classList.contains('reply-evaluation')) {
-    void import('../views/assist-reply-effect.js').then(view => view.record(form,values));
-    return true;
-  }
-  if (form.classList.contains('reply-review')) {
-    void import('../views/assist-reply-review.js').then(view => view.record(form,values));
-    return true;
-  }
-  if (form.classList.contains('assist-monitor')) {
-    void import('../views/assist-monitor.js').then(view => view.review(form, values));
-    return true;
-  }
-  if (form.classList.contains('assist-scope')) {
-    void import('../views/assist-improvement.js').then(view => view.changeScope(form, values));
-    return true;
-  }
-  if (form.id === 'shadow-mode') {
-    void import('../views/assist-shadow.js').then(view => view.changeMode(form, values));
-    return true;
-  }
   if (form.id === 'assist-report-filters') {
+    const base = state.page === 'assist' ? '#assist?view=report' : '#reports?view=assist';
     if (values.last30) {
-      setHash('#reports?view=assist'+(values.source==='policy'?'&source=policy':''));
+      setHash(base + (values.source === 'policy' ? '&source=policy' : ''));
       return true;
     }
-    const search = new URLSearchParams({ view:'assist' });
+    const search = new URLSearchParams({ view: state.page === 'assist' ? 'report' : 'assist' });
     for (const key of ['from','to','kind','provider','source']) if (values[key]) search.set(key, values[key]);
-    setHash('#reports?' + search);
+    setHash((state.page === 'assist' ? '#assist?' : '#reports?') + search);
     return true;
   }
   if (form.id.startsWith('monthly-')) {
@@ -378,15 +327,6 @@ export function submitForm(form, values) {
 }
 
 export async function action(name, button) {
-  if (name === 'gap-preview') {
-    const view = await import('../views/assist-gaps.js');
-    await view.previewGap(button);
-    return true;
-  }
-  if (name === 'shadow-refresh') {
-    setHash(location.hash);
-    return true;
-  }
   if (!name.startsWith('monthly-')) return false;
   return (await monthlyUi()).action(name, button);
 }
