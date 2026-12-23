@@ -258,7 +258,7 @@ function describeIssues(issues: ValidationIssue[]) {
 }
 
 function invalidCatalog(issues: ValidationIssue[]): never {
-  throw new HttpError(400, 'INVALID_CATALOG', describeIssues(issues));
+  throw new HttpError(400, 'INVALID_CATALOG', describeIssues(issues), { issues });
 }
 
 function operationConflict(message: string): never {

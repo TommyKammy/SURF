@@ -375,7 +375,9 @@ export default {
         }
       }
       if (error.status === 500) console.error(JSON.stringify({ correlation, code: error.code, errorType: err instanceof Error ? err.name : 'Unknown' }));
-      const response = json({ schemaVersion: 1, code: error.code, message: error.message, correlationId: correlation }, error.status);
+      const response = json({
+        schemaVersion: 1, ...(error.details ?? {}), code: error.code, message: error.message, correlationId: correlation,
+      }, error.status);
       if (error.status === 429) response.headers.set('retry-after','60');
       return harden(response);
     }

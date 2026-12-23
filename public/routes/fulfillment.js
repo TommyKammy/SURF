@@ -18,6 +18,35 @@ const checks = {
 };
 const checkShort = { asset_recall: '資産の回収', account_disabled: 'アカウントの停止', license_recall: 'ライセンスの回収' };
 
+function taskSlug(value, maxLength = 40) {
+  const parts = String(value ?? '')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/).filter(Boolean);
+  if (!parts.length) return '';
+  let slug = parts.join('-').replace(/^-+|-+$/g, '').slice(0, maxLength).replace(/-+$/g, '');
+  if (!slug) return '';
+  if (!/^[a-z]/.test(slug)) slug = ('task-' + slug).slice(0, maxLength).replace(/-+$/g, '');
+  return slug;
+}
+
+export function autoTaskKey(title, taken = [], fallback = 'task') {
+  let base = taskSlug(title, 40);
+  if (!base) {
+    base = String(fallback ?? '').trim().toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    if (!base || !/^[a-z]/.test(base)) base = 'task';
+  }
+  const used = new Set((taken ?? []).map((entry) => String(entry ?? '')));
+  if (!used.has(base)) return base;
+  for (let index = 2; index < 10000; index += 1) {
+    const suffix = '-' + index;
+    const prefix = base.slice(0, Math.max(0, 40 - suffix.length)).replace(/-+$/g, '');
+    const candidate = (prefix || 't') + suffix;
+    if (!used.has(candidate)) return candidate;
+  }
+  return base.slice(0, 40);
+}
+
 function option(value, text, selected) {
   return `<option value="${e(value)}"${value === selected ? ' selected' : ''}>${e(text)}</option>`;
 }
@@ -40,7 +69,7 @@ function taskRow(task, data, index) {
     <legend>作業 <span data-task-number>${index + 1}</span></legend>
     <div class="form-grid">
       <label>題名<input data-name="title" required maxlength="60" value="${e(task.title ?? '')}"></label>
-      <label>キー（英小文字）<input data-name="key" required maxlength="40" pattern="[a-z][a-z0-9\\-]*" value="${e(task.key ?? '')}"></label>
+      <label>キー（英小文字）<input data-name="key" required maxlength="40" pattern="[a-z][a-z0-9\\-]*" data-auto="${task.key ? 'false' : 'true'}" value="${e(task.key ?? '')}"></label>
     </div>
     <div class="form-grid">
       <label>担当グループ<select data-name="groupId" required>
@@ -84,7 +113,7 @@ function templateForm(data) {
 export async function render() {
   const { params, signal, user } = state;
   if (user.role !== 'admin') {
-    return `<div class="page-heading"><div><h1>入社・退職の作業</h1><p>このページは管理者だけが使えます。</p></div></div>`;
+    return `<div class="page-heading"><div><h1>承認後の作業</h1><p>このページは管理者だけが使えます。</p></div></div>`;
   }
   const id = params.get('id');
   const list = await api('fulfillment-templates', { signal });
@@ -93,13 +122,13 @@ export async function render() {
     try {
       const data = await api('fulfillment-templates/' + encodeURIComponent(id), { signal });
       if (signal.aborted) return null;
-      showDetail({ label: '入社・退職の作業', id, ref: '', title: data.item.title, body: templateForm(data) });
+      showDetail({ label: '承認後の作業', id, ref: '', title: data.item.title, body: templateForm(data) });
     } catch (error) {
       if (error.status === 401) throw error;
-      showDetailError({ label: '入社・退職の作業', id, title: '入社・退職の作業', error });
+      showDetailError({ label: '承認後の作業', id, title: '承認後の作業', error });
     }
   }
-  return `<div class="page-heading"><div><h1>入社・退職の作業</h1>
+  return `<div class="page-heading"><div><h1>承認後の作業</h1>
       <p>申請種別ごとに、承認後に並行して進める作業（担当グループ・期日・完了の確認）を定めます。保存するたびに新しい版になり、以後に承認された申請から使われます。</p></div></div>
     <section class="card list"><div class="card-heading"><h2>申請種別</h2></div>
       ${list.items.length ? list.items.map((item) => itemRow(item, id)).join('') : empty('申請種別がありません。')}
@@ -112,7 +141,17 @@ function renumber(form) {
 
 export function submitForm(form, values) {
   if (form.id !== 'fulfillment-template') return false;
-  const tasks = [...form.querySelectorAll('[data-task-rows] [data-task-row]')].map((row) => {
+  const rows = [...form.querySelectorAll('[data-task-rows] [data-task-row]')];
+  const keyInputs = rows.map((row) => row.querySelector('[data-name="key"]'));
+  for (let index = 0; index < rows.length; index += 1) {
+    const input = keyInputs[index];
+    if (!input || input.value.trim()) continue;
+    const others = keyInputs.filter((_, other) => other !== index)
+      .map((entry) => entry?.value.trim() ?? '').filter(Boolean);
+    const title = rows[index].querySelector('[data-name="title"]')?.value ?? '';
+    input.value = autoTaskKey(title, others, 'task');
+  }
+  const tasks = rows.map((row) => {
     const value = (name) => row.querySelector(`[data-name="${name}"]`)?.value ?? '';
     return {
       key: value('key').trim(), title: value('title').trim(), groupId: value('groupId'),
@@ -125,14 +164,46 @@ export function submitForm(form, values) {
   return true;
 }
 
+export function input(event) {
+  if (!event.target?.matches) return false;
+  const form = event.target.closest?.('#fulfillment-template');
+  if (!form) return false;
+  if (event.target.matches('[data-name="key"]')) {
+    event.target.dataset.auto = 'false';
+    return false;
+  }
+  if (event.target.matches('[data-name="title"]')) {
+    const row = event.target.closest('[data-task-row]');
+    const key = row?.querySelector('[data-name="key"]');
+    if (key && (key.dataset.auto === 'true' || !key.value.trim())) {
+      const others = [...form.querySelectorAll('[data-task-rows] [data-task-row] [data-name="key"]')]
+        .filter((entry) => entry !== key).map((entry) => entry.value.trim()).filter(Boolean);
+      const generated = autoTaskKey(event.target.value, others, key.value.trim() || 'task');
+      if (generated) {
+        key.value = generated;
+        key.dataset.auto = 'true';
+      }
+    }
+  }
+  return false;
+}
+
 export async function action(name, button) {
   if (name === 'fulfillment-add-task') {
     const form = button.closest('form');
     const template = form?.querySelector('[data-task-template]');
     if (!template) return true;
+    const existing = [...form.querySelectorAll('[data-task-rows] [data-task-row] [data-name="key"]')]
+      .map((entry) => entry.value.trim()).filter(Boolean);
     form.querySelector('[data-task-rows]').append(template.content.cloneNode(true));
+    const row = form.querySelector('[data-task-rows] [data-task-row]:last-child');
+    const key = row?.querySelector('[data-name="key"]');
+    if (key) {
+      key.value = autoTaskKey('', existing, 'task');
+      key.dataset.auto = 'true';
+    }
     renumber(form);
-    form.querySelector('[data-task-rows] [data-task-row]:last-child [data-name="title"]')?.focus();
+    row?.querySelector('[data-name="title"]')?.focus();
     return true;
   }
   if (name === 'fulfillment-remove-task') {

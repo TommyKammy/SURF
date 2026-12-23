@@ -18,6 +18,138 @@ const canvasStartKey = '$start';
 const canvasEndKey = '$end';
 const canvasStepKeyPattern = /^[a-z][a-z0-9-]{0,39}$/;
 const canvasCoordinateLimit = 1_000_000;
+const itemIdPattern = /^[a-z][a-z-]{1,39}$/;
+const reservedItemIds = new Set(['options', 'new', 'draft', 'publish', 'preview', 'validate', 'revisions', 'diff']);
+const fieldKeyPattern = /^[a-z][a-zA-Z0-9]{0,39}$/;
+const taskKeyPattern = /^[a-z][a-z0-9-]{0,39}$/;
+
+function shortHash(text) {
+  let hash = 5381;
+  for (const char of String(text ?? '')) hash = ((hash * 33) ^ char.codePointAt(0)) >>> 0;
+  return hash.toString(36).padStart(4, '0').slice(0, 5);
+}
+
+function uniqueKey(base, taken, maxLength, suffixSeparator = '') {
+  const used = new Set((taken ?? []).map((entry) => String(entry ?? '')));
+  const clean = String(base ?? '');
+  if (!clean) return '';
+  if (!used.has(clean) && clean.length <= maxLength) return clean;
+  for (let index = 2; index < 10000; index += 1) {
+    const suffix = suffixSeparator + index;
+    const prefix = clean.slice(0, Math.max(0, maxLength - suffix.length)).replace(/[-_]+$/g, '');
+    const candidate = (prefix || clean.slice(0, 1)) + suffix;
+    if (!used.has(candidate) && candidate.length <= maxLength) return candidate;
+  }
+  return clean.slice(0, maxLength);
+}
+
+function letterSuffix(index) {
+  let value = Math.max(1, index);
+  let letters = '';
+  while (value > 0) {
+    value -= 1;
+    letters = String.fromCharCode(97 + (value % 26)) + letters;
+    value = Math.floor(value / 26);
+  }
+  return letters;
+}
+
+function uniqueItemId(base, taken) {
+  const used = new Set((taken ?? []).map((entry) => String(entry ?? '')));
+  const available = (candidate) => !used.has(candidate) && !reservedItemIds.has(candidate) && itemIdPattern.test(candidate);
+  if (available(base)) return base;
+  for (let index = 2; index < 10000; index += 1) {
+    const suffix = '-' + letterSuffix(index);
+    const prefix = base.slice(0, Math.max(1, 40 - suffix.length)).replace(/-+$/g, '');
+    const candidate = prefix + suffix;
+    if (available(candidate)) return candidate;
+  }
+  return base;
+}
+
+function itemSlugBase(title, maxLength = 40) {
+  const parts = asciiParts(title)
+    .map((part) => part.replace(/[^a-z]/g, ''))
+    .filter(Boolean);
+  if (!parts.length) return '';
+  let slug = parts.join('-').slice(0, maxLength).replace(/^-+|-+$/g, '').replace(/-+$/g, '');
+  if (!slug || !/^[a-z]/.test(slug)) return '';
+  return slug;
+}
+
+function hashLetters(value) {
+  return shortHash(value).replace(/[0-9]/g, (digit) => String.fromCharCode(97 + Number(digit)));
+}
+
+function asciiParts(text) {
+  return String(text ?? '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+function slugBase(text, maxLength = 40) {
+  const parts = asciiParts(text);
+  if (!parts.length) return '';
+  let slug = parts.join('-').replace(/^-+|-+$/g, '').slice(0, maxLength).replace(/-+$/g, '');
+  if (!slug) return '';
+  if (!/^[a-z]/.test(slug)) slug = ('service-' + slug).slice(0, maxLength).replace(/-+$/g, '');
+  return slug;
+}
+
+export function autoItemId(title, taken = []) {
+  let base = itemSlugBase(title, 40);
+  if (!base || base.length < 2) {
+    base = 'service-' + hashLetters(title);
+    if (base.length < 2) base = 'service';
+  }
+  base = base.slice(0, 40).replace(/-+$/g, '');
+  if (base.length < 2) base = 'service-' + hashLetters(title || 'service');
+  if (!/^[a-z]/.test(base)) base = 'service-' + base;
+  base = base.replace(/[^a-z-]/g, '').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
+  if (base.length < 2) base = 'service-' + hashLetters(title || 'service');
+  if (reservedItemIds.has(base)) {
+    base = ('service-' + base).slice(0, 40).replace(/-+$/g, '');
+    if (base.length < 2 || reservedItemIds.has(base)) base = 'service-' + hashLetters(title || base);
+  }
+  return uniqueItemId(base, taken);
+}
+
+export function autoFieldKey(label, taken = []) {
+  const parts = asciiParts(label);
+  if (!parts.length) return '';
+  let base = parts[0] + parts.slice(1).map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join('');
+  base = base.replace(/[^a-zA-Z0-9]/g, '');
+  if (!base) return '';
+  if (!/^[a-z]/.test(base)) base = 'field' + base;
+  base = base.slice(0, 40);
+  if (['constructor', 'prototype'].includes(base)) base += 'Field';
+  if (!fieldKeyPattern.test(base)) return '';
+  return uniqueKey(base, taken, 40, '');
+}
+
+export function autoStepKey(title, taken = []) {
+  const base = slugBase(title, 40);
+  if (!base || !canvasStepKeyPattern.test(base)) return '';
+  return uniqueKey(base, taken, 40, '-');
+}
+
+export function autoTaskKey(title, taken = [], fallback = 'task') {
+  let base = slugBase(title, 40);
+  if (!base || !taskKeyPattern.test(base)) {
+    base = String(fallback ?? '').trim().toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    if (!base || !/^[a-z]/.test(base)) base = 'task';
+  }
+  if (!taskKeyPattern.test(base)) base = 'task';
+  return uniqueKey(base, taken, 40, '-');
+}
+
+export function approverPickerVisibility(kind) {
+  return { approver: kind === 'fixed', group: kind === 'group' };
+}
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => ({
@@ -184,6 +316,17 @@ function ensureStyles() {
     .designer-toolbar .spacer{flex:1 1 auto}
     .designer-section{border-top:1px solid var(--ui-edge,#d8dce5);padding:18px 0;min-width:0}
     .designer-section:first-child{border-top:0}
+    .designer-tabs{display:flex;flex-wrap:wrap;gap:4px;border-bottom:1px solid var(--ui-edge,#d8dce5);margin:12px 0 4px}
+    .designer-tabs [role="tab"]{display:inline-flex;align-items:center;min-height:38px;padding:6px 12px;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--ui-muted,#5f6b7a);font:inherit;font-size:13px;font-weight:600;cursor:pointer;white-space:normal}
+    .designer-tabs [role="tab"]:hover{color:var(--ui-text,#2b2b2b)}
+    .designer-tabs [role="tab"][aria-selected="true"]{color:var(--ui-accent-text,#2855c7);border-bottom-color:var(--ui-accent,#2855c7);font-weight:700}
+    .designer-panel[hidden]{display:none}
+    .designer-advanced{border:1px solid var(--ui-line,#e3e6ed);border-radius:8px;padding:8px 10px;margin:8px 0;background:var(--ui-sidebar,#f8f9fb);min-width:0}
+    .designer-advanced>summary{cursor:pointer;color:var(--ui-muted,#5f6b7a);font-size:12px;font-weight:600;outline-offset:3px}
+    .designer-advanced[open]>summary{margin-bottom:8px}
+    .designer-hint{display:block;font-weight:400;font-size:11px;color:var(--ui-muted,#5f6b7a)}
+    .designer-invalid, .designer-has-error input:invalid{outline:2px solid var(--ui-urgent,#a12a2a);outline-offset:1px}
+    .designer-field.designer-field-invalid,.designer-step.designer-step-invalid{border-color:var(--ui-urgent,#a12a2a);box-shadow:0 0 0 2px color-mix(in srgb,var(--ui-urgent,#a12a2a) 18%,transparent)}
     .designer-field{border:1px solid var(--ui-edge,#d8dce5);border-radius:8px;padding:12px;margin:10px 0;background:var(--ui-control,#fff);min-width:0}
     .designer-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
     @container (min-width:560px){.designer-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -204,6 +347,7 @@ function ensureStyles() {
     .designer-diff code{white-space:pre-wrap;overflow-wrap:anywhere}
     .designer-error{color:var(--ui-urgent,#a12a2a);font-size:12px;margin:6px 0;overflow-wrap:anywhere}
     .designer-message{font-size:12px;color:var(--ui-muted,#5f6b7a);margin:6px 0;overflow-wrap:anywhere}
+    .designer-warning{margin:8px 0;padding:8px 10px;border:1px solid color-mix(in srgb,var(--ui-attention-text,#6d4b00) 35%,var(--ui-edge,#d8dce5));border-radius:7px;background:var(--ui-attention,#fff4d6);color:var(--ui-attention-text,#6d4b00);font-size:12px;overflow-wrap:anywhere}
     .designer-list .operation-row strong small{display:block}
     .designer-review{display:grid;gap:14px;container-type:inline-size}
     .designer-review h3{font-size:.9rem;margin:0 0 5px}
@@ -237,7 +381,10 @@ function ensureStyles() {
     .designer-canvas-errors ul{margin:0;padding-inline-start:1.2rem}
     .designer-canvas-errors li+li{margin-top:2px}
     .designer-canvas-foot{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 18px 14px;border-top:1px solid var(--ui-edge);background:var(--ui-sidebar)}
+    .designer-canvas-notes{flex:1 1 420px;min-width:0}
     .designer-canvas-foot p{flex:1 1 420px;min-width:0;margin:0;color:var(--ui-muted);font-size:12px;overflow-wrap:anywhere}
+    .designer-canvas-notes p{flex:none;margin:0 0 2px}
+    .designer-canvas-errors p{margin:0}
     .designer-canvas-foot .designer-actions{margin:0;flex:0 1 auto}
     @media(max-width:760px){
       .designer-canvas-dialog{width:100vw;height:100dvh;border-radius:0}
@@ -263,7 +410,7 @@ function ensureStyles() {
   designerSheet = style;
 }
 
-async function request(path, { method = 'GET', body, operation } = {}) {
+async function request(path, { method = 'GET', body, operation, signal } = {}) {
   const headers = { 'cache-control': 'no-store' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (operation) headers['idempotency-key'] = operation;
@@ -271,6 +418,7 @@ async function request(path, { method = 'GET', body, operation } = {}) {
     method,
     headers,
     credentials: 'same-origin',
+    signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   let data = null;
@@ -279,6 +427,32 @@ async function request(path, { method = 'GET', body, operation } = {}) {
     const error = new Error(data?.message ?? t('処理を完了できませんでした。'));
     error.status = response.status;
     error.code = data?.code;
+    if (Array.isArray(data?.issues)) error.issues = data.issues;
+    if (data?.path !== undefined) error.path = data.path;
+    throw error;
+  }
+  return data;
+}
+
+async function fulfillmentRequest(path, { method = 'GET', body, operation, signal } = {}) {
+  const headers = { 'cache-control': 'no-store' };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (operation) headers['idempotency-key'] = operation;
+  const response = await fetch('/api/v1/fulfillment-templates' + path, {
+    method,
+    headers,
+    credentials: 'same-origin',
+    signal,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  let data = null;
+  try { data = await response.json(); } catch { data = null; }
+  if (!response.ok) {
+    const error = new Error(data?.message ?? t('処理を完了できませんでした。'));
+    error.status = response.status;
+    error.code = data?.code;
+    if (Array.isArray(data?.issues)) error.issues = data.issues;
+    if (data?.path !== undefined) error.path = data.path;
     throw error;
   }
   return data;
@@ -312,38 +486,48 @@ function optionSelect(entries, selected, placeholder) {
     `<option value="${esc(value)}" ${String(selected ?? '') === String(value) ? 'selected' : ''}>${esc(label)}</option>`).join('');
 }
 
-function fieldEditor(field, index, fields) {
+function fieldEditor(field, index, fields, options = {}) {
   const earlier = fields.slice(0, index);
   const condition = field.visibleWhen ?? null;
   const referenced = condition ? fields.find((entry) => entry.key === condition.field) : null;
   const optionChoices = referenced && (referenced.type === 'select' || referenced.type === 'multiselect')
     ? referenced.options ?? []
     : referenced?.type === 'checkbox' ? ['true', 'false'] : [];
+  const advancedOpen = options.advancedOpen === undefined
+    ? Boolean(condition || field.approvalOnly)
+    : options.advancedOpen !== false;
+  const keyManual = options.keyManual === true;
+  const keyAuto = options.keyAuto === true && !keyManual;
   return `<fieldset class="designer-field" data-field-index="${index}">
     <div class="designer-toolbar"><strong>${esc(tr('項目 {index}', { index: index + 1 }))}</strong><span class="spacer"></span>
       <button class="button secondary" type="button" data-designer="move-field-up" aria-label="${esc(tr('項目 {index} を上へ移動', { index: index + 1 }))}">↑</button>
       <button class="button secondary" type="button" data-designer="move-field-down" aria-label="${esc(tr('項目 {index} を下へ移動', { index: index + 1 }))}">↓</button>
       <button class="button secondary" type="button" data-designer="remove-field">${esc(t('削除'))}</button></div>
     <div class="designer-grid">
-      <label>${esc(t('キー'))}<input data-prop="key" value="${esc(field.key)}" maxlength="40" pattern="[a-z][a-zA-Z0-9]*" required></label>
       <label>${esc(t('項目名'))}<input data-prop="label" value="${esc(field.label)}" maxlength="80" required></label>
       <label>${esc(t('型'))}<select data-prop="type">${fieldTypeOptions(field.type)}</select></label>
       <label>${esc(t('必須'))}<select data-prop="required"><option value="false" ${!field.required ? 'selected' : ''}>${esc(t('任意'))}</option><option value="true" ${field.required ? 'selected' : ''}>${esc(t('必須'))}</option></select></label>
-      <label>${esc(t('承認者限定'))}<select data-prop="approvalOnly"><option value="false" ${!field.approvalOnly ? 'selected' : ''}>${esc(t('いいえ'))}</option><option value="true" ${field.approvalOnly ? 'selected' : ''}>${esc(t('はい'))}</option></select></label>
     </div>
     <label>${esc(t('補足'))}<input data-prop="description" value="${esc(field.description ?? '')}" maxlength="300"></label>
     ${field.type === 'text' || field.type === 'textarea' ? `<label>${esc(t('最大文字数'))}<input data-prop="maxLength" type="number" min="1" max="2000" value="${esc(field.maxLength ?? 200)}"></label>` : ''}
     ${field.type === 'select' || field.type === 'multiselect' ? `<label>${esc(t('選択肢（改行または読点区切り）'))}<textarea data-prop="options" rows="3">${esc(optionLines(field.options))}</textarea></label>` : ''}
     ${field.type === 'multiselect' ? `<label>${esc(t('最大選択数'))}<input data-prop="maxSelections" type="number" min="1" max="50" value="${esc(field.maxSelections ?? '')}"></label>` : ''}
     ${field.type === 'number' || field.type === 'date' ? `<div class="designer-grid"><label>${esc(t('最小'))}<input data-prop="min" type="${field.type === 'number' ? 'number' : 'date'}" value="${esc(field.min ?? '')}"></label><label>${esc(t('最大'))}<input data-prop="max" type="${field.type === 'number' ? 'number' : 'date'}" value="${esc(field.max ?? '')}"></label></div>` : ''}
-    <div class="designer-grid">
-      <label>${esc(t('表示条件の項目'))}<select data-prop="conditionField"><option value="">${esc(t('常に表示'))}</option>${earlier.map((entry) =>
-        `<option value="${esc(entry.key)}" ${condition?.field === entry.key ? 'selected' : ''}>${esc(entry.label)}</option>`).join('')}</select></label>
-      <label>${esc(t('演算子'))}<select data-prop="conditionOperator">${operators.map(([value, label]) =>
-        `<option value="${value}" ${condition?.operator === value ? 'selected' : ''}>${esc(t(label))}</option>`).join('')}</select></label>
-      <label>${esc(t('比較値'))}${optionChoices.length ? `<select data-prop="conditionValue"><option value="">${esc(t('選択してください'))}</option>${optionChoices.map((option) =>
-        `<option value="${esc(option)}" ${condition?.value === option ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select>` : `<input data-prop="conditionValue" value="${esc(condition?.value ?? '')}" maxlength="200">`}</label>
-    </div>
+    <details class="designer-advanced" data-designer-advanced="field"${advancedOpen ? ' open' : ''}>
+      <summary>${esc(t('詳細設定（キー・承認者限定・表示条件）'))}</summary>
+      <div class="designer-grid">
+        <label>${esc(t('キー'))}<input data-prop="key" value="${esc(field.key)}" maxlength="40" pattern="[a-z][a-zA-Z0-9]*" data-auto="${keyAuto ? 'true' : 'false'}" data-manual-key="${keyManual ? 'true' : 'false'}" required></label>
+        <label>${esc(t('承認者限定'))}<select data-prop="approvalOnly"><option value="false" ${!field.approvalOnly ? 'selected' : ''}>${esc(t('いいえ'))}</option><option value="true" ${field.approvalOnly ? 'selected' : ''}>${esc(t('はい'))}</option></select></label>
+      </div>
+      <div class="designer-grid">
+        <label>${esc(t('表示条件の項目'))}<select data-prop="conditionField"><option value="">${esc(t('常に表示'))}</option>${earlier.map((entry) =>
+          `<option value="${esc(entry.key)}" ${condition?.field === entry.key ? 'selected' : ''}>${esc(entry.label)}</option>`).join('')}</select></label>
+        <label>${esc(t('演算子'))}<select data-prop="conditionOperator">${operators.map(([value, label]) =>
+          `<option value="${value}" ${condition?.operator === value ? 'selected' : ''}>${esc(t(label))}</option>`).join('')}</select></label>
+        <label>${esc(t('比較値'))}${optionChoices.length ? `<select data-prop="conditionValue"><option value="">${esc(t('選択してください'))}</option>${optionChoices.map((option) =>
+          `<option value="${esc(option)}" ${condition?.value === option ? 'selected' : ''}>${esc(option)}</option>`).join('')}</select>` : `<input data-prop="conditionValue" value="${esc(condition?.value ?? '')}" maxlength="200">`}</label>
+      </div>
+    </details>
   </fieldset>`;
 }
 
@@ -358,18 +542,23 @@ function stepEditor(step, index, options = {}) {
   const allGroups = Array.isArray(opts.groups) ? opts.groups : [];
   const staff = users.filter((user) => user.staff).map((user) => [user.id, `${user.name} · ${user.department ?? ''}`]);
   const groups = allGroups.filter((group) => group.active).map((group) => [group.id, group.name]);
+  const pickers = approverPickerVisibility(step.kind);
+  const keyAuto = opts.keyAuto === true;
   return `<fieldset class="designer-step" data-step-index="${index}">
     <div class="designer-toolbar"><strong>${esc(tr('承認段階 {index}', { index: index + 1 }))}</strong><span class="spacer"></span>
       <button class="button secondary" type="button" data-designer="move-step-up" aria-label="${esc(tr('承認段階 {index} を上へ移動', { index: index + 1 }))}">↑</button>
       <button class="button secondary" type="button" data-designer="move-step-down" aria-label="${esc(tr('承認段階 {index} を下へ移動', { index: index + 1 }))}">↓</button>
       <button class="button secondary" type="button" data-designer="remove-step">${esc(t('削除'))}</button></div>
     <div class="designer-grid">
-      <label>${esc(t('キー'))}<input data-prop="key" value="${esc(step.key)}" maxlength="40" required></label>
       <label>${esc(t('段階名'))}<input data-prop="title" value="${esc(step.title)}" maxlength="80" required></label>
       <label>${esc(t('種類'))}<select data-prop="kind"><option value="fixed" ${step.kind === 'fixed' ? 'selected' : ''}>${esc(t('指名した責任者'))}</option><option value="manager" ${step.kind === 'manager' ? 'selected' : ''}>${esc(t('申請者の上長'))}</option><option value="group" ${step.kind === 'group' ? 'selected' : ''}>${esc(t('承認グループ'))}</option></select></label>
-      <label>${esc(t('指名承認者'))}<select data-prop="approver_id">${optionSelect(withSelected(staff, step.approver_id), step.approver_id, '選択してください')}</select></label>
-      <label>${esc(t('承認グループ'))}<select data-prop="group_id">${optionSelect(withSelected(groups, step.group_id), step.group_id, '選択してください')}</select></label>
+      <label data-step-picker="approver"${pickers.approver ? '' : ' hidden'}>${esc(t('指名承認者'))}<select data-prop="approver_id"${pickers.approver ? '' : ' disabled'}>${optionSelect(withSelected(staff, step.approver_id), step.approver_id, '選択してください')}</select></label>
+      <label data-step-picker="group"${pickers.group ? '' : ' hidden'}>${esc(t('承認グループ'))}<select data-prop="group_id"${pickers.group ? '' : ' disabled'}>${optionSelect(withSelected(groups, step.group_id), step.group_id, '選択してください')}</select></label>
     </div>
+    <details class="designer-advanced" data-designer-advanced="step">
+      <summary>${esc(t('詳細設定（キー）'))}</summary>
+      <label>${esc(t('キー'))}<input data-prop="key" value="${esc(step.key)}" maxlength="40" pattern="[a-z][a-z0-9-]{0,39}" data-auto="${keyAuto ? 'true' : 'false'}" required></label>
+    </details>
   </fieldset>`;
 }
 
@@ -431,62 +620,89 @@ function editorHtml(item, options = {}) {
   const defaultRequester = users.find((user) => user.role === 'requester')?.id
     ?? users.find((user) => !user.staff)?.id
     ?? users[0]?.id;
-  return `<div class="designer-editor" data-item-id="${esc(value.item_id ?? '')}" data-draft-version="${esc(draft?.version ?? 0)}" data-base-revision="${esc(draft?.base_revision ?? published?.revision ?? '')}">
+  const sectionTabs = [
+    ['basics', '基本情報'],
+    ['fields', 'フォーム項目'],
+    ['approval', '承認経路'],
+    ['tasks', '承認後の作業'],
+    ['review', 'プレビュー・履歴'],
+  ];
+  const activeTab = sectionTabs.some(([name]) => name === opts.activeTab) ? opts.activeTab : 'basics';
+  const panelHidden = (name) => (name === activeTab ? '' : ' hidden');
+  const existing = Boolean(value.item_id || published || draft);
+  const tasksPanel = published
+    ? `<p class="designer-message">${esc(t('承認後の作業を読み込んでいます…'))}</p>`
+    : `<p class="designer-message" data-designer-tasks-empty>${esc(t('初版を公開すると、承認後に自動生成する作業タスクをここで設定できます。'))}</p>`;
+  return `<div class="designer-editor" data-item-id="${esc(value.item_id ?? '')}" data-draft-version="${esc(draft?.version ?? 0)}" data-base-revision="${esc(draft?.base_revision ?? published?.revision ?? '')}" data-active-tab="${esc(activeTab)}">
     <div class="designer-toolbar">
       <span class="designer-chip ${published ? 'published' : ''}">${published ? esc(tr('公開中 v{revision}', { revision: published.revision })) : esc(t('未公開'))}</span>
       ${draft ? `<span class="designer-chip draft">${esc(tr('下書き v{version}', { version: draft.version }))}${draft.restored_from ? ` · ${esc(tr('v{revision} から復元', { revision: draft.restored_from }))}` : ''}</span>` : ''}
       <span class="designer-chip unsaved" data-designer-unsaved hidden>${esc(t('未保存の変更'))}</span>
       <span class="spacer"></span>
+      <button class="button secondary" type="button" data-designer="open-canvas" aria-haspopup="dialog">${esc(t('ビジュアルエディタを開く'))}</button>
       ${draft ? `<button class="button secondary" type="button" data-designer="discard" title="${esc(t('保存済みの下書きを削除します。公開版は残ります。'))}">${esc(t('下書きを削除'))}</button>` : ''}
       <button class="button secondary" type="button" data-designer="diff">${esc(t('変更差分'))}</button>
       <button class="button primary" type="button" data-designer="publish">${esc(published ? t('新しい版として公開') : t('初版を公開'))}</button>
     </div>
+    <div class="designer-tabs" role="tablist" aria-label="${esc(t('編集セクション'))}">
+      ${sectionTabs.map(([name, label]) => `<button type="button" role="tab" id="designer-tab-${name}" data-designer-tab="${name}" aria-controls="designer-panel-${name}" aria-selected="${name === activeTab ? 'true' : 'false'}" tabindex="${name === activeTab ? '0' : '-1'}">${esc(t(label))}</button>`).join('')}
+    </div>
     <form data-designer-form="editor" novalidate>
       <input type="hidden" data-prop="canvas" value="${esc(canvasValue)}">
       <input type="hidden" data-prop="workflowRevision" value="${esc(workflowRevision)}">
-      <section class="designer-section">
-        <h2>${esc(t('サービス情報'))}</h2>
+      <section class="designer-section designer-panel" id="designer-panel-basics" role="tabpanel" aria-labelledby="designer-tab-basics" data-designer-panel="basics"${panelHidden('basics')}>
+        <h2>${esc(t('基本情報'))}</h2>
         <div class="designer-grid">
-          <label>${esc(t('サービスID'))}<input data-prop="item_id" value="${esc(value.item_id ?? '')}" ${published || draft ? 'readonly' : ''} maxlength="40" pattern="[a-z][a-z-]{1,39}" required></label>
           <label>${esc(t('サービス名'))}<input data-prop="title" value="${esc(source.title)}" maxlength="120" required></label>
           <label>${esc(t('業務カテゴリ'))}<select data-prop="category">${optionSelect(categoryOptions, source.category)}</select></label>
           <label>${esc(t('払い出し先グループ'))}<select data-prop="fulfillment_group_id">${optionSelect(groups, source.fulfillment_group_id)}</select></label>
         </div>
         <label>${esc(t('説明'))}<textarea data-prop="summary" rows="2" maxlength="600" required>${esc(source.summary)}</textarea></label>
+        <details class="designer-advanced" data-designer-advanced="item-id">
+          <summary>${esc(t('詳細設定（サービスID）'))}</summary>
+          <label>${esc(t('サービスID'))}<input data-prop="item_id" value="${esc(value.item_id ?? '')}" ${published || draft ? 'readonly' : ''} maxlength="40" pattern="[a-z][a-z-]{1,39}" data-auto="${existing ? 'false' : 'true'}" required></label>
+          <small class="designer-hint">${esc(t('英小文字とハイフン（2〜40文字）。新規作成時はサービス名から自動入力されます。'))}</small>
+        </details>
       </section>
-      <section class="designer-section">
+      <section class="designer-section designer-panel" id="designer-panel-fields" role="tabpanel" aria-labelledby="designer-tab-fields" data-designer-panel="fields"${panelHidden('fields')}>
         <div class="designer-toolbar"><h2>${esc(t('フォーム項目'))}</h2><span class="spacer"></span>
           <button class="button secondary" type="button" data-designer="add-field">${esc(t('＋ 項目を追加'))}</button></div>
         <p class="designer-message">${esc(t('項目は上から順に表示します。表示条件は前の項目だけを参照でき、非表示になった回答は保存・必須判定されません。'))}</p>
         <div data-designer-fields>${fields.map((entry, index) => fieldEditor(entry, index, fields)).join('')}</div>
       </section>
-      <section class="designer-section">
+      <section class="designer-section designer-panel" id="designer-panel-approval" role="tabpanel" aria-labelledby="designer-tab-approval" data-designer-panel="approval"${panelHidden('approval')}>
         <div class="designer-toolbar"><h2>${esc(t('承認経路'))}</h2><span class="spacer"></span>
-          <button class="button secondary" type="button" data-designer="open-canvas" aria-haspopup="dialog">${esc(t('ビジュアルエディタを開く'))}</button>
+          <button class="button primary" type="button" data-designer="open-canvas" aria-haspopup="dialog">${esc(t('ビジュアルエディタを開く'))}</button>
           <button class="button secondary" type="button" data-designer="add-step">${esc(t('＋ 承認段階を追加'))}</button></div>
         <p class="designer-message">${esc(t('1段なら単段承認、2段以上なら多段承認です。各段階は1名が判断し、申請者本人と重複する承認者は公開前の試行で検出します。'))}</p>
         <p class="designer-message">${esc(t('キャンバスでは接続線が承認順です。ノードの位置は見た目だけに使われ、フォーム項目と表示条件はそのまま保持されます。'))}</p>
         <div data-designer-steps>${steps.map((entry, index) => stepEditor(entry, index, options)).join('')}</div>
       </section>
-      <p class="designer-error" data-designer-error role="alert"></p>
-      <div class="designer-actions">
+      <p class="designer-error" data-designer-error role="alert" tabindex="-1"></p>
+      <div class="designer-actions" data-designer-editor-actions${activeTab === 'tasks' ? ' hidden' : ''}>
         <button class="button secondary" type="submit">${esc(t('下書きを保存'))}</button>
         <button class="button primary" type="button" data-designer="preview">${esc(t('下書きを保存して試す'))}</button>
       </div>
     </form>
-    <section class="designer-section" data-designer-preview-section>
-      <h2>${esc(t('申請者別プレビュー'))}</h2>
-      <p class="designer-message">${esc(t('申請は作成しません。依頼者を切り替え、条件分岐の両方を入力して経路と判断回数を確認できます。'))}</p>
-      <form data-designer-form="preview" class="designer-preview">
-        <div class="designer-grid"><label>${esc(t('試行する依頼者'))}<select data-preview-requester>${optionSelect(requesters, defaultRequester)}</select></label></div>
-        <div data-preview-fields></div>
-        <p class="designer-error" data-preview-error role="alert"></p>
-        <div class="designer-actions"><button class="button primary" type="submit">${esc(t('入力を確認'))}</button></div>
-        <div data-preview-result></div>
-      </form>
+    <section class="designer-section designer-panel" id="designer-panel-tasks" role="tabpanel" aria-labelledby="designer-tab-tasks" data-designer-panel="tasks"${panelHidden('tasks')}>
+      <h2>${esc(t('承認後の作業'))}</h2>
+      <div data-designer-tasks data-designer-tasks-item="${esc(value.item_id ?? '')}">${tasksPanel}</div>
     </section>
-    <section class="designer-section"><h2>${esc(t('変更差分'))}</h2><div data-designer-diff>${diffHtml(item.diff)}</div></section>
-    <section class="designer-section"><h2>${esc(t('公開履歴'))}</h2>${revisionHtml(item.revisions)}</section>
+    <section class="designer-section designer-panel" id="designer-panel-review" role="tabpanel" aria-labelledby="designer-tab-review" data-designer-panel="review"${panelHidden('review')}>
+      <section class="designer-section" data-designer-preview-section tabindex="-1">
+        <h2>${esc(t('申請者別プレビュー'))}</h2>
+        <p class="designer-message">${esc(t('申請は作成しません。依頼者を切り替え、条件分岐の両方を入力して経路と判断回数を確認できます。'))}</p>
+        <form data-designer-form="preview" class="designer-preview">
+          <div class="designer-grid"><label>${esc(t('試行する依頼者'))}<select data-preview-requester>${optionSelect(requesters, defaultRequester)}</select></label></div>
+          <div data-preview-fields></div>
+          <p class="designer-error" data-preview-error role="alert"></p>
+          <div class="designer-actions"><button class="button primary" type="submit">${esc(t('入力を確認'))}</button></div>
+          <div data-preview-result></div>
+        </form>
+      </section>
+      <section class="designer-section" data-designer-diff-section tabindex="-1"><h2>${esc(t('変更差分'))}</h2><div data-designer-diff>${diffHtml(item.diff)}</div></section>
+      <section class="designer-section"><h2>${esc(t('公開履歴'))}</h2>${revisionHtml(item.revisions)}</section>
+    </section>
   </div>`;
 }
 
@@ -534,41 +750,153 @@ function publishReviewHtml({ definition, changes, users = [], groups = [], publi
   </div>`;
 }
 
+const taskCheckLabels = [
+  ['none', '確認なし'],
+  ['asset_recall', '資産の回収（対象者の資産がなくなると完了できる）'],
+  ['account_disabled', 'アカウントの停止（対象者の利用者が無効になると完了できる）'],
+  ['license_recall', 'ライセンスの回収（対象者の SaaS の席がなくなると完了できる）'],
+];
+
+function designerTaskRow(task, data, index, options = {}) {
+  const dates = data.item.fields.filter((field) => field.type === 'date');
+  const keyAuto = options.keyAuto === true;
+  return `<fieldset class="designer-field designer-task-row" data-task-row>
+    <legend>${esc(t('作業'))} <span data-task-number>${index + 1}</span></legend>
+    <div class="designer-grid">
+      <label>${esc(t('題名'))}<input data-name="title" required maxlength="60" value="${esc(task.title ?? '')}"></label>
+      <label>${esc(t('担当グループ'))}<select data-name="groupId" required>
+        ${(data.groups ?? []).map((group) => `<option value="${esc(group.id)}"${group.id === (task.groupId ?? '') ? ' selected' : ''}>${esc(group.name)}</option>`).join('')}
+      </select></label>
+      <label>${esc(t('完了の確認'))}<select data-name="check">
+        ${taskCheckLabels.map(([value, label]) => `<option value="${esc(value)}"${value === (task.check ?? 'none') ? ' selected' : ''}>${esc(t(label))}</option>`).join('')}
+      </select></label>
+      <label>${esc(t('期日の基準'))}<select data-name="dueField">
+        <option value="approval"${(task.dueField ?? 'approval') === 'approval' ? ' selected' : ''}>${esc(t('承認日'))}</option>
+        ${dates.map((field) => `<option value="${esc(field.key)}"${field.key === (task.dueField ?? '') ? ' selected' : ''}>${esc(field.label)}</option>`).join('')}
+      </select></label>
+      <label>${esc(t('営業日（前はマイナス）'))}<input data-name="dueOffset" type="number" min="-60" max="60" step="1" value="${esc(task.dueOffset ?? 0)}"></label>
+    </div>
+    <label>${esc(t('手順メモ'))}<textarea data-name="note" maxlength="600" rows="2">${esc(task.note ?? '')}</textarea></label>
+    <details class="designer-advanced" data-designer-advanced="task">
+      <summary>${esc(t('詳細設定（キー）'))}</summary>
+      <label>${esc(t('キー'))}<input data-name="key" maxlength="40" pattern="[a-z][a-z0-9-]{0,39}" data-auto="${keyAuto ? 'true' : 'false'}" value="${esc(task.key ?? '')}"></label>
+    </details>
+    <div class="designer-actions"><button type="button" class="button secondary" data-designer="remove-task">${esc(t('この作業を削除'))}</button></div>
+  </fieldset>`;
+}
+
+function tasksFormHtml(data) {
+  const template = data.template ?? { subjectField: null, tasks: [] };
+  const texts = data.item.fields.filter((field) => field.type === 'text');
+  const nextRevision = Number(data.revision ?? 0) + 1;
+  const history = Array.isArray(data.history) ? data.history : [];
+  return `<form data-designer-form="tasks" class="designer-tasks-form" data-item="${esc(data.item.item_id)}" data-revision="${esc(data.revision ?? 0)}" novalidate>
+    <p class="designer-message">${esc(t('承認されると、作業チケットの下に作業ごとの子タスクを作ります。子タスクは依頼者に表示されず、依頼者は作業チケットで題名・状態・期日だけを見ます。期日は SLA の営業日カレンダーで数えます。'))}</p>
+    <label>${esc(t('対象者のメールアドレスの項目'))}<select name="subjectField">
+      <option value=""${template.subjectField ? '' : ' selected'}>${esc(t('なし'))}</option>
+      ${texts.map((field) => `<option value="${esc(field.key)}"${field.key === template.subjectField ? ' selected' : ''}>${esc(field.label)}</option>`).join('')}
+    </select><small class="designer-hint">${esc(t('退職のように既存の利用者が対象の場合に選びます。承認時に一致する利用者がいないと承認できません。資産の回収・アカウントの停止の確認に必要です。'))}</small></label>
+    <div data-designer-task-rows>${(template.tasks ?? []).map((task, index) => designerTaskRow(task, data, index)).join('')}</div>
+    <template data-designer-task-template>${designerTaskRow({ dueField: 'approval', dueOffset: 0, check: 'none', groupId: data.groups?.[0]?.id }, data, 0, { keyAuto: true })}</template>
+    <div class="designer-actions"><button type="button" class="button secondary" data-designer="add-task">${esc(t('＋ 作業を追加'))}</button></div>
+    <p class="designer-error" data-designer-tasks-error role="alert"></p>
+    <div class="designer-actions"><button class="button primary" type="submit">${esc(tr('保存（v{revision} として公開）', { revision: nextRevision }))}</button></div>
+    ${history.length ? `<details class="designer-advanced" data-designer-task-history><summary>${esc(t('版の履歴'))}</summary><ul class="designer-route">${history.map((entry) =>
+      `<li>v${esc(entry.revision)} · ${esc(t('作業'))} ${esc(entry.task_count)} · ${esc(entry.created_by ?? t('初期データ'))} · ${esc(entry.created_at ?? '')}</li>`).join('')}</ul></details>` : ''}
+  </form>`;
+}
+
+function collectTasks(form) {
+  const tasks = [...form.querySelectorAll('[data-designer-task-rows] [data-task-row]')].map((row) => {
+    const value = (name) => row.querySelector(`[data-name="${name}"]`)?.value ?? '';
+    return {
+      key: value('key').trim(),
+      title: value('title').trim(),
+      groupId: value('groupId'),
+      dueField: value('dueField'),
+      dueOffset: Number(value('dueOffset')),
+      check: value('check'),
+      note: value('note'),
+    };
+  });
+  return {
+    subjectField: form.querySelector('[name="subjectField"]')?.value || null,
+    tasks,
+  };
+}
+
+function syncTasksSchemaFields(panel, fields) {
+  const source = Array.isArray(fields) ? fields : [];
+  const texts = source.filter((field) => field?.type === 'text');
+  const dates = source.filter((field) => field?.type === 'date');
+  const unavailable = (key) => `${key} · ${t('利用できない参照')}`;
+  const subject = panel.querySelector('select[name="subjectField"]');
+  if (subject) {
+    const current = subject.value;
+    const entries = texts.map((field) => [field.key, field.label ?? field.key]);
+    if (current && !texts.some((field) => field.key === current)) entries.push([current, unavailable(current)]);
+    subject.innerHTML = `<option value=""${current ? '' : ' selected'}>${esc(t('なし'))}</option>` +
+      entries.map(([value, label]) =>
+        `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(label)}</option>`).join('');
+    subject.value = current;
+  }
+  const applyDueField = (select) => {
+    if (!select) return;
+    const current = select.value || 'approval';
+    const entries = dates.map((field) => [field.key, field.label ?? field.key]);
+    if (current !== 'approval' && !dates.some((field) => field.key === current)) {
+      entries.push([current, unavailable(current)]);
+    }
+    select.innerHTML = `<option value="approval"${current === 'approval' ? ' selected' : ''}>${esc(t('承認日'))}</option>` +
+      entries.map(([value, label]) =>
+        `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(label)}</option>`).join('');
+    select.value = current;
+  };
+  for (const row of panel.querySelectorAll('[data-designer-task-rows] [data-task-row]')) {
+    applyDueField(row.querySelector('[data-name="dueField"]'));
+  }
+  const template = panel.querySelector('[data-designer-task-template]');
+  if (template?.content) applyDueField(template.content.querySelector('[data-name="dueField"]'));
+}
+
+function fieldFromElement(element) {
+  const value = (prop) => element.querySelector(`[data-prop="${prop}"]`)?.value ?? '';
+  const type = value('type');
+  const field = {
+    key: value('key').trim(),
+    label: value('label').trim(),
+    type,
+    required: value('required') === 'true',
+    approvalOnly: value('approvalOnly') === 'true',
+  };
+  const description = value('description').trim();
+  if (description) field.description = description;
+  if (type === 'text' || type === 'textarea') field.maxLength = Number(value('maxLength') || 200);
+  if (type === 'select' || type === 'multiselect') field.options = readOptions(value('options'));
+  if (type === 'multiselect') {
+    const maximum = value('maxSelections');
+    if (maximum) field.maxSelections = Number(maximum);
+  }
+  if (type === 'number' || type === 'date') {
+    const min = value('min');
+    const max = value('max');
+    if (min !== '') field.min = type === 'number' ? Number(min) : min;
+    if (max !== '') field.max = type === 'number' ? Number(max) : max;
+  }
+  const conditionField = value('conditionField');
+  if (conditionField) {
+    const operator = value('conditionOperator') || 'equals';
+    const condition = { field: conditionField, operator };
+    if (operator !== 'empty' && operator !== 'notEmpty') condition.value = value('conditionValue');
+    field.visibleWhen = condition;
+  }
+  return field;
+}
+
 function collectEditor(form) {
   const root = form.closest('.designer-editor');
   const value = (scope, prop) => scope.querySelector(`[data-prop="${prop}"]`)?.value ?? '';
-  const fields = [...form.querySelectorAll('[data-field-index]')].map((element) => {
-    const type = value(element, 'type');
-    const field = {
-      key: value(element, 'key').trim(),
-      label: value(element, 'label').trim(),
-      type,
-      required: value(element, 'required') === 'true',
-      approvalOnly: value(element, 'approvalOnly') === 'true',
-    };
-    const description = value(element, 'description').trim();
-    if (description) field.description = description;
-    if (type === 'text' || type === 'textarea') field.maxLength = Number(value(element, 'maxLength') || 200);
-    if (type === 'select' || type === 'multiselect') field.options = readOptions(value(element, 'options'));
-    if (type === 'multiselect') {
-      const maximum = value(element, 'maxSelections');
-      if (maximum) field.maxSelections = Number(maximum);
-    }
-    if (type === 'number' || type === 'date') {
-      const min = value(element, 'min');
-      const max = value(element, 'max');
-      if (min !== '') field.min = type === 'number' ? Number(min) : min;
-      if (max !== '') field.max = type === 'number' ? Number(max) : max;
-    }
-    const conditionField = value(element, 'conditionField');
-    if (conditionField) {
-      const operator = value(element, 'conditionOperator') || 'equals';
-      const condition = { field: conditionField, operator };
-      if (operator !== 'empty' && operator !== 'notEmpty') condition.value = value(element, 'conditionValue');
-      field.visibleWhen = condition;
-    }
-    return field;
-  });
+  const fields = [...form.querySelectorAll('[data-field-index]')].map(fieldFromElement);
   const steps = [...form.querySelectorAll('[data-step-index]')].map((element) => {
     const kind = value(element, 'kind');
     const step = { key: value(element, 'key').trim(), title: value(element, 'title').trim(), kind };
@@ -668,6 +996,16 @@ export function startCatalogDesigner({
   let current = null;
   let query = '';
   let baseline = null;
+  let activeTab = 'basics';
+  let tasksToken = 0;
+  let tasksAbort = null;
+  let tasksBaseline = null;
+  let tasksData = null;
+  let tasksSaving = false;
+  let createdDraftPending = null;
+  let savingDraft = false;
+  let draftSavePromise = null;
+  const draftBusyControls = new Map();
   let leavePrompt = null;
   let activeDialog = null;
   let canvasSession = null;
@@ -732,10 +1070,31 @@ export function startCatalogDesigner({
     return form ? JSON.stringify(collectEditor(form)) : null;
   }
 
-  function hasUnsavedChanges() {
-    if (!isCurrent() || detailEl.hidden || baseline === null) return false;
+  function tasksSnapshot() {
+    const form = detailEl.querySelector('[data-designer-form="tasks"]');
+    return form ? JSON.stringify(collectTasks(form)) : null;
+  }
+
+  function editorDirty() {
+    if (baseline === null) return false;
     const snapshot = editorSnapshot();
     return snapshot !== null && snapshot !== baseline;
+  }
+
+  function tasksDirty() {
+    if (tasksBaseline === null) return false;
+    const snapshot = tasksSnapshot();
+    return snapshot !== null && snapshot !== tasksBaseline;
+  }
+
+  function hasUnsavedChanges() {
+    if (!isCurrent() || detailEl.hidden) return false;
+    return editorDirty() || tasksDirty();
+  }
+
+  function canvasHasUnsavedChanges() {
+    const session = canvasSession;
+    return Boolean(session && (session.saving || (session.dirty && !session.applied)));
   }
 
   function updateUnsavedChip() {
@@ -746,6 +1105,36 @@ export function startCatalogDesigner({
   function setBaseline() {
     baseline = editorSnapshot();
     updateUnsavedChip();
+  }
+
+  function resetTasksSession() {
+    tasksToken += 1;
+    try { tasksAbort?.abort(); } catch { /* already settled */ }
+    tasksAbort = null;
+    tasksData = null;
+    tasksBaseline = null;
+  }
+
+  function activateTab(name, { focus = false } = {}) {
+    const root = detailEl.querySelector('.designer-editor');
+    if (!root) return;
+    const tabs = [...root.querySelectorAll('[data-designer-tab]')];
+    if (!tabs.some((tab) => tab.dataset.designerTab === name)) return;
+    activeTab = name;
+    root.dataset.activeTab = name;
+    for (const tab of tabs) {
+      const selected = tab.dataset.designerTab === name;
+      tab.setAttribute('aria-selected', selected ? 'true' : 'false');
+      tab.tabIndex = selected ? 0 : -1;
+      if (selected && focus) tab.focus({ preventScroll: true });
+    }
+    for (const panel of root.querySelectorAll('[data-designer-panel]')) {
+      panel.hidden = panel.dataset.designerPanel !== name;
+    }
+    const editorActions = root.querySelector('[data-designer-editor-actions]');
+    if (editorActions) editorActions.hidden = name === 'tasks';
+    if (name === 'tasks') void loadTasks();
+    if (name === 'review') renderPreviewFields();
   }
 
   function canvasCloseButton() {
@@ -773,6 +1162,7 @@ export function startCatalogDesigner({
   function requestCloseCanvas() {
     const session = canvasSession;
     if (!session) return true;
+    if (session.saving) return false;
     if (session.applied || !session.dirty) {
       closeCanvas();
       return true;
@@ -862,10 +1252,14 @@ export function startCatalogDesigner({
         <div class="designer-canvas-errors" data-canvas-errors role="alert" hidden></div>
       </div>
       <footer class="designer-canvas-foot">
-        <p>${esc(t('キャンバスの編集は「フォームに反映」を押すまで下書きに保存されません。反映後に下書き保存・試行・公開してください。試行は申請を作成しません。'))}</p>
+        <div class="designer-canvas-notes">
+          <p>${esc(t('キャンバスの編集は「フォームに反映」を押すまで下書きに保存されません。反映後に下書き保存・試行・公開してください。試行は申請を作成しません。'))}</p>
+          <p>${esc(t('キャンバス内の「実行」は安全な模擬実行（シミュレーション）のみで、実際の申請や処理は作成しません。'))}</p>
+        </div>
         <div class="designer-actions">
           <button class="button secondary" type="button" data-canvas-action="close">${esc(t('キャンバスを閉じる'))}</button>
-          <button class="button primary" type="button" data-canvas-action="apply" disabled>${esc(t('フォームに反映'))}</button>
+          <button class="button secondary" type="button" data-canvas-action="apply" disabled>${esc(t('フォームに反映'))}</button>
+          <button class="button primary" type="button" data-canvas-action="apply-save" data-designer="canvas-apply-save" disabled>${esc(t('フォームに反映して下書き保存'))}</button>
         </div>
       </footer>
     </div>`;
@@ -874,15 +1268,18 @@ export function startCatalogDesigner({
     const status = dialog.querySelector('[data-canvas-status]');
     const errors = dialog.querySelector('[data-canvas-errors]');
     const applyButton = dialog.querySelector('[data-canvas-action="apply"]');
+    const applySaveButton = dialog.querySelector('[data-canvas-action="apply-save"]');
     let latestGraph = initialGraph;
     const session = {
       dialog,
       editor: null,
       dirty: false,
       applied: false,
+      saving: false,
       focus: () => host?.shadowRoot?.querySelector('.canvas')?.focus?.({ preventScroll: true }),
     };
     const renderCanvasState = () => {
+      if (session.saving) return;
       const result = canvasWorkflowFromGraph(latestGraph, definition.workflow);
       if (result.ok) {
         status.textContent = tr('{count}段階 · 保存できます', { count: result.workflow.steps.length });
@@ -890,13 +1287,29 @@ export function startCatalogDesigner({
         errors.hidden = true;
         errors.innerHTML = '';
         applyButton.disabled = false;
+        applySaveButton.disabled = false;
       } else {
         status.textContent = t('確認が必要です');
         status.dataset.state = 'error';
         errors.hidden = false;
         errors.innerHTML = `<ul>${result.issues.slice(0, 12).map((entry) => `<li>${esc(entry.message)}</li>`).join('')}</ul>`;
         applyButton.disabled = true;
+        applySaveButton.disabled = true;
       }
+    };
+    const setCanvasSaving = (saving) => {
+      session.saving = saving;
+      if (saving) dialog.setAttribute('aria-busy', 'true');
+      else dialog.removeAttribute('aria-busy');
+      try { session.editor?.setPresentation?.({ readonly: saving }); } catch { /* canvas editor is read-only */ }
+      for (const button of dialog.querySelectorAll('[data-canvas-action]')) {
+        if (button === applyButton || button === applySaveButton) {
+          if (saving) button.disabled = true;
+        } else {
+          button.disabled = saving;
+        }
+      }
+      if (!saving) renderCanvasState();
     };
     try {
       session.editor = createWorkflowEditor(host, {
@@ -907,6 +1320,7 @@ export function startCatalogDesigner({
         onChange(next) {
           latestGraph = next;
           session.dirty = true;
+          session.applied = false;
           renderCanvasState();
         },
       });
@@ -948,16 +1362,23 @@ export function startCatalogDesigner({
     canvasSession = session;
     dialog.addEventListener('cancel', (event) => {
       event.preventDefault();
+      event.stopImmediatePropagation();
       requestCloseCanvas();
-    });
-    dialog.addEventListener('click', (event) => {
+    }, true);
+    dialog.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      requestCloseCanvas();
+    }, true);
+    dialog.addEventListener('click', async (event) => {
       const action = event.target.closest('[data-canvas-action]')?.dataset.canvasAction;
       if (!action) return;
       if (action === 'close') {
         requestCloseCanvas();
         return;
       }
-      if (action !== 'apply' || !isCurrent() || view !== viewSerial) return;
+      if (!['apply', 'apply-save'].includes(action) || !isCurrent() || view !== viewSerial || session.saving) return;
       const result = canvasWorkflowFromGraph(session.editor.getWorkflow(), definition.workflow);
       if (!result.ok) {
         renderCanvasState();
@@ -969,11 +1390,41 @@ export function startCatalogDesigner({
       container.innerHTML = result.workflow.steps.map((entry, index) => stepEditor(entry, index, options ?? {})).join('');
       const canvasInput = liveForm.querySelector('[data-prop="canvas"]');
       if (canvasInput) canvasInput.value = JSON.stringify(result.workflow.canvas);
-      session.applied = true;
-      session.dirty = false;
       updateUnsavedChip();
-      notify(t('承認経路をフォームに反映しました。下書き保存・試行・公開に反映されます。'));
-      closeCanvas();
+      if (action === 'apply') {
+        notify(t('承認経路をフォームに反映しました。下書き保存・試行・公開に反映されます。'));
+        closeCanvas();
+        return;
+      }
+      setCanvasSaving(true);
+      status.textContent = t('保存しています…');
+      status.dataset.state = '';
+      errors.hidden = true;
+      errors.innerHTML = '';
+      try {
+        await saveEditor();
+        if (canvasSession !== session) return;
+        session.applied = true;
+        session.dirty = false;
+        session.saving = false;
+        closeCanvas();
+      } catch (failure) {
+        if (canvasSession !== session) return;
+        session.applied = false;
+        session.dirty = true;
+        setCanvasSaving(false);
+        if (!isCurrent()) {
+          closeCanvas({ restoreFocus: false });
+          return;
+        }
+        status.textContent = t('保存に失敗しました');
+        status.dataset.state = 'error';
+        errors.hidden = false;
+        errors.innerHTML = `<p>${esc(failureText(failure))}</p>`;
+        const latest = canvasWorkflowFromGraph(session.editor.getWorkflow(), definition.workflow);
+        applyButton.disabled = !latest.ok;
+        applySaveButton.disabled = !latest.ok;
+      }
     });
     renderCanvasState();
     dialog.showModal();
@@ -1052,20 +1503,518 @@ export function startCatalogDesigner({
     });
   }
 
+  function clearEditorInvalid(root = detailEl) {
+    root.querySelectorAll('.designer-invalid').forEach((element) => element.classList.remove('designer-invalid'));
+    root.querySelectorAll('[aria-invalid="true"]').forEach((element) => element.removeAttribute('aria-invalid'));
+    root.querySelectorAll('.designer-field-invalid').forEach((element) => element.classList.remove('designer-field-invalid'));
+    root.querySelectorAll('.designer-step-invalid').forEach((element) => element.classList.remove('designer-step-invalid'));
+  }
+
+  function openAncestors(element) {
+    let details = element?.closest?.('details');
+    while (details) {
+      details.open = true;
+      details = details.parentElement?.closest?.('details');
+    }
+  }
+
+  function isUsableControl(element) {
+    if (!element || element.disabled || element.hidden || element.type === 'hidden') return false;
+    if (element.closest?.('[hidden], template')) return false;
+    return typeof element.focus === 'function';
+  }
+
+  function firstUsableControl(scope) {
+    if (!scope) return null;
+    for (const element of scope.querySelectorAll('input:not([type="hidden"]), select, textarea')) {
+      openAncestors(element);
+      if (isUsableControl(element)) return element;
+    }
+    return null;
+  }
+
+  function highlightEditorIssue(issue) {
+    clearEditorInvalid();
+    if (!issue?.element) return;
+    issue.element.classList.add('designer-invalid');
+    issue.element.setAttribute('aria-invalid', 'true');
+    issue.container?.classList.add(issue.kind === 'step' ? 'designer-step-invalid' : 'designer-field-invalid');
+  }
+
+  function showEditorIssue(issue, options = {}) {
+    if (!issue) return;
+    if (issue.tab && activeTab !== issue.tab) activateTab(issue.tab);
+    let element = issue.element;
+    openAncestors(element);
+    if (!isUsableControl(element)) {
+      let fallback = issue.fallback;
+      openAncestors(fallback);
+      if (!isUsableControl(fallback)) fallback = null;
+      if (!fallback) fallback = firstUsableControl(issue.container);
+      if (!fallback) {
+        const panel = detailEl.querySelector(`[data-designer-panel="${issue.tab ?? activeTab}"]`)
+          ?? detailEl.querySelector('.designer-editor');
+        fallback = firstUsableControl(panel);
+      }
+      element = fallback ?? null;
+      if (element) openAncestors(element);
+    }
+    const container = element?.closest?.('[data-field-index], [data-step-index]') ?? issue.container ?? null;
+    const kind = container ? (container.matches?.('[data-step-index]') ? 'step' : 'field') : issue.kind;
+    const resolved = { ...issue, element, container, kind };
+    highlightEditorIssue(resolved);
+    setEditorError(options.message ?? issue.message ?? '');
+    const target = element ?? detailEl.querySelector('[data-designer-error]');
+    target?.focus?.({ preventScroll: true });
+    element?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  function rerenderFieldCard(fieldset) {
+    const form = fieldset?.closest('[data-designer-form="editor"]');
+    if (!form) return;
+    const nodes = [...form.querySelectorAll('[data-designer-fields] [data-field-index]')];
+    const index = nodes.indexOf(fieldset);
+    if (index < 0) return;
+    const fields = nodes.map(fieldFromElement);
+    const current = fields[index];
+    if (!current) return;
+    const keyInput = fieldset.querySelector('[data-prop="key"]');
+    const keyManual = keyInput?.dataset.manualKey === 'true';
+    const keyAuto = !keyManual && keyInput?.dataset.auto === 'true';
+    const details = fieldset.querySelector('details.designer-advanced');
+    const advancedOpen = details ? details.open : undefined;
+    const holder = document.createElement('div');
+    holder.innerHTML = fieldEditor(current, index, fields, { keyAuto, keyManual, advancedOpen });
+    const fresh = holder.firstElementChild;
+    if (!fresh) return;
+    fieldset.replaceWith(fresh);
+    renderPreviewFields();
+    updateUnsavedChip();
+    fresh.querySelector('[data-prop="type"]')?.focus?.({ preventScroll: true });
+  }
+
+  function validateEditorForm(form) {
+    const root = form?.closest('.designer-editor');
+    if (!form || !root) return null;
+    const basics = root.querySelector('[data-designer-panel="basics"]') ?? root;
+    const itemIdInput = form.querySelector('[data-prop="item_id"]');
+    const itemId = itemIdInput?.value.trim() ?? '';
+    if (!itemIdPattern.test(itemId)) {
+      return { element: itemIdInput, message: t('サービスIDは英小文字とハイフンで2〜40文字にしてください。'), tab: 'basics' };
+    }
+    const titleInput = basics.querySelector('[data-prop="title"]');
+    const title = titleInput?.value.trim() ?? '';
+    if (!title || title.length > 120) {
+      return { element: titleInput, message: t('サービス名は1〜120文字で入力してください。'), tab: 'basics' };
+    }
+    const summaryInput = basics.querySelector('[data-prop="summary"]');
+    const summary = summaryInput?.value.trim() ?? '';
+    if (!summary || summary.length > 600) {
+      return { element: summaryInput, message: t('説明は1〜600文字で入力してください。'), tab: 'basics' };
+    }
+    const fieldKeys = new Set();
+    for (const node of form.querySelectorAll('[data-designer-fields] [data-field-index]')) {
+      const keyInput = node.querySelector('[data-prop="key"]');
+      const key = keyInput?.value.trim() ?? '';
+      const issue = (element, message) => ({ element, message, tab: 'fields', container: node, kind: 'field' });
+      if (!fieldKeyPattern.test(key) || ['constructor', 'prototype'].includes(key)) {
+        return issue(keyInput, t('項目キーは英字で始まる英数字にしてください。'));
+      }
+      if (fieldKeys.has(key)) return issue(keyInput, t('同じ項目キーが重複しています。'));
+      fieldKeys.add(key);
+      const labelInput = node.querySelector('[data-prop="label"]');
+      const label = labelInput?.value.trim() ?? '';
+      if (!label || label.length > 80) return issue(labelInput, t('項目名は1〜80文字で入力してください。'));
+      const type = node.querySelector('[data-prop="type"]')?.value ?? '';
+      if (type === 'text' || type === 'textarea') {
+        const maxInput = node.querySelector('[data-prop="maxLength"]');
+        const maximum = Number(maxInput?.value || 200);
+        if (!Number.isInteger(maximum) || maximum < 1 || maximum > 2000) {
+          return issue(maxInput, t('文字数の上限は1〜2000で指定してください。'));
+        }
+      }
+      if (type === 'select' || type === 'multiselect') {
+        const optionsInput = node.querySelector('[data-prop="options"]');
+        const options = readOptions(optionsInput?.value ?? '');
+        if (!options.length || options.length > 50 || new Set(options).size !== options.length) {
+          return issue(optionsInput, t('選択肢は1〜50件の重複しない文字列で指定してください。'));
+        }
+      }
+    }
+    for (const node of form.querySelectorAll('[data-designer-steps] [data-step-index]')) {
+      const keyInput = node.querySelector('[data-prop="key"]');
+      const key = keyInput?.value.trim() ?? '';
+      const issue = (element, message) => ({ element, message, tab: 'approval', container: node, kind: 'step' });
+      if (!canvasStepKeyPattern.test(key)) return issue(keyInput, t('承認段階のキーを確認してください。'));
+      const titleInput = node.querySelector('[data-prop="title"]');
+      const stepTitle = titleInput?.value.trim() ?? '';
+      if (!stepTitle || stepTitle.length > 80) return issue(titleInput, t('承認段階の名前は1〜80文字で入力してください。'));
+      const kind = node.querySelector('[data-prop="kind"]')?.value ?? '';
+      if (kind === 'fixed') {
+        const approver = node.querySelector('[data-prop="approver_id"]');
+        if (!approver?.value) return issue(approver, t('指名する承認者を選択してください。'));
+      } else if (kind === 'group') {
+        const group = node.querySelector('[data-prop="group_id"]');
+        if (!group?.value) return issue(group, t('承認グループを選択してください。'));
+      }
+    }
+    return null;
+  }
+
+  function addFieldButton() {
+    return detailEl.querySelector('[data-designer-panel="fields"] [data-designer="add-field"]');
+  }
+
+  function addStepButton() {
+    return detailEl.querySelector('[data-designer-panel="approval"] [data-designer="add-step"]');
+  }
+
+  function mapIssuePath(form, path) {
+    const text = String(path ?? '');
+    let match;
+    if ((match = /^\/fields\/(\d+)(?:\/([^/]+))?/.exec(text))) {
+      const index = Number(match[1]);
+      const sub = match[2] ?? '';
+      const node = form.querySelector(`[data-designer-fields] [data-field-index="${index}"]`);
+      if (!node) return { tab: 'fields', element: addFieldButton(), fallback: addFieldButton() };
+      const selectors = {
+        key: '[data-prop="key"]', label: '[data-prop="label"]', type: '[data-prop="type"]',
+        required: '[data-prop="required"]', description: '[data-prop="description"]',
+        approvalOnly: '[data-prop="approvalOnly"]', maxLength: '[data-prop="maxLength"]',
+        options: '[data-prop="options"]', maxSelections: '[data-prop="maxSelections"]',
+        min: '[data-prop="min"]', max: '[data-prop="max"]',
+      };
+      const selector = sub === 'visibleWhen' ? '[data-prop="conditionField"]' : (selectors[sub] ?? '[data-prop="label"]');
+      return {
+        tab: 'fields', container: node, kind: 'field',
+        element: node.querySelector(selector),
+        fallback: node.querySelector('[data-prop="label"]') ?? firstUsableControl(node),
+      };
+    }
+    if ((match = /^\/workflow\/steps\/(\d+)(?:\/([^/]+))?/.exec(text))) {
+      const index = Number(match[1]);
+      const sub = match[2] ?? '';
+      const node = form.querySelector(`[data-designer-steps] [data-step-index="${index}"]`);
+      if (!node) return { tab: 'approval', element: addStepButton(), fallback: addStepButton() };
+      const selectors = {
+        key: '[data-prop="key"]', title: '[data-prop="title"]', kind: '[data-prop="kind"]',
+        approver_id: '[data-prop="approver_id"]', group_id: '[data-prop="group_id"]',
+      };
+      const element = node.querySelector(selectors[sub] ?? '[data-prop="title"]');
+      return {
+        tab: 'approval', container: node, kind: 'step', element,
+        fallback: node.querySelector('[data-prop="kind"]') ?? node.querySelector('[data-prop="title"]'),
+      };
+    }
+    if (/^\/workflow/.test(text)) {
+      const first = form.querySelector('[data-designer-steps] [data-step-index]');
+      return {
+        tab: 'approval', container: first, kind: 'step',
+        element: first?.querySelector('[data-prop="title"]') ?? first?.querySelector('[data-prop="kind"]')
+          ?? addStepButton(),
+        fallback: addStepButton(),
+      };
+    }
+    if ((match = /^\/(title|summary|item_id|category|fulfillment_group_id|restored_from)(?:\/|$)/.exec(text))) {
+      const map = {
+        title: '[data-prop="title"]', summary: '[data-prop="summary"]', item_id: '[data-prop="item_id"]',
+        category: '[data-prop="category"]', fulfillment_group_id: '[data-prop="fulfillment_group_id"]',
+        restored_from: '[data-prop="title"]',
+      };
+      const panel = detailEl.querySelector('[data-designer-panel="basics"]');
+      return { tab: 'basics', element: panel?.querySelector(map[match[1]]) ?? null };
+    }
+    if (/^\/fields\/?$/.test(text)) {
+      const first = form.querySelector('[data-designer-fields] [data-field-index]');
+      return {
+        tab: 'fields', container: first, kind: 'field',
+        element: first?.querySelector('[data-prop="label"]') ?? addFieldButton(),
+        fallback: addFieldButton(),
+      };
+    }
+    return null;
+  }
+
+  function resolveMessageIssue(form, message) {
+    const text = String(message ?? '');
+    if (!text) return null;
+    const steps = [...form.querySelectorAll('[data-designer-steps] [data-step-index]')];
+    const fields = [...form.querySelectorAll('[data-designer-fields] [data-field-index]')];
+    const basics = detailEl.querySelector('[data-designer-panel="basics"]');
+    const stepIssue = (target, selector = '[data-prop="kind"]') => ({
+      tab: 'approval', container: target, kind: 'step',
+      element: target?.querySelector(selector) ?? (target ? undefined : addStepButton()),
+      fallback: target?.querySelector('[data-prop="kind"]') ?? target?.querySelector('[data-prop="title"]') ?? addStepButton(),
+    });
+    const fieldIssue = (target, selector = '[data-prop="label"]') => ({
+      tab: 'fields', container: target, kind: 'field',
+      element: target?.querySelector(selector) ?? (target ? undefined : addFieldButton()),
+      fallback: target?.querySelector('[data-prop="label"]') ?? addFieldButton() ?? firstUsableControl(target),
+    });
+    if (/上長承認の段階は1つだけ|上長承認|申請者に有効な上長/.test(text)) {
+      const managers = steps.filter((step) => step.querySelector('[data-prop="kind"]')?.value === 'manager');
+      return stepIssue(managers[1] ?? managers[0] ?? steps[0], '[data-prop="kind"]');
+    }
+    if (/同じ承認者を複数/.test(text)) {
+      const fixed = steps.filter((step) => step.querySelector('[data-prop="kind"]')?.value === 'fixed');
+      const seen = new Map();
+      let duplicate = null;
+      for (const step of fixed) {
+        const value = step.querySelector('[data-prop="approver_id"]')?.value ?? '';
+        if (!value) continue;
+        if (seen.has(value)) { duplicate = step; break; }
+        seen.set(value, step);
+      }
+      const target = duplicate ?? fixed[1] ?? fixed[0] ?? steps[0];
+      return stepIssue(target, '[data-prop="approver_id"]');
+    }
+    if (/指名承認者|指名する承認者|上長が本人/.test(text)) {
+      const fixed = steps.filter((step) => step.querySelector('[data-prop="kind"]')?.value === 'fixed');
+      const target = fixed.find((step) => !step.querySelector('[data-prop="approver_id"]')?.value) ?? fixed[0] ?? steps[0];
+      return stepIssue(target, '[data-prop="approver_id"]');
+    }
+    if (/承認グループ/.test(text)) {
+      const groups = steps.filter((step) => step.querySelector('[data-prop="kind"]')?.value === 'group');
+      const target = groups.find((step) => !step.querySelector('[data-prop="group_id"]')?.value) ?? groups[0] ?? steps[0];
+      return stepIssue(target, '[data-prop="group_id"]');
+    }
+    if (/承認段階のキーが重複/.test(text)) {
+      const seen = new Map();
+      let duplicate = null;
+      for (const step of steps) {
+        const input = step.querySelector('[data-prop="key"]');
+        const value = input?.value.trim() ?? '';
+        if (seen.has(value)) { duplicate = step; break; }
+        seen.set(value, step);
+      }
+      return stepIssue(duplicate ?? steps[0], '[data-prop="key"]');
+    }
+    if (/承認段階のキー/.test(text)) return stepIssue(steps[0], '[data-prop="key"]');
+    if (/承認段階の名前/.test(text)) return stepIssue(steps[0], '[data-prop="title"]');
+    if (/承認段階の種類/.test(text)) return stepIssue(steps[0], '[data-prop="kind"]');
+    if (/承認段階|承認経路/.test(text)) return stepIssue(steps[0], '[data-prop="title"]');
+    if (/サービスID/.test(text)) {
+      return { tab: 'basics', element: basics?.querySelector('[data-prop="item_id"]') ?? null };
+    }
+    if (/サービス名/.test(text)) {
+      return { tab: 'basics', element: basics?.querySelector('[data-prop="title"]') ?? null };
+    }
+    if (/説明|要約/.test(text)) {
+      return { tab: 'basics', element: basics?.querySelector('[data-prop="summary"]') ?? null };
+    }
+    if (/業務カテゴリ/.test(text)) {
+      return { tab: 'basics', element: basics?.querySelector('[data-prop="category"]') ?? null };
+    }
+    if (/払い出し先/.test(text)) {
+      return { tab: 'basics', element: basics?.querySelector('[data-prop="fulfillment_group_id"]') ?? null };
+    }
+    if (/項目キー/.test(text)) {
+      const target = fields.find((node) => {
+        const key = node.querySelector('[data-prop="key"]')?.value.trim() ?? '';
+        return !fieldKeyPattern.test(key) || fields.some((other) => other !== node && (other.querySelector('[data-prop="key"]')?.value.trim() ?? '') === key);
+      }) ?? fields[0];
+      return fieldIssue(target, '[data-prop="key"]');
+    }
+    if (/項目名/.test(text)) {
+      const target = fields.find((node) => !(node.querySelector('[data-prop="label"]')?.value.trim() ?? '')) ?? fields[0];
+      return fieldIssue(target, '[data-prop="label"]');
+    }
+    if (/補足/.test(text)) return fieldIssue(fields[0], '[data-prop="description"]');
+    if (/文字数の上限/.test(text)) {
+      const target = fields.find((node) => ['text', 'textarea'].includes(node.querySelector('[data-prop="type"]')?.value)) ?? fields[0];
+      return fieldIssue(target, '[data-prop="maxLength"]');
+    }
+    if (/選択肢/.test(text)) {
+      const target = fields.find((node) => ['select', 'multiselect'].includes(node.querySelector('[data-prop="type"]')?.value)) ?? fields[0];
+      return fieldIssue(target, '[data-prop="options"]');
+    }
+    if (/選択数/.test(text)) return fieldIssue(fields[0], '[data-prop="maxSelections"]');
+    if (/表示条件/.test(text)) return fieldIssue(fields[0], '[data-prop="conditionField"]');
+    if (/項目の型|フォーム項目|必須|数値|日付/.test(text)) {
+      const target = fields[0];
+      return fieldIssue(target, '[data-prop="type"]');
+    }
+    return null;
+  }
+
+  function revealPreviewDefinitionIssues(form, issues) {
+    if (!form || !Array.isArray(issues) || !issues.length) return false;
+    for (const entry of issues) {
+      const path = String(entry?.path ?? '');
+      if (/^\/(?:answers|requester)(?:\/|$)/.test(path)) continue;
+      const mapped = mapIssuePath(form, path)
+        ?? resolveMessageIssue(form, String(entry?.message ?? ''));
+      if (mapped) {
+        showEditorIssue(mapped, { message: issueText(entry) || mapped.message || t('入力内容を確認してください。') });
+        return true;
+      }
+    }
+    const fallback = resolveMessageIssue(form, issues.map((entry) => entry?.message ?? '').join(' / '));
+    if (fallback) {
+      showEditorIssue(fallback, { message: t('入力内容を確認してください。') });
+      return true;
+    }
+    return false;
+  }
+
+  function revealEditorFailure(form, failure) {
+    if (!form) return false;
+    const text = String(failure?.message ?? '');
+    const issues = Array.isArray(failure?.issues)
+      ? failure.issues
+      : (failure?.path !== undefined ? [{ path: failure.path, message: text }] : []);
+    const messageIssue = resolveMessageIssue(form, text);
+    let issue = null;
+    for (const entry of issues) {
+      const path = String(entry?.path ?? '');
+      const pathIssue = mapIssuePath(form, path);
+      if (!pathIssue) continue;
+      issue = /^\/workflow(\/steps)?$/.test(path) && messageIssue ? messageIssue : pathIssue;
+      break;
+    }
+    if (!issue) issue = messageIssue;
+    if (!issue) return false;
+    showEditorIssue(issue, { message: failureText(failure) });
+    return true;
+  }
+
+  function syncStepKind(node) {
+    if (!node) return;
+    const kind = node.querySelector('[data-prop="kind"]')?.value ?? '';
+    const visibility = approverPickerVisibility(kind);
+    for (const [picker, visible] of [['approver', visibility.approver], ['group', visibility.group]]) {
+      const field = node.querySelector(`[data-step-picker="${picker}"]`);
+      if (!field) continue;
+      field.hidden = !visible;
+      const select = field.querySelector('select');
+      if (select) select.disabled = !visible;
+    }
+  }
+
+  function tasksError(message) {
+    const error = detailEl.querySelector('[data-designer-tasks-error]');
+    if (error) {
+      error.textContent = message;
+      if (message) error.focus?.();
+    }
+  }
+
+  async function loadTasks({ force = false } = {}) {
+    if (!isCurrent() || detailEl.hidden || !current) return;
+    const itemId = current.item_id;
+    if (!itemId || !current.published) return;
+    const container = detailEl.querySelector('[data-designer-tasks]');
+    if (!container) return;
+    if (!force && container.querySelector('[data-designer-form="tasks"]')) return;
+    const token = ++tasksToken;
+    try { tasksAbort?.abort(); } catch { /* already settled */ }
+    const abort = new AbortController();
+    tasksAbort = abort;
+    tasksBaseline = null;
+    container.innerHTML = `<p class="designer-message">${esc(t('承認後の作業を読み込んでいます…'))}</p>`;
+    try {
+      const data = await fulfillmentRequest('/' + encodeURIComponent(itemId), { signal: abort.signal });
+      if (!isCurrent() || token !== tasksToken || current?.item_id !== itemId) return;
+      tasksData = data;
+      container.innerHTML = tasksFormHtml(data);
+      tasksBaseline = tasksSnapshot();
+      updateUnsavedChip();
+    } catch (failure) {
+      if (failure?.name === 'AbortError') return;
+      if (!isCurrent() || token !== tasksToken || current?.item_id !== itemId) return;
+      container.innerHTML = `<p class="designer-error" role="alert">${esc(messageOf(failure))}</p>
+        <div class="designer-actions"><button type="button" class="button secondary" data-designer="reload-tasks">${esc(t('再読み込み'))}</button></div>`;
+    }
+  }
+
+  function ensureTaskKeys(form) {
+    const rows = [...form.querySelectorAll('[data-designer-task-rows] [data-task-row]')];
+    const keyInputs = rows.map((row) => row.querySelector('[data-name="key"]'));
+    for (let index = 0; index < rows.length; index += 1) {
+      const input = keyInputs[index];
+      if (!input) continue;
+      if (input.value.trim()) continue;
+      const others = keyInputs.filter((_, other) => other !== index)
+        .map((entry) => entry?.value.trim() ?? '').filter(Boolean);
+      const title = rows[index].querySelector('[data-name="title"]')?.value ?? '';
+      input.value = autoTaskKey(title, others, 'task');
+      input.dataset.auto = 'true';
+    }
+  }
+
+  async function saveTasks({ silent = false, refresh = true } = {}) {
+    if (!isCurrent() || !current || tasksSaving) return null;
+    const view = viewSerial;
+    const form = detailEl.querySelector('[data-designer-form="tasks"]');
+    if (!form) return null;
+    const itemId = form.dataset.item || current.item_id;
+    if (!itemId) return null;
+    tasksSaving = true;
+    tasksError('');
+    ensureTaskKeys(form);
+    const body = { revision: Number(form.dataset.revision ?? 0), ...collectTasks(form) };
+    const scope = itemId + ':tasks';
+    const operation = operationKey(scope, JSON.stringify(['PUT', itemId, body]));
+    form.setAttribute('aria-busy', 'true');
+    const controls = [...form.querySelectorAll('input, select, textarea, button')];
+    const disabledBefore = controls.map((control) => control.disabled);
+    controls.forEach((control) => { control.disabled = true; });
+    let result;
+    try {
+      try {
+        result = await fulfillmentRequest('/' + encodeURIComponent(itemId), {
+          method: 'PUT', operation, body, signal,
+        });
+      } catch (failure) {
+        if (!isCurrent()) return null;
+        if (failure.status === 409) {
+          clearOperation(scope);
+          await reportConflict(itemId, failure);
+          failure.reported = true;
+        }
+        throw failure;
+      }
+      if (!isCurrent() || view !== viewSerial) return null;
+      clearOperation(scope);
+      if (!silent) notify(t('作業テンプレートを保存しました。'));
+      if (refresh) {
+        await loadTasks({ force: true });
+      } else {
+        form.dataset.revision = String(result?.revision ?? (Number(form.dataset.revision ?? 0) + 1));
+        tasksBaseline = tasksSnapshot();
+        updateUnsavedChip();
+      }
+      return result;
+    } finally {
+      tasksSaving = false;
+      if (form.isConnected) {
+        form.removeAttribute('aria-busy');
+        controls.forEach((control, index) => { control.disabled = disabledBefore[index]; });
+      }
+    }
+  }
+
   function promptUnsavedChanges() {
     if (leavePrompt) return leavePrompt;
+    const dirtyEditor = editorDirty();
+    const dirtyTasks = tasksDirty();
+    const taskWarning = dirtyTasks
+      ? `<p class="designer-warning" data-designer-tasks-discard-warning role="note">${esc(t('承認後の作業の未保存の変更は、このまま移動すると破棄されます。保存する場合は「編集を続ける」を選び、承認後の作業タブから保存してください。'))}</p>`
+      : '';
+    const actions = [
+      { value: 'cancel', label: '編集を続ける' },
+      { value: 'save', label: '下書きを保存' },
+      { value: 'discard', label: '変更を破棄' },
+    ];
     leavePrompt = openChoiceDialog({
       title: t('未保存の変更があります'),
       body: `<p>${esc(t('未保存の変更があります。移動する前にどうしますか？'))}</p>
+        ${taskWarning}
         <p class="muted">${esc(t('下書きを保存すると保存済みの下書きに反映されます。破棄するのはこの画面の未保存分だけで、既存の下書きは削除しません。'))}</p>`,
-      actions: [
-        { value: 'cancel', label: '編集を続ける' },
-        { value: 'save', label: '下書きを保存' },
-        { value: 'discard', label: '変更を破棄' },
-      ],
+      actions,
       onChoice: async (choice) => {
         if (choice !== 'save') return true;
-        await saveEditor({ silent: true, refresh: false });
+        if (dirtyEditor) await saveEditor({ silent: true, refresh: false });
         return true;
       },
     }).finally(() => { leavePrompt = null; });
@@ -1082,6 +2031,7 @@ export function startCatalogDesigner({
     if (input && item.item_id) {
       input.value = item.item_id;
       input.readOnly = true;
+      input.dataset.auto = 'false';
     }
     const toolbar = root.querySelector('.designer-toolbar');
     if (!toolbar) return;
@@ -1112,15 +2062,47 @@ export function startCatalogDesigner({
     }
   }
 
-  function showDetail(item) {
+  function showDetail(item, { preserveTasks = false } = {}) {
     if (!isCurrent()) return;
+    const previousId = current?.item_id || detailEl.querySelector('.designer-editor')?.dataset.itemId || '';
+    let liveTasks = null;
+    let keptBaseline = null;
+    let keptData = null;
+    if (preserveTasks && previousId && previousId === (item?.item_id ?? '')) {
+      const panel = detailEl.querySelector('[data-designer-tasks]');
+      if (panel?.querySelector('[data-designer-form="tasks"]')) {
+        liveTasks = panel;
+        keptBaseline = tasksBaseline;
+        keptData = tasksData;
+        liveTasks.remove();
+      }
+    }
+    if (liveTasks) {
+      tasksToken += 1;
+      try { tasksAbort?.abort(); } catch { /* already settled */ }
+      tasksAbort = null;
+    } else {
+      resetTasksSession();
+    }
     current = item;
     detailEl.hidden = false;
     shellEl.classList.add('reading');
-    detailEl.innerHTML = detailHtml(item, options ?? {});
+    detailEl.innerHTML = detailHtml(item, { ...(options ?? {}), activeTab });
+    if (liveTasks) {
+      const placeholder = detailEl.querySelector('[data-designer-tasks]');
+      if (placeholder) placeholder.replaceWith(liveTasks);
+      const schemaFields = item.published?.fields ?? item.draft?.fields ?? [];
+      syncTasksSchemaFields(liveTasks, schemaFields);
+      tasksData = keptData
+        ? { ...keptData, item: { ...(keptData.item ?? {}), fields: schemaFields.map(({ key, label, type }) => ({ key, label, type })) } }
+        : null;
+      tasksBaseline = keptBaseline;
+    }
+    if (savingDraft) applyDraftBusyState();
     bindPreviewControls(detailEl);
     renderPreviewFields();
     setBaseline();
+    if (!liveTasks && activeTab === 'tasks') void loadTasks();
     requestAnimationFrame(() => {
       if (isCurrent()) detailEl.querySelector('h2')?.focus?.();
     });
@@ -1128,12 +2110,16 @@ export function startCatalogDesigner({
 
   function closeDetail({ restoreFocus = true, focusSearch = false } = {}) {
     closeCanvas({ restoreFocus: false });
+    resetTasksSession();
+    activeTab = 'basics';
     const itemId = current?.item_id || detailEl.querySelector('.designer-editor')?.dataset.itemId || '';
     viewSerial += 1;
     detailEl.hidden = true;
     shellEl.classList.remove('reading');
     current = null;
     baseline = null;
+    createdDraftPending = null;
+    clearOperationsFor('');
     leavePrompt = null;
     mainEl.querySelector('[data-designer="open"].active')?.classList.remove('active');
     try {
@@ -1213,13 +2199,17 @@ export function startCatalogDesigner({
     }, 150);
   }
 
-  async function openItem(itemId) {
+  async function openItem(itemId, { preserveTasks = false } = {}) {
     const view = ++viewSerial;
+    createdDraftPending = null;
+    clearOperationsFor('');
     const loadedOptions = await ensureOptions();
     if (!isCurrent() || view !== viewSerial || !loadedOptions) return null;
     const data = await request('/' + encodeURIComponent(itemId));
     if (!isCurrent() || view !== viewSerial) return null;
-    showDetail(data.item);
+    const sameItem = preserveTasks && Boolean(current?.item_id) && current.item_id === itemId;
+    if (!sameItem) activeTab = 'basics';
+    showDetail(data.item, { preserveTasks: sameItem });
     try {
       history.replaceState(null, '', '#workflows?id=' + encodeURIComponent(itemId));
       rememberLocation();
@@ -1276,57 +2266,205 @@ export function startCatalogDesigner({
     setEditorError(failureText(failure));
   }
 
-  async function saveEditor({ silent = false, refresh = true } = {}) {
-    if (!isCurrent() || !current) return null;
-    const view = viewSerial;
-    const form = detailEl.querySelector('[data-designer-form="editor"]');
-    if (!form) return null;
-    const body = collectEditor(form);
-    const itemId = body.item_id || current.item_id;
-    delete body.item_id;
-    if (!/^[a-z][a-z-]{1,39}$/.test(itemId)) throw new Error(t('サービスIDは英小文字とハイフンで2〜40文字にしてください。'));
-    const creating = !(current.published || current.draft);
-    const payload = creating
-      ? { ...body, itemId }
-      : {
-          ...body,
-          version: current.draft?.version ?? 0,
-          baseRevision: current.draft?.base_revision ?? current.published?.revision ?? null,
-          restoredFrom: current.draft?.restored_from ?? null,
-        };
-    const scope = itemId + ':save';
-    const operation = operationKey(scope, JSON.stringify([creating ? 'POST' : 'PUT', itemId, payload]));
-    try {
-      if (creating) {
-        await request('', { method: 'POST', operation, body: payload });
-      } else {
-        await request('/' + encodeURIComponent(itemId) + '/draft', {
-          method: 'PUT', operation, body: payload,
+  function applyDraftBusyState() {
+    const root = detailEl.querySelector('.designer-editor');
+    if (!root) return;
+    const form = root.querySelector('[data-designer-form="editor"]');
+    const actions = root.querySelector('[data-designer-editor-actions]');
+    form?.setAttribute('aria-busy', 'true');
+    actions?.setAttribute('aria-busy', 'true');
+    const buttons = new Set([
+      ...root.querySelectorAll('[data-designer-editor-actions] button'),
+      ...root.querySelectorAll('[data-designer="publish"], [data-designer="preview"]'),
+    ]);
+    for (const button of buttons) {
+      if (!draftBusyControls.has(button)) {
+        draftBusyControls.set(button, {
+          disabled: button.disabled,
+          ariaBusy: button.getAttribute('aria-busy'),
         });
       }
-    } catch (failure) {
-      if (!isCurrent()) return null;
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+    }
+  }
+
+  function clearDraftBusyState() {
+    for (const [button, previous] of draftBusyControls) {
+      if (!button.isConnected) continue;
+      button.disabled = previous.disabled;
+      if (previous.ariaBusy === null) button.removeAttribute('aria-busy');
+      else button.setAttribute('aria-busy', previous.ariaBusy);
+    }
+    draftBusyControls.clear();
+    for (const element of detailEl.querySelectorAll('[data-designer-form="editor"][aria-busy="true"], [data-designer-editor-actions][aria-busy="true"]')) {
+      element.removeAttribute('aria-busy');
+    }
+  }
+
+  async function saveEditor(options = {}) {
+    if (!isCurrent() || !current) return null;
+    if (savingDraft) return draftSavePromise ?? null;
+    savingDraft = true;
+    applyDraftBusyState();
+    draftSavePromise = performSaveEditor(options).finally(() => {
+      savingDraft = false;
+      draftSavePromise = null;
+      clearDraftBusyState();
+    });
+    return draftSavePromise;
+  }
+
+  async function performSaveEditor({ silent = false, refresh = true } = {}) {
+    if (!isCurrent() || !current) return null;
+    const serial = viewSerial;
+    const form = detailEl.querySelector('[data-designer-form="editor"]');
+    if (!form) return null;
+    const creating = !(current.published || current.draft);
+    const itemIdInput = form.querySelector('[data-prop="item_id"]');
+    const titleInput = form.querySelector('[data-designer-panel="basics"] [data-prop="title"]');
+    clearEditorInvalid(detailEl);
+    if (creating && itemIdInput && !itemIdInput.readOnly && !itemIdInput.value.trim()) {
+      itemIdInput.value = autoItemId(titleInput?.value ?? '', items.map((entry) => entry.item_id));
+      itemIdInput.dataset.auto = 'true';
+    }
+    const issue = validateEditorForm(form);
+    if (issue) {
+      showEditorIssue(issue);
+      const failure = new Error(issue.message ?? t('入力内容を確認してください。'));
+      failure.reported = true;
+      throw failure;
+    }
+    const body = collectEditor(form);
+    let itemId = body.item_id || current.item_id;
+    delete body.item_id;
+    if (!itemIdPattern.test(itemId)) {
+      showEditorIssue({
+        element: itemIdInput, tab: 'basics',
+        message: t('サービスIDは英小文字とハイフンで2〜40文字にしてください。'),
+      });
+      const failure = new Error(t('サービスIDは英小文字とハイフンで2〜40文字にしてください。'));
+      failure.reported = true;
+      throw failure;
+    }
+    const autoIdUntouched = creating && Boolean(itemIdInput) && !itemIdInput.readOnly
+      && itemIdInput.dataset.auto !== 'false';
+    const takenIds = new Set(items.map((entry) => entry.item_id).filter(Boolean));
+    const failSave = async (failure, targetId, failedScope) => {
+      if (!isCurrent()) return;
       if (failure.status === 409) {
-        clearOperation(scope);
-        await reportConflict(itemId, failure);
+        clearOperation(failedScope);
+        await reportConflict(targetId, failure);
         failure.reported = true;
+      } else if ((failure.status === 400 || Array.isArray(failure.issues)) && revealEditorFailure(form, failure)) {
+        failure.reported = true;
+      }
+      throw failure;
+    };
+    let scope = itemId + ':save';
+    let conflictRetries = 0;
+    let createdWriteSucceeded = false;
+    if (createdDraftPending
+      && createdDraftPending.itemId === itemId
+      && current?.item_id === itemId
+      && createdDraftPending.bodyFingerprint === JSON.stringify(body)) {
+      createdWriteSucceeded = true;
+      scope = itemId + ':save';
+    }
+    for (;;) {
+      if (createdWriteSucceeded) break;
+      const payload = creating
+        ? { ...body, itemId }
+        : {
+            ...body,
+            version: current.draft?.version ?? 0,
+            baseRevision: current.draft?.base_revision ?? current.published?.revision ?? null,
+            restoredFrom: current.draft?.restored_from ?? null,
+          };
+      const operation = operationKey(scope, JSON.stringify([creating ? 'POST' : 'PUT', itemId, payload]));
+      try {
+        let result;
+        if (creating) {
+          result = await request('', { method: 'POST', operation, body: payload });
+          if (!isCurrent() || serial !== viewSerial) {
+            clearOperation(scope);
+            return null;
+          }
+          const created = result?.draft && typeof result.draft === 'object'
+            ? { ...result.draft, item_id: result.draft.item_id ?? itemId }
+            : {
+                item_id: itemId, version: 1, base_revision: null, title: body.title, summary: body.summary,
+                category: body.category, fulfillment_group_id: body.fulfillment_group_id,
+                fields: body.fields, workflow: body.workflow,
+              };
+          current = { ...(current ?? {}), item_id: itemId, published: current?.published ?? null, draft: created };
+          createdDraftPending = { itemId, bodyFingerprint: JSON.stringify(body) };
+          if (itemIdInput) {
+            itemIdInput.value = itemId;
+            itemIdInput.readOnly = true;
+            itemIdInput.dataset.auto = 'false';
+          }
+          syncEditorChrome(current);
+        } else {
+          await request('/' + encodeURIComponent(itemId) + '/draft', {
+            method: 'PUT', operation, body: payload,
+          });
+          if (!isCurrent() || serial !== viewSerial) {
+            clearOperation(scope);
+            return null;
+          }
+        }
+        break;
+      } catch (failure) {
+        if (!isCurrent() || serial !== viewSerial) {
+          clearOperation(scope);
+          return null;
+        }
+        if (creating && autoIdUntouched && failure.status === 409 && conflictRetries < 4) {
+          clearOperation(scope);
+          takenIds.add(itemId);
+          itemId = autoItemId(titleInput?.value ?? '', [...takenIds]);
+          if (itemIdInput) {
+            itemIdInput.value = itemId;
+            itemIdInput.dataset.auto = 'true';
+          }
+          scope = itemId + ':save';
+          conflictRetries += 1;
+          continue;
+        }
+        await failSave(failure, itemId, scope);
+      }
+    }
+    if (!isCurrent() || serial !== viewSerial) {
+      clearOperation(scope);
+      return null;
+    }
+    if (!silent) notify(t('下書きを保存しました。'));
+    let refreshed;
+    try {
+      refreshed = await request('/' + encodeURIComponent(itemId));
+    } catch (failure) {
+      if (!isCurrent() || serial !== viewSerial) {
+        clearOperation(scope);
+        return null;
       }
       throw failure;
     }
     if (!isCurrent()) return null;
+    if (serial !== viewSerial) {
+      clearOperation(scope);
+      return null;
+    }
     clearOperation(scope);
-    if (!silent) notify(t('下書きを保存しました。'));
-    const refreshed = await request('/' + encodeURIComponent(itemId));
-    if (!isCurrent()) return null;
-    if (view === viewSerial) {
-      current = refreshed.item;
-      if (refresh) showDetail(current);
-      else {
-        syncEditorChrome(current);
-        setBaseline();
-        const heading = detailEl.querySelector('.detail-body > h2');
-        if (heading) heading.textContent = current.title || current.draft?.title || current.published?.title || t('新しいサービス');
-      }
+    createdDraftPending = null;
+    current = refreshed.item;
+    if (refresh) {
+      showDetail(current, { preserveTasks: true });
+    } else {
+      syncEditorChrome(current);
+      setBaseline();
+      const heading = detailEl.querySelector('.detail-body > h2');
+      if (heading) heading.textContent = current.title || current.draft?.title || current.published?.title || t('新しいサービス');
     }
     try { await loadList(); } catch (failure) { if (isCurrent() && !silent) notify(messageOf(failure)); }
     return refreshed.item.draft;
@@ -1342,7 +2480,7 @@ export function startCatalogDesigner({
       if (!previewForm) return;
       const requesterId = previewForm.querySelector('[data-preview-requester]')?.value;
       const answers = previewAnswers(previewForm);
-      if (hasUnsavedChanges() || !current.draft) await saveEditor({ silent: true, refresh: false });
+      if (editorDirty() || !current.draft) await saveEditor({ silent: true, refresh: false });
       if (!isCurrent() || view !== viewSerial || !current) return;
       const result = await request('/' + encodeURIComponent(current.item_id) + '/preview', {
         method: 'POST',
@@ -1353,8 +2491,24 @@ export function startCatalogDesigner({
       if (target) target.innerHTML = previewResultHtml(result);
       const previewError = detailEl.querySelector('[data-preview-error]');
       if (previewError) previewError.textContent = result.validation.ok ? '' : t('入力内容を確認してください。');
+      const issues = Array.isArray(result.validation?.issues) ? result.validation.issues : [];
+      const definitionIssues = issues.filter((entry) => !/^\/(?:answers|requester)(?:\/|$)/.test(String(entry?.path ?? '')));
+      if (!result.validation.ok && definitionIssues.length) {
+        const form = detailEl.querySelector('[data-designer-form="editor"]');
+        if (revealPreviewDefinitionIssues(form, definitionIssues)) return;
+        setEditorError(definitionIssues.map((entry) => issueText(entry)).filter(Boolean).join(' / ') || t('入力内容を確認してください。'));
+        return;
+      }
+      activateTab('review');
+      const section = detailEl.querySelector('[data-designer-preview-section]');
+      section?.scrollIntoView?.({ block: 'nearest' });
+      section?.focus?.({ preventScroll: true });
     } catch (failure) {
       if (!isCurrent()) return;
+      const form = detailEl.querySelector('[data-designer-form="editor"]');
+      if (!failure.reported && (failure.status === 400 || Array.isArray(failure.issues)) && form && revealEditorFailure(form, failure)) {
+        failure.reported = true;
+      }
       if (!failure.reported) setEditorError(failureText(failure));
     }
   }
@@ -1362,15 +2516,17 @@ export function startCatalogDesigner({
   async function publish() {
     if (!isCurrent() || !current) return;
     const view = viewSerial;
-    const itemId = current.item_id;
+    let itemId = current.item_id;
     try {
       const error = detailEl.querySelector('[data-designer-error]');
       if (error) error.textContent = '';
-      const draft = hasUnsavedChanges() || !current.draft
+      const draft = editorDirty() || !current.draft
         ? await saveEditor({ silent: true, refresh: false })
         : current.draft;
       if (!isCurrent() || view !== viewSerial || !current) return;
       if (!draft) throw new Error(t('先に下書きを保存してください。'));
+      itemId = current.item_id || itemId;
+      if (!itemId || !itemIdPattern.test(itemId)) throw new Error(t('先に下書きを保存してください。'));
       const form = detailEl.querySelector('[data-designer-form="editor"]');
       const definition = form ? collectEditor(form) : (current.draft ?? current.published);
       if (definition) definition.item_id = itemId;
@@ -1419,10 +2575,17 @@ export function startCatalogDesigner({
       clearOperation(scope);
       notify(result?.revision ? tr('公開しました（v{revision}）。', { revision: result.revision }) : t('公開しました。'));
       try { await loadList(); } catch (failure) { if (isCurrent()) notify(messageOf(failure)); }
-      if (isCurrent() && view === viewSerial) await openItem(itemId);
+      if (isCurrent() && view === viewSerial) await openItem(itemId, { preserveTasks: true });
     } catch (failure) {
       if (!isCurrent()) return;
-      if (!failure.reported) setEditorError(failureText(failure));
+      if (!failure.reported) {
+        const form = detailEl.querySelector('[data-designer-form="editor"]');
+        if ((failure.status === 400 || Array.isArray(failure.issues)) && form && revealEditorFailure(form, failure)) {
+          failure.reported = true;
+        } else {
+          setEditorError(failureText(failure));
+        }
+      }
     }
   }
 
@@ -1454,7 +2617,7 @@ export function startCatalogDesigner({
     try { await loadList(); } catch (failure) { if (isCurrent()) notify(messageOf(failure)); }
     if (!isCurrent() || view !== viewSerial) return;
     try {
-      await openItem(itemId);
+      await openItem(itemId, { preserveTasks: true });
     } catch (failure) {
       if (!isCurrent()) return;
       if (failure.status === 404) closeDetail();
@@ -1464,14 +2627,19 @@ export function startCatalogDesigner({
 
   async function diff() {
     if (!isCurrent() || !current) return;
+    const view = viewSerial;
     const itemId = current.item_id;
     try {
       const data = await request('/' + encodeURIComponent(itemId) + '/diff?from=published&to=draft');
-      if (!isCurrent()) return;
+      if (!isCurrent() || view !== viewSerial || current?.item_id !== itemId) return;
       const target = detailEl.querySelector('[data-designer-diff]');
       if (target) target.innerHTML = diffHtml(data.changes);
+      activateTab('review');
+      const section = detailEl.querySelector('[data-designer-diff-section]');
+      section?.scrollIntoView?.({ block: 'nearest' });
+      section?.focus?.({ preventScroll: true });
     } catch (failure) {
-      if (isCurrent()) notify(messageOf(failure));
+      if (isCurrent() && view === viewSerial && current?.item_id === itemId) notify(messageOf(failure));
     }
   }
 
@@ -1550,7 +2718,7 @@ export function startCatalogDesigner({
     try { await loadList(); } catch (failure) { if (isCurrent()) notify(messageOf(failure)); }
     if (!isCurrent() || view !== viewSerial) return;
     try {
-      await openItem(itemId);
+      await openItem(itemId, { preserveTasks: true });
     } catch (failure) {
       if (!isCurrent()) return;
       if (failure.status === 404) closeDetail();
@@ -1562,6 +2730,12 @@ export function startCatalogDesigner({
     if (!isCurrent()) return;
     const form = detailEl.querySelector('[data-designer-form="editor"]');
     if (!form) return;
+    const fieldAuto = [...form.querySelectorAll('[data-designer-fields] [data-field-index]')]
+      .map((node) => node.querySelector('[data-prop="key"]')?.dataset.auto === 'true');
+    const fieldManual = [...form.querySelectorAll('[data-designer-fields] [data-field-index]')]
+      .map((node) => node.querySelector('[data-prop="key"]')?.dataset.manualKey === 'true');
+    const stepAuto = [...form.querySelectorAll('[data-designer-steps] [data-step-index]')]
+      .map((node) => node.querySelector('[data-prop="key"]')?.dataset.auto === 'true');
     const editor = collectEditor(form);
     const fields = editor.fields;
     const steps = editor.workflow.steps;
@@ -1569,30 +2743,105 @@ export function startCatalogDesigner({
     const stepNode = action.element.closest('[data-step-index]');
     if (fieldNode) {
       const index = Number(fieldNode.dataset.fieldIndex);
-      if (action.name === 'remove-field') fields.splice(index, 1);
-      if (action.name === 'move-field-up' && index > 0) [fields[index - 1], fields[index]] = [fields[index], fields[index - 1]];
-      if (action.name === 'move-field-down' && index < fields.length - 1) [fields[index], fields[index + 1]] = [fields[index + 1], fields[index]];
+      if (action.name === 'remove-field') {
+        fields.splice(index, 1);
+        fieldAuto.splice(index, 1);
+        fieldManual.splice(index, 1);
+      }
+      if (action.name === 'move-field-up' && index > 0) {
+        [fields[index - 1], fields[index]] = [fields[index], fields[index - 1]];
+        [fieldAuto[index - 1], fieldAuto[index]] = [fieldAuto[index], fieldAuto[index - 1]];
+        [fieldManual[index - 1], fieldManual[index]] = [fieldManual[index], fieldManual[index - 1]];
+      }
+      if (action.name === 'move-field-down' && index < fields.length - 1) {
+        [fields[index], fields[index + 1]] = [fields[index + 1], fields[index]];
+        [fieldAuto[index], fieldAuto[index + 1]] = [fieldAuto[index + 1], fieldAuto[index]];
+        [fieldManual[index], fieldManual[index + 1]] = [fieldManual[index + 1], fieldManual[index]];
+      }
     }
     if (stepNode) {
       const index = Number(stepNode.dataset.stepIndex);
-      if (action.name === 'remove-step') steps.splice(index, 1);
-      if (action.name === 'move-step-up' && index > 0) [steps[index - 1], steps[index]] = [steps[index], steps[index - 1]];
-      if (action.name === 'move-step-down' && index < steps.length - 1) [steps[index], steps[index + 1]] = [steps[index + 1], steps[index]];
+      if (action.name === 'remove-step') { steps.splice(index, 1); stepAuto.splice(index, 1); }
+      if (action.name === 'move-step-up' && index > 0) {
+        [steps[index - 1], steps[index]] = [steps[index], steps[index - 1]];
+        [stepAuto[index - 1], stepAuto[index]] = [stepAuto[index], stepAuto[index - 1]];
+      }
+      if (action.name === 'move-step-down' && index < steps.length - 1) {
+        [steps[index], steps[index + 1]] = [steps[index + 1], steps[index]];
+        [stepAuto[index], stepAuto[index + 1]] = [stepAuto[index + 1], stepAuto[index]];
+      }
     }
     if (action.name === 'add-field') {
-      const index = fields.length + 1;
-      fields.push({ key: `field${index}`, label: tr('項目 {index}', { index }), type: 'text', required: false, maxLength: 200 });
+      const taken = new Set(fields.map((entry) => entry.key));
+      let number = fields.length + 1;
+      let key = `field${number}`;
+      while (taken.has(key)) { number += 1; key = `field${number}`; }
+      fields.push({ key, label: tr('項目 {index}', { index: number }), type: 'text', required: false, maxLength: 200 });
+      fieldAuto.push(true);
+      fieldManual.push(false);
     }
     if (action.name === 'add-step') {
-      const index = steps.length + 1;
+      const taken = new Set(steps.map((entry) => entry.key));
+      let number = steps.length + 1;
+      let key = `step-${number}`;
+      while (taken.has(key)) { number += 1; key = `step-${number}`; }
       const users = Array.isArray(options?.users) ? options.users : [];
-      steps.push({ key: `step-${index}`, title: tr('承認段階 {index}', { index }), kind: 'fixed', approver_id: users.find((user) => user.staff)?.id });
+      steps.push({ key, title: tr('承認段階 {index}', { index: number }), kind: 'fixed', approver_id: users.find((user) => user.staff)?.id });
+      stepAuto.push(true);
     }
     const fieldContainer = form.querySelector('[data-designer-fields]');
     const stepContainer = form.querySelector('[data-designer-steps]');
-    fieldContainer.innerHTML = fields.map((entry, i) => fieldEditor(entry, i, fields)).join('');
-    stepContainer.innerHTML = steps.map((entry, i) => stepEditor(entry, i, options ?? {})).join('');
+    fieldContainer.innerHTML = fields.map((entry, i) => fieldEditor(entry, i, fields, {
+      keyAuto: Boolean(fieldAuto[i]), keyManual: Boolean(fieldManual[i]),
+    })).join('');
+    stepContainer.innerHTML = steps.map((entry, i) => stepEditor(entry, i, { ...(options ?? {}), keyAuto: Boolean(stepAuto[i]) })).join('');
     renderPreviewFields();
+    updateUnsavedChip();
+  }
+
+  function mutateTasks(name, element) {
+    if (!isCurrent() || tasksSaving) return;
+    if (name === 'reload-tasks') {
+      tasksBaseline = null;
+      tasksData = null;
+      void loadTasks({ force: true });
+      return;
+    }
+    const form = detailEl.querySelector('[data-designer-form="tasks"]');
+    if (!form) return;
+    if (name === 'add-task') {
+      const template = form.querySelector('[data-designer-task-template]');
+      const container = form.querySelector('[data-designer-task-rows]');
+      if (!template || !container) return;
+      const existing = [...container.querySelectorAll('[data-task-row] [data-name="key"]')]
+        .map((input) => input.value.trim()).filter(Boolean);
+      const row = template.content.firstElementChild?.cloneNode(true);
+      if (!row) return;
+      const keyInput = row.querySelector('[data-name="key"]');
+      if (keyInput) {
+        keyInput.value = autoTaskKey('', existing, 'task');
+        keyInput.dataset.auto = 'true';
+      }
+      container.append(row);
+      const rows = [...container.querySelectorAll('[data-task-row]')];
+      rows.forEach((entry, index) => {
+        const number = entry.querySelector('[data-task-number]');
+        if (number) number.textContent = String(index + 1);
+      });
+      row.querySelector('[data-name="title"]')?.focus();
+      updateUnsavedChip();
+      return;
+    }
+    if (name === 'remove-task') {
+      element.closest('[data-task-row]')?.remove();
+      const rows = [...form.querySelectorAll('[data-designer-task-rows] [data-task-row]')];
+      rows.forEach((entry, index) => {
+        const number = entry.querySelector('[data-task-number]');
+        if (number) number.textContent = String(index + 1);
+      });
+      updateUnsavedChip();
+      return;
+    }
     updateUnsavedChip();
   }
 
@@ -1607,6 +2856,8 @@ export function startCatalogDesigner({
       if (!isCurrent() || !loadedOptions) return;
       viewSerial += 1;
       clearOperationsFor('');
+      createdDraftPending = null;
+      activeTab = 'basics';
       current = { item_id: '', published: null, draft: null, revisions: [], diff: [] };
       showDetail(current);
       try {
@@ -1634,6 +2885,12 @@ export function startCatalogDesigner({
 
   detailEl.addEventListener('click', (event) => {
     if (!isCurrent()) return;
+    const tabTarget = event.target.closest('[data-designer-tab]');
+    if (tabTarget && detailEl.contains(tabTarget)) {
+      event.preventDefault();
+      activateTab(tabTarget.dataset.designerTab);
+      return;
+    }
     const target = event.target.closest('[data-designer]');
     if (!target) return;
     const name = target.dataset.designer;
@@ -1651,6 +2908,9 @@ export function startCatalogDesigner({
     if (name === 'diff') return diff();
     if (name === 'restore-draft') return restore(target.dataset.revision, 'draft');
     if (name === 'restore-publish') return restore(target.dataset.revision, 'publish');
+    if (['add-task', 'remove-task', 'reload-tasks'].includes(name)) {
+      return mutateTasks(name, target);
+    }
     if (['add-field', 'remove-field', 'move-field-up', 'move-field-down', 'add-step', 'remove-step', 'move-step-up', 'move-step-down'].includes(name)) {
       return mutateEditor({ name, element: target });
     }
@@ -1672,6 +2932,14 @@ export function startCatalogDesigner({
       }
     } else if (form.dataset.designerForm === 'preview') {
       return preview();
+    } else if (form.dataset.designerForm === 'tasks') {
+      try {
+        tasksError('');
+        await saveTasks();
+      } catch (failure) {
+        if (!isCurrent()) return;
+        tasksError(failureText(failure));
+      }
     }
   }, { signal });
 
@@ -1685,10 +2953,95 @@ export function startCatalogDesigner({
 
   const markEditorChanged = (event) => {
     if (!isCurrent()) return;
-    if (event.target.closest('[data-designer-form="editor"]')) updateUnsavedChip();
+    const target = event.target;
+    if (!target?.matches) return;
+    if (!target.closest('[data-designer-form="editor"], [data-designer-form="tasks"]')) return;
+    if (target.matches('[data-prop="item_id"]')) target.dataset.auto = 'false';
+    if (target.matches('[data-designer-form="editor"] [data-prop="key"]')
+      && target.closest('[data-field-index], [data-step-index]')) {
+      target.dataset.auto = 'false';
+      target.dataset.manualKey = 'true';
+    }
+    if (target.matches('[data-designer-form="tasks"] [data-name="key"]')) target.dataset.auto = 'false';
+    const step = target.closest('[data-step-index]');
+    if (step && target.matches('[data-prop="title"]')) {
+      const keyInput = step.querySelector('[data-prop="key"]');
+      if (keyInput?.dataset.auto === 'true') {
+        const others = [...step.parentElement.querySelectorAll('[data-step-index]')]
+          .filter((node) => node !== step)
+          .map((node) => node.querySelector('[data-prop="key"]')?.value.trim() ?? '')
+          .filter(Boolean);
+        const generated = autoStepKey(target.value, others);
+        if (generated) keyInput.value = generated;
+      }
+    }
+    const field = target.closest('[data-field-index]');
+    if (field && target.matches('[data-prop="label"]')) {
+      const keyInput = field.querySelector('[data-prop="key"]');
+      if (keyInput?.dataset.auto === 'true') {
+        const others = [...field.parentElement.querySelectorAll('[data-field-index]')]
+          .filter((node) => node !== field)
+          .map((node) => node.querySelector('[data-prop="key"]')?.value.trim() ?? '')
+          .filter(Boolean);
+        const generated = autoFieldKey(target.value, others);
+        if (generated) {
+          keyInput.value = generated;
+          keyInput.dataset.auto = 'true';
+          keyInput.dataset.manualKey = 'false';
+        }
+      }
+    }
+    if (target.matches('[data-designer-panel="basics"] [data-prop="title"]')) {
+      const form = target.closest('[data-designer-form="editor"]');
+      const idInput = form?.querySelector('[data-prop="item_id"]');
+      if (idInput && !idInput.readOnly && idInput.dataset.auto !== 'false') {
+        idInput.value = autoItemId(target.value, items.map((entry) => entry.item_id));
+        idInput.dataset.auto = 'true';
+      }
+    }
+    const taskRow = target.closest('[data-designer-form="tasks"] [data-task-row]');
+    if (taskRow && target.matches('[data-name="title"]')) {
+      const keyInput = taskRow.querySelector('[data-name="key"]');
+      if (keyInput && (keyInput.dataset.auto === 'true' || !keyInput.value.trim())) {
+        const others = [...taskRow.parentElement.querySelectorAll('[data-task-row] [data-name="key"]')]
+          .filter((node) => node !== keyInput)
+          .map((node) => node.value.trim())
+          .filter(Boolean);
+        const generated = autoTaskKey(target.value, others, keyInput.value.trim() || 'task');
+        if (generated) {
+          keyInput.value = generated;
+          keyInput.dataset.auto = 'true';
+        }
+      }
+    }
+    if (event.type === 'change' && target.matches('[data-step-index] [data-prop="kind"]')) {
+      syncStepKind(target.closest('[data-step-index]'));
+    }
+    if (event.type === 'change' && target.matches('[data-designer-form="editor"] [data-field-index] [data-prop="type"]')) {
+      rerenderFieldCard(target.closest('[data-field-index]'));
+      return;
+    }
+    if (target.closest('[data-designer-fields]')) renderPreviewFields();
+    updateUnsavedChip();
   };
   detailEl.addEventListener('input', markEditorChanged, { signal });
   detailEl.addEventListener('change', markEditorChanged, { signal });
+
+  detailEl.addEventListener('keydown', (event) => {
+    if (!isCurrent()) return;
+    const tab = event.target.closest?.('[data-designer-tab]');
+    if (!tab || !detailEl.contains(tab)) return;
+    const tabs = [...detailEl.querySelectorAll('[data-designer-tab]')];
+    const index = tabs.indexOf(tab);
+    let next = -1;
+    if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+    else if (event.key === 'ArrowLeft') next = (index - 1 + tabs.length) % tabs.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = tabs.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    activateTab(tabs[next].dataset.designerTab, { focus: true });
+  }, { signal });
 
   document.addEventListener('keydown', (event) => {
     if (!isCurrent() || detailEl.hidden || document.querySelector('dialog[open]')) return;
@@ -1743,6 +3096,21 @@ export function startCatalogDesigner({
       })
     : null;
 
+  window.addEventListener('keydown', (event) => {
+    if (!isCurrent() || event.key !== 'Escape' || !canvasSession) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    requestCloseCanvas();
+  }, { signal, capture: true });
+
+  window.addEventListener('beforeunload', (event) => {
+    if (!isCurrent()) return;
+    if (detailEl.hidden && !canvasSession) return;
+    if (!editorDirty() && !tasksDirty() && !canvasHasUnsavedChanges()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  }, { signal });
+
   boot();
 
   return {
@@ -1759,10 +3127,14 @@ export function startCatalogDesigner({
       pendingOperations.clear();
       activeDialog?.finish('cancel');
       closeCanvas({ restoreFocus: false });
+      clearDraftBusyState();
+      resetTasksSession();
+      activeTab = 'basics';
       detailEl.hidden = true;
       shellEl.classList.remove('reading');
       current = null;
       baseline = null;
+      createdDraftPending = null;
     },
     get current() { return current; },
   };

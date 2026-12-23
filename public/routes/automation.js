@@ -42,6 +42,11 @@ const copy = {
     adminOnly: '自動化ルールは管理者だけが設定できます。',
     revisions: '公開履歴', ruleCount: '{n} 件のルール',
     limits: 'ルールは最大 {rules} 件、1回の操作で1件のチケットに適用するのは最大 {applied} 件です。依頼者への自動返信は「一次回答の自動返信」で設定します。',
+    limitsCompany: 'ルールは最大 {rules} 件、1回の操作で1件のチケットに適用するのは最大 {applied} 件です。',
+    tabsLabel: '自動化の種別', tabRules: '起票・振り分けルール', tabDraflow: '状態待機・自動案内',
+    guidePrefix: 'カテゴリ別初期ルートは「', guideSla: 'SLA・ルーティング (#sla)', guideMiddle: '」、定期タスクは「', guideSchedules: '定期起票 (#schedules)', guideSuffix: '」で設定します。',
+    companyNoteTitle: 'AI 一次対応について',
+    companyNote: '企業の構造化受付モードでは、AI による自動返信・エスカレーションは無効です。チケットの振り分けは「起票・振り分けルール」、状態に応じた自動案内や状態変更は「状態待機・自動案内」で設定してください。',
   },
   en: {
     title: 'Automation rules',
@@ -72,6 +77,11 @@ const copy = {
     adminOnly: 'Only administrators can configure automation rules.',
     revisions: 'Published revisions', ruleCount: '{n} rules',
     limits: 'Create up to {rules} rules. At most {applied} rules apply to one ticket per operation. Configure replies to requesters separately under Automatic first reply.',
+    limitsCompany: 'Create up to {rules} rules. At most {applied} rules apply to one ticket per operation.',
+    tabsLabel: 'Automation type', tabRules: 'Intake & routing rules', tabDraflow: 'State waits & auto guidance',
+    guidePrefix: 'Set category routing in “', guideSla: 'SLA & routing (#sla)', guideMiddle: '”, and recurring tasks in “', guideSchedules: 'Scheduled tickets (#schedules)', guideSuffix: '”.',
+    companyNoteTitle: 'About AI first response',
+    companyNote: 'In company structured intake mode, AI automatic replies and escalation are disabled. Configure ticket routing with Intake & routing rules, and automatic notices or state changes after a wait with State waits & auto guidance.',
   },
 };
 
@@ -107,6 +117,30 @@ function l(key, values) {
   return value;
 }
 const label = (table, key) => table[lang()][key] ?? key;
+
+export function automationTabsHtml(active = 'rules', user = {}) {
+  const draflow = Boolean(user.incident_intake);
+  const link = (id, href, text) => `<a href="${href}"${id === active ? ' aria-current="page"' : ''}>${e(text)}</a>`;
+  return `<nav class="tabs" aria-label="${e(l('tabsLabel'))}" data-automation-tabs>
+    ${link('rules', '#automation', l('tabRules'))}
+    ${draflow ? link('draflow', '#automation?view=draflow', l('tabDraflow')) : ''}
+  </nav>`;
+}
+
+export function automationGuideHtml() {
+  return `<p class="automation-guide muted">${e(l('guidePrefix'))}<a href="#sla">${e(l('guideSla'))}</a>${e(l('guideMiddle'))}<a href="#schedules">${e(l('guideSchedules'))}</a>${e(l('guideSuffix'))}</p>`;
+}
+
+export function automationCompanyNoticeHtml() {
+  return `<section class="card padded automation-company-note" data-automation-company-note>
+    <h2>${e(l('companyNoteTitle'))}</h2>
+    <p>${e(l('companyNote'))}</p>
+  </section>`;
+}
+
+export function isCompanyIntakeUser(user) {
+  return Boolean(user && user.company && user.incident_intake);
+}
 
 // The last trial is kept per draft version so a stale result is never shown
 // after the draft changes.
@@ -267,8 +301,12 @@ export async function render() {
     return `<div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('adminOnly'))}</p></div></div>`;
   }
   if (user.incident_intake && params.get('view') === 'draflow') {
-    return '<div id="draflow" aria-live="polite">自動化を読み込んでいます…</div>';
+    return `${automationTabsHtml('draflow', user)}
+      <div class="page-heading"><div><h1>${e(l('tabDraflow'))}</h1><p>ポータルのチケットが指定の状態に入ると、次回以降の実行時に処理します。</p></div></div>
+      ${automationGuideHtml()}
+      <div id="draflow" aria-live="polite">自動化を読み込んでいます…</div>`;
   }
+  const companyIntake = isCompanyIntakeUser(user);
   const data = await api('automation', { signal });
   if (signal.aborted) return null;
   const { draft, published, options } = data;
@@ -295,9 +333,8 @@ export async function render() {
         ? `${e(l('revision', { n: published.revision }))} · ${e(l('ruleCount', { n: published.rules.length }))} <span class="muted">${e(published.publishedBy)}・</span>${time(published.publishedAt)}`
         : e(l('none'))}</dd>
       <dt>${e(l('draft'))}</dt><dd>${e(l('ruleCount', { n: draft.rules.length }))} · <strong>${e(draft.changed ? l('changed') : published ? l('same') : l('none'))}</strong></dd>
-    </dl><p class="muted">${e(l('limits', { rules: data.limits.rules, applied: data.limits.appliedPerTicket }))}</p></section>`;
+    </dl><p class="muted">${e(l(companyIntake ? 'limitsCompany' : 'limits', { rules: data.limits.rules, applied: data.limits.appliedPerTicket }))}</p></section>`;
   const actions = `<div class="form-actions">
-    ${user.incident_intake ? '<a class="button secondary" href="#automation?view=draflow">ノーコード自動化</a>' : ''}
     <a class="button secondary" href="#automation?id=new" data-open="new">${e(l('add'))}</a>
     <button class="button secondary" type="button" data-action="automation-trial"${draft.rules.length ? '' : ' disabled'}>${e(l('trial'))}</button>
     <button class="button primary" type="button" data-action="automation-publish" data-version="${e(draft.version)}"${draft.changed ? '' : ' disabled'}>${e(l('publish'))}</button>
@@ -306,15 +343,20 @@ export async function render() {
     ? `<section class="card padded"><h2>${e(l('revisions'))}</h2><ul class="article-links">${data.revisions.map((revision) =>
       `<li>${e(l('revision', { n: revision.revision }))} · ${e(l('ruleCount', { n: revision.rule_count }))} · <span class="muted">${e(revision.published_by)}・</span>${time(revision.published_at)}</li>`).join('')}</ul></section>`
     : '';
-  return `<div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('intro'))}</p></div>${actions}</div>
+  const aiPanels = companyIntake
+    ? automationCompanyNoticeHtml()
+    : `<p class="muted"><a href="#reports?view=shadow">${getLanguage()==='en' ? 'AI first response mode' : 'AI 一次対応のモード'}</a> <strong id="assist-mode"></strong></p>
+    ${escalationPanel()}
+    ${autoReplyPanel()}`;
+  return `${automationTabsHtml('rules', user)}
+    <div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('intro'))}</p></div>${actions}</div>
+    ${automationGuideHtml()}
     ${status}
     <section class="card list"><div class="card-heading"><h2>${e(l('rules'))}</h2></div>
       ${draft.rules.length ? draft.rules.map((rule, index) => ruleRow(rule, index, named, id)).join('') : empty(l('noRules'))}
     </section>
     ${trial ? trialCard(trial) : ''}
-    <p class="muted"><a href="#reports?view=shadow">${getLanguage()==='en' ? 'AI first response mode' : 'AI 一次対応のモード'}</a> <strong id="assist-mode"></strong></p>
-    ${escalationPanel()}
-    ${autoReplyPanel()}
+    ${aiPanels}
     ${runsCard(data.runs ?? [], named)}
     ${revisions}`;
 }
@@ -461,6 +503,7 @@ export function mount() {
   }, { signal });
   const designer = document.getElementById('draflow');
   if (designer) return import('../views/draflow.js').then(m => m.mountDesigner(designer,signal));
+  if (isCompanyIntakeUser(state.user)) return;
   void api('assist/mode',{signal}).then(({mode,needsApproval}) => {
     if (signal.aborted) return;
     const labels = getLanguage()==='en'
