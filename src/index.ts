@@ -11,6 +11,7 @@ import { recordPolicyAnswer } from './assist-policy-question.js';
 import { recordDialogue } from './assist-dialog.js';
 import { recordOutcome } from './assist-followup.js';
 import { autoReplySettings } from './assist-reply-policy.js';
+import { autoReplyTrial } from './assist-auto-reply-trial.js';
 import { assistProviders } from './assist-common.js';
 import { escalationSettings, providerSettings } from './assist-policy.js';
 import { assistRoute } from './assist.js';
@@ -98,6 +99,9 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   }
   if (path.length === 2 && collection === 'assist' && id === 'providers' && method === 'GET') {
     return providerSettings(ctx, env);
+  }
+  if (path.length === 2 && collection === 'assist' && id === 'auto-reply-trial') {
+    return autoReplyTrial(ctx, env);
   }
   if (path.length === 2 && collection === 'assist' && id === 'auto-reply') {
     return autoReplySettings(ctx, env, url);

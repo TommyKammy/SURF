@@ -18,7 +18,7 @@ test('shadow records exact decisions without disclosing suggestions, publishing,
   }
   for (const query of ['?page=0','?result=invalid']) assert.equal((await request('admin',report+query)).status,400);
   const data=await api('admin',report);
-  assert.deepEqual(data.counts,{total:6,matched:2,different:2,uncited:1,waiting:1,skipped:0,failed:0});
+  assert.deepEqual(data.counts,{total:6,matched:2,replyMatched:1,different:2,uncited:1,waiting:1,skipped:0,failed:0});
   const rows=ids.map(id=>data.rows.find(row=>row.id===id));
   assert.deepEqual(rows.map(r=>[r.ai,r.human,r.result]),[
     ['answer','answer','matched'],['transfer','transfer','matched'],['answer','answer','uncited'],

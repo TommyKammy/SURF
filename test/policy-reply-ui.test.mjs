@@ -62,7 +62,10 @@ test('admin sees policy hold in both languages and explicitly restores a reviewe
     assert.equal(await evaluate(`${form}.querySelector('[data-policy-hold] a').getAttribute('href')`),'#policies?view=impact');
     await fits();
     await click('[data-remove]');
-    assert.equal(await evaluate(`${form}.querySelector('option[value="${id}"]').disabled`),true);
+    await wait(`!${form}.querySelector('[data-article="${id}"]')`);
+    await wait(`!!${form}.querySelector('[data-candidate][data-id="${id}"][data-state="unavailable"]')`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"] [data-add]')`), null);
+    assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"]').innerText`), /規程による停止|規程改訂/);
     await repair(api,id);
     await evaluate("window.confirm=()=>true;import('/ui.js').then(ui=>ui.loadLanguage('en'))");
     await evaluate("location.hash='#assist?view=reply&review=1'");
@@ -70,8 +73,8 @@ test('admin sees policy hold in both languages and explicitly restores a reviewe
     await evaluate(`${host}.open=true`);
     await fits();
     await click('[data-remove]');
-    await set('candidate',id);
-    await click('[data-add]');
+    await wait(`!!${form}.querySelector('[data-candidate][data-id="${id}"][data-state="available"] [data-add]')`);
+    await evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"] [data-add]').click()`);
     await evaluate(`(()=>{const k=${form}.querySelector('[data-article="${id}"] input');k.value='TravelDesk';k.dispatchEvent(new Event('input',{bubbles:true}));})()`);
     assert.match(await evaluate(`${form}.querySelector('[data-article="${id}"] .reply-excerpt').textContent`),/14日間/);
     await save();

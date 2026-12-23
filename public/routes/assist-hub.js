@@ -31,6 +31,119 @@ const pageCopy = {
 const providerLabels = { off: '停止（off）', local: 'ローカル（社内検索）', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
 const providerLabel = (id) => providerLabels[id] ?? id;
 
+const checklistCopy = {
+  ja: {
+    title: '自動返信を始める',
+    intro: '設定と観測の状態から、次に行うことを確認できます。',
+    progress: '必須 {done} / 3 完了',
+    done: '完了', todo: '未完了', optional: '任意', review: '確認',
+    items: {
+      articles: '返信に使う記事を選ぶ',
+      method: '判定方法を選ぶ',
+      trial: '問い合わせ例で試す',
+      observe: '観測を始める',
+      scope: '観測結果を確認して範囲を決める',
+    },
+    itemNotes: {
+      articles: '全社公開の記事を選び、キーワードと抜粋を確認します。',
+      methodDone: '保存済みの判定方法が利用できる状態です。',
+      methodTodo: '判定方法を選んで保存してください。',
+      trial: '任意です。編集中の内容で返信候補になるか確認できます。',
+      observe: '観測のみにすると、判定だけを記録し、依頼者へは送信しません。',
+      scope: '一致した事例を確認し、限定運用で承認する範囲を決めます。',
+    },
+    links: {
+      articles: '記事を選ぶ', method: '判定方法を選ぶ', trial: '問い合わせ例で試す',
+      observe: '観測を始める', scope: '観測結果を確認して範囲を決める',
+    },
+    matched: '一致 {n} 件',
+    matchedPending: '一致件数は観測結果で確認',
+    noMatched: 'まだ一致した事例はありません',
+    stopped: '停止中は既存の停止理由を確認してから再開してください。',
+    stoppedSummary: '自動返信を始める（停止理由を確認）',
+    otherSummary: '自動返信を始める（自動転送・規程返信のみ動作中）',
+    otherNote: '自動転送や規程返信だけが動作しています。展開して自動返信の準備状況を確認できます。',
+  },
+  en: {
+    title: 'Start automatic replies',
+    intro: 'See what to do next from the current settings and observation state.',
+    progress: 'Required {done} / 3 complete',
+    done: 'Complete', todo: 'Incomplete', optional: 'Optional', review: 'Review',
+    items: {
+      articles: 'Choose articles for replies',
+      method: 'Choose a decision method',
+      trial: 'Try an example inquiry',
+      observe: 'Start observing',
+      scope: 'Review observation results and decide the scope',
+    },
+    itemNotes: {
+      articles: 'Select company-wide published articles and check their keywords and excerpts.',
+      methodDone: 'The saved decision method is available.',
+      methodTodo: 'Choose and save a decision method.',
+      trial: 'Optional. Check whether the current unsaved content becomes a reply candidate.',
+      observe: 'Observe only records decisions and sends nothing to requesters.',
+      scope: 'Review matching cases and decide which scope to approve for limited operation.',
+    },
+    links: {
+      articles: 'Choose articles', method: 'Choose a method', trial: 'Try an example inquiry',
+      observe: 'Start observing', scope: 'Review results and decide the scope',
+    },
+    matched: '{n} matched',
+    matchedPending: 'Check observation results for the matched count',
+    noMatched: 'No matching case yet',
+    stopped: 'Check the existing stop reason before resuming.',
+    stoppedSummary: 'Start automatic replies (check the stop reason)',
+    otherSummary: 'Start automatic replies (only transfers or policy replies are running)',
+    otherNote: 'Only automatic transfers or policy replies are running. Expand to check automatic reply readiness.',
+  },
+};
+
+function checklistPanel({ stateInfo, mode, shadowCounts }) {
+  const c = checklistCopy[getLanguage() === 'en' ? 'en' : 'ja'];
+  const rawMode = stateInfo.rawMode;
+  const replyArticles = Number(mode.replyArticles ?? 0);
+  const articlesDone = replyArticles > 0;
+  const methodDone = Boolean(stateInfo.ready.reply);
+  const observeDone = rawMode === 'shadow' && Boolean(stateInfo.ready.reply);
+  const done = [articlesDone, methodDone, observeDone].filter(Boolean).length;
+  const stopped = stateInfo.stage === 'paused' || stateInfo.needsApproval;
+  const otherOnly = (stateInfo.activeRouting || stateInfo.activePolicy) && !stateInfo.activeReply;
+  const collapsed = stopped || otherOnly;
+  const matched = shadowCounts && typeof shadowCounts.replyMatched === 'number' ? shadowCounts.replyMatched : null;
+  const item = (id, complete, statusText, note) => `<li class="assist-checklist-item" data-checklist-item="${id}" data-done="${complete === null ? 'na' : String(complete)}">
+      <div class="assist-checklist-row"><strong>${e(c.items[id])}</strong><span class="badge${complete === null ? ' pending' : complete ? ' resolved' : ''}">${e(statusText)}</span></div>
+      <p class="muted">${e(note)}</p>
+    </li>`;
+  const scopeStatus = matched === null ? c.review : c.matched.replace('{n}', String(matched));
+  const next = stopped ? ''
+    : !articlesDone ? `<a class="button primary" data-checklist-next="articles" href="#assist?view=reply">${e(c.links.articles)}</a>`
+      : !methodDone ? `<a class="button primary" data-checklist-next="method" href="#assist?view=reply">${e(c.links.method)}</a>`
+        : !observeDone ? `<button type="button" class="button primary" data-checklist-next="observe" data-action="assist-hub-observe">${e(c.links.observe)}</button>`
+          : `<a class="button primary" data-checklist-next="scope" href="#assist?view=shadow">${e(c.links.scope)}</a>`;
+  const body = `<ol class="assist-checklist" data-assist-checklist>
+      ${item('articles', articlesDone, articlesDone ? c.done : c.todo, c.itemNotes.articles)}
+      ${item('method', methodDone, methodDone ? c.done : c.todo, methodDone ? c.itemNotes.methodDone : c.itemNotes.methodTodo)}
+      ${item('trial', null, c.optional, c.itemNotes.trial)}
+      ${item('observe', observeDone, observeDone ? c.done : c.todo, c.itemNotes.observe)}
+      ${item('scope', null, scopeStatus, c.itemNotes.scope)}
+    </ol>
+    ${stopped ? `<p class="copilot-caution" data-checklist-stopped>${e(c.stopped)}</p>` : ''}
+    ${otherOnly && !stopped ? `<p class="muted" data-checklist-other>${e(c.otherNote)}</p>` : ''}
+    ${next ? `<div class="form-actions">${next}</div>` : ''}`;
+  const progress = `<p class="muted" data-checklist-progress>${e(c.progress.replace('{done}', String(done)))}</p>`;
+  const state = stopped ? 'stopped' : otherOnly ? 'other' : observeDone ? 'observed' : 'preparing';
+  if (collapsed) {
+    return `<details class="card padded assist-hub-card assist-checklist-card" data-assist-reply-start data-checklist-state="${state}">
+      <summary><strong>${e(stopped ? c.stoppedSummary : c.otherSummary)}</strong> ${progress}</summary>
+      <div class="assist-checklist-body"><p class="muted">${e(c.intro)}</p>${body}</div>
+    </details>`;
+  }
+  return `<section class="card padded assist-hub-card assist-checklist-card" data-assist-reply-start data-checklist-state="${state}">
+    <div class="assist-checklist-heading"><div><h2>${e(c.title)}</h2><p class="muted">${e(c.intro)}</p></div>${progress}</div>
+    ${body}
+  </section>`;
+}
+
 function fill(key, values) {
   let text = t(key);
   for (const [name, value] of Object.entries(values ?? {})) text = text.split('{' + name + '}').join(String(value));
@@ -99,6 +212,21 @@ async function renderHome(tabs, role, companyIntake) {
   ]);
   if (signal.aborted) return null;
   const stateInfo = assistState(mode, monitor);
+  const runningReply = stateInfo.activeReply && !stateInfo.needsApproval
+    && ['normal', 'limited'].includes(stateInfo.rawMode);
+  let shadowCounts = null;
+  if (!runningReply) {
+    try {
+      const shadow = await api('reports/shadow?result=all', { signal });
+      if (signal.aborted) return null;
+      shadowCounts = shadow?.counts ?? null;
+    } catch (error) {
+      if (signal.aborted) return null;
+      if (error.status === 401) throw error;
+      shadowCounts = null;
+    }
+  }
+  const checklist = runningReply ? '' : checklistPanel({ stateInfo, mode, shadowCounts });
   const copy = assistCopy();
   const rawMode = stateInfo.rawMode;
   const replyProvider = mode.reply ?? 'off';
@@ -165,7 +293,7 @@ async function renderHome(tabs, role, companyIntake) {
     </dl>
     <p><a href="#policies">${e(t('社内規程'))}</a></p>
   </section>`;
-  return top + automation + copilotCard();
+  return top + automation + checklist + copilotCard();
 }
 
 export async function render() {
@@ -332,6 +460,15 @@ export function submitForm(form, values) {
 }
 
 export async function action(name, button) {
+  if (name === 'assist-hub-observe') {
+    const form = document.getElementById('assist-hub-mode');
+    if (form?.elements?.mode) {
+      form.elements.mode.value = 'shadow';
+      form.elements.mode.dispatchEvent(new Event('change', { bubbles: true }));
+      form.requestSubmit();
+    }
+    return true;
+  }
   if (name === 'assist-hub-stop') {
     if (!confirm(t('緊急停止します。よろしいですか？'))) return true;
     const card = button.closest('[data-assist-hub-automation]');

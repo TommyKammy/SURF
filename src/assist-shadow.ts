@@ -103,6 +103,8 @@ export async function shadowReport(ctx: Context, url: URL) {
     SELECT * FROM compared WHERE ?='all' OR result=? ORDER BY at DESC,id LIMIT ? OFFSET ?
   )
   SELECT count(*) AS total,count(*) FILTER (WHERE result='matched') AS matched,
+    count(*) FILTER (WHERE result='matched' AND ai='answer'
+      AND mode_version=(SELECT max(version) FROM assist_modes)) AS replyMatched,
     count(*) FILTER (WHERE result='different') AS different,count(*) FILTER (WHERE result='uncited') AS uncited,
     count(*) FILTER (WHERE result='waiting') AS waiting,count(*) FILTER (WHERE result='failed') AS failed,
     count(*) FILTER (WHERE result='skipped') AS skipped,
@@ -120,7 +122,7 @@ export async function shadowReport(ctx: Context, url: URL) {
       LEFT JOIN article_versions a ON a.article_id=v.article AND a.version=v.revision
       LEFT JOIN article_versions b ON b.article_id=v.cited AND b.version=v.citedVersion) AS entries
     FROM compared`,ctx.actor.id,reason,reason,filter,filter,limit,(Number(page)-1)*limit)
-    .first<{entries:string;total:number;matched:number;different:number;waiting:number;skipped:number;failed:number;uncited:number}>();
+    .first<{entries:string;total:number;matched:number;replyMatched:number;different:number;waiting:number;skipped:number;failed:number;uncited:number}>();
   if (!data) return missing();
   const {entries,...counts}=data;
   return json({counts,filter,page:Number(page),limit,rows:JSON.parse(entries)});

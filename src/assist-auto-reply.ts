@@ -10,22 +10,56 @@ import type { Env } from './identity.js';
 type AutomaticTicket = Ticket & { run:string; dialogue:number; providerInput?:{title:string;description:string}; shadow:number; reply_provider:Provider|null; approvals:string|null };
 type Selection = { id:string; version:number; keyword:string };
 
+export type ReplyReason =
+  | 'matched'
+  | 'priority_not_p4'
+  | 'account_category'
+  | 'restricted_reply'
+  | 'protected_human'
+  | 'category_route'
+  | 'creation_rule'
+  | 'policy_review'
+  | 'policy_stopped'
+  | 'article_not_found'
+  | 'clarify_required'
+  | 'keyword_mismatch'
+  | 'multiple_keywords'
+  | 'keyword_not_in_title'
+  | 'top_article_mismatch'
+  | 'other_title_term_missing'
+  | 'error_code_mismatch'
+  | 'competing_article'
+  | 'excerpt_unavailable';
+
+type FailureReason = Exclude<ReplyReason, 'matched'>;
+export type ReplyArticleRef = { id: string; version: number; title: string };
+export type ReplyDecision =
+  | { outcome:'reply'; reason:'matched'; article:AssistArticle; excerpt:string }
+  | { outcome:'no_reply'; reason:FailureReason; related?: ReplyArticleRef };
+
 // Require two independent title terms, including the administrator's keyword.
 // Neither a substring nor an error code for a different procedure suffices.
-function strongMatch(ticket: Ticket, approvals: Selection[], article: AssistArticle) {
+function strongMatchDecision(ticket: Ticket, approvals: Selection[], article: AssistArticle): FailureReason | null {
   const title = ticket.title.normalize('NFKC').toLowerCase();
   const text = title + '\n' + ticket.description.normalize('NFKC').toLowerCase();
   const matches = approvals.filter(item => keywordIn(text, item.keyword));
-  if (matches.length !== 1) return false;
+  if (matches.length !== 1) return matches.length ? 'multiple_keywords' : 'keyword_mismatch';
   const { id, version, keyword } = matches[0];
-  if (id !== article.id || version !== article.version || !keywordIn(title, keyword)) return false;
+  if (id !== article.id || version !== article.version) return 'top_article_mismatch';
+  if (!keywordIn(title, keyword)) return 'keyword_not_in_title';
   const headline = article.title.normalize('NFKC').toLowerCase();
   const terms = searchTerms(headline, false);
   const codes = terms.filter(term => /[a-z]/.test(term) && /\d/.test(term));
-  if (codes.some(code => !keywordIn(title, code))) return false;
-  if (codes.length && (text.match(/\b[a-z]{1,12}[-_]?\d{3,}\b/g) ?? []).some(code => !codes.includes(code))) return false;
+  if (codes.some(code => !keywordIn(title, code))) return 'error_code_mismatch';
+  if (codes.length && (text.match(/\b[a-z]{1,12}[-_]?\d{3,}\b/g) ?? []).some(code => !codes.includes(code))) {
+    return 'error_code_mismatch';
+  }
   return terms.some(term => !keyword.toLowerCase().includes(term) && !term.includes(keyword.toLowerCase())
-    && !/^\d+$/.test(term) && keywordIn(title, term));
+    && !/^\d+$/.test(term) && keywordIn(title, term)) ? null : 'other_title_term_missing';
+}
+
+function strongMatch(ticket: Ticket, approvals: Selection[], article: AssistArticle) {
+  return strongMatchDecision(ticket, approvals, article) === null;
 }
 
 export function restrictedReply(ticket:Ticket) {
@@ -40,20 +74,51 @@ export function restrictedReply(ticket:Ticket) {
   return restrictedText(text) || objection.test(normalized) || limitedScope.test(normalized) || ticket.description.length > 1600;
 }
 
-export function supported(ticket:Ticket, approvals:string, local:{decision:string;articles:AssistArticle[]}) {
-  if (local.decision !== 'answer' || caution(ticket)) return null;
+export function replyDecision(ticket:Ticket, approvals:string, local:{decision:string;articles:AssistArticle[]}): ReplyDecision {
+  if (local.decision !== 'answer' || caution(ticket)) {
+    if (caution(ticket)) return { outcome:'no_reply', reason:'protected_human' };
+    return { outcome:'no_reply', reason:local.decision === 'clarify' ? 'clarify_required' : 'article_not_found' };
+  }
   const text = ticket.title + '\n' + ticket.description;
   const [article] = local.articles;
   const excerpt = article && approvedText(article);
   // The ranked search is substring-based. "paper" may match PaperDesk,
   // but only a complete term in a second result makes it competing evidence.
   const terms = searchTerms(text, false);
-  const competing = local.articles.slice(1).some(other => {
+  const competing = local.articles.slice(1).find(other => {
     const content = (other.title + '\n' + other.body).normalize('NFKC').toLowerCase();
     return terms.some(term => keywordIn(content, term));
   });
-  if (!excerpt || competing || !strongMatch(ticket, JSON.parse(approvals), article)) return null;
-  return { article, excerpt };
+  if (!excerpt) {
+    return {
+      outcome:'no_reply',
+      reason:article ? 'excerpt_unavailable' : 'article_not_found',
+      ...(article ? { related: { id: article.id, version: article.version, title: article.title } } : {}),
+    };
+  }
+  if (competing) {
+    return {
+      outcome:'no_reply',
+      reason:'competing_article',
+      related: { id: competing.id, version: competing.version, title: competing.title },
+    };
+  }
+  const failure = strongMatchDecision(ticket, JSON.parse(approvals), article);
+  if (failure) {
+    return {
+      outcome:'no_reply',
+      reason:failure,
+      ...(failure === 'top_article_mismatch'
+        ? { related: { id: article.id, version: article.version, title: article.title } }
+        : {}),
+    };
+  }
+  return { outcome:'reply', reason:'matched', article, excerpt };
+}
+
+export function supported(ticket:Ticket, approvals:string, local:{decision:string;articles:AssistArticle[]}) {
+  const decision = replyDecision(ticket, approvals, local);
+  return decision.outcome === 'reply' ? { article: decision.article, excerpt: decision.excerpt } : null;
 }
 
 async function ask(db:Db, ticket:AutomaticTicket, approvals:string) {

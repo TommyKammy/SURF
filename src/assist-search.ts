@@ -1,6 +1,7 @@
 import { checkLinkedText, checkReplies } from './policy-reply.js';
 import { validLinks } from './article-policy-links.js';
 import { activeActor, visibleArticle } from './store.js';
+import { keywordIn } from './assist-common.js';
 import { aliases } from '../public/intake-guidance.js';
 
 type Db = D1Database | D1DatabaseSession;
@@ -53,6 +54,19 @@ export function searchTerms(text: string, includePhrase = true) {
   if (includePhrase && !normalized.includes('\n') && normalized.length >= 2 && normalized.length <= 200 && !common.has(normalized)
     && /[\p{Letter}\p{Number}]/u.test(normalized)) terms.add(normalized);
   return [...terms];
+}
+
+// Suggest only title terms that satisfy the saved-keyword validation and
+// still leave an independent search term in the same title.
+export function replyKeywords(title: string) {
+  const headline = title.normalize('NFKC').toLowerCase();
+  const terms = searchTerms(headline, false);
+  return terms.filter(term => {
+    if ([...term].length < 3 || term.length > 48 || !/\p{L}/u.test(term) || /[\r\n]/.test(term)
+        || !keywordIn(headline, term)) return false;
+    return terms.some(other => other !== term && !term.includes(other) && !other.includes(term)
+      && !/^\d+$/.test(other) && keywordIn(headline, other));
+  }).slice(0, 5);
 }
 
 // The product is a constraint, not a vote for every article mentioning it.

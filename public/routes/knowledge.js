@@ -178,8 +178,10 @@ export async function render() {
     const version = params.get('version');
     const data = await articleDetail(pathId ?? '', version, signal);
     if (signal.aborted) return null;
+    const canAutoReply = admin && !state.auditor?.granted
+      && !(state.user?.company && state.user?.incident_intake);
     state.current = data.article;
-    return view.articleView(data.article, admin, { staff: staffMember, fixed: data.fixed });
+    return view.articleView(data.article, admin, { staff: staffMember, fixed: data.fixed, canAutoReply });
   }
   if (page === 'edit' && admin) {
     const search = new URLSearchParams({ mode:'edit' });
@@ -249,9 +251,11 @@ export async function render() {
       showDetailError({ label:'ナレッジ', id:listId, title:t('ナレッジ'), error:detail });
     } else if (detail) {
       state.current = detail.article;
+      const canAutoReply = admin && !state.auditor?.granted
+        && !(state.user?.company && state.user?.incident_intake);
       showDetail({
         label:'ナレッジ', id: detail.article.id, title: detail.article.title,
-        body: view.articlePanel(detail.article, admin, { staff: staffMember, fixed: detail.fixed }),
+        body: view.articlePanel(detail.article, admin, { staff: staffMember, fixed: detail.fixed, canAutoReply }),
       });
     }
   }

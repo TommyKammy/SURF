@@ -1,6 +1,7 @@
 // English labels for knowledge list, article and draft screens. Loaded on
 // demand by ui.js only for an English session.
 export default {
+  '自動返信に使う': 'Use for automatic replies',
   '根拠条文':'Policy clauses','根拠の再確認が必要です。':'Recheck this source.','紐付けを解除':'Unlink',
   '全社公開・社内限りでAI参照を許可した現行規程から8条まで。根拠は担当者だけに表示されます。':'Link up to eight clauses from current company-wide internal policies approved for AI retrieval. Only staff see these references.',
   '規程番号・規程名・本文':'Policy code, title or text','条文を検索':'Find clauses','紐付ける':'Link clause',
