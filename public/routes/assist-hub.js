@@ -5,6 +5,14 @@ import { escape as e, t } from '../ui.js';
 import { errorSlot, header } from '../views/common.js';
 
 const modeLabels = { normal: '通常', shadow: 'シャドー', limited: '限定運用', paused: '一時停止' };
+const providerLabels = { off: '停止（off）', local: 'ローカル（社内検索）', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
+const providerLabel = (id) => providerLabels[id] ?? id;
+
+function fill(key, values) {
+  let text = t(key);
+  for (const [name, value] of Object.entries(values ?? {})) text = text.split('{' + name + '}').join(String(value));
+  return text;
+}
 
 function aiTabs(current, role) {
   const tab = (name, href, label) => `<a href="${href}"${current === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
@@ -93,11 +101,44 @@ export async function render() {
   if (signal.aborted) return null;
   const current = mode.mode === 'limited' ? 'limited' : mode.mode;
   const label = modeLabels[current] ?? current;
+  const replyProvider = mode.reply ?? 'off';
+  const routingProvider = mode.routing ?? 'off';
+  const replyArticles = Number(mode.replyArticles ?? 0);
+  const routingRoutes = Number(mode.routingRoutes ?? 0);
+  const activeReply = (mode.effectiveReply ?? 'off') !== 'off';
+  const activeRouting = (mode.effectiveRouting ?? 'off') !== 'off';
+  const activePolicy = Boolean(mode.policyAutoReply);
+  const activeFeatures = activeReply || activeRouting || activePolicy;
   const needsApproval = Boolean(mode.needsApproval || monitor.needsApproval);
   const options = ['normal', 'shadow', 'paused'].filter((id) => id !== current && !(needsApproval && id === 'normal'));
   const warning = needsApproval
     ? `<p class="copilot-caution" role="alert" data-assist-hub-stop>${e(t('限定運用は自動停止しています。原因を確認して再承認してください。'))} <a href="#reports?view=monitor">${e(t('AI 運用品質'))}</a></p>`
     : '';
+  const bothOff = replyProvider === 'off' && routingProvider === 'off';
+  const inactive = current !== 'paused' && !needsApproval && !activeFeatures
+    ? `<p class="copilot-caution" role="note" data-assist-hub-inactive>${e(fill(
+        bothOff
+          ? '運用モードは「{mode}」ですが、自動一次返信・自動転送のどちらも停止中のため自動実行されません。有効にするには自動化ルールで方式と対象記事を設定してください。'
+          : '運用モードは「{mode}」ですが、設定された自動一次返信・自動転送は承認された範囲または利用可能な方式に一致しないため実行されません。限定運用の承認範囲と方式を確認してください。',
+        { mode: t(label) },
+      ))} <a href="#automation">${e(t('自動化ルールで設定する'))}</a></p>`
+    : '';
+  const badge = current === 'paused'
+    ? `<span class="badge pending">${e(t('一時停止'))}</span>`
+    : needsApproval
+      ? `<span class="badge rejected" data-assist-hub-status="stopped">${e(t('自動停止中'))}</span>`
+      : !activeFeatures
+        ? `<span class="badge rejected" data-assist-hub-status="inactive">${e(t('未有効化（機能停止中）'))}</span>`
+        : current === 'shadow'
+          ? `<span class="badge pending" data-assist-hub-status="shadow">${e(t('シャドー（観測のみ）'))}</span>`
+          : current === 'limited'
+            ? `<span class="badge pending" data-assist-hub-status="active">${e(t('限定運用'))}</span>`
+            : `<span class="badge resolved" data-assist-hub-status="active">${e(t('通常'))}</span>`;
+  const replyValue = fill('{provider}（承認記事 {count} 件）', { provider: t(providerLabel(replyProvider)), count: replyArticles })
+    + (replyProvider !== 'off' && !activeReply && current !== 'paused' ? ' · ' + t('現在未適用') : '');
+  const routingValue = fill('{provider}（転送先 {count} 件）', { provider: t(providerLabel(routingProvider)), count: routingRoutes })
+    + (routingProvider !== 'off' && !activeRouting && current !== 'paused' ? ' · ' + t('現在未適用') : '');
+  const policyValue = t(activePolicy ? '有効' : '停止');
   const form = `<form id="assist-hub-mode" class="filters assist-hub-mode">
     <input type="hidden" name="version" value="${e(mode.version)}">
     <label>${e(t('モードを変更'))}<select name="mode" required><option value="">—</option>${
@@ -106,10 +147,15 @@ export async function render() {
     <button type="submit" class="button secondary">${e(t('変更する'))}</button>${errorSlot}
   </form>`;
   const automation = `<section class="card padded assist-hub-card" data-assist-hub-automation>
-    <div class="assist-row"><h2>${e(t('自律自動返信・自動転送'))}</h2><span class="badge ${current === 'paused' ? 'pending' : current === 'normal' ? 'resolved' : 'pending'}">${e(t(label))}</span></div>
+    <div class="assist-row"><h2>${e(t('自律自動返信・自動転送'))}</h2>${badge}</div>
     <p>${e(t('現在のモード'))}: <strong data-assist-hub-mode>${e(t(label))}</strong></p>
-    ${warning}${form}
-    <dl class="props"><dt>${e(t('24時間の外部 API 予約枠'))}</dt><dd data-assist-hub-quota>${e(Number(monitor.reserved ?? 0))} / 20</dd></dl>
+    ${inactive}${warning}${form}
+    <dl class="props">
+      <dt>${e(t('自動一次返信'))}</dt><dd data-assist-hub-reply>${e(replyValue)}</dd>
+      <dt>${e(t('自動転送'))}</dt><dd data-assist-hub-routing>${e(routingValue)}</dd>
+      <dt>${e(t('規程による自動一次返信'))}</dt><dd data-assist-hub-policy-reply>${e(policyValue)}</dd>
+      <dt>${e(t('24時間の外部 API 予約枠'))}</dt><dd data-assist-hub-quota>${e(Number(monitor.reserved ?? 0))} / 20</dd>
+    </dl>
     <p><a href="#automation">${e(t('自動化ルール'))}</a> · <a href="#policies">${e(t('社内規程'))}</a></p>
   </section>`;
   return top + copilotCard() + automation;

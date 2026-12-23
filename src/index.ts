@@ -87,7 +87,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   if (path.length===2 && collection==='assist' && id==='wrong-route' && method==='PUT') return wrongRoute(ctx);
   if (path.length===2 && collection==='assist' && id==='scope' && method==='PUT') return editScope(ctx);
   if (path.length===2 && collection==='reports' && id==='improvement' && method==='GET') return improvementReport(ctx);
-  if (path.length===2 && collection==='assist' && id==='mode') return assistMode(ctx);
+  if (path.length===2 && collection==='assist' && id==='mode') return assistMode(ctx, env);
   if (path.length===2 && collection==='reports' && id==='shadow' && method==='GET') return shadowReport(ctx,url);
   if (path.length === 2 && collection === 'reports' && id === 'assist-quality' && method === 'GET') {
     if (ctx.actor.role !== 'admin' || await auditorGrantFor(ctx.db, ctx.actor.id)) return forbidden();

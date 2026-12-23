@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { autoReplyEditor, replyIssue } from '../public/views/auto-reply.js';
+import { autoReplyEditor, replyExcluded, replyIssue } from '../public/views/auto-reply.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const title = 'TypeScript の初回ビルドで TS2307 が出る場合';
@@ -34,6 +34,30 @@ test('reply approvals validate normalized keywords and never substitute updated 
   assert.doesNotMatch(stale, /Unapproved content/);
 });
 
+test('excluded article panel escapes titles and shows human-readable reason labels', () => {
+  assert.equal(replyExcluded([], 0, true), '');
+  const html = replyExcluded([
+    { id: 'bad"><script>', version: 3, title: '<b>Bad</b> & "quoted"', reasons: ['too_long', 'restricted'] },
+    { id: 'lines', version: 2, title: 'Lines', reasons: ['too_many_lines', 'unsafe', 'empty', 'formatting'] },
+  ], 5, true);
+  assert.match(html, /^<details class="auto-reply-excluded" open>/);
+  assert.match(html, /候補外になっている全社公開記事（5 件）— 選べない理由を確認/);
+  assert.match(html, /href="#article\/bad%22%3E%3Cscript%3E\?version=3"/);
+  assert.match(html, /&lt;b&gt;Bad&lt;\/b&gt; &amp; &quot;quoted&quot; \(v3\)/);
+  assert.doesNotMatch(html, /<b>Bad<\/b>|<script>/);
+  assert.match(html, /data-reason="too_long"[^>]*>1,200 文字を超えています/);
+  assert.match(html, /data-reason="restricted"[^>]*>認証・パスワード/);
+  assert.match(html, /data-reason="too_many_lines"[^>]*>本文が 6 行を超えています/);
+  assert.match(html, /data-reason="unsafe"[^>]*>URL・HTML・起票案内/);
+  assert.match(html, /data-reason="empty"[^>]*>本文が空か/);
+  assert.match(html, /data-reason="formatting"[^>]*>見出し・箇条書き・太字/);
+  assert.match(html, /全社公開・1,200 文字以内・本文 6 行以内/);
+  assert.match(html, /認証・パスワード・URL・起票案内/);
+  assert.match(html, /data-excluded-note>1,200文字超の記事は文字数のみで候補外として表示します/);
+  assert.match(html, /候補外は最大10件表示します/);
+  assert.doesNotMatch(replyExcluded([{ id: 'x', version: 1, title: 'X', reasons: ['unknown'] }]), / open>/);
+});
+
 test('admin searches beyond the first page, reviews the excerpt, stops and explicitly reapproves a revised article', {
   timeout: 120_000, skip: chromeAvailable ? false : `Chrome not found at ${CHROME_BIN}`,
 }, async () => {
@@ -51,6 +75,12 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
       const id = 'guide-' + i;
       fixtures.push(article(id), version(id, 1, 'Guide for workspace ' + i, 'Browse recent files in the workspace.'));
     }
+    fixtures.push(
+      article('excluded-url'),
+      version('excluded-url', 1, 'ExcludedUrlAlpha 手順', 'https://example.test/private'),
+      article('excluded-long'),
+      version('excluded-long', 1, 'ExcludedLongBeta 手順', 'あ'.repeat(1201)),
+    );
     await app.db.batch(fixtures);
     ({ cdp, chrome } = await launchChrome(profile));
     async function evaluate(expression) {
@@ -86,10 +116,31 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await evaluate("location.hash='#automation'");
     await wait(`!!${form}`);
     await evaluate(`${host}.open=true; window.confirm = message => { window.question = message; return false; }`);
-    assert.ok(!(await read()).candidates.some(x => x.id === approval.id));
+    const excludedHost = `${form}.querySelector('[data-excluded-host]')`;
+    assert.ok(await evaluate(`${excludedHost}.querySelectorAll('.auto-reply-excluded li').length`) >= 2);
+    assert.equal(await evaluate(`${excludedHost}.querySelector('.auto-reply-excluded').open`), false);
+    const excludedText = await evaluate(`${excludedHost}.querySelector('.auto-reply-excluded').textContent`);
+    const initialExcludedCount = await evaluate(`${excludedHost}.querySelectorAll('.auto-reply-excluded li').length`);
+    assert.match(excludedText, new RegExp(`候補外になっている全社公開記事（${initialExcludedCount} 件）— 選べない理由を確認`));
+    assert.match(excludedText, /ExcludedUrlAlpha 手順 \(v1\)/);
+    assert.match(excludedText, /ExcludedLongBeta 手順 \(v1\)/);
+    assert.match(excludedText, /認証・パスワード/);
+    assert.match(excludedText, /1,200 文字を超えています/);
+    assert.match(excludedText, /全社公開・1,200 文字以内・本文 6 行以内/);
+    await set('query', 'Excluded');
+    await click('[data-search]');
+    await wait(`!!${excludedHost}.querySelector('.auto-reply-excluded[open]')`);
+    assert.equal(await evaluate(`${excludedHost}.querySelectorAll('.auto-reply-excluded li').length`), 2);
+    assert.match(await evaluate(`${excludedHost}.textContent`), /ExcludedLongBeta 手順 \(v1\)/);
+    assert.equal(await evaluate(`${form}.querySelector('select[name="candidate"]').value`), '');
+    for (const width of [1440, 768, 375, 320]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 860, deviceScaleFactor: 1, mobile: false });
+      assert.ok(await evaluate(`${host}.scrollWidth <= ${host}.clientWidth + 1`), 'Excluded overflow at ' + width);
+    }
     await set('query', 'TypeScript');
     await click('[data-search]');
-    await wait(`!!${form}.querySelector('option[value=typescript]')`);
+    await wait(`!!${form}.querySelector('option[value=typescript]') && !${excludedHost}.querySelector('.auto-reply-excluded')`);
+    assert.ok(!(await read()).candidates.some(x => x.id === approval.id));
     await set('candidate', approval.id);
     await click('[data-add]');
     await set('keyword', approval.keyword);

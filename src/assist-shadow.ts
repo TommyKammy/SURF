@@ -1,4 +1,7 @@
 import { auditorGrantFor } from './governance.js';
+import { assistProviders, type Provider } from './assist-common.js';
+import { hasPolicyGrant } from './policy-auto-reply.js';
+import type { Env } from './identity.js';
 import { choice, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, statement, type Context } from './store.js';
 
@@ -12,13 +15,45 @@ export async function assistAdmin(ctx: Context) {
 export const needsApproval = `EXISTS (SELECT 1 FROM assist_watch_stops z
   WHERE z.version>=coalesce((SELECT max(version) FROM assist_modes WHERE scopes IS NOT NULL),0))`;
 
-export async function assistMode(ctx: Context) {
+type ModeRow = {
+  version: number; needsApproval: number; mode: string; changedAt: string;
+  reply: Provider | 'off' | null; routing: Provider | 'off' | null;
+  replyArticles: number; routingRoutes: number;
+  scopedReply: Provider | 'off' | null; scopedRouting: Provider | 'off' | null;
+  policyAutoReply: number;
+};
+
+export async function assistMode(ctx: Context, env: Env) {
   await assistAdmin(ctx);
-  const read = async () => json(await statement(ctx, `SELECT m.version,${needsApproval} AS needsApproval,CASE WHEN m.scopes IS NOT NULL THEN 'limited' ELSE m.mode END AS mode,m.created_at AS changedAt,
-    (SELECT provider FROM assist_reply_policies ORDER BY version DESC LIMIT 1) AS reply,
-    (SELECT provider FROM assist_routing_policies ORDER BY version DESC LIMIT 1) AS routing
-    FROM assist_modes m JOIN users u ON ${activeActor} WHERE u.role='admin'
-    ORDER BY m.version DESC LIMIT 1`,ctx.actor.id).first());
+  const available = assistProviders(env);
+  const read = async () => {
+    const row = await statement(ctx, `SELECT m.version,${needsApproval} AS needsApproval,
+      CASE WHEN m.scopes IS NOT NULL THEN 'limited' ELSE m.mode END AS mode,m.created_at AS changedAt,
+      r.provider AS reply,g.provider AS routing,
+      coalesce(json_array_length(r.articles),0) AS replyArticles,
+      coalesce(json_array_length(g.routes),0) AS routingRoutes,
+      CASE WHEN m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
+        WHERE json_extract(x.value,'$.action')='answer' AND json_extract(x.value,'$.policy')=r.version)
+        THEN r.provider ELSE 'off' END AS scopedReply,
+      CASE WHEN m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
+        WHERE json_extract(x.value,'$.action')='transfer' AND json_extract(x.value,'$.policy')=g.version)
+        THEN g.provider ELSE 'off' END AS scopedRouting,
+      (m.mode='normal' AND m.scopes IS NULL AND ${hasPolicyGrant}) AS policyAutoReply
+      FROM assist_modes m
+      JOIN assist_reply_policies r ON r.version=(SELECT max(version) FROM assist_reply_policies)
+      JOIN assist_routing_policies g ON g.version=(SELECT max(version) FROM assist_routing_policies)
+      JOIN users u ON ${activeActor} WHERE u.role='admin'
+      ORDER BY m.version DESC LIMIT 1`,ctx.actor.id).first<ModeRow>();
+    if (!row) return json(null);
+    const { scopedReply, scopedRouting, policyAutoReply, ...rest } = row;
+    const effective = (p: Provider | 'off' | null) =>
+      row.mode === 'paused' ? 'off' : p === 'local' || (p && p !== 'off' && available.includes(p)) ? p : 'off';
+    return json({ ...rest,
+      effectiveReply: effective(scopedReply),
+      effectiveRouting: effective(scopedRouting),
+      policyAutoReply: Boolean(policyAutoReply),
+    });
+  };
   if (ctx.request.method==='GET') return read();
   if (ctx.request.method!=='PUT') return missing();
   if (ctx.company?.intake) {

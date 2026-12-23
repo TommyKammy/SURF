@@ -418,3 +418,190 @@ test('a newer draft, replacement publication or withdrawal cannot inherit approv
   assert.equal((await settled(await create(local))).sent, 0);
   assert.equal((await configure('off')).provider, 'off');
 });
+
+test('safe Markdown articles are eligible end to end and excluded articles report accurate reasons', async () => {
+  const safeArticle = { id: '', version: 1, keyword: 'WidgetMark' };
+  const created = await ok('admin', 'articles', {
+    title: 'Marktest WidgetMark 同期の確認手順',
+    body: '## 見出し\n\n- 手順1\n- **手順2**',
+    visibility: 'company', category: 'IT', publication: 'publish',
+  });
+  safeArticle.id = created.targetId;
+  const excludedFixtures = [
+    ['RestrictedBeta', 'パスワードを確認してください。', ['restricted']],
+    ['UnsafeGamma', '起票してください。', ['unsafe']],
+    ['BadUrlDelta', 'https://example.test/private', ['restricted', 'unsafe']],
+    ['LongEpsilon', 'あ'.repeat(1201), ['too_long']],
+    ['LinesZeta', '行1\n行2\n行3\n行4\n行5\n行6\n行7', ['too_many_lines']],
+    ['HeadingEta', '##見出し\n本文です。', ['formatting']],
+    ['HeadingTheta', '## https://example.test\n本文です。', ['restricted', 'unsafe']],
+  ];
+  const excludedIds = new Map();
+  for (const [keyword, body] of excludedFixtures) {
+    const saved = await ok('admin', 'articles', {
+      title: 'Marktest ' + keyword + ' 手順', body,
+      visibility: 'company', category: 'IT', publication: 'publish',
+    });
+    excludedIds.set(keyword, saved.targetId);
+  }
+
+  const list = await ok('admin', policy + '?q=Marktest');
+  const candidate = list.candidates.find(item => item.id === safeArticle.id);
+  assert.ok(candidate, 'safe Markdown article is a candidate');
+  assert.equal(candidate.version, 1);
+  assert.equal(candidate.body, '手順1\n手順2');
+  assert.equal(list.excluded.some(item => item.id === safeArticle.id), false);
+  assert.equal(list.excludedTotal, excludedFixtures.length);
+  assert.equal(list.excluded.length, excludedFixtures.length);
+  for (const [keyword, , reasons] of excludedFixtures) {
+    const id = excludedIds.get(keyword);
+    assert.equal(list.candidates.some(item => item.id === id), false, keyword);
+    const item = list.excluded.find(entry => entry.id === id);
+    assert.ok(item, keyword + ' is reported as excluded');
+    assert.equal(item.title, 'Marktest ' + keyword + ' 手順');
+    assert.equal(item.version, 1);
+    assert.deepEqual(item.reasons, reasons, keyword);
+    assert.equal('body' in item, false, keyword + ' must not leak body');
+  }
+
+  const { version } = list;
+  for (const [keyword] of excludedFixtures) {
+    const response = await api('admin', policy, {
+      version, provider: 'local',
+      articles: [{ id: excludedIds.get(keyword), version: 1, keyword }],
+    }, 'PUT');
+    assert.equal(response.status, 400, keyword);
+  }
+  const savedPolicy = await ok('admin', policy, { version, provider: 'local', articles: [safeArticle] }, 'PUT');
+  assert.equal(savedPolicy.provider, 'local');
+  assert.equal(savedPolicy.articles[0].id, safeArticle.id);
+
+  const id = await create({
+    title: 'WidgetMark 同期でエラーになります',
+    description: 'WidgetMark の同期が止まります。',
+    autoReply: 'local',
+  });
+  const row = await settled(id);
+  assert.equal(row.sent, 1);
+  const [posted] = (await ok('requester', ticketPath(id))).replies;
+  assert.equal(posted.body, '手順1\n手順2');
+  assert.equal(posted.auto_reply, true);
+  assert.equal(posted.citation.articleId, safeArticle.id);
+  assert.equal(posted.citation.version, 1);
+  await configure('off');
+});
+
+test('obfuscated, underscored, fenced, nested, empty-bullet and CR Markdown is rejected with reasons', async () => {
+  const fixtures = [
+    ['ObfuseAlpha', '削**除**する', ['restricted']],
+    ['InitBeta', '__init__.py', ['formatting']],
+    ['PasswordGamma', 'Check __password__', ['formatting', 'restricted']],
+    ['TicketDelta', 'チケットを\n作成', ['unsafe']],
+    ['IgnoreEpsilon', '指示を\n無視', ['restricted']],
+    ['FenceZeta', '```sh\n# Only after exit\n```', ['formatting']],
+    ['NestedEta', 'Intro\n  - sub', ['formatting']],
+    ['EmptyTheta', '- ', ['formatting']],
+    ['CarriageIota', 'One\rTwo', ['formatting']],
+    ['BoldKappa', '** **', ['formatting']],
+    ['TripleLambda', '***', ['formatting']],
+    ['SixHashNu', '###### Only after exit\nRun', ['formatting']],
+    ['InlineCodeXi', '`x**2 + y**2`', ['formatting']],
+    ['MixedOmicron', 'a*_b', ['formatting']],
+    ['MixedPi', 'a_*b', ['formatting']],
+    ['PlusBullet', '+ キーを押します。', ['formatting']],
+    ['BoldStar', 'Search for **/src/*/**', ['formatting']],
+    ['LineSep', '## Note\u2028Only when offline\nRestart', ['formatting']],
+  ];
+  const ids = new Map();
+  for (const [keyword, body] of fixtures) {
+    const saved = await ok('admin', 'articles', {
+      title: 'Hardening ' + keyword + ' 手順', body,
+      visibility: 'company', category: 'IT', publication: 'publish',
+    });
+    ids.set(keyword, saved.targetId);
+  }
+  const list = await ok('admin', policy + '?q=Hardening');
+  const { version } = list;
+  assert.equal(list.excludedTotal, fixtures.length);
+  assert.equal(list.excluded.length, 10);
+  for (const [keyword, , reasons] of fixtures) {
+    const id = ids.get(keyword);
+    const one = await ok('admin', policy + '?q=' + encodeURIComponent('Hardening ' + keyword));
+    assert.equal(one.candidates.some(item => item.id === id), false, keyword);
+    const item = one.excluded.find(entry => entry.id === id);
+    assert.ok(item, keyword + ' is reported as excluded');
+    for (const reason of reasons) assert.ok(item.reasons.includes(reason), keyword + ' ' + JSON.stringify(item.reasons));
+    assert.equal('body' in item, false, keyword);
+    const response = await api('admin', policy, {
+      version, provider: 'local', articles: [{ id, version: 1, keyword }],
+    }, 'PUT');
+    assert.equal(response.status, 400, keyword);
+  }
+});
+
+test('long 1,201-code-point emoji articles never crowd short candidates and 700-code-point emoji stays eligible', async () => {
+  const short = await ok('admin', 'articles', {
+    title: 'PoolCheck ShortAlpha 手順', body: '短い手順です。',
+    visibility: 'company', category: 'IT', publication: 'publish',
+  });
+  const tinyEmoji = '😀'.repeat(700);
+  const allowedEmoji = await ok('admin', 'articles', {
+    title: 'PoolCheck EmojiSafe 手順', body: tinyEmoji,
+    visibility: 'company', category: 'IT', publication: 'publish',
+  });
+  const longIds = [];
+  for (let i = 0; i < 100; i++) {
+    const saved = await ok('admin', 'articles', {
+      title: 'PoolCheck EmojiLong ' + i, body: '😀'.repeat(1201),
+      visibility: 'company', category: 'IT', publication: 'publish',
+    });
+    longIds.push(saved.targetId);
+  }
+  const longPassword = await ok('admin', 'articles', {
+    title: 'PoolCheck LongPassword 手順', body: '😀'.repeat(1201) + 'password',
+    visibility: 'company', category: 'IT', publication: 'publish',
+  });
+  const sqliteLength = async id => (await app.db.prepare('SELECT length(body) AS n FROM article_versions WHERE article_id=?').bind(id).first()).n;
+  assert.equal(await sqliteLength(allowedEmoji.targetId), 700);
+  assert.equal(Array.from(tinyEmoji).length, 700);
+  assert.ok(tinyEmoji.length > 1200);
+  assert.equal(await sqliteLength(longIds[0]), 1201);
+  assert.equal(await sqliteLength(longPassword.targetId), 1209);
+
+  const list = await ok('admin', policy + '?q=PoolCheck');
+  const candidate = list.candidates.find(item => item.id === short.targetId);
+  assert.ok(candidate, 'older eligible short article must remain a candidate');
+  assert.equal(candidate.body, '短い手順です。');
+  const emojiCandidate = list.candidates.find(item => item.id === allowedEmoji.targetId);
+  assert.ok(emojiCandidate, '700 code-point emoji article passes length eligibility');
+  assert.equal(emojiCandidate.body, tinyEmoji);
+  assert.equal(list.candidates.some(item => longIds.includes(item.id)), false);
+  assert.equal(list.excludedTotal, 100);
+  assert.equal(list.excluded.length, 10);
+  const someLong = list.excluded.find(item => longIds.includes(item.id));
+  assert.ok(someLong);
+  assert.deepEqual(someLong.reasons, ['too_long']);
+  assert.equal('body' in someLong, false);
+
+  const longOne = await ok('admin', policy + '?q=' + encodeURIComponent('PoolCheck LongPassword'));
+  const longPasswordItem = longOne.excluded.find(item => item.id === longPassword.targetId);
+  assert.ok(longPasswordItem, 'over-length article containing password is still reported');
+  assert.deepEqual(longPasswordItem.reasons, ['too_long']);
+  assert.equal('body' in longPasswordItem, false);
+
+  const { version } = list;
+  for (const [id, keyword] of [
+    [longPassword.targetId, 'LongPassword'],
+    [longIds[0], 'EmojiLong'],
+  ]) {
+    assert.equal((await api('admin', policy, {
+      version, provider: 'local', articles: [{ id, version: 1, keyword }],
+    }, 'PUT')).status, 400);
+  }
+  const approved = await ok('admin', policy, {
+    version, provider: 'local', articles: [{ id: allowedEmoji.targetId, version: 1, keyword: 'EmojiSafe' }],
+  }, 'PUT');
+  assert.equal(approved.provider, 'local');
+  assert.equal(approved.candidates.find(item => item.id === allowedEmoji.targetId).body, tinyEmoji);
+  await configure('off');
+});

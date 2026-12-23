@@ -1515,6 +1515,19 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .reply-article-heading .button { flex: none; }
 .reply-excerpt { margin-top: var(--label-gap); white-space: pre-wrap; }
 .reply-stale { color: var(--ui-urgent); }
+.auto-reply-excluded {
+  border: 1px solid var(--ui-line); border-radius: 8px; padding: 8px 12px;
+  background: var(--ui-sidebar); font-size: 13px; overflow-wrap: anywhere;
+}
+.auto-reply-excluded > summary { cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.auto-reply-excluded > p { margin: 6px 0; font-size: 12px; }
+.auto-reply-excluded ul { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+.auto-reply-excluded li {
+  display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline;
+  min-width: 0; font-size: 12px;
+}
+.auto-reply-excluded li a { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.auto-reply-excluded-reason { color: var(--ui-muted); overflow-wrap: anywhere; }
 @container (max-width: 720px) {
   .reply-chooser { grid-template-columns: minmax(0, 1fr) auto; }
   .reply-article { grid-template-columns: minmax(0, 1fr); }

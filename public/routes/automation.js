@@ -9,7 +9,7 @@
 import { api, notify, sessionExpired, setHash, setNavigationGuard, showDetail, showDetailError, state, submit, update } from '../core.js';
 import { escape as e, getLanguage, number, time } from '../ui.js';
 import { errorSlot, empty } from '../views/common.js';
-import { approvedVersion, autoReplyPanel, autoReplyEditor, replyArticle, replyCopy, replyFrom, replyIssue, replyOptions } from '../views/auto-reply.js';
+import { approvedVersion, autoReplyPanel, autoReplyEditor, replyArticle, replyCopy, replyExcluded, replyFrom, replyIssue, replyOptions } from '../views/auto-reply.js';
 import { escalationPanel, escalationCopy, escalationEditor, policyFrom, policyIssue, routeRow } from '../views/escalation.js';
 
 const copy = {
@@ -550,6 +550,7 @@ function bindEscalation({ form, data, c, changed }) {
 
 function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, retry }) {
   const list = form.querySelector('[data-articles]');
+  const excludedHost = form.querySelector('[data-excluded-host]');
   const search = form.querySelector('[data-search]');
   const add = form.querySelector('[data-add]');
   const { candidate, query } = form.elements;
@@ -578,6 +579,7 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
         return problem(c.conflict);
       }
       choices = result.candidates;
+      if (excludedHost) excludedHost.innerHTML = replyExcluded(result.excluded, result.excludedTotal, !result.candidates?.length);
       refreshChoices();
       candidate.focus();
     } catch (error) {

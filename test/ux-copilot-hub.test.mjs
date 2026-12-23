@@ -1016,3 +1016,152 @@ test('Chrome: failed governance status hides #assist navigation fail-closed', {
     assert.equal(await evaluate("!!document.querySelector('#nav a[href=\"#assist\"]')"), false);
   });
 });
+
+test('Chrome: AI Operations hub shows effective inactive status then updates after enabling local auto-reply', {
+  timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
+}, async (t) => {
+  const s = await standardSite(t);
+  const admin = await s.login('admin');
+  await browser(t, async ({ evaluate, until }) => {
+    await evaluate("location.href='" + s.origin + "'");
+    await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
+    await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
+    await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
+    await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
+    await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-automation]')");
+    const card = () => evaluate("document.querySelector('[data-assist-hub-automation]').innerText");
+    const initial = await card();
+    assert.match(initial, /未有効化（機能停止中）/);
+    assert.match(initial, /運用モードは「通常」ですが、自動一次返信・自動転送のどちらも停止中のため自動実行されません。有効にするには自動化ルールで方式と対象記事を設定してください。/);
+    assert.match(initial, /自動化ルールで設定する/);
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-automation] [data-assist-hub-status]').dataset.assistHubStatus"), 'inactive');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-automation] [data-assist-hub-status]').className"), 'badge rejected');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-inactive]').getAttribute('role')"), 'note');
+    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive] a[href=\"#automation\"]')"), true);
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), '停止（off）（承認記事 0 件）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-routing]').textContent"), '停止（off）（転送先 0 件）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-quota]').textContent"), '0 / 20');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '通常');
+
+    const articleId = await publishArticle(s, admin, {
+      title: 'Marktest WidgetMark 同期の確認手順', body: '## 見出し\n\n- 手順1\n- **手順2**',
+    });
+    const current = await ok(await s.call('assist/auto-reply', admin));
+    const saved = await ok(await s.call('assist/auto-reply', admin, {
+      version: current.version, provider: 'local',
+      articles: [{ id: articleId, version: 1, keyword: 'WidgetMark' }],
+    }, 'PUT'));
+    assert.equal(saved.provider, 'local');
+    assert.equal(saved.candidates.find(a => a.id === articleId).body, '手順1\n手順2');
+
+    await evaluate("document.querySelector('[data-action=\"assist-hub-refresh\"]').click()");
+    await until("document.querySelector('[data-assist-hub-status]')?.dataset.assistHubStatus === 'active'");
+    const active = await card();
+    assert.doesNotMatch(active, /未有効化（機能停止中）/);
+    assert.match(active, /通常/);
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge resolved');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '通常');
+    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive]')"), false);
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), 'ローカル（社内検索）（承認記事 1 件）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-routing]').textContent"), '停止（off）（転送先 0 件）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '通常');
+  });
+});
+
+test('Chrome: AI Operations hub reflects limited-scope mismatch, policy grants, shadow and automatic stop', {
+  timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
+}, async (t) => {
+  const s = await standardSite(t);
+  const [admin, agent] = await Promise.all([s.login('admin'), s.login('agent')]);
+  const articleId = await publishArticle(s, admin, {
+    title: 'EffectiveStateAlpha 手順', body: '再起動して確認します。',
+  });
+  const initialPolicy = await ok(await s.call('assist/auto-reply', admin));
+  const enabled = await ok(await s.call('assist/auto-reply', admin, {
+    version: initialPolicy.version, provider: 'local',
+    articles: [{ id: articleId, version: 1, keyword: 'EffectiveStateAlpha' }],
+  }, 'PUT'));
+  assert.equal(enabled.provider, 'local');
+  const now = new Date().toISOString();
+  await s.db.prepare('INSERT INTO assist_modes(version,mode,scopes,created_at) VALUES (2,?,?,?)').bind(
+    'normal',
+    JSON.stringify([{ id: 'limited-scope', category: 'other', kind: 'incident', action: 'answer', target: articleId, revision: 1, policy: 1, since: 2 }]),
+    now,
+  ).run();
+
+  await browser(t, async ({ evaluate, until }) => {
+    const status = () => evaluate("document.querySelector('[data-assist-hub-status]')?.dataset.assistHubStatus ?? ''");
+    const refresh = async (expected) => {
+      await evaluate("document.querySelector('[data-action=\"assist-hub-refresh\"]').click()");
+      await until(`document.querySelector('[data-assist-hub-status]')?.dataset.assistHubStatus === '${expected}'`);
+    };
+    await evaluate("location.href='" + s.origin + "'");
+    await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
+    await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
+    await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
+    await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
+    await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-automation]')");
+
+    assert.equal(await status(), 'inactive');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge rejected');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '未有効化（機能停止中）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '限定運用');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), 'ローカル（社内検索）（承認記事 1 件） · 現在未適用');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-policy-reply]').textContent"), '停止');
+    assert.match(await evaluate("document.querySelector('[data-assist-hub-inactive]').innerText"), /承認された範囲または利用可能な方式に一致しない/);
+
+    const off = await ok(await s.call('assist/auto-reply', admin, {
+      version: enabled.version, provider: 'off', articles: enabled.articles,
+    }, 'PUT'));
+    assert.equal(off.provider, 'off');
+    const policyId = await publishPolicy(s, admin, agent, 'UX4-001', '撮影器具規程',
+      '第11条（返納場所）\nビデオカメラの返納場所は映像室とする。', { reply: true });
+    const detail = await ok(await s.call('policies/' + policyId, admin));
+    const grant = detail.grants.find((item) => item.ordinal === 1);
+    assert.ok(grant);
+    assert.equal(grant.enabled, false);
+    await ok(await s.call('policies/' + policyId + '/auto-reply', admin, {
+      sha: detail.body_sha256, seq: grant.seq, ordinal: 1, enabled: true,
+    }));
+    await ok(await s.call('assist/mode', admin, { version: 2, mode: 'normal' }, 'PUT'));
+    await refresh('active');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge resolved');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '通常');
+    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive]')"), false);
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-policy-reply]').textContent"), '有効');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), '停止（off）（承認記事 1 件）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-routing]').textContent"), '停止（off）（転送先 0 件）');
+
+    const reply = await ok(await s.call('assist/auto-reply', admin));
+    const local = await ok(await s.call('assist/auto-reply', admin, {
+      version: reply.version, provider: 'local', articles: enabled.articles,
+    }, 'PUT'));
+    assert.equal(local.provider, 'local');
+    await ok(await s.call('assist/mode', admin, { version: 3, mode: 'shadow' }, 'PUT'));
+    await refresh('shadow');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge pending');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), 'シャドー（観測のみ）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), 'シャドー');
+    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive]')"), false);
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), 'ローカル（社内検索）（承認記事 1 件）');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-policy-reply]').textContent"), '停止');
+
+    const ticket = await insertStandardTicket(s, {
+      title: '有効状態の確認', description: '画面確認用です。', category: 'other',
+    });
+    await s.db.batch([
+      s.db.prepare(`INSERT INTO assist_watch_cases
+        (ticket_id,grant_key,mode_version,action,target,revision,category,kind,acted_at)
+        VALUES (?,?,?,?,?,?,?,?,?)`).bind(ticket, 'limited-scope', 2, 'answer', articleId, 1, 'other', 'incident', now),
+      s.db.prepare(`INSERT INTO assist_watch_stops(version,ticket_id,reason,affected,denominator,stopped_at)
+        VALUES (?,?,?,?,?,?)`).bind(5, ticket, 'unresolved', 1, 2, now),
+    ]);
+    const stoppedMode = await ok(await s.call('assist/mode', admin));
+    assert.equal(stoppedMode.needsApproval, 1);
+    await refresh('stopped');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge rejected');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '自動停止中');
+    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-stop]')"), true);
+    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive]')"), false);
+  });
+});

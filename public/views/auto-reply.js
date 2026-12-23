@@ -32,6 +32,16 @@ const copy = {
     confirm: '表示された版の抜粋を承認し、今後の起票時に依頼者への自動返信を有効にしますか？',
     approve: '表示された版の抜粋を承認して保存しますか？ 自動返信は停止したままです。',
     save: '自動返信の設定を保存', saved: '自動返信の設定を保存しました。',
+    excludedSummary: '候補外になっている全社公開記事（{n} 件）— 選べない理由を確認',
+    excludedGuide: '対象: 全社公開・1,200 文字以内・本文 6 行以内（見出し・箇条書き・太字は可）。認証・パスワード・URL・起票案内を含む記事は選べません。',
+    excludedNote: '1,200文字超の記事は文字数のみで候補外として表示します（本文内の他条件は短縮後に再確認されます）。候補外は最大10件表示します。',
+    reason_too_long: '1,200 文字を超えています',
+    reason_too_many_lines: '本文が 6 行を超えています',
+    reason_restricted: '認証・パスワード・権限など機密語を含みます',
+    reason_unsafe: 'URL・HTML・起票案内・不審な記述を含みます',
+    reason_empty: '本文が空か、見出しだけです',
+    reason_formatting: '見出し・箇条書き・太字の書式を確認してください',
+    reason_unknown: '理由を確認してください',
   },
   en: {
     title: 'Automatic first reply',
@@ -61,6 +71,16 @@ const copy = {
     confirm: 'Approve the excerpts for these versions and enable automatic replies to requesters on new tickets?',
     approve: 'Approve and save the excerpts for these versions? Automatic replies will stay off.',
     save: 'Save reply settings', saved: 'Automatic reply settings saved.',
+    excludedSummary: 'Company-wide published articles excluded from candidates ({n}) — check why they cannot be selected',
+    excludedGuide: 'Eligible: company-wide, up to 1,200 characters, at most 6 content lines (headings, bullets and bold are allowed). Articles with authentication, password, URL or ticket-filing content cannot be selected.',
+    excludedNote: 'Articles over 1,200 characters are shown as excluded based on length only (other content checks are re-evaluated after shortening). At most 10 excluded articles are shown.',
+    reason_too_long: 'Over 1,200 characters',
+    reason_too_many_lines: 'More than 6 content lines',
+    reason_restricted: 'Contains restricted terms such as authentication, password, permissions or deletion',
+    reason_unsafe: 'Contains a URL, HTML, ticket-filing instructions or unsafe text',
+    reason_empty: 'Empty body or headings only',
+    reason_formatting: 'Check the heading, bullet or bold formatting',
+    reason_unknown: 'Review the reason',
   },
 };
 
@@ -103,6 +123,23 @@ export function replyOptions(candidates, selected) {
     `<option value="${e(a.id)}"${a.blocked?' disabled':''}>${e(a.title)} (v${e(a.version)})${a.blocked?' — '+(a.blocked==='contradiction'?c.contradiction:c.suspended):''}</option>`).join('');
 }
 
+export function replyExcluded(excluded = [], total = excluded.length, open = false) {
+  if (!excluded.length) return '';
+  const c = replyCopy();
+  const summary = c.excludedSummary.replace('{n}', String(total));
+  const items = excluded.map(item => {
+    const reasons = (item.reasons ?? []).map(reason =>
+      `<span class="auto-reply-excluded-reason" data-reason="${e(reason)}">${e(c['reason_' + reason] ?? c.reason_unknown)}</span>`).join(' ');
+    return `<li><a href="#article/${encodeURIComponent(item.id)}?version=${e(item.version)}">${e(item.title)} (v${e(item.version)})</a>${reasons ? ' ' + reasons : ''}</li>`;
+  }).join('');
+  return `<details class="auto-reply-excluded"${open ? ' open' : ''}>
+    <summary>${e(summary)}</summary>
+    <p class="muted">${e(c.excludedGuide)}</p>
+    <p class="muted" data-excluded-note>${e(c.excludedNote)}</p>
+    <ul>${items}</ul>
+  </details>`;
+}
+
 export function autoReplyEditor(data) {
   const c = replyCopy();
   const methods = ['off','local', ...data.providers];
@@ -119,6 +156,7 @@ export function autoReplyEditor(data) {
       <button type="button" class="button secondary" data-add>${c.add}</button>
     </div>
     <p class="muted" id="reply-hint">${c.hint}</p>
+    <div data-excluded-host>${replyExcluded(data.excluded, data.excludedTotal, !data.candidates?.length)}</div>
     <div data-articles>${data.articles.map(a => replyArticle(a, approvedVersion(a, data), data.candidates.find(row=>row.id===a.id))).join('')}</div>
     ${errorSlot}
     <div class="form-actions">
