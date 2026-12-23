@@ -35,8 +35,8 @@ test('normal-mode monitoring, filtering and two-step review work on desktop and 
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
-    await wait(`!!document.querySelector('#nav a[href="#reports"]')`);
-    await click('#nav a[href="#reports"]');
+    await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
+    await click('#nav a[href="#assist"]');
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
     await wait("!!document.querySelector('.normal-review a')");

@@ -35,8 +35,8 @@ test('knowledge gaps filter and preview current revisions, create a local draft 
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="agent"]')`);
     await click('[data-action="login"][data-id="agent"]');
-    await wait(`!!document.querySelector('#nav a[href="#reports"]')`);
-    await click('#nav a[href="#reports"]');
+    await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
+    await click('#nav a[href="#assist"]');
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
     await wait(`document.querySelectorAll('.gap-cases tbody tr').length===3`);

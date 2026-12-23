@@ -163,7 +163,7 @@ export async function loadAuditorStatus(signal = state.signal) {
   } catch (error) {
     if (signal.aborted || error?.name === 'AbortError' || error.status === 401) throw error;
     state.auditor = null;
-    state.auditorLoaded = true;
+    state.auditorLoaded = false;
   }
   return state.auditor;
 }
@@ -200,7 +200,7 @@ export const pageTitle = {
   home:'ホーム', inbox:'受信箱', tickets:'チケット', ticket:'チケット詳細', catalog:'サービスカタログ', requests:'申請・承認',
   request:'申請詳細', knowledge:'ナレッジ', policies:'ナレッジ', article:'記事', edit:'記事を編集', reports:'運用・レポート',
   assets:'資産・CMDB', asset:'資産詳細', licenses:'SaaS ライセンス', outages:'障害のお知らせ', sla:'SLA・ルーティング', changes:'変更管理',
-  workflows:'ワークフロー設定', automation:'自動化ルール', fulfillment:'承認後の作業', templates:'定型返信', schedules:'定期起票', absences:'不在・当番', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
+  workflows:'ワークフロー設定', automation:'自動化ルール', assist:'AI 運用', fulfillment:'承認後の作業', templates:'定型返信', schedules:'定期起票', absences:'不在・当番', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
   users:'ユーザー管理', groups:'グループ管理', departments:'部署管理', settings:'アカウント設定',
 };
 
@@ -230,9 +230,12 @@ export function refreshChrome(page) {
     group('サービス管理','grid',['catalog','book'],admin && ['workflows','tickets'],admin && ['fulfillment','check']) +
     group('資産・ライセンス','box',['assets','grid'],['licenses','key']) +
     group('変更・障害','swap',['changes','repeat'],['outages','alert']);
+  const assistNav = state.auditor?.granted === false && (admin || role === 'agent') ? `<span class="nav-assist">${link(['assist','bolt'])}</span>` : '';
   const administration = restricted ? '' : (admin ?
     group('自動化・連携','bolt',['automation','filter'],!state.user?.company && ['integrations','group']) +
-    group('ユーザー・組織','users',['users','user'],['groups','group'],['departments','building']) : '') +
+    assistNav +
+    group('ユーザー・組織','users',['users','user'],['groups','group'],['departments','building']) :
+    assistNav) +
     group('監査・権限','shield',(admin || auditor) && ['audit','tickets'],(!requester || auditor) && ['governance','lock','権限棚卸し']);
   nav.innerHTML = role ? [primary.map(link).join(''),operations,administration].filter(Boolean).join('<hr>') : '';
   nav.querySelector(':scope > a[aria-current]')?.scrollIntoView({block:'nearest'});

@@ -1,5 +1,5 @@
 import { auditorGrantFor } from './governance.js';
-import { choice, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
+import { choice, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, statement, type Context } from './store.js';
 
 const modes = ['normal','shadow','paused'] as const;
@@ -21,6 +21,9 @@ export async function assistMode(ctx: Context) {
     ORDER BY m.version DESC LIMIT 1`,ctx.actor.id).first());
   if (ctx.request.method==='GET') return read();
   if (ctx.request.method!=='PUT') return missing();
+  if (ctx.company?.intake) {
+    throw new HttpError(409, 'CONFLICT', '会社別構造化受付モードでは自動返信・自動転送は無効です。');
+  }
   const body=await jsonInput(ctx.request,['version','mode']);
   const version=integer(body.version,1,2147483646);
   const mode=choice(body.mode,modes);

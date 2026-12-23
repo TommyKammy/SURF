@@ -12,6 +12,8 @@ import { changeIncident, incidentLevels, incidentStates, incidentStatus, startIn
 import { followupColumn, followupEvidence } from './assist-followup.js';
 import { hasPolicyGrant, policyReplyIntake } from './policy-auto-reply.js';
 import { eligible as policyEligible } from './policy-access.js';
+import { currentArticle } from './policy-reply.js';
+import { validLinks } from './article-policy-links.js';
 import { policyQuestionColumn } from './assist-policy-question.js';
 import { dialogueColumn } from './assist-dialog.js';
 import { replyIntake } from './assist-reply-policy.js';
@@ -1624,26 +1626,45 @@ export async function replyCreate(ctx: Context, id: string,
     }
   }
   const assistId = body.assistId === undefined ? null : field(body.assistId, '提案', 80);
+  if (assistId && (!current.ticket.can_manage || visibility !== 'public')) return forbidden();
   const input = [id, message, visibility, citationId, citationVersion, ...(templateId ? [templateId] : []),
     ...(assistId ? [{ assistId }] : []),...(source ? [source.channel,source.replyTo] : [])];
+  // Replay the original receipt before rechecking mutable stop/approval
+  // state, so a retry after a citation is stopped still returns the reply.
+  const previous = await replayed(ctx, 'ticket.reply', input);
+  if (previous) return replyResponse(ctx, id, previous);
+  if (citationId !== null && visibility === 'public') {
+    const citable = await statement(ctx, `SELECT 1 FROM article_versions v
+      WHERE v.article_id = ? AND v.version = ?
+        AND ${currentArticle('v.article_id', 'v.version')}
+        AND (v.policy_links = '[]' OR ${validLinks('v.policy_links')})`,
+    citationId, citationVersion).first();
+    if (!citable) {
+      throw new HttpError(409, 'CONFLICT', 'この引用記事版は規程との整合性確認のため返信への引用を停止しています。最新の記事を確認してください。');
+    }
+  }
   const approval = assistApproval(ctx) + ' AND s.article_id IS ? AND s.article_version IS ?' + policySend;
   const approvalArgs = [ctx.actor.id, id, assistId, citationId, citationVersion, message.replace(/\r\n?/g,'\n')];
   if (assistId) {
-    if (!current.ticket.can_manage || visibility !== 'public') return forbidden();
-    const previous = await replayed(ctx, 'ticket.reply', input);
-    if (previous) return replyResponse(ctx, id, previous);
     if (!await statement(ctx, approval, ...approvalArgs).first()) {
       throw new HttpError(409, 'ASSIST_STALE', '提案または引用が最新ではありません。返信欄を空にし、最新のチケットを確認してください。');
     }
   }
+  const citationGate = !assistId && citationId !== null && visibility === 'public'
+    ? ` AND EXISTS (SELECT 1 FROM article_versions v
+        WHERE v.article_id = ? AND v.version = ?
+          AND ${currentArticle('v.article_id', 'v.version')}
+          AND (v.policy_links = '[]' OR ${validLinks('v.policy_links')}))`
+    : '';
+  const citationGateArgs = citationGate ? [citationId, citationVersion] : [];
   const result = await commit(ctx, {
     inboundKey:source?.key,
     action: 'ticket.reply', target: id, input,
     gate: assistId ? approval : `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
       WHERE t.id = ? AND (t.status != 'closed' ${current.ticket.incident_state && visibility==='public' ? 'OR t.requester_id=u.id' : ''})
       AND t.merged_into_id IS NULL AND ${visibleTicket}
-      AND (? = 'public' OR ${staffTicket}) ${source ? ' AND t.requester_id=u.id'+source.gate : ''}`,
-    gateArgs: assistId ? approvalArgs : [ctx.actor.id, id, visibility,...(source?.args ?? [])],
+      AND (? = 'public' OR ${staffTicket}) ${source ? ' AND t.requester_id=u.id'+source.gate : ''}${citationGate}`,
+    gateArgs: assistId ? approvalArgs : [ctx.actor.id, id, visibility, ...(source?.args ?? []), ...citationGateArgs],
     // The receipt precedes replyStatements in the same transaction. Only
     // public replies increment the ticket version.
     detail: `json_object('visibility',?,'articleId',?,'articleVersion',?,

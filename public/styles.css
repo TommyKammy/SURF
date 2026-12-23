@@ -507,6 +507,14 @@ td.row-labels { text-align: right; vertical-align: middle; }
 .tabs a { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 12px; color: var(--ui-muted); border-bottom: 2px solid transparent; font-size: 13px; font-weight: 600; text-decoration: none; }
 .tabs a:hover { color: var(--ui-text); text-decoration: none; }
 .tabs a[aria-current="page"] { color: var(--ui-accent-text); border-bottom-color: var(--ui-accent); font-weight: 700; }
+.reports-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.reports-tabs .tabs { flex: 1 1 auto; min-width: 0; }
+.ai-hub-link { margin-inline-start: auto; white-space: nowrap; }
+.nav-assist { display: contents; }
+.assist-hub-card { display: grid; gap: var(--field-gap); }
+.assist-hub-card h2 { margin: 0; }
+.assist-hub-card p { margin: 0; }
+.assist-hub-mode { margin: 0; }
 
 /* UX-2: legacy workflow explanation, unified automation tabs and Draflow rule list. */
 .info-banner { margin: 0 0 14px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--ui-accent) 28%, var(--ui-edge)); border-inline-start: 4px solid var(--ui-accent); border-radius: 8px; background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-canvas)); color: var(--ui-text); font-size: 13px; }
@@ -1389,6 +1397,27 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   margin-top: var(--panel-gap); padding-block: var(--row-inset);
   border-block: 1px solid var(--ui-edge); overflow-wrap: anywhere;
 }
+/* UX-3: read-only staff copilot card in the ticket conversation. */
+.copilot-card { margin-top: var(--panel-gap); border: 1px solid var(--ui-edge); border-radius: var(--control-radius); background: var(--ui-canvas); overflow-wrap: anywhere; min-width: 0; }
+.copilot-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 12px; cursor: pointer; list-style-position: inside; min-width: 0; }
+.copilot-summary strong { font-size: .92rem; }
+.copilot-badges { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; min-width: 0; }
+.copilot-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; background: var(--ui-neutral); color: var(--ui-muted); font-size: .72rem; font-weight: 600; white-space: nowrap; }
+.copilot-badge.caution { background: var(--ui-attention); color: var(--ui-attention-text); }
+.copilot-body { display: grid; gap: 10px; padding: 0 12px 12px; min-width: 0; }
+.copilot-meta { margin: 0; font-size: .82rem; }
+.copilot-caution { margin: 0; padding: 8px 10px; border-radius: var(--control-radius); background: var(--ui-attention); color: var(--ui-attention-text); font-size: .84rem; font-weight: 600; }
+.copilot-section { display: grid; gap: 6px; min-width: 0; }
+.copilot-section h3 { margin: 0; font-size: .86rem; color: var(--ui-muted); }
+.copilot-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; min-width: 0; }
+.copilot-item { display: grid; gap: 4px; justify-items: start; padding: 8px 10px; border: 1px solid var(--ui-line); border-radius: var(--control-radius); min-width: 0; }
+.copilot-item-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; font-size: .88rem; min-width: 0; }
+.copilot-item-head a { font-weight: 600; overflow-wrap: anywhere; }
+.copilot-item-head small { color: var(--ui-muted); font-weight: 500; }
+.copilot-excerpt, .copilot-question { margin: 0; color: var(--ui-muted); font-size: .84rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.copilot-question { color: var(--ui-text); }
+.copilot-item .button { white-space: normal; text-align: start; }
+.copilot-item > a { font-size: .84rem; font-weight: 600; }
 .assist-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--action-gap); }
 .assist-row h3 { margin-right: auto; }
 .assist-row .button { font-size: .84rem; padding: 4px 10px; min-height: 32px; }
