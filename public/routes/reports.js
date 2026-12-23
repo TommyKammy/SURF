@@ -24,15 +24,31 @@ function monthlyUi() {
   return monthlyPromise;
 }
 
-function tabs(view) {
+function reportsTabs(view) {
   const tab = (name, href, label) => `<a href="${href}"${view === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
-  const assist = ['admin','agent'].includes(state.user?.role) ? tab('assist', '#reports?view=assist', 'AI 一次対応') : '';
-  const gaps = assist ? tab('gaps','#reports?view=gaps','ナレッジ改善') : '';
-  const shadow = state.user?.role === 'admin' ? tab('shadow','#reports?view=shadow','シャドーモード') : '';
-  const monitor = state.user?.role === 'admin' ? tab('monitor','#reports?view=monitor','AI 運用品質') : '';
-  const improvement = state.user?.role === 'admin' ? tab('improvement','#reports?view=improvement','判断差と限定運用') : '';
-  const quality = state.user?.role === 'admin' ? tab('quality','#reports?view=quality','AI 品質評価') : '';
-  return `<nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${state.user?.company && state.auditor?.granted ? '' : tab('monthly', '#reports?view=monthly', '月次レポート')}${assist}${gaps}${quality}${shadow}${improvement}${monitor}</nav>`;
+  const staff = ['admin','agent'].includes(state.user?.role);
+  const monthly = state.user?.company && state.auditor?.granted ? '' : tab('monthly', '#reports?view=monthly', '月次レポート');
+  const assist = staff ? tab('assist', '#reports?view=assist', 'AI 効果レポート') : '';
+  const hub = staff && state.auditor?.granted === false ? `<a class="button secondary ai-hub-link" href="#assist">${e(t('AI 運用ハブ →'))}</a>` : '';
+  return `<div class="reports-tabs"><nav class="tabs" aria-label="${e(t('レポート'))}">${tab('sla', '#reports', '期間の集計')}${monthly}${assist}</nav>${hub}</div>`;
+}
+
+function opsTabs(view) {
+  const tab = (name, href, label) => `<a href="${href}"${view === name ? ' aria-current="page"' : ''}>${e(t(label))}</a>`;
+  const admin = state.user?.role === 'admin';
+  const staff = ['admin','agent'].includes(state.user?.role);
+  if (state.user?.company && state.user?.incident_intake) {
+    return `<nav class="tabs" aria-label="${e(t('AI 運用'))}">${
+      tab('overview', '#assist', '概要・モード')
+    }${staff ? tab('gaps', '#reports?view=gaps', 'ナレッジ改善') : ''}</nav>`;
+  }
+  return `<nav class="tabs" aria-label="${e(t('AI 運用'))}">${
+    admin ? tab('overview', '#assist', '概要・モード') : ''
+  }${admin ? tab('shadow', '#reports?view=shadow', 'シャドーモード') : ''}${
+    admin ? tab('improvement', '#reports?view=improvement', '判断差と限定運用') : ''
+  }${admin ? tab('monitor', '#reports?view=monitor', 'AI 運用品質') : ''}${
+    admin ? tab('quality', '#reports?view=quality', 'AI 品質評価') : ''
+  }${staff ? tab('gaps', '#reports?view=gaps', 'ナレッジ改善') : ''}</nav>`;
 }
 
 function reportUi() {
@@ -201,49 +217,60 @@ function filterForm(params, options) {
 
 export async function render() {
   const { params, signal } = state;
-  if (params.get('view') === 'gaps' && ['admin','agent'].includes(state.user?.role)) {
+  const companyIntake = Boolean(state.user?.company && state.user?.incident_intake);
+  if (companyIntake && state.user?.role === 'admin' && !state.auditor?.granted
+    && ['shadow', 'improvement', 'monitor', 'quality'].includes(params.get('view') ?? '')) {
+    closeDetail(false);
+    return header('AI 運用', '担当者コパイロットと自動対応の状態を確認します。') + opsTabs('overview') +
+      `<section class="card padded" data-ai-company-notice>
+        <h2>${e(t('自律自動返信・自動転送'))}</h2>
+        <p>${e(t('会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。'))}</p>
+        <p><a class="button secondary" href="#assist">${e(t('AI 運用に戻る'))}</a></p>
+      </section>`;
+  }
+  if (params.get('view') === 'gaps' && ['admin','agent'].includes(state.user?.role) && !state.auditor?.granted) {
     closeDetail(false);
     const view = await import('../views/assist-gaps.js');
     if (signal.aborted) return null;
-    return view.render(tabs('gaps'));
+    return view.render(opsTabs('gaps'));
   }
-  if (params.get('view') === 'monitor' && state.user?.role === 'admin') {
+  if (params.get('view') === 'monitor' && state.user?.role === 'admin' && !state.auditor?.granted) {
     closeDetail(false);
     const view = params.get('scope')==='effect' ? await import('../views/assist-reply-effect.js')
       : params.get('scope')==='normal' ? await import('../views/assist-reply-review.js')
       : await import('../views/assist-monitor.js');
     if (signal.aborted) return null;
-    return view.render(tabs('monitor'));
+    return view.render(opsTabs('monitor'));
   }
-  if (params.get('view') === 'improvement' && state.user?.role === 'admin') {
+  if (params.get('view') === 'improvement' && state.user?.role === 'admin' && !state.auditor?.granted) {
     closeDetail(false);
     const view = await import('../views/assist-improvement.js');
     if (signal.aborted) return null;
-    return view.render(tabs('improvement'));
+    return view.render(opsTabs('improvement'));
   }
-  if (params.get('view') === 'shadow' && state.user?.role === 'admin') {
+  if (params.get('view') === 'shadow' && state.user?.role === 'admin' && !state.auditor?.granted) {
     closeDetail(false);
     const shadow = await import('../views/assist-shadow.js');
     if (signal.aborted) return null;
-    return shadow.render(tabs('shadow'));
+    return shadow.render(opsTabs('shadow'));
   }
-  if (params.get('view') === 'quality' && state.user?.role === 'admin') {
+  if (params.get('view') === 'quality' && state.user?.role === 'admin' && !state.auditor?.granted) {
     closeDetail(false);
     const quality = await import('../views/assist-quality.js');
     if (signal.aborted) return null;
-    return quality.render(tabs('quality'));
+    return quality.render(opsTabs('quality'));
   }
   if (params.get('view') === 'assist' && ['admin','agent'].includes(state.user?.role)) {
     closeDetail(false);
     const assist = await import('../views/assist-report.js');
     if (signal.aborted) return null;
-    return assist.render(tabs('assist'));
+    return assist.render(reportsTabs('assist'));
   }
   if (params.get('view') === 'monthly') {
     closeDetail(false);
     const monthly = await monthlyUi();
     if (signal.aborted) return null;
-    return monthly.render(tabs('monthly'));
+    return monthly.render(reportsTabs('monthly'));
   }
   let options;
   try {
@@ -289,7 +316,7 @@ export async function render() {
     closeDetail(false);
   }
   return header('運用・レポート', 'SLA達成率、母数、平均解決時間を期間・担当グループ・担当者別に確認します。') +
-    tabs('sla') +
+    reportsTabs('sla') +
     filterForm(params, options) +
     (state.user?.company && ['agent','admin'].includes(state.user.role) && !state.auditor?.granted
       ? `<div class="filters">${['csv','details'].map((format, i) => {

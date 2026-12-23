@@ -51,6 +51,7 @@ const routeModules = {
   reports: () => import('./routes/reports.js'),
   workflows: () => import('./routes/workflows.js'),
   automation: () => import('./routes/automation.js'),
+  assist: () => import('./routes/assist-hub.js'),
   fulfillment: () => import('./routes/fulfillment.js'),
   licenses: () => import('./routes/licenses.js'),
   outages: () => import('./routes/outages.js'),
@@ -74,7 +75,7 @@ const routeDictionaries = {
   users: ['directory'], groups: ['directory'], departments: ['directory'],
   workflows: ['workflows'],
   assets: ['operations'], asset: ['operations'], sla: ['operations'], changes: ['operations'],
-  reports: ['operations'], audit: ['operations'], governance: ['operations'], integrations: ['operations'],
+  reports: ['operations'], assist: ['operations'], audit: ['operations'], governance: ['operations'], integrations: ['operations'],
   settings: ['settings'],
 };
 

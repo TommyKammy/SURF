@@ -14,6 +14,7 @@ import { autoReplySettings } from './assist-reply-policy.js';
 import { assistProviders } from './assist-common.js';
 import { escalationSettings, providerSettings } from './assist-policy.js';
 import { assistRoute } from './assist.js';
+import { copilotRoute } from './copilot.js';
 import { attachmentRoute } from './attachments.js';
 import { workflows } from './workflow-admin.js';
 import {assetReview} from './asset-review.js';
@@ -103,6 +104,10 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   }
   if (path.length === 2 && collection === 'assist' && id === 'escalation') {
     return escalationSettings(ctx, env);
+  }
+  if (collection === 'tickets' && action === 'copilot' && path.length === 3) {
+    if (method !== 'GET') return missing();
+    return copilotRoute(ctx, id);
   }
   if (collection === 'tickets' && id && uuid.test(id) && action === 'assist') {
     if (path.length === 4 && path[3] === 'policy-question' && method === 'POST') {

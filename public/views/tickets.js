@@ -384,7 +384,7 @@ function replyForm(ticket, context) {
       ${errorSlot}
       ${staff ? `<p class="muted" role="status" data-template-status="${e(draft.unavailableStatus ?? '')}"${draft.unavailableStatus ? '' : ' hidden'}>${e(templateStatusNotice(draft.unavailableStatus))}</p>` : ''}
       <div class="reply-actions">
-        ${staff ? `<label>${e(t('記事版を引用'))}<select name="citation" data-ticket-citation${draft.assistId ? ' disabled' : ''}>${citationOptions(context.articles, draft.assistArticle ?? context.citation)}</select></label>` : ''}
+        ${staff ? `<label>${e(t('記事版を引用'))}<select name="citation" data-ticket-citation${draft.assistId ? ' disabled' : ''}${draft.citationTouched || draft.citation ? ' data-citation-touched="1"' : ''}>${citationOptions(context.articles, draft.assistArticle ?? draft.citation ?? context.citation)}</select></label>` : ''}
         ${canMove ? `<label>${e(t('送信後の状態'))}${select('nextStatus', nextStatusOptions(ticket), draft.nextStatus ?? '')}</label>` : ''}
         <span class="reply-send"><small class="muted">${e(t('⌘/Ctrl + Enter で送信'))}</small><button class="button primary">${e(t('送信'))}</button></span>
       </div>
@@ -495,6 +495,7 @@ function ticketConversation(ticket, replies, truncated, context = {}) {
   const handoff = staff && ticket.has_handoff;
   const assist = staff && !ticket.assist_dialog && !handoff && !merged && !replies.length && ticket.status === 'open' && !ticket.parent_ticket_id &&
     !ticket.has_tasks && !ticket.schedule_id && !ticket.outage_id;
+  const copilot = staff && !merged && !['resolved', 'closed'].includes(ticket.status) && !context.auditor;
   return `<section class="card padded" data-ticket-conversation>
     <div class="conversation-heading"><h2>${e(t('会話'))}</h2>
       <button type="button" class="button secondary" data-action="ticket-timeline-toggle" aria-pressed="false">${e(t('タイムライン表示'))}</button>
@@ -502,6 +503,7 @@ function ticketConversation(ticket, replies, truncated, context = {}) {
     ${handoff ? '<section class="ticket-assist" data-ticket-handoff hidden aria-live="polite"></section>' : ''}
     <div data-conversation-history>${conversationHistory(ticket, replies, truncated, context.user)}</div>
     ${assist ? '<section class="ticket-assist" data-ticket-assist hidden aria-live="polite"></section>' : ''}
+    ${copilot ? '<section class="ticket-copilot" data-ticket-copilot hidden aria-live="polite"></section>' : ''}
     ${(ticket.status === 'closed' && !(ticket.incident_state && ticket.requester_id === context.user?.id)) || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : replyForm(ticket, context)}
   </section>`;
 }

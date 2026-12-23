@@ -360,8 +360,10 @@ function withTasks(detail) {
 
 function detailBody(ticket, replies, truncated, user, params, conversationPage) {
   rememberConversation(ticket, replies, conversationPage, user);
-  return view.ticketPanel(ticket, replies, truncated, user, { articles: [], citation: null, draft: replyDrafts.get(replyDraftKey(ticket.id)) })
-    + extrasPlaceholder();
+  return view.ticketPanel(ticket, replies, truncated, user, {
+    articles: [], citation: null, auditor: Boolean(state.auditor?.granted),
+    draft: replyDrafts.get(replyDraftKey(ticket.id)),
+  }) + extrasPlaceholder();
 }
 
 function applyCitationContext(root, context, loadState) {
@@ -369,16 +371,21 @@ function applyCitationContext(root, context, loadState) {
   if (!select || !context) return false;
   if (select.form?.dataset.assistId) return true; // do not replace the draft's pinned citation
   const previous = select.value;
+  const previousLabel = select.selectedOptions[0]?.text ?? '';
   const requested = context.citation?.articleId && context.citation?.version
     ? `${context.citation.articleId}:${context.citation.version}`
     : '';
   select.innerHTML = view.citationOptions(context.articles, context.citation);
   // The first explicit load starts with the blank placeholder selected. Keep
   // the requested version unless the user has already chosen or cleared one.
-  const desired = loadState?.touched ? previous : requested || previous;
+  const keepCurrent = Boolean(loadState?.touched || select.dataset.citationTouched || previous);
+  const desired = keepCurrent ? previous : requested;
+  if (desired && ![...select.options].some((option) => option.value === desired)) {
+    select.add(new Option(previousLabel || desired, desired));
+  }
   if ([...select.options].some((option) => option.value === desired)) {
     select.value = desired;
-  } else if (!loadState?.touched && requested) {
+  } else if (!keepCurrent && requested) {
     select.value = '';
   }
   return true;
@@ -392,14 +399,19 @@ function bindCitationContext(root, params, signal, isCurrent) {
   if (!select || select.dataset.citationBound) return;
   select.dataset.citationBound = '1';
   const loadState = {
-    explicit: Boolean(params.get('cite')) && !select.form?.dataset.assistId,
+    explicit: Boolean(params.get('cite')) && !select.form?.dataset.assistId
+      && !select.dataset.citationTouched && !select.value,
     loaded: false,
     pending: null,
-    touched: false,
+    touched: Boolean(select.dataset.citationTouched || select.value),
     load: null,
   };
   citationLoads.set(select, loadState);
-  select.addEventListener('change', () => { loadState.touched = true; }, { signal });
+  select.addEventListener('change', () => {
+    loadState.touched = true;
+    select.dataset.citationTouched = '1';
+    saveReplyDraft(select.form);
+  }, { signal });
   const load = () => {
     if (loadState.loaded) return Promise.resolve(true);
     if (loadState.pending) return loadState.pending;
@@ -993,6 +1005,13 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
       if (change === 'answered') return refreshAutoReply(root, ticket, signal, isCurrent);
       assignmentChanged(ticket.id, change === 'lost');
     });
+  }).catch((error) => { if (!signal.aborted) console.error(error); });
+  const copilot = root.querySelector('[data-ticket-copilot]');
+  if (copilot && !state.auditor?.granted) void import('../ticket-copilot.js').then(({ mountCopilot }) => {
+    const active = () => !signal.aborted && isCurrent() && token === detailSequence
+      && state.current?.id === ticket.id && copilot.isConnected;
+    if (!active()) return;
+    mountCopilot(copilot, ticket.id, signal, active);
   }).catch((error) => { if (!signal.aborted) console.error(error); });
   // Requesters cannot access staff assistance. Poll the ordinary ticket
   // detail only while intake is checking a reply or an opted-in question.
@@ -1626,24 +1645,38 @@ function saveReplyDraft(form) {
     draft.unavailableStatus = '';
     showTemplateStatus(form);
   }
+  const select = form.querySelector('[data-ticket-citation]') ?? form.elements.citation;
   if (form.dataset.assistId) {
-    const select = form.elements.citation;
     if (draft.body) {
       draft.assistId = form.dataset.assistId;
-      if (select.value) {
+      if (select?.value) {
         const [articleId, version] = select.value.split(':');
         draft.assistArticle = { articleId, version: Number(version), title: select.selectedOptions[0].text.replace(/ v\d+$/, '') };
       }
     } else {
       delete form.dataset.assistId;
-      select.disabled = false;
-      select.value = '';
-      const load = citationLoads.get(select);
-      if (load) load.loaded = false;
+      if (select) {
+        select.disabled = false;
+        select.value = '';
+        const load = citationLoads.get(select);
+        if (load) load.loaded = false;
+      }
     }
   }
-  if (!draft.body && draft.visibility === 'public' && !draft.nextStatus) replyDrafts.delete(replyDraftKey(id));
-  else replyDrafts.set(replyDraftKey(id), draft);
+  const citationTouched = select?.dataset.citationTouched === '1' || Boolean(select?.value);
+  if (citationTouched) draft.citationTouched = true;
+  if (!form.dataset.assistId && select?.value) {
+    const [articleId, version] = select.value.split(':');
+    if (articleId && Number.isInteger(Number(version))) {
+      draft.citation = {
+        articleId, version: Number(version),
+        title: (select.selectedOptions[0]?.text ?? '').replace(/ v\d+$/, ''),
+      };
+    }
+  }
+  if (!draft.body && draft.visibility === 'public' && !draft.nextStatus && !draft.citation && !draft.citationTouched) {
+    replyDrafts.delete(replyDraftKey(id));
+  } else replyDrafts.set(replyDraftKey(id), draft);
 }
 
 function clearSuggestions() {
@@ -1827,7 +1860,8 @@ async function renderTicketPage(params, pathId, signal, user) {
   const active = () => !signal.aborted && state.page === 'ticket' && state.pathId === pathId;
   scheduleExtras(data.ticket, params, '#main', signal, active);
   return view.ticketView(data.ticket, data.replies, data.truncated, current, {
-    articles: [], citation: null, draft: replyDrafts.get(replyDraftKey(data.ticket.id)),
+    articles: [], citation: null, auditor: Boolean(state.auditor?.granted),
+    draft: replyDrafts.get(replyDraftKey(data.ticket.id)),
   })
     + extrasPlaceholder();
 }

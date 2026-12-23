@@ -33,6 +33,7 @@ export default {
   '部署管理': 'Departments',
   'ワークフロー設定': 'Workflows',
   '自動化ルール': 'Automation rules',
+  'AI 運用': 'AI Operations',
   '定型返信': 'Reply templates',
   'ワークフロー': 'Workflows',
   '監査ログ': 'Audit log',
