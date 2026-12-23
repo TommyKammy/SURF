@@ -95,6 +95,86 @@ export function eligibilityIssues(article: Publication & { bodyLength?: number }
   return [...reasons];
 }
 
+export type ReplyIssue = { reasons: ('restricted' | 'unsafe')[]; where: 'title' | 'body'; text: string };
+
+function clipIssueText(text: string) {
+  return Array.from(text).slice(0, 80).join('');
+}
+
+function restrictedUnsafeFlags(text: string) {
+  const stripped = strippedLine(text);
+  return {
+    restricted: restrictedText(text) || restrictedText(stripped),
+    unsafe: unsafe(text) || mask(text) !== text || unsafe(stripped) || mask(stripped) !== stripped,
+  };
+}
+
+function issueLineText(line: string) {
+  const stripped = strippedLine(line);
+  const maskedStripped = mask(stripped);
+  // Never return a secret-bearing line even when markdown syntax hid it from
+  // the raw check; mask first, then cap at 80 characters.
+  return clipIssueText(maskedStripped !== stripped ? maskedStripped : mask(line));
+}
+
+function replyEligibilityDetails(article: Publication & { bodyLength?: number }) {
+  const reasons = eligibilityIssues(article);
+  const wanted = new Set(reasons);
+  const titleFlags = restrictedUnsafeFlags(article.title);
+  const titleOffending = titleFlags.restricted || titleFlags.unsafe;
+  const issues: ReplyIssue[] = [];
+  const attributed = new Set<'restricted' | 'unsafe'>();
+  const titleReasons: ('restricted' | 'unsafe')[] = [];
+  if (wanted.has('restricted') && titleFlags.restricted) titleReasons.push('restricted');
+  if (wanted.has('unsafe') && titleFlags.unsafe) titleReasons.push('unsafe');
+  if (titleReasons.length) {
+    for (const reason of titleReasons) attributed.add(reason);
+    issues.push({ reasons: titleReasons, where: 'title', text: clipIssueText(mask(article.title)) });
+  }
+  const lines = article.body.replace(/\r\n?/g, '\n').split('\n');
+  const hits: { index: number; reasons: ('restricted' | 'unsafe')[] }[] = [];
+  lines.forEach((line, index) => {
+    if (!line.trim()) return;
+    const flags = restrictedUnsafeFlags(line);
+    const lineReasons: ('restricted' | 'unsafe')[] = [];
+    if (wanted.has('restricted') && flags.restricted) lineReasons.push('restricted');
+    if (wanted.has('unsafe') && flags.unsafe) lineReasons.push('unsafe');
+    if (!lineReasons.length) return;
+    hits.push({ index, reasons: lineReasons });
+    for (const reason of lineReasons) attributed.add(reason);
+    issues.push({ reasons: lineReasons, where: 'body', text: issueLineText(line) });
+  });
+  const structuralOnly = reasons.every(reason =>
+    reason === 'empty' || reason === 'too_long' || reason === 'too_many_lines' || reason === 'formatting');
+  const remaining = (offending = new Set(hits.map(hit => hit.index))) =>
+    lines.filter((_, index) => !offending.has(index)).join('\n');
+  let unattributed = (['restricted', 'unsafe'] as const)
+    .some(reason => wanted.has(reason) && !attributed.has(reason));
+  if (!unattributed && !titleOffending && hits.length && !structuralOnly) {
+    const remainingReasons = eligibilityIssues({ ...article, body: remaining() });
+    if (remainingReasons.some(reason => reason === 'restricted' || reason === 'unsafe')) {
+      unattributed = true;
+    }
+  }
+  let fixable = false;
+  if (!titleOffending) {
+    if (structuralOnly) fixable = true;
+    else if (!unattributed) fixable = eligibilityIssues({ ...article, body: remaining() }).length === 0;
+  }
+  return { reasons, issues: unattributed ? [] : issues.slice(0, 3), fixable };
+}
+
+function longReplyDetails(title: string) {
+  const flags = restrictedUnsafeFlags(title);
+  const reasons: ('restricted' | 'unsafe')[] = [];
+  if (flags.restricted) reasons.push('restricted');
+  if (flags.unsafe) reasons.push('unsafe');
+  const issues: ReplyIssue[] = reasons.length
+    ? [{ reasons, where: 'title', text: clipIssueText(mask(title)) }]
+    : [];
+  return { issues: issues.slice(0, 3), fixable: reasons.length === 0 };
+}
+
 export function approvedText(article: Publication) {
   if (eligibilityIssues(article).length > 0) return '';
   return articleDraft(article.body);
@@ -160,16 +240,22 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
       modeInfoQuery,
     ]);
     const approved: Publication[] = [];
-    const excludedShort: (Pick<Publication, 'id' | 'version' | 'title'> & { reasons: EligibilityReason[]; created_at: string })[] = [];
+    const excludedShort: (Pick<Publication, 'id' | 'version' | 'title'> & {
+      reasons: EligibilityReason[]; issues: ReplyIssue[]; fixable: boolean; created_at: string;
+    })[] = [];
     for (const row of shortRows) {
-      const issues = eligibilityIssues(row);
+      const detail = replyEligibilityDetails(row);
+      const issues = detail.reasons;
       if (issues.length === 0) {
         const body = articleDraft(row.body);
         if (body) approved.push({ id: row.id, version: row.version, title: row.title, body });
         continue;
       }
       if (articles.some(item => item.id === row.id && item.version === row.version)) continue;
-      excludedShort.push({ id: row.id, version: row.version, title: row.title, reasons: issues, created_at: row.created_at });
+      excludedShort.push({
+        id: row.id, version: row.version, title: row.title, reasons: issues,
+        issues: detail.issues, fixable: detail.fixable, created_at: row.created_at,
+      });
     }
     const candidates = approved.slice(0, 30 + articles.length);
     const check=await checkReplies(ctx.db,candidates.map(a=>a.id));
@@ -180,9 +266,14 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
     });
     const suspended=articles.filter(item=>evaluated.some(a=>a.id===item.id &&
       (a.blocked || a.stoppedVersion===item.version))).length;
-    const excludedLong = longRows.flatMap(row =>
-      articles.some(item => item.id === row.id && item.version === row.version) ? [] :
-      [{ id: row.id, version: row.version, title: row.title, reasons: ['too_long'] as EligibilityReason[], created_at: row.created_at }]);
+    const excludedLong = longRows.flatMap(row => {
+      if (articles.some(item => item.id === row.id && item.version === row.version)) return [];
+      const detail = longReplyDetails(row.title);
+      return [{
+        id: row.id, version: row.version, title: row.title, reasons: ['too_long'] as EligibilityReason[],
+        issues: detail.issues, fixable: detail.fixable, created_at: row.created_at,
+      }];
+    });
     const excludedAll = [...excludedShort, ...excludedLong].sort((a, b) => {
       if (focusArticle && a.id === focusArticle) return -1;
       if (focusArticle && b.id === focusArticle) return 1;
@@ -198,7 +289,8 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
       && !excludedAll.some(a => a.id === focusArticle);
     return json({ ...current, articles, providers:available, candidates:evaluated, suspended,
       focusArticle: focusArticle || null, focusMissing, operatingMode, replyEffective,
-      excluded: excludedAll.slice(0, 10).map(({ id, version, title, reasons }) => ({ id, version, title, reasons })),
+      excluded: excludedAll.slice(0, 10).map(({ id, version, title, reasons, issues, fixable }) =>
+        ({ id, version, title, reasons, issues, fixable })),
       excludedTotal: excludedAll.length });
   };
   if (ctx.request.method === 'GET') return read();

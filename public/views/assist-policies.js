@@ -3,7 +3,7 @@
 // Observe only, and limited approvals are invalidated by a policy revision.
 import { api, notify, sessionExpired, setNavigationGuard, state } from '../core.js';
 import { escape as e, getLanguage } from '../ui.js';
-import { approvedVersion, autoReplyEditor, replyArticle, replyCandidateList, replyCopy, replyFrom, replyIssue, replyKeywordPressed, replyModeCopy, trialResultHTML } from './auto-reply.js';
+import { approvedVersion, autoReplyEditor, replyArticle, replyCandidateList, replyCopy, replyEmptyState, replyFrom, replyIssue, replyKeywordPressed, replyModeCopy, trialResultHTML } from './auto-reply.js';
 import { escalationCopy, escalationEditor, policyFrom, policyIssue, routeRow } from './escalation.js';
 
 const lang = () => (getLanguage() === 'en' ? 'en' : 'ja');
@@ -72,11 +72,12 @@ function bindEscalation({ form, data, c, changed }) {
 function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, retry }) {
   const list = form.querySelector('[data-articles]');
   const candidateHost = form.querySelector('[data-candidate-host]');
+  const emptyHost = form.querySelector('[data-article-empty-host]');
   const search = form.querySelector('[data-search]');
   const query = form.elements.query;
   const trial = form.querySelector('[data-trial]');
   const trialHost = form.querySelector('[data-trial-result]');
-  const trialEmpty = form.querySelector('[data-trial-empty]');
+  const trialFieldError = form.querySelector('[data-trial-fields-error]');
   let choices = data.candidates ?? [];
   let excluded = data.excluded ?? [];
   let excludedTotal = data.excludedTotal ?? excluded.length;
@@ -89,15 +90,39 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
   let searchSequence = 0;
   let searchTimer;
   let composing = false;
+  let lastQuery = '';
   let trialSequence = 0;
   let trialBusy = false;
+  let trialSuggestions = [];
   const draft = () => replyFrom(form);
 
-  function refreshChoices() {
+  function renderCandidateList(current = draft()) {
     if (candidateHost) {
-      candidateHost.innerHTML = replyCandidateList(choices, draft().articles, excluded, excludedTotal, focusArticle, focusMissing);
+      candidateHost.innerHTML = replyCandidateList(choices, current.articles, excluded, excludedTotal, focusArticle, focusMissing);
     }
+    const empty = replyEmptyState(choices, current.articles, lastQuery);
+    if (emptyHost) emptyHost.innerHTML = empty;
+    const showGuides = empty === '';
+    for (const selector of ['[data-article-hint]', '[data-article-guide]']) {
+      const guide = form.querySelector(selector);
+      if (guide) guide.hidden = !showGuides;
+    }
+  }
+  function refreshChoices() {
+    renderCandidateList();
     changed();
+  }
+  function updateSteps(current) {
+    const count = current.articles.length;
+    const keywordCompact = form.querySelector('[data-step-compact="keywords"]');
+    const keywordBody = form.querySelector('[data-step-body="keywords"]');
+    if (keywordCompact) keywordCompact.hidden = count > 0;
+    if (keywordBody) keywordBody.hidden = count === 0;
+    const methodVisible = count > 0 || data.provider !== 'off' || (data.articles?.length ?? 0) > 0;
+    const methodCompact = form.querySelector('[data-step-compact="method"]');
+    const methodBody = form.querySelector('[data-step-body="method"]');
+    if (methodCompact) methodCompact.hidden = methodVisible;
+    if (methodBody) methodBody.hidden = !methodVisible;
   }
   function updateDuplicates() {
     const entries = [...form.querySelectorAll('[data-article]')].map(row => {
@@ -145,6 +170,7 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       trialHost.hidden = true;
       trialHost.innerHTML = '';
     }
+    trialSuggestions = [];
   }
   function focusStep(step) {
     const targets = {
@@ -162,12 +188,13 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
 
   async function runSearch() {
     const sequence = ++searchSequence;
+    const term = query.value.trim();
     searching = true;
     search.textContent = c.searching;
     search.disabled = true;
     sync();
     try {
-      const result = await api(path + '?q=' + encodeURIComponent(query.value.trim()), { signal });
+      const result = await api(path + '?q=' + encodeURIComponent(term), { signal });
       if (!form.isConnected || signal.aborted || sequence !== searchSequence) return;
       // A search must not adopt a newer policy version under an existing draft.
       if (result.version !== data.version) {
@@ -177,14 +204,13 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       choices = result.candidates ?? [];
       excluded = result.excluded ?? [];
       excludedTotal = result.excludedTotal ?? excluded.length;
+      lastQuery = term;
       for (const item of choices) {
         const index = data.candidates.findIndex(a => a.id === item.id && a.version === item.version);
         if (index >= 0) data.candidates[index] = item;
         else data.candidates.push(item);
       }
-      if (candidateHost) {
-        candidateHost.innerHTML = replyCandidateList(choices, draft().articles, excluded, excludedTotal, focusArticle, focusMissing);
-      }
+      renderCandidateList();
       changed();
     } catch (error) {
       if (!form.isConnected || signal.aborted || sequence !== searchSequence) return;
@@ -202,7 +228,6 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
   async function runTrial() {
     if (!trialHost) return;
     const current = draft();
-    if (!current.articles.length) return;
     const title = String(form.elements.title?.value ?? '').trim();
     const description = String(form.elements.description?.value ?? '').trim();
     const reveal = () => {
@@ -210,10 +235,24 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       trialHost.scrollIntoView?.({ block: 'nearest' });
     };
     const showError = (message) => {
+      trialSuggestions = [];
       trialHost.innerHTML = `<p class="form-error" role="alert">${e(message)}</p>`;
       reveal();
     };
-    if (!title || !description) return showError(c.trialValidation);
+    if (!title || !description) {
+      trialHost.hidden = true;
+      trialHost.innerHTML = '';
+      if (trialFieldError) {
+        trialFieldError.textContent = c.trialValidation;
+        trialFieldError.hidden = false;
+      }
+      form.elements[!title ? 'title' : 'description']?.focus();
+      return;
+    }
+    if (trialFieldError) {
+      trialFieldError.hidden = true;
+      trialFieldError.textContent = '';
+    }
     const sequence = ++trialSequence;
     trialBusy = true;
     trial.textContent = c.trialRunning;
@@ -228,6 +267,7 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
     try {
       const result = await api('assist/auto-reply-trial', { method: 'POST', payload, signal });
       if (!form.isConnected || signal.aborted || sequence !== trialSequence) return;
+      trialSuggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
       trialHost.innerHTML = trialResultHTML(result);
       reveal();
     } catch (error) {
@@ -265,6 +305,42 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       // Keep a selected excerpt even when a later search omits it.
       if (!approvedVersion(selected, data)) data.candidates.push(selected);
       list.insertAdjacentHTML('beforeend', replyArticle({ ...selected, keyword: '' }, selected, selected));
+      invalidateTrial();
+      updateKeywordState();
+      refreshChoices();
+      list.lastElementChild?.querySelector('input')?.focus();
+      return;
+    }
+    const trialAdd = event.target.closest('[data-trial-add]');
+    if (trialAdd) {
+      const current = draft();
+      if (current.articles.length >= 8) return;
+      const id = trialAdd.dataset.id ?? '';
+      const version = Number(trialAdd.dataset.version);
+      const suggestion = trialSuggestions.find(item => item.id === id && item.version === version);
+      const keyword = suggestion?.keyword ?? trialAdd.dataset.keyword ?? '';
+      const excerpt = suggestion?.excerpt ?? trialAdd.dataset.excerpt ?? '';
+      if (!id || current.articles.some(item => item.id === id && item.version === version)) return;
+      const existing = choices.find(a => a.id === id && a.version === version)
+        ?? data.candidates.find(a => a.id === id && a.version === version);
+      const candidate = existing
+        ? {
+          ...existing,
+          keywords: Array.isArray(existing.keywords) && existing.keywords.length
+            ? existing.keywords
+            : (keyword ? [keyword] : []),
+          body: existing.body || excerpt,
+        }
+        : {
+          id, version, title: trialAdd.dataset.title ?? id,
+          keywords: keyword ? [keyword] : [], body: excerpt,
+        };
+      if (!Array.isArray(data.candidates)) data.candidates = [];
+      const stored = data.candidates.findIndex(a => a.id === id && a.version === version);
+      if (stored >= 0) data.candidates[stored] = candidate;
+      else data.candidates.push(candidate);
+      choices = choices.map(item => item.id === id && item.version === version ? candidate : item);
+      list.insertAdjacentHTML('beforeend', replyArticle({ ...candidate, keyword }, candidate, candidate));
       invalidateTrial();
       updateKeywordState();
       refreshChoices();
@@ -333,6 +409,10 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
   });
   form.addEventListener('input', event => {
     invalidateTrial();
+    if (event.target.closest?.('[data-trial-fields]') && trialFieldError) {
+      trialFieldError.hidden = true;
+      trialFieldError.textContent = '';
+    }
     if (event.target.closest?.('[data-article]')) updateKeywordState();
   });
   form.addEventListener('change', () => invalidateTrial());
@@ -345,10 +425,10 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
         add.disabled = searching || current.articles.length >= 8;
       }
       if (trial) {
-        trial.disabled = trialBusy || current.articles.length === 0;
+        trial.disabled = trialBusy;
         trial.textContent = trialBusy ? c.trialRunning : c.trialRun;
       }
-      if (trialEmpty) trialEmpty.hidden = current.articles.length > 0;
+      updateSteps(current);
     },
     approve(draft, resultingMode) {
       const approved = draft.articles.filter(a => {
@@ -381,7 +461,7 @@ function mountPolicy(id, c, editor, read, validate, bind) {
     const form = body.querySelector('form');
     const save = form.querySelector('[type="submit"]');
     const retry = form.querySelector('[data-reload]');
-    const error = form.querySelector('.form-error');
+    const error = form.querySelector('[data-policy-error]') ?? form.querySelector('.form-error');
     const initial = JSON.stringify(read(form));
     const current = form.elements.provider.selectedOptions[0].textContent
       + (data.suspended ? ' · ' + c.suspended + ' ' + data.suspended : '')

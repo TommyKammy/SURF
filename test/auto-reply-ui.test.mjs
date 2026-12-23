@@ -54,6 +54,20 @@ test('trial result renders code notes, related article, provider-off suppression
   });
   assert.match(shadow, /観測のみでは規程の照合をしないため、観測結果では返信候補として記録される場合があります/);
   assert.match(shadow, /観測のみ/);
+  const competing = trialResultHTML({
+    outcome: 'no_reply', reason: 'competing_article', mode: 'normal', externalCheck: false, notes: [],
+    related: { id: 'compete-1', version: 3, title: 'Competing Guide' },
+  });
+  assert.match(competing, /競合する記事/);
+  assert.match(competing, /href="#article\/compete-1\?version=3"/);
+  assert.match(competing, /Competing Guide v3/);
+  assert.match(competing, /同じ話題の記事が複数あると、どちらを送るべきか判断できないため返信しません。件名をより具体的にするか、別の話題の記事を選んでください。/);
+  assert.doesNotMatch(competing, /取り下げ|削除/);
+  const limited = trialResultHTML({
+    outcome: 'no_reply', reason: 'competing_article', mode: 'normal', externalCheck: false, notes: [],
+    related: { id: 'limited-1', version: 1, title: '閲覧範囲の限られた記事' },
+  });
+  assert.match(limited, /閲覧範囲の限られた記事/);
   const first = replyModeCopy('local', true, { mode: 'normal', active: false });
   assert.match(first.effect, /初回の有効化は観測のみから始まる/);
   assert.doesNotMatch(first.effect, /自動返信され得ます/);
@@ -149,20 +163,30 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await wait("!!document.querySelector('#nav a')");
     await evaluate("location.hash='#assist?view=reply'");
     await wait(`!!${form}`);
+    assert.equal(await evaluate(`${candidates}.querySelector('details.reply-unavailable')?.open`), false);
+    await evaluate(`${candidates}.querySelector('details.reply-unavailable summary').click()`);
     await evaluate(`${host}.open=true; window.confirm = message => { window.question = message; return false; }`);
     const initialRows = await evaluate(`[...${candidates}.querySelectorAll('[data-candidate][data-state="unavailable"]')].map(row => row.innerText)`);
     assert.ok(initialRows.length >= 2);
     assert.ok(initialRows.some(text => text.includes('ExcludedUrlAlpha 手順') && text.includes('認証・パスワード')));
     assert.ok(initialRows.some(text => text.includes('ExcludedLongBeta 手順') && text.includes('1,200 文字を超えています')));
-    assert.match(await evaluate(`${candidates}.innerText`), /選べない|認証・パスワード/);
+    assert.match(await evaluate(`${candidates}.innerText`), /自動返信に使えない記事（\d+件）|認証・パスワード/);
     await set('query', 'Excluded');
     await click('[data-search]');
     await wait(`!!${form}.querySelector('[data-candidate][data-id="excluded-url"]') && !${candidates}.innerText.includes('Guide for workspace')`);
+    await evaluate(`${candidates}.querySelector('details.reply-unavailable summary').click()`);
     const excludedRows = await evaluate(`[...${form}.querySelectorAll('[data-candidate][data-state="unavailable"]')].map(row => row.innerText)`);
     assert.equal(excludedRows.length, 2);
-    assert.ok(excludedRows.some(text => text.includes('ExcludedLongBeta 手順') && text.includes('1,200 文字を超えています')));
-    assert.ok(excludedRows.every(text => text.includes('記事を開いて直す')));
+    const urlRow = excludedRows.find(text => text.includes('ExcludedUrlAlpha 手順'));
+    const longRow = excludedRows.find(text => text.includes('ExcludedLongBeta 手順'));
+    assert.ok(longRow.includes('1,200 文字を超えています') && longRow.includes('記事を開いて直す'));
+    assert.ok(urlRow.includes('この話題は担当者の対応に残すことをおすすめします。自動返信は、別の話題の短い記事から始めてください。'));
+    assert.ok(urlRow.includes('認証・パスワード'));
+    assert.ok(urlRow.includes('[redacted]'));
+    assert.match(urlRow, /認証・パスワード・権限など機密語を含みます・URL・HTML/);
     assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="excluded-url"] [data-add]')`), null);
+    assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="excluded-url"] [data-create-separate]')`), null);
+    assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="excluded-url"] .reply-candidate-reasons')`), null);
     for (const width of [1440, 768, 375, 320]) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 860, deviceScaleFactor: 1, mobile: false });
       assert.ok(await evaluate(`${host}.scrollWidth <= ${host}.clientWidth + 1`), 'Excluded overflow at ' + width);
@@ -208,12 +232,12 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     assert.deepEqual((await read()).articles, [approval]);
     await set('provider', 'local');
     await save();
-    assert.match(await evaluate(`${form}.querySelector('.form-error').textContent`), /unavailable/);
+    assert.match(await evaluate(`${form}.querySelector('[data-policy-error]').textContent`), /unavailable/);
     await click('[data-remove]');
     await wait(`!!${form}.querySelector('[data-candidate][data-id="typescript"][data-version="2"] [data-add]')`);
     await addRow(approval.id);
     await set('keyword', approval.keyword);
-    assert.equal(await evaluate(`${form}.querySelector('.form-error').hidden`), true);
+    assert.equal(await evaluate(`${form}.querySelector('[data-policy-error]').hidden`), true);
     assert.equal(await evaluate(`${form}.querySelector('[data-article] .reply-excerpt').textContent`), revised);
     assert.equal(await evaluate(`${host}.scrollWidth <= ${host}.clientWidth + 1`), true);
     await evaluate('window.confirm = message => { window.question = message; return true; }');

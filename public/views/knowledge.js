@@ -248,8 +248,26 @@ export function citationTargetForm(tickets) {
   </form>`;
 }
 
-export function articleEditor(article = {}, { rich = true } = {}) {
-  return `<form id="save-article" class="form-stack">
+export function autoReplyTemplate(language = 'ja') {
+  if (language === 'en') {
+    return {
+      title: 'Printer out of paper troubleshooting',
+      category: 'IT/Devices',
+      body: '- Open the paper tray and load paper.\n- Close the tray completely, then resume printing.',
+      notice: 'This is a sample. Replace it with your own procedure before publishing.',
+    };
+  }
+  return {
+    title: 'プリンター 用紙切れの対処手順',
+    category: 'IT/機器',
+    body: '- 用紙トレイを開けて用紙を補充します。\n- トレイを奥まで閉じて、印刷を再開します。',
+    notice: '例文です。自社の手順に書き換えてから公開してください。',
+  };
+}
+
+export function articleEditor(article = {}, { rich = true, notice = '', publishReturn = '' } = {}) {
+  return `<form id="save-article" class="form-stack"${publishReturn ? ` data-publish-return="${e(publishReturn)}"` : ''}>
+    ${notice ? `<p class="muted" data-article-template-notice role="note">${e(notice)}</p>` : ''}
     ${field('タイトル', `<input name="title" maxlength="140" required value="${e(article.title)}">`)}
     <div class="form-grid">
       ${field('カテゴリ', `<input name="category" maxlength="80" required value="${e(article.category)}" placeholder="${e(t('例：IT/アカウント'))}">`)}

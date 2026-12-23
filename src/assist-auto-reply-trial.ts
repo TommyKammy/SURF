@@ -2,8 +2,8 @@ import { restrictedReply, replyDecision, type ReplyReason } from './assist-auto-
 import { caution, keywordIn, type Db, type Ticket } from './assist-common.js';
 import { localAdvice } from './assist-local.js';
 import { matchPolicy } from './assist-regulations.js';
-import { parseReplyArticles } from './assist-reply-policy.js';
-import { draftEvidence } from './assist-search.js';
+import { approvedText, eligibilityIssues, parseReplyArticles, type EligibilityReason } from './assist-reply-policy.js';
+import { draftEvidence, replyKeywords, type AssistArticle } from './assist-search.js';
 import { assistAdmin } from './assist-shadow.js';
 import { automationFor, predicate, type Rule } from './automation.js';
 import { categories } from './domain.js';
@@ -13,6 +13,81 @@ import type { Env } from './identity.js';
 import type { Context } from './store.js';
 
 const kinds = ['incident', 'request'] as const;
+const limitedRelatedTitle = '閲覧範囲の限られた記事';
+
+type TrialRelated = { id: string; version: number; title: string };
+type TrialSuggestion = {
+  id: string; version: number; title: string;
+  status: 'ready' | 'not_ready' | 'unusable';
+  keyword?: string; reason?: ReplyReason; reasons?: EligibilityReason[];
+  excerpt?: string; related?: TrialRelated;
+};
+
+async function sanitizeRelated(ctx: Context, related: TrialRelated): Promise<TrialRelated> {
+  const check = await checkReplies(ctx.db, [related.id], false, true);
+  const live = check.articles.find(article => article.id === related.id && article.version === related.version);
+  return {
+    id: related.id,
+    version: related.version,
+    title: live ? live.title : limitedRelatedTitle,
+  };
+}
+
+async function replySuggestions(
+  ctx: Context, ticket: Ticket, articles: AssistArticle[], advice: { action: string },
+): Promise<TrialSuggestion[]> {
+  if (!articles.length) return [];
+  const check = await checkReplies(ctx.db, articles.map(item => item.id), false, true);
+  const fullById = new Map(check.articles.map(article => [article.id, article]));
+  const suggestions: TrialSuggestion[] = [];
+  for (const row of articles.slice(0, 3)) {
+    const full = fullById.get(row.id);
+    // Only company-wide published articles are suggested. Department or staff
+    // articles are omitted entirely, including their titles.
+    if (!full || full.version !== row.version) continue;
+    const reasons = eligibilityIssues(full);
+    if (reasons.length) {
+      suggestions.push({ id: full.id, version: full.version, title: full.title, status: 'unusable', reasons });
+      continue;
+    }
+    if (check.blocked.has(full.id)) {
+      suggestions.push({ id: full.id, version: full.version, title: full.title, status: 'not_ready', reason: 'policy_stopped' });
+      continue;
+    }
+    let keyword: string | undefined;
+    let lastReason: ReplyReason = 'other_title_term_missing';
+    let lastRelated: TrialRelated | undefined;
+    for (const candidate of replyKeywords(full.title)) {
+      const decision = replyDecision(
+        ticket,
+        JSON.stringify([{ id: full.id, version: full.version, keyword: candidate }]),
+        { decision: advice.action, articles },
+      );
+      if (decision.outcome === 'reply') { keyword = candidate; break; }
+      lastReason = decision.reason;
+      lastRelated = decision.reason === 'competing_article' && decision.related
+        ? (() => {
+          const related = decision.related;
+          const competing = fullById.get(related.id);
+          return {
+            id: related.id, version: related.version,
+            title: competing && competing.version === related.version ? competing.title : limitedRelatedTitle,
+          };
+        })()
+        : undefined;
+    }
+    suggestions.push(keyword
+      ? {
+        id: full.id, version: full.version, title: full.title, status: 'ready', keyword,
+        excerpt: approvedText(full),
+      }
+      : {
+        id: full.id, version: full.version, title: full.title, status: 'not_ready', reason: lastReason,
+        ...(lastReason === 'competing_article' && lastRelated ? { related: lastRelated } : {}),
+      });
+  }
+  return suggestions;
+}
 
 async function creationRuleMatches(db: Db, ticket: Ticket, rules: Rule[], now: string, department: string | null) {
   for (const rule of rules) {
@@ -101,7 +176,6 @@ export async function autoReplyTrial(ctx: Context, env: Env) {
     if (matches) return response('no_reply', 'creation_rule');
   }
   if (caution(ticket)) return response('no_reply', 'protected_human');
-  if (!selections.length) return response('no_reply', 'article_not_found');
 
   const query = title + '\n' + description;
   // Embeddings are never passed to the trial path so it cannot send data to
@@ -118,12 +192,20 @@ export async function autoReplyTrial(ctx: Context, env: Env) {
   if (restrictedReply(ticket)) return response('no_reply', 'restricted_reply');
 
   const advice = localAdvice(ticket, evidence.articles, null);
+  if (!selections.length) {
+    const suggestions = await replySuggestions(ctx, ticket, evidence.articles, advice);
+    return response('no_reply', 'no_articles_selected', { suggestions });
+  }
   const decision = replyDecision(ticket, JSON.stringify(selections), {
     decision: advice.action, articles: evidence.articles,
   });
   if (decision.outcome !== 'reply') {
-    return response('no_reply', decision.reason,
-      decision.related ? { related: decision.related } : {});
+    const related = decision.related
+      ? (decision.reason === 'competing_article'
+        ? await sanitizeRelated(ctx, decision.related)
+        : decision.related)
+      : null;
+    return response('no_reply', decision.reason, related ? { related } : {});
   }
   const live = await checkReplies(ctx.db, [decision.article.id], false, true);
   if (live.blocked.has(decision.article.id) || live.articles[0]?.version !== decision.article.version) {

@@ -29,7 +29,8 @@ export type ReplyReason =
   | 'other_title_term_missing'
   | 'error_code_mismatch'
   | 'competing_article'
-  | 'excerpt_unavailable';
+  | 'excerpt_unavailable'
+  | 'no_articles_selected';
 
 type FailureReason = Exclude<ReplyReason, 'matched'>;
 export type ReplyArticleRef = { id: string; version: number; title: string };

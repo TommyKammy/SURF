@@ -7,17 +7,49 @@ import { start } from '../local/runtime.mjs';
 let app;
 let assistSearch;
 let rankedArticles;
+let replyKeywords;
+let replyDecision;
 
 before(async () => {
   const bundle = await build({
     entryPoints: [fileURLToPath(new URL('../src/assist-search.ts', import.meta.url))],
     bundle: true, write: false, format: 'esm', target: 'es2023',
   });
-  ({ assistSearch, rankedArticles } = await import('data:text/javascript;base64,'
+  ({ assistSearch, rankedArticles, replyKeywords } = await import('data:text/javascript;base64,'
     + Buffer.from(bundle.outputFiles[0].contents).toString('base64')));
+  const reply = await build({
+    entryPoints: [fileURLToPath(new URL('../src/assist-auto-reply.ts', import.meta.url))],
+    bundle: true, write: false, format: 'esm', target: 'es2023',
+  });
+  ({ replyDecision } = await import('data:text/javascript;base64,'
+    + Buffer.from(reply.outputFiles[0].contents).toString('base64')));
   app = await start();
 });
 after(async () => app?.mf.dispose());
+
+test('reply keywords include a mixed kanji/kana title phrase and make replyDecision match', () => {
+  const keywords = replyKeywords('VPN に接続できないとき');
+  assert.ok(keywords.includes('接続できない'), JSON.stringify(keywords));
+  for (const keyword of keywords) {
+    assert.ok([...keyword].length >= 3 && keyword.length <= 48 && /\p{L}/u.test(keyword));
+    assert.ok(keyword !== '接続');
+  }
+  assert.deepEqual(replyKeywords('プリンター 用紙切れの対処手順'), ['プリンター', '対処手順', '用紙切れ']);
+  const article = {
+    id: 'a1', version: 1, title: 'VPN に接続できないとき', body: '手順を実行します。', score: 4,
+  };
+  const ticket = {
+    id: 't1', version: 1, requester_id: 'requester', group_id: 'helpdesk', category: 'other',
+    title: 'VPN に接続できない', description: '状況を確認したいです。',
+    kind: 'incident', priority: 4, eligible: 1, assignee_id: null,
+  };
+  const decision = replyDecision(ticket, JSON.stringify([
+    { id: article.id, version: article.version, keyword: '接続できない' },
+  ]), { decision: 'answer', articles: [article] });
+  assert.equal(decision.outcome, 'reply');
+  assert.equal(decision.reason, 'matched');
+  assert.equal(decision.article.id, article.id);
+});
 
 test('Japanese questions, English filler words and width variants match specific evidence', async () => {
   for (const mode of ['assist', 'manual', 'chat']) {

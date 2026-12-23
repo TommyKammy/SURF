@@ -1,6 +1,5 @@
 // Version-pinned company knowledge is the only source of automatic replies.
 import { escape as e, getLanguage } from '../ui.js';
-import { errorSlot } from './common.js';
 import { escalationCopy } from './escalation.js';
 
 const copy = {
@@ -49,16 +48,22 @@ const copy = {
     candidateListLabel: '候補記事',
     candidate: '記事と公開版', choose: '記事を選択', empty: '追加できる記事がありません', add: '記事を追加',
     addAction: '追加', checkExcerpt: '抜粋を確認', fixArticle: '記事を開いて直す', openArticle: '記事を開く',
-    stateSelected: '選択中', stateAvailable: '選べる', stateUnavailable: '選べない',
-    selectedArticle: '選択中の記事', unavailableArticle: '選べない記事',
+    stateSelected: '選択中', stateAvailable: '選べる', stateUnavailable: '自動返信には使えません',
+    selectedArticle: '選択中の記事', unavailableArticle: '自動返信に使えない記事',
+    unavailableSummary: '自動返信に使えない記事（{n}件）',
+    unavailableIntro: '記事そのものに問題があるわけではありません。文面をそのまま送ると安全でない内容を含むため、自動返信だけに使えません。',
     excludedCount: '{shown} / {total} 件を表示',
-    excludedOverflow: '選べない記事は最大10件まで表示します。検索で絞り込めます。',
+    excludedOverflow: '自動返信に使えない記事は最大10件まで表示します。検索で絞り込めます。',
     limitReached: '記事は8件までです。追加するには選択中の記事を削除してください。',
     emptyAvailable: '選べる記事がありません。',
+    emptyHeading: '自動返信に使える記事がまだありません',
+    emptyIntro: '自動返信は記事の文面をそのまま依頼者に送ります。認証・権限などに関わらない、短い手順の記事が必要です。',
+    emptyTemplate: 'ひな形から記事を作る',
+    emptyBlank: '空の記事を作る',
+    searchEmpty: '『{query}』に一致する使える記事はありません',
     createArticleLink: 'ナレッジ記事を作成',
-    searchEmpty: '該当する記事がありません。',
     focusMissing: '指定した記事は全社公開の公開済み記事ではないため、自動返信に使えません。',
-    hint: '最大8件。記事タイトルから3〜48文字のキーワードを選びます。件名と記事タイトルでキーワードを含む2語以上が一致すると返信候補になります。更新した記事は再承認が必要です。',
+    hint: '最大8件まで選べます。',
     keyword: 'キーワード', excerpt: '返信に使う抜粋', stale: 'この版は利用できません。削除して公開中の版を追加してください。',
     required: '自動返信を有効にするには記事を追加してください。',
     invalidTerm: '記事タイトルから3〜48文字を選んでください。数字と記号だけのキーワードは使えません。',
@@ -69,7 +74,7 @@ const copy = {
     approve: '表示された版の抜粋を承認して保存しますか？ 自動返信は停止したままです。',
     save: '自動返信の設定を保存', saved: '自動返信の設定を保存しました。',
     excludedSummary: '候補外になっている全社公開記事（{n} 件）— 選べない理由を確認',
-    excludedGuide: '対象: 全社公開・1,200 文字以内・本文 6 行以内（見出し・箇条書き・太字は可）。認証・パスワード・URL・起票案内を含む記事は選べません。',
+    excludedGuide: '対象: 全社公開・1,200 文字以内・本文 6 行以内（見出し・箇条書き・太字は可）。認証・パスワード・URL・起票案内を含む記事は自動返信には使えません。',
     excludedNote: '1,200文字超の記事は文字数のみで候補外として表示します（本文内の他条件は短縮後に再確認されます）。候補外は最大10件表示します。',
     reason_too_long: '1,200 文字を超えています',
     reason_too_many_lines: '本文が 6 行を超えています',
@@ -78,20 +83,37 @@ const copy = {
     reason_empty: '本文が空か、見出しだけです',
     reason_formatting: '見出し・箇条書き・太字の書式を確認してください',
     reason_unknown: '理由を確認してください',
+    reasonSeparator: '・',
     stepArticles: '記事を選ぶ', stepKeywords: 'キーワードを決める', stepTrial: '試す', stepMethod: '判定方法と保存',
-    keywordHint: '記事ごとに、タイトルに含まれる語からキーワードを選びます。3〜48文字で手入力もできます。',
+    keywordHint: '記事ごとに、タイトルに含まれる3〜48文字のキーワードを候補から選ぶか手入力します。件名と記事タイトルで、キーワードを含む2語以上が一致すると返信候補になります。更新した記事は再承認が必要です。',
     keywordCandidatesLabel: '候補キーワード',
-    noKeywords: 'タイトルに独立した語が2つ以上ないため、返信候補になりません',
+    keywordFew: 'タイトルに区別できる語が足りません。手入力でも追加できます。',
+    noKeywords: '候補キーワードがありません。手入力で使える場合があります',
+    cannotUse: 'この記事は自動返信には使えません',
+    supportTopic: 'この話題は担当者の対応に残すことをおすすめします。自動返信は、別の話題の短い記事から始めてください。',
+    competingArticle: '競合する記事',
+    competingGuide: '同じ話題の記事が複数あると、どちらを送るべきか判断できないため返信しません。件名をより具体的にするか、別の話題の記事を選んでください。',
+    limitedArticle: '閲覧範囲の限られた記事',
+    stepAddFirst: '先に記事を追加してください',
+    issueTitle: 'タイトル',
+    issueBody: '本文',
     reviewTitle: '記事タイトルの見直し',
     duplicateKeyword: '「{keyword}」は「{title}」と重複しています。',
     trialHint: '件名・詳細・カテゴリ・優先度・種別を入力して、現在の編集中の記事で試します。試行は保存しません。',
     trialTitle: '件名', trialDescription: '詳細', trialCategory: 'カテゴリ', trialPriority: '優先度', trialKind: '種別',
+    trialTitlePlaceholder: '例：プリンターが用紙切れで印刷できません',
+    trialDescriptionPlaceholder: '例：対処手順を教えてください。',
     trialKindIncident: '障害', trialKindRequest: '依頼',
     trialCategories: { account: 'アカウント', device: '端末', network: 'ネットワーク', software: 'ソフトウェア', other: 'その他' },
     trialRun: '試す', trialRunning: '試行中…',
-    trialRequired: '記事を1件以上選ぶと試せます。',
     trialValidation: '件名と詳細を入力してください。',
     trialFailed: '試行できませんでした。もう一度確認してください。',
+    trialReady: 'この記事が使えそうです: {title}',
+    trialAdd: 'この記事を追加',
+    trialNoMatches: 'この問い合わせに合う記事が見つかりません',
+    trialConclusionReady: '自動返信に使えそうな記事が見つかりました',
+    trialConclusionNoReply: '似た記事はありますが、自動返信には使えません',
+    trialTemplateLink: 'ひな形から記事を作る',
     resultReply: '返信候補になる', resultNoReply: '返信候補にならない',
     reasonLabel: '理由', resultExcerpt: '返信される文面',
     relatedArticle: '原因の記事',
@@ -121,6 +143,7 @@ const copy = {
       error_code_mismatch: '記事タイトルのエラーコードと問い合わせのエラーコードが一致しません。',
       competing_article: '競合する記事があるため自動返信できません。',
       excerpt_unavailable: '記事の抜粋を使えないため自動返信できません。',
+      no_articles_selected: '記事を選ぶか、見つかった記事を追加してから試してください。',
       unknown: '判定結果を確認してください。',
     },
     fixKeywords: 'キーワードを直す', fixArticles: '記事を選び直す', fixTrial: '問い合わせ例を変える',
@@ -181,16 +204,22 @@ const copy = {
     candidateListLabel: 'Candidate articles',
     candidate: 'Article and published version', choose: 'Select an article', empty: 'No articles to add', add: 'Add article',
     addAction: 'Add', checkExcerpt: 'Check excerpt', fixArticle: 'Open article to fix', openArticle: 'Open article',
-    stateSelected: 'Selected', stateAvailable: 'Available', stateUnavailable: 'Unavailable',
-    selectedArticle: 'Selected articles', unavailableArticle: 'Unavailable article',
+    stateSelected: 'Selected', stateAvailable: 'Available', stateUnavailable: 'Cannot be used for automatic replies',
+    selectedArticle: 'Selected articles', unavailableArticle: 'Articles unavailable for automatic replies',
+    unavailableSummary: 'Articles unavailable for automatic replies ({n})',
+    unavailableIntro: 'The article itself is not the problem. Its text is not safe to send as-is, so it cannot be used for automatic replies.',
     excludedCount: 'Showing {shown} of {total}',
     excludedOverflow: 'Up to 10 unavailable articles are shown. Use search to narrow them down.',
     limitReached: 'Up to 8 articles can be selected. Remove a selected article before adding another.',
     emptyAvailable: 'No selectable articles.',
+    emptyHeading: 'No articles are ready for automatic replies yet',
+    emptyIntro: 'Automatic replies send the article text exactly as written to the requester. Add a short procedure article that does not involve authentication or permissions.',
+    emptyTemplate: 'Create from a template',
+    emptyBlank: 'Create a blank article',
+    searchEmpty: 'No usable articles match “{query}”.',
     createArticleLink: 'Create a knowledge article',
-    searchEmpty: 'No matching articles.',
     focusMissing: 'The specified article is not a published company-wide article, so automatic replies cannot use it.',
-    hint: 'Choose up to 8 articles and a keyword of 3–48 characters from each title. The subject and article title must share at least two distinct terms, including the keyword. Add and approve each new revision.',
+    hint: 'You can select up to 8 articles.',
     keyword: 'Keyword', excerpt: 'Reply excerpt', stale: 'This version is unavailable. Remove it and add the published version to approve it again.',
     required: 'Add an article to enable automatic replies.',
     invalidTerm: 'Use 3–48 characters from the title, including at least one letter.',
@@ -201,7 +230,7 @@ const copy = {
     approve: 'Approve and save the excerpts for these versions? Automatic replies will stay off.',
     save: 'Save reply settings', saved: 'Automatic reply settings saved.',
     excludedSummary: 'Company-wide published articles excluded from candidates ({n}) — check why they cannot be selected',
-    excludedGuide: 'Eligible: company-wide, up to 1,200 characters, at most 6 content lines (headings, bullets and bold are allowed). Articles with authentication, password, URL or ticket-filing content cannot be selected.',
+    excludedGuide: 'Eligible: company-wide, up to 1,200 characters, at most 6 content lines (headings, bullets and bold are allowed). Articles with authentication, password, URL or ticket-filing content cannot be used for automatic replies.',
     excludedNote: 'Articles over 1,200 characters are shown as excluded based on length only (other content checks are re-evaluated after shortening). At most 10 excluded articles are shown.',
     reason_too_long: 'Over 1,200 characters',
     reason_too_many_lines: 'More than 6 content lines',
@@ -210,20 +239,37 @@ const copy = {
     reason_empty: 'Empty body or headings only',
     reason_formatting: 'Check the heading, bullet or bold formatting',
     reason_unknown: 'Review the reason',
+    reasonSeparator: ', ',
     stepArticles: 'Choose articles', stepKeywords: 'Choose keywords', stepTrial: 'Try an example', stepMethod: 'Method and save',
-    keywordHint: 'Choose a keyword from each article title, or type 3–48 characters manually.',
+    keywordHint: 'For each article, choose a 3–48 character keyword from its title or type one manually. The subject and article title must share at least two distinct terms, including the keyword. Updated articles need approval again.',
     keywordCandidatesLabel: 'Suggested keywords',
-    noKeywords: 'There are not two independent terms in the title, so this cannot become a reply candidate.',
+    keywordFew: 'The title does not have enough distinct terms. You can still add it and type a keyword manually.',
+    noKeywords: 'No suggested keywords. You may be able to use it by typing a keyword manually.',
+    cannotUse: 'This article cannot be used for automatic replies',
+    supportTopic: 'It is best to leave this topic to staff. Start automatic replies with a short article about a different topic.',
+    competingArticle: 'Competing article',
+    competingGuide: 'Several articles cover the same topic, so SURF cannot tell which one to send and will not reply. Make the subject more specific or choose an article about a different topic.',
+    limitedArticle: 'Article with limited visibility',
+    stepAddFirst: 'Add an article first',
+    issueTitle: 'Title',
+    issueBody: 'Body',
     reviewTitle: 'Review the article title',
     duplicateKeyword: '“{keyword}” duplicates “{title}”.',
     trialHint: 'Enter a subject, details, category, priority and kind to try the current unsaved articles. The trial is not saved.',
     trialTitle: 'Subject', trialDescription: 'Details', trialCategory: 'Category', trialPriority: 'Priority', trialKind: 'Kind',
+    trialTitlePlaceholder: 'e.g. Printer is out of paper and cannot print',
+    trialDescriptionPlaceholder: 'e.g. Please tell me how to fix it.',
     trialKindIncident: 'Incident', trialKindRequest: 'Request',
     trialCategories: { account: 'Account', device: 'Device', network: 'Network', software: 'Software', other: 'Other' },
     trialRun: 'Try', trialRunning: 'Trying…',
-    trialRequired: 'Select at least one article to try an example.',
     trialValidation: 'Enter a subject and details.',
     trialFailed: 'The trial failed. Check the input and try again.',
+    trialReady: 'This article looks usable: {title}',
+    trialAdd: 'Add this article',
+    trialNoMatches: 'No articles match this inquiry',
+    trialConclusionReady: 'Found an article that looks usable for automatic replies',
+    trialConclusionNoReply: 'Similar articles exist, but they cannot be used for automatic replies',
+    trialTemplateLink: 'Create from a template',
     resultReply: 'Eligible for an automatic reply', resultNoReply: 'Not eligible for an automatic reply',
     reasonLabel: 'Reason', resultExcerpt: 'Reply text',
     relatedArticle: 'Related article',
@@ -253,6 +299,7 @@ const copy = {
       error_code_mismatch: 'The error code in the article title and the inquiry do not match.',
       competing_article: 'A competing article exists, so no automatic reply is sent.',
       excerpt_unavailable: 'The article excerpt cannot be used, so no automatic reply is sent.',
+      no_articles_selected: 'Add an article or one of the suggested articles before trying again.',
       unknown: 'Review the decision result.',
     },
     fixKeywords: 'Fix the keyword', fixArticles: 'Choose articles again', fixTrial: 'Change the example inquiry',
@@ -270,7 +317,8 @@ const copy = {
   },
 };
 
-export const replyCopy = () => ({ ...escalationCopy(), ...copy[getLanguage() === 'en' ? 'en' : 'ja'] });
+export const replyCopyFor = (language = 'ja') => copy[language === 'en' ? 'en' : 'ja'];
+export const replyCopy = () => ({ ...escalationCopy(), ...replyCopyFor(getLanguage()) });
 
 export function autoReplyPanel(open = false) {
   const c = replyCopy();
@@ -299,8 +347,28 @@ function blockedLink(article, c) {
   return `<a href="#policies?view=impact">${e(c.impactLink)}</a>`;
 }
 
-function articleFixLink(article, c) {
-  return `<a href="#article/${encodeURIComponent(article.id)}?version=${e(article.version)}">${e(c.fixArticle)}</a>`;
+function articleFixLink(article, c, label = c.fixArticle) {
+  return `<a href="#article/${encodeURIComponent(article.id)}?version=${e(article.version)}">${e(label)}</a>`;
+}
+
+function relatedHtml(related, c, label = c.relatedArticle) {
+  if (!related) return '';
+  const limited = related.title === '閲覧範囲の限られた記事';
+  const title = limited ? c.limitedArticle : related.title;
+  const attrs = limited ? '' : ' data-no-i18n';
+  const link = related.id && related.version != null
+    ? `<a${attrs} href="#article/${encodeURIComponent(related.id)}?version=${e(related.version)}">${e(title)} v${e(related.version)}</a>`
+    : `<span${attrs}>${e(title)}</span>`;
+  return `<p data-trial-related>${e(label)}: ${link}</p>`;
+}
+
+function issueLineText(text) {
+  return String(text ?? '').replace(/^\s*(?:#{1,5}\s+|[-*+]\s+)/, '').trim();
+}
+
+function issueReasonLabels(reasons, c) {
+  return (Array.isArray(reasons) ? reasons : [])
+    .map(code => c['reason_' + code] ?? c.reason_unknown).join(c.reasonSeparator ?? '・');
 }
 
 export function replyArticle(article, candidate, current = candidate) {
@@ -326,7 +394,8 @@ export function replyArticle(article, candidate, current = candidate) {
     </div>
     ${held ? `<p class="reply-stale" data-policy-hold>${e(reason)}
       ${blockedLink(current, c)}</p>` : ''}
-    ${candidate && !held ? `<div><span class="muted">${c.excerpt}</span><p class="reply-excerpt" data-no-i18n>${e(candidate.body)}</p></div>`
+    ${candidate && !held
+      ? (candidate.body ? `<div><span class="muted">${c.excerpt}</span><p class="reply-excerpt" data-no-i18n>${e(candidate.body)}</p></div>` : '')
       : held ? '' : `<p class="reply-stale">${c.stale}</p>`}
     <label>${c.keyword}<input name="keyword" required maxlength="48" aria-describedby="reply-hint" value="${e(keyword)}"${candidate ? '' : ' readonly'}></label>
     ${keywordOptions}
@@ -337,10 +406,47 @@ export function replyArticle(article, candidate, current = candidate) {
 
 function candidateRow(article, state, c, options = {}) {
   const blocked = Boolean(article.blocked);
-  const href = articleFixLink(article, c);
   const reason = article.blocked
     ? (article.blocked === 'contradiction' ? c.contradiction : c.suspended)
     : '';
+  const reasons = options.reasons ?? [];
+  const issues = options.issues ?? [];
+  const fixable = options.fixable ?? article.fixable;
+  const keywordWarning = state === 'available' && Array.isArray(article.keywords) && article.keywords.length === 0
+    ? `<p class="muted reply-keyword-note" data-keyword-warning>${e(c.keywordFew)}</p>`
+    : '';
+  const issueList = issues.length
+    ? `<ul class="reply-issue-list" data-issues>${issues.map(issue => {
+      const lineReasons = Array.isArray(issue.reasons) ? issue.reasons : [];
+      return `<li data-issue-reasons="${e(lineReasons.join(' '))}" data-issue-where="${e(issue.where)}">
+        ${issue.where === 'title' ? `<span class="muted">${e(c.issueTitle)}:</span>` : ''}
+        <q data-no-i18n>${e(issueLineText(issue.text))}</q>
+        <span class="auto-reply-excluded-reason">${e(issueReasonLabels(lineReasons, c))}</span>
+      </li>`;
+    }).join('')}</ul>`
+    : '';
+  const coveredReasons = new Set(issues.flatMap(issue => Array.isArray(issue.reasons) ? issue.reasons : []));
+  const overallReasons = reasons.filter(reasonCode => !coveredReasons.has(reasonCode));
+  const headerReasons = overallReasons.length
+    ? `<div class="reply-candidate-reasons">${overallReasons.map(reasonCode =>
+      `<span class="auto-reply-excluded-reason" data-reason="${e(reasonCode)}">${e(c['reason_' + reasonCode] ?? c.reason_unknown)}</span>`).join(' ')}</div>`
+    : '';
+  let actions;
+  if (state === 'unavailable' && !blocked) {
+    if (reasons.includes('restricted') || reasons.includes('unsafe')
+      || coveredReasons.has('restricted') || coveredReasons.has('unsafe')) {
+      actions = `<p class="reply-candidate-note" data-support-topic>${e(c.supportTopic)}</p>`;
+    } else if (fixable === false) {
+      actions = `<span class="muted" data-not-fixable>${e(c.cannotUse)}</span>`;
+    } else {
+      actions = articleFixLink(article, c);
+    }
+  } else {
+    actions = articleFixLink(article, c, c.openArticle)
+      + (state === 'available'
+        ? ` <button type="button" class="button secondary" data-add data-id="${e(article.id)}" data-version="${e(article.version)}" aria-label="${e(c.addAction + ': ' + article.title)}">${e(c.addAction)}</button>`
+        : '');
+  }
   return `<li class="reply-candidate" data-candidate data-id="${e(article.id)}" data-version="${e(article.version)}"
       data-state="${state}"${options.focus ? ' data-focus="true"' : ''}>
     <div class="reply-candidate-main">
@@ -348,14 +454,31 @@ function candidateRow(article, state, c, options = {}) {
       <span class="reply-state">${e(options.stateLabel ?? c.stateAvailable)}</span>
     </div>
     ${article.body ? `<details class="reply-candidate-excerpt"><summary>${e(c.checkExcerpt)}</summary><p class="reply-excerpt" data-no-i18n>${e(article.body)}</p></details>` : ''}
+    ${keywordWarning}
     ${blocked ? `<p class="muted reply-candidate-reason">${e(reason)} ${blockedLink(article, c)}</p>` : ''}
-    ${options.reasons?.length ? `<div class="reply-candidate-reasons">${options.reasons.map(reasonCode =>
-      `<span class="auto-reply-excluded-reason" data-reason="${e(reasonCode)}">${e(c['reason_' + reasonCode] ?? c.reason_unknown)}</span>`).join(' ')}</div>` : ''}
-    <div class="reply-candidate-actions">
-      ${href}
-      ${state === 'available' ? `<button type="button" class="button secondary" data-add data-id="${e(article.id)}" data-version="${e(article.version)}" aria-label="${e(c.addAction + ': ' + article.title)}">${e(c.addAction)}</button>` : ''}
-    </div>
+    ${headerReasons}
+    ${issueList}
+    <div class="reply-candidate-actions">${actions}</div>
   </li>`;
+}
+
+export function replyEmptyState(candidates = [], selected = [], query = '') {
+  const c = replyCopy();
+  const selectedIds = new Set(selected.map(item => item.id));
+  const hasAvailable = candidates.some(article => !article.blocked && !selectedIds.has(article.id));
+  if (hasAvailable || selected.length) return '';
+  const term = String(query ?? '').trim();
+  if (term) {
+    return `<p class="muted reply-empty" data-empty-available>${e(c.searchEmpty.replace('{query}', term))} <a href="#knowledge?mode=edit">${e(c.createArticleLink)}</a></p>`;
+  }
+  return `<div class="reply-empty-state" data-empty-state>
+    <h4 data-empty-heading>${e(c.emptyHeading)}</h4>
+    <p class="muted">${e(c.emptyIntro)}</p>
+    <div class="reply-empty-actions">
+      <a class="button primary" href="#knowledge?mode=edit&template=auto-reply" data-template-article>${e(c.emptyTemplate)}</a>
+      <a href="#knowledge?mode=edit&new=1" data-blank-article>${e(c.emptyBlank)}</a>
+    </div>
+  </div>`;
 }
 
 export function replyCandidateList(candidates = [], selected = [], excluded = [], excludedTotal = excluded.length, focusArticle = '', missingFocus = false) {
@@ -372,38 +495,45 @@ export function replyCandidateList(candidates = [], selected = [], excluded = []
       }));
   }
   const available = [];
+  const blocked = [];
   for (const article of candidates) {
     if (selectedIds.has(article.id)) continue;
-    if (article.blocked) {
-      rows.push(candidateRow(article, 'unavailable', c, {
-        stateLabel: c.stateUnavailable, focus: focusArticle === article.id,
-      }));
-    } else {
-      available.push(article);
-    }
+    if (article.blocked) blocked.push(article);
+    else available.push(article);
   }
   for (const article of available) {
     rows.push(candidateRow(article, 'available', c, {
       stateLabel: c.stateAvailable, focus: focusArticle === article.id,
     }));
   }
-  for (const article of excluded) {
-    rows.push(candidateRow(article, 'unavailable', c, {
-      stateLabel: c.stateUnavailable, reasons: article.reasons ?? [], focus: focusArticle === article.id,
-    }));
-  }
+  const unavailableRows = [
+    ...blocked.map(article => candidateRow(article, 'unavailable', c, {
+      stateLabel: c.stateUnavailable, focus: focusArticle === article.id,
+    })),
+    ...excluded.map(article => candidateRow(article, 'unavailable', c, {
+      stateLabel: c.stateUnavailable, reasons: article.reasons ?? [], issues: article.issues ?? [],
+      fixable: article.fixable, focus: focusArticle === article.id,
+    })),
+  ];
+  const unavailableTotal = excludedTotal + blocked.length;
+  const open = Boolean(focusArticle)
+    && (blocked.some(article => article.id === focusArticle) || excluded.some(article => article.id === focusArticle));
+  const unavailable = unavailableTotal
+    ? `<details class="auto-reply-excluded reply-unavailable"${open ? ' open' : ''} data-unavailable>
+      <summary>${e(c.unavailableSummary.replace('{n}', String(unavailableTotal)))}</summary>
+      <p class="muted" data-unavailable-intro>${e(c.unavailableIntro)}</p>
+      <ul class="reply-candidate-list" data-candidates-unavailable aria-label="${e(c.unavailableArticle)}">${unavailableRows.join('')}</ul>
+    </details>`
+    : '';
   const overflow = excluded.length < excludedTotal || excludedTotal > 10
     ? `<p class="muted" data-excluded-note>${e(c.excludedOverflow)} (${e(c.excludedCount.replace('{shown}', String(excluded.length)).replace('{total}', String(excludedTotal)))})</p>`
-    : '';
-  const empty = !available.length && !selected.length
-    ? `<p class="muted reply-empty" data-empty-available>${e(c.emptyAvailable)} <a href="#knowledge?mode=edit">${e(c.createArticleLink)}</a></p>`
     : '';
   const limit = selected.length >= 8 ? `<p class="copilot-caution" data-limit-reached>${e(c.limitReached)}</p>` : '';
   const missing = focusArticle && missingFocus
     ? `<p class="muted" data-focus-missing>${e(c.focusMissing)}</p>`
     : '';
   return `<ul class="reply-candidate-list" data-candidates aria-label="${e(c.candidateListLabel)}">${rows.join('')}</ul>
-    ${overflow}${limit}${missing}${empty}`;
+    ${unavailable}${overflow}${limit}${missing}`;
 }
 
 export function replyOptions(candidates, selected) {
@@ -446,28 +576,36 @@ export function autoReplyEditor(data) {
     && !excluded.some(a => a.id === focusArticle));
   const categories = ['account','device','network','software','other'];
   const kinds = [['incident', c.trialKindIncident], ['request', c.trialKindRequest]];
+  const methodVisible = articles.length > 0 || data.provider !== 'off' || (data.articles?.length ?? 0) > 0;
+  const emptyState = replyEmptyState(candidates, articles, '');
+  const showGuides = emptyState === '';
   return `<form class="form-stack padded" id="auto-reply-policy">
     <section class="reply-step" data-step="articles" id="reply-articles">
       <h3><span class="reply-step-number">1</span> ${e(c.stepArticles)}</h3>
-      <p class="muted">${e(c.hint)}</p>
+      <div data-article-empty-host>${emptyState}</div>
+      <p class="muted" data-article-hint${showGuides ? '' : ' hidden'}>${e(c.hint)}</p>
       <div class="reply-chooser">
         <label>${e(c.search)}<input type="search" name="query" maxlength="100" aria-label="${e(c.searchLabel)}"></label>
         <button type="button" class="button secondary" data-search>${e(c.searchButton)}</button>
       </div>
-      <p class="muted">${e(c.excludedGuide)}</p>
+      <p class="muted" data-article-guide${showGuides ? '' : ' hidden'}>${e(c.excludedGuide)}</p>
       <div data-candidate-host>${replyCandidateList(candidates, articles, excluded, excludedTotal, focusArticle, focusMissing)}</div>
     </section>
     <section class="reply-step" data-step="keywords" id="reply-keywords">
       <h3><span class="reply-step-number">2</span> ${e(c.stepKeywords)}</h3>
-      <p class="muted">${e(c.keywordHint)}</p>
-      <div data-articles>${articles.map(a => replyArticle(a, approvedVersion(a, data), candidates.find(row => row.id === a.id))).join('')}</div>
+      <p class="muted" data-step-compact="keywords"${articles.length ? ' hidden' : ''}>${e(c.stepAddFirst)}</p>
+      <div data-step-body="keywords"${articles.length ? '' : ' hidden'}>
+        <p class="muted">${e(c.keywordHint)}</p>
+        <div data-articles>${articles.map(a => replyArticle(a, approvedVersion(a, data), candidates.find(row => row.id === a.id))).join('')}</div>
+      </div>
     </section>
     <section class="reply-step" data-step="trial" id="reply-trial">
       <h3><span class="reply-step-number">3</span> ${e(c.stepTrial)}</h3>
       <p class="muted">${e(c.trialHint)}</p>
       <div class="trial-fields" data-trial-fields>
-        <label for="trial-title">${e(c.trialTitle)}<input id="trial-title" name="title" maxlength="140" autocomplete="off"></label>
-        <label for="trial-description">${e(c.trialDescription)}<textarea id="trial-description" name="description" rows="3" maxlength="8000"></textarea></label>
+        <label for="trial-title">${e(c.trialTitle)}<input id="trial-title" name="title" maxlength="140" autocomplete="off" placeholder="${e(c.trialTitlePlaceholder)}"></label>
+        <label for="trial-description">${e(c.trialDescription)}<textarea id="trial-description" name="description" rows="3" maxlength="8000" placeholder="${e(c.trialDescriptionPlaceholder)}"></textarea></label>
+        <p class="form-error" id="trial-field-error" data-trial-fields-error role="alert" hidden></p>
         <div class="form-grid">
           <label>${e(c.trialCategory)}<select name="category">${categories.map(id =>
             `<option value="${id}"${id === 'other' ? ' selected' : ''}>${e(c.trialCategories[id])}</option>`).join('')}</select></label>
@@ -478,23 +616,25 @@ export function autoReplyEditor(data) {
         </div>
       </div>
       <div class="form-actions">
-        <button type="button" class="button secondary" data-trial${articles.length ? '' : ' disabled'}>${e(c.trialRun)}</button>
+        <button type="button" class="button secondary" data-trial>${e(c.trialRun)}</button>
       </div>
-      <p class="muted" data-trial-empty${articles.length ? ' hidden' : ''}>${e(c.trialRequired)}</p>
       <div class="trial-result" data-trial-result role="status" aria-live="polite" tabindex="-1" hidden></div>
     </section>
     <section class="reply-step" data-step="method" id="reply-method">
       <h3><span class="reply-step-number">4</span> ${e(c.stepMethod)}</h3>
-      <h4>${e(c.scopeHeading)}</h4>
-      <ul class="reply-scope-list">${c.scopeItems.map(item => `<li>${e(item)}</li>`).join('')}</ul>
-      <p class="muted">${e(c.handoff)}</p>
-      <div class="escalation-mode"><label>${e(c.mode)}<select name="provider" aria-describedby="reply-method-hint">${options.join('')}</select></label>
-        <p class="muted" id="reply-method-hint" data-method-note></p>
-        <p class="muted" data-save-effect></p></div>
-      ${errorSlot}
-      <div class="form-actions">
-        <button type="button" class="button secondary" data-reload hidden>${c.retry}</button>
-        <button type="submit" class="button primary">${c.save}</button>
+      <p class="muted" data-step-compact="method"${methodVisible ? ' hidden' : ''}>${e(c.stepAddFirst)}</p>
+      <div data-step-body="method"${methodVisible ? '' : ' hidden'}>
+        <h4>${e(c.scopeHeading)}</h4>
+        <ul class="reply-scope-list">${c.scopeItems.map(item => `<li>${e(item)}</li>`).join('')}</ul>
+        <p class="muted">${e(c.handoff)}</p>
+        <div class="escalation-mode"><label>${e(c.mode)}<select name="provider" aria-describedby="reply-method-hint">${options.join('')}</select></label>
+          <p class="muted" id="reply-method-hint" data-method-note></p>
+          <p class="muted" data-save-effect></p></div>
+        <p class="form-error" data-policy-error role="alert" hidden></p>
+        <div class="form-actions">
+          <button type="button" class="button secondary" data-reload hidden>${c.retry}</button>
+          <button type="submit" class="button primary">${c.save}</button>
+        </div>
       </div>
     </section>
   </form>`;
@@ -527,8 +667,53 @@ export function replyModeCopy(provider, providerAvailable = true, mode = {}) {
   return { note, effect: fallback };
 }
 
+function trialSuggestionsHTML(result) {
+  const c = replyCopy();
+  const suggestions = result.suggestions ?? [];
+  const ready = suggestions.some(item => item.status === 'ready');
+  const conclusion = suggestions.length
+    ? (ready ? c.trialConclusionReady : c.trialConclusionNoReply)
+    : c.trialNoMatches;
+  const templateLink = ready ? '' : `<p><a href="#knowledge?mode=edit&template=auto-reply" data-trial-template>${e(c.trialTemplateLink)}</a></p>`;
+  if (!suggestions.length) {
+    return `<div class="trial-outcome" data-trial-outcome="no_reply" data-trial-suggestions data-trial-suggestion-empty>
+      <h4 data-trial-conclusion>${e(conclusion)}</h4>
+      ${templateLink}
+    </div>`;
+  }
+  const rows = suggestions.map(item => {
+    const id = e(item.id);
+    const version = e(item.version);
+    if (item.status === 'ready') {
+      const parts = c.trialReady.split('{title}');
+      return `<li data-trial-suggestion data-status="ready" data-id="${id}">
+        <p>${e(parts[0])}<strong data-no-i18n>${e(item.title)}</strong>${e(parts[1] ?? '')}</p>
+        <div class="trial-suggestion-excerpt"><span class="muted">${e(c.excerpt)}</span>
+          <p class="reply-excerpt" data-no-i18n data-trial-excerpt>${e(item.excerpt ?? '')}</p></div>
+        <button type="button" class="button secondary" data-trial-add data-id="${id}" data-version="${version}" data-keyword="${e(item.keyword ?? '')}" data-title="${e(item.title)}" data-excerpt="${e(item.excerpt ?? '')}">${e(c.trialAdd)}</button>
+      </li>`;
+    }
+    const reason = item.status === 'not_ready'
+      ? (c.reasons[item.reason] ?? c.reasons.unknown)
+      : ((item.reasons ?? []).map(code => c['reason_' + code] ?? c.reason_unknown).join(' / ') || c.reason_unknown);
+    const competing = item.reason === 'competing_article';
+    return `<li data-trial-suggestion data-status="${e(item.status)}" data-id="${id}">
+      <strong data-no-i18n>${e(item.title)}</strong>
+      <span data-trial-suggestion-reason>${e(reason)}</span>
+      ${competing ? relatedHtml(item.related, c, c.competingArticle) : ''}
+      ${competing ? `<p class="muted" data-competing-guide>${e(c.competingGuide)}</p>` : ''}
+    </li>`;
+  }).join('');
+  return `<div class="trial-outcome" data-trial-outcome="no_reply" data-trial-suggestions>
+    <h4 data-trial-conclusion>${e(conclusion)}</h4>
+    <ul class="trial-suggestions" role="list">${rows}</ul>
+    ${templateLink}
+  </div>`;
+}
+
 export function trialResultHTML(result) {
   const c = replyCopy();
+  if (Array.isArray(result.suggestions)) return trialSuggestionsHTML(result);
   const reply = result.outcome === 'reply';
   const reason = c.reasons[result.reason] ?? c.reasons.unknown;
   const codes = result.notes ?? [];
@@ -548,13 +733,13 @@ export function trialResultHTML(result) {
     return { focus: 'articles', label: c.fixArticles };
   };
   const next = fix();
-  const related = result.related
-    ? `<p data-trial-related>${e(c.relatedArticle)}: <a data-no-i18n href="#article/${encodeURIComponent(result.related.id)}?version=${e(result.related.version)}">${e(result.related.title)} v${e(result.related.version)}</a></p>`
-    : '';
+  const competing = result.reason === 'competing_article';
+  const related = relatedHtml(result.related, c, competing ? c.competingArticle : c.relatedArticle);
   return `<div class="trial-outcome" data-trial-outcome="${result.outcome}">
     <h4>${e(reply ? c.resultReply : c.resultNoReply)}</h4>
     <p><strong>${e(c.reasonLabel)}:</strong> ${e(reason)}</p>
     ${related}
+    ${competing ? `<p class="muted" data-competing-guide>${e(c.competingGuide)}</p>` : ''}
     ${modeNote ? `<p class="muted" data-trial-mode>${e(modeNote)}</p>` : ''}
     ${notes.length ? `<ul class="trial-notes" data-trial-notes>${notes.map(note => `<li>${e(note)}</li>`).join('')}</ul>` : ''}
     <p><a href="#assist?view=reply" data-trial-focus="${e(next.focus)}">${e(next.label)}</a></p>

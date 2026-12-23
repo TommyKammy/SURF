@@ -56,17 +56,50 @@ export function searchTerms(text: string, includePhrase = true) {
   return [...terms];
 }
 
+// Strip trailing Japanese function words so a title phrase such as
+// "接続できないとき" can be offered as a keyword on its own.
+const phraseSuffixes = [
+  'について', 'における', 'として', 'ときは', '場合は', 'から', 'まで', 'より', 'など',
+  'とき', '場合', 'ため', 'こと', 'もの', 'の', 'を', 'が', 'に', 'で', 'は', 'へ', 'と', 'も', 'や', 'か', 'ね', 'よ',
+].sort((a, b) => b.length - a.length);
+
+function titlePhrases(headline: string) {
+  const phrases = new Set<string>();
+  const pattern = /[\p{Script=Han}\p{Script=Katakana}ー々]+[\p{Script=Hiragana}]+/gu;
+  for (const match of headline.matchAll(pattern)) {
+    let term = match[0];
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const suffix of phraseSuffixes) {
+        if (term.endsWith(suffix) && term.length > suffix.length) {
+          term = term.slice(0, -suffix.length);
+          changed = true;
+          break;
+        }
+      }
+    }
+    if ([...term].length >= 3) phrases.add(term);
+  }
+  return [...phrases];
+}
+
 // Suggest only title terms that satisfy the saved-keyword validation and
-// still leave an independent search term in the same title.
+// still leave an independent search term in the same title. Existing terms
+// come first; mixed kanji/kana phrases are an additional source of candidates.
 export function replyKeywords(title: string) {
   const headline = title.normalize('NFKC').toLowerCase();
   const terms = searchTerms(headline, false);
-  return terms.filter(term => {
+  const candidates = [...terms, ...titlePhrases(headline).filter(term => !terms.includes(term))];
+  const usable = candidates.filter(term => {
     if ([...term].length < 3 || term.length > 48 || !/\p{L}/u.test(term) || /[\r\n]/.test(term)
         || !keywordIn(headline, term)) return false;
     return terms.some(other => other !== term && !term.includes(other) && !other.includes(term)
       && !/^\d+$/.test(other) && keywordIn(headline, other));
-  }).slice(0, 5);
+  });
+  // Offer "用紙切れ" rather than the fragment "用紙切" beside it.
+  return usable.filter(term => !usable.some(other => other !== term && other.startsWith(term)
+    && /^\p{Script=Hiragana}+$/u.test(other.slice(term.length)))).slice(0, 5);
 }
 
 // The product is a constraint, not a vote for every article mentioning it.
