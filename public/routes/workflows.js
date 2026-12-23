@@ -77,7 +77,15 @@ async function requestCloseDesigner(options = {}) {
 function bindDesignerKeys(mount) {
   const onKeyDown = (event) => {
     if (!designer || dom.detailPane.hidden) return;
-    if (document.querySelector('dialog[open]')) return;
+    const openDialog = document.querySelector('dialog[open]');
+    if (openDialog) {
+      if (event.key === 'Escape' && openDialog.classList.contains('designer-canvas-dialog')) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        openDialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+      }
+      return;
+    }
     const editable = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)
       || document.activeElement?.isContentEditable;
     if (event.key === 'Escape') {
@@ -143,6 +151,7 @@ async function renderLegacy() {
   if (state.signal.aborted) return null;
   const id = state.params.get('id');
   const html = tabs(LEGACY, id) +
+    `<p class="info-banner legacy-info" role="note">${e(t('簡易設定（上長 → 責任者・担当グループのみ変更）です。フォーム項目や多段承認を設定する場合は「フォーム・承認経路」タブをご利用ください。'))}</p>` +
     header(t('責任者・担当グループ'), t('上長 → システム責任者の順で承認し、指定グループへ作業チケットを発行します。')) +
     `<p class="muted">${e(t('責任者は進行中・差し戻し中の申請がある間は変更できません。担当グループの変更は新規申請から適用されます。'))}</p>
     <section class="card padded list approval-list">${data.items.map((item) => `<button type="button" class="row operation-row${item.item_id === id ? ' active' : ''}" data-open="${e(item.item_id)}" data-row-id="${e(item.item_id)}">

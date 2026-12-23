@@ -15,7 +15,7 @@ export default {
   'ユーザー・組織': 'People & teams',
   '監査・権限': 'Audit & access',
   'SaaS ライセンス': 'SaaS licenses',
-  '入社・退職の作業': 'Onboarding & offboarding',
+  '承認後の作業': 'Post-approval tasks',
   'ホーム': 'Home',
   'チケット': 'Tickets',
   'サービスを申請': 'Request a service',

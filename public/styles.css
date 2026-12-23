@@ -144,6 +144,10 @@ img { display: block; }
   background: var(--ui-sidebar);
 }
 .shell.reading { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) clamp(330px, 36vw, 640px); }
+/* UX-2: the catalog designer uses the detail pane as a wider workspace. */
+@media (min-width: 1101px) {
+  .shell.reading:has(.designer-editor) { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) min(860px, calc(100vw - var(--sidebar-width) - 280px)); }
+}
 .sidebar {
   grid-column: 1;
   grid-row: 1;
@@ -503,6 +507,34 @@ td.row-labels { text-align: right; vertical-align: middle; }
 .tabs a { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 12px; color: var(--ui-muted); border-bottom: 2px solid transparent; font-size: 13px; font-weight: 600; text-decoration: none; }
 .tabs a:hover { color: var(--ui-text); text-decoration: none; }
 .tabs a[aria-current="page"] { color: var(--ui-accent-text); border-bottom-color: var(--ui-accent); font-weight: 700; }
+
+/* UX-2: legacy workflow explanation, unified automation tabs and Draflow rule list. */
+.info-banner { margin: 0 0 14px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--ui-accent) 28%, var(--ui-edge)); border-inline-start: 4px solid var(--ui-accent); border-radius: 8px; background: color-mix(in srgb, var(--ui-accent) 7%, var(--ui-canvas)); color: var(--ui-text); font-size: 13px; }
+.automation-guide { margin: 0; padding: 6px 10px; border: 1px solid var(--ui-line); border-radius: 8px; background: var(--ui-sidebar); font-size: 12px; }
+.automation-guide a { color: var(--ui-link); }
+.automation-company-note { border-inline-start: 4px solid var(--ui-accent); }
+.automation-company-note h2 { margin: 0 0 6px; font-size: 1rem; }
+.automation-company-note p { margin: 0; color: var(--ui-muted); }
+.draflow-guide { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--ui-line); border-inline-start: 4px solid var(--ui-accent); border-radius: 10px; background: color-mix(in srgb, var(--ui-accent) 5%, var(--ui-canvas)); }
+.draflow-guide p { margin: 0; overflow-wrap: anywhere; }
+.draflow-guide-summary { color: var(--ui-text); font-size: 13px; font-weight: 600; }
+.draflow-guide-order { padding: 6px 8px; border-radius: 6px; background: var(--ui-control); border: 1px solid var(--ui-line); font-size: 12px; }
+.draflow-guide-trial { font-size: 12px; }
+.draflow-rule-card .card-heading { margin-bottom: 8px; }
+.draflow-rule-list { display: grid; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.draflow-rule-list li { margin: 0; }
+.draflow-rule-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--ui-edge); border-radius: 8px; background: var(--ui-control); color: var(--ui-text); font: inherit; text-align: left; cursor: pointer; }
+.draflow-rule-item:hover { background: var(--ui-hover); }
+.draflow-rule-item.active, .draflow-rule-item[aria-current="true"] { border-color: var(--ui-accent); background: var(--ui-selected); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-accent) 35%, transparent); }
+.draflow-rule-item:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 1px; }
+.draflow-rule-text { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.draflow-rule-text strong { font-size: 13px; }
+.draflow-rule-text small { color: var(--ui-muted); font-size: 11px; }
+.draflow-rule-new { color: var(--ui-link); font-weight: 650; }
+.draflow-badge { flex: none; display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.draflow-badge.published { background: var(--ui-done-bg); color: var(--ui-done); }
+.draflow-badge.paused { background: var(--ui-attention); color: var(--ui-attention-text); }
+.draflow-badge.draft { background: var(--ui-neutral); color: var(--ui-neutral-text); }
 .article-links { list-style: none; margin: 0; padding: 0; }
 .article-links li + li { border-top: 1px solid var(--ui-line); }
 .article-links li.selected, .article-links a:hover { background: var(--ui-selected); }
@@ -735,6 +767,7 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .shell.reading { grid-template-columns: var(--sidebar-width) minmax(0, 1fr); }
   .sidebar { align-items: center; padding: 14px 8px 10px; }
   .detail-pane { position: fixed; z-index: 15; top: 0; right: 0; bottom: 0; width: min(600px, calc(100vw - var(--sidebar-width) - 8px)); box-shadow: var(--ui-shadow); }
+  .shell.reading:has(.designer-editor) .detail-pane { width: min(760px, calc(100vw - var(--sidebar-width) - 8px)); }
 }
 @media (min-width: 721px) {
   .sidebar:focus-within { z-index: 18; }

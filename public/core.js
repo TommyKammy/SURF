@@ -200,7 +200,7 @@ export const pageTitle = {
   home:'ホーム', inbox:'受信箱', tickets:'チケット', ticket:'チケット詳細', catalog:'サービスカタログ', requests:'申請・承認',
   request:'申請詳細', knowledge:'ナレッジ', policies:'ナレッジ', article:'記事', edit:'記事を編集', reports:'運用・レポート',
   assets:'資産・CMDB', asset:'資産詳細', licenses:'SaaS ライセンス', outages:'障害のお知らせ', sla:'SLA・ルーティング', changes:'変更管理',
-  workflows:'ワークフロー設定', automation:'自動化ルール', fulfillment:'入社・退職の作業', templates:'定型返信', schedules:'定期起票', absences:'不在・当番', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
+  workflows:'ワークフロー設定', automation:'自動化ルール', fulfillment:'承認後の作業', templates:'定型返信', schedules:'定期起票', absences:'不在・当番', audit:'監査ログ', governance:'監査・権限棚卸し', integrations:'ローカル連携',
   users:'ユーザー管理', groups:'グループ管理', departments:'部署管理', settings:'アカウント設定',
 };
 

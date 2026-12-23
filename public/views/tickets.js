@@ -688,7 +688,7 @@ function fulfillmentSection(ticket, user) {
         : task.check === 'license_recall' && subject
           ? `${e(t('割り当て中の席'))} ${e(subject.held_seats)} ${e(t('件'))} · <a href="#licenses${subject.active ? '' : '?view=reclaim'}">${e(t('ライセンス台帳'))}</a>`
           : '';
-    parts.push(`<section class="card padded task-progress"><h2>${e(t('入社・退職の作業'))}</h2>
+    parts.push(`<section class="card padded task-progress"><h2>${e(t('承認後の作業'))}</h2>
       ${info.block ? `<div class="impact-box">${e(t(info.block.message))}</div>` : ''}
       <dl class="props">
         ${task.parent ? `<dt>${e(t('作業チケット'))}</dt><dd><a href="#tickets?id=${e(task.parent.id)}" data-open="${e(task.parent.id)}">${number(task.parent.number, 'request')} ${e(task.parent.title)}</a></dd>` : ''}
