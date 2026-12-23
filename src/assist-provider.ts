@@ -37,7 +37,7 @@ export function mask(text: string) {
 }
 
 // Applies to both Japanese and English articles and generated replies.
-function unsafe(text: string) {
+export function unsafe(text: string) {
   return /https?:|www\.|<[^>]*>|\]\(|\[redacted\]|[\u0000-\u0008\u000b\u000c\u000e-\u001f]/i.test(text)
     || /起票|チケット.{0,15}(?:作成|登録)|(?:open|file|create|submit|raise)\b.{0,30}\b(?:ticket|request)/i.test(text)
     || /(?:多要素|認証|通知|MFA|2FA).{0,40}承認|approve.{0,50}(?:MFA|2FA|prompt|notification|authentication)/i.test(text)
@@ -52,7 +52,7 @@ export function articleDraft(body: string): string {
     line && !line.startsWith('#') && !unsafe(line) && mask(line) === line,
   ).map(line => line.replace(/^[-*+]\s+/, '').replace(/[*_]{2}/g, '').trim());
   const draft = lines.filter(Boolean).slice(0, 6).join('\n').trim();
-  return draft.length <= 1200 && !unsafe(draft) && mask(draft) === draft ? draft : '';
+  return Array.from(draft).length <= 1200 && !unsafe(draft) && mask(draft) === draft ? draft : '';
 }
 
 function candidates(input: AssistInput): AssistInput {

@@ -164,4 +164,21 @@ export default {
   '自動化ルール': 'Automation rules',
   '通常に戻すと、設定に従って新規チケットに自動で返信・転送します。続けますか？': 'Returning to normal allows automatic replies and transfers on new tickets under the saved policies. Continue?',
   'モードを変更しました。': 'Mode changed.',
+
+  // UX-4 effective status and excluded-article guidance
+  '停止（off）': 'Off',
+  'ローカル（社内検索）': 'Local (internal search)',
+  '自動一次返信': 'Automatic first reply',
+  '自動転送': 'Automatic transfer',
+  '未有効化（機能停止中）': 'Not enabled (features off)',
+  '自動化ルールで設定する': 'Configure in automation rules',
+  '運用モードは「{mode}」ですが、自動一次返信・自動転送のどちらも停止中のため自動実行されません。有効にするには自動化ルールで方式と対象記事を設定してください。': 'The operation mode is "{mode}", but automatic first replies and automatic transfers are both off, so nothing runs automatically. To enable them, set the method and target articles in the automation rules.',
+  '{provider}（承認記事 {count} 件）': '{provider} (approved articles: {count})',
+  '{provider}（転送先 {count} 件）': '{provider} (transfer destinations: {count})',
+  '自動停止中': 'Automatically stopped',
+  'シャドー（観測のみ）': 'Shadow (observe only)',
+  '現在未適用': 'Not currently applied',
+  '規程による自動一次返信': 'Policy-based automatic first reply',
+  '停止': 'Off',
+  '運用モードは「{mode}」ですが、設定された自動一次返信・自動転送は承認された範囲または利用可能な方式に一致しないため実行されません。限定運用の承認範囲と方式を確認してください。': 'The operation mode is "{mode}", but the configured automatic first replies and automatic transfers are outside the approved scope or unavailable provider, so nothing runs automatically. Review the limited-mode scope and method.',
 };
