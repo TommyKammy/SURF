@@ -20,7 +20,7 @@ type ModeRow = {
   reply: Provider | 'off' | null; routing: Provider | 'off' | null;
   replyArticles: number; routingRoutes: number;
   scopedReply: Provider | 'off' | null; scopedRouting: Provider | 'off' | null;
-  policyAutoReply: number;
+  policyAutoReply: number; policyGrant: number;
 };
 
 export async function assistMode(ctx: Context, env: Env) {
@@ -38,20 +38,28 @@ export async function assistMode(ctx: Context, env: Env) {
       CASE WHEN m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
         WHERE json_extract(x.value,'$.action')='transfer' AND json_extract(x.value,'$.policy')=g.version)
         THEN g.provider ELSE 'off' END AS scopedRouting,
-      (m.mode='normal' AND m.scopes IS NULL AND ${hasPolicyGrant}) AS policyAutoReply
+      (m.mode='normal' AND m.scopes IS NULL AND ${hasPolicyGrant}) AS policyAutoReply,
+      (${hasPolicyGrant}) AS policyGrant
       FROM assist_modes m
       JOIN assist_reply_policies r ON r.version=(SELECT max(version) FROM assist_reply_policies)
       JOIN assist_routing_policies g ON g.version=(SELECT max(version) FROM assist_routing_policies)
       JOIN users u ON ${activeActor} WHERE u.role='admin'
       ORDER BY m.version DESC LIMIT 1`,ctx.actor.id).first<ModeRow>();
     if (!row) return json(null);
-    const { scopedReply, scopedRouting, policyAutoReply, ...rest } = row;
+    const { scopedReply, scopedRouting, policyAutoReply, policyGrant, ...rest } = row;
+    const usable = (p: Provider | 'off' | null) =>
+      p === 'local' || Boolean(p && p !== 'off' && available.includes(p));
     const effective = (p: Provider | 'off' | null) =>
-      row.mode === 'paused' ? 'off' : p === 'local' || (p && p !== 'off' && available.includes(p)) ? p : 'off';
+      row.mode === 'paused' ? 'off' : usable(p) ? p : 'off';
     return json({ ...rest,
       effectiveReply: effective(scopedReply),
       effectiveRouting: effective(scopedRouting),
       policyAutoReply: Boolean(policyAutoReply),
+      ready: {
+        reply: usable(row.reply),
+        routing: usable(row.routing),
+        policy: Boolean(policyGrant),
+      },
     });
   };
   if (ctx.request.method==='GET') return read();

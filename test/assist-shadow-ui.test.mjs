@@ -31,7 +31,7 @@ test('shadow dashboard filters, mode controls and requester consent stay separat
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
-    const report='#reports?view=shadow';
+    const report='#assist?view=shadow';
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
@@ -47,15 +47,19 @@ test('shadow dashboard filters, mode controls and requester consent stay separat
     await read(`import('/ui.js').then(ui=>ui.loadLanguage('en'))`);
     await read(`document.documentElement.dataset.theme='dark'`);
     await click('.tabs a[href*="result=all"]');
-    await wait(`${rows}===6 && document.querySelector('#main h1')?.textContent==='Shadow mode'`);
-    await read(`window.confirm=()=>false;document.querySelector('#shadow-mode select').value='normal'`);
-    await click('#shadow-mode button');
+    await wait(`${rows}===6 && document.querySelector('#main h1')?.textContent==='Observation results'`);
+    assert.equal(await read("!!document.querySelector('#shadow-mode')"), false);
+    assert.equal(await read("!!document.querySelector('.shadow-settings a[href=\"#assist\"]')"), true);
+    await read(`document.querySelector('.shadow-settings a[href="#assist"]').click()`);
+    await wait(`location.hash==='#assist' && !!document.querySelector('#assist-hub-mode')`);
+    await read(`window.confirm=()=>false;document.querySelector('#assist-hub-mode select').value='normal'`);
+    await click('#assist-hub-mode button');
     await sleep(100);
     assert.equal((await api('admin','assist/mode')).mode,'shadow');
     for (const [name,version] of [['paused',3],['shadow',4]]) {
-      await read(`document.querySelector('#shadow-mode select').value='${name}'`);
-      await click('#shadow-mode button');
-      await wait(`document.querySelector('#shadow-mode input')?.value==='${version}'`);
+      await read(`document.querySelector('#assist-hub-mode select').value='${name}'`);
+      await click('#assist-hub-mode button');
+      await wait(`document.querySelector('#assist-hub-mode input')?.value==='${version}'`);
       assert.equal((await api('admin','assist/mode')).mode,name);
     }
     for (const width of [1440,768,375,320]) {
@@ -65,9 +69,9 @@ test('shadow dashboard filters, mode controls and requester consent stay separat
     }
     await read(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'requester'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url:origin + '/?requester=1' + report });
+    await cdp.send('Page.navigate', { url:origin + '/?requester=1#reports?view=shadow' });
     await wait(`location.search==='?requester=1' && !!document.querySelector('#report-filters')`);
-    assert.equal(await read(`!!document.querySelector('.shadow-cases,.tabs a[href="${report}"]')`), false);
+    assert.equal(await read(`!!document.querySelector('.shadow-cases,.tabs a[href="#reports?view=shadow"]')`), false);
     await read("location.hash='#home'");
     await wait(`!!document.querySelector('#main [data-action="new-ticket"]')`);
     await click('#main [data-action="new-ticket"]');

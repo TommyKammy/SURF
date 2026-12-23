@@ -11,8 +11,8 @@ try {
   const { pendingId, ...totals } = await seedAssistReport(origin);
   console.log('佐藤 美咲  解決確認を試す ' + origin + '/#tickets?id=' + pendingId);
   const count = Object.values(totals).reduce((a, b) => a + b, 0);
-  console.log('SURF AI 一次対応レポート（合成データ・停止時に消去・外部送信なし）');
-  console.log('高橋 蓮  管理者のレポート ' + origin + '/#reports?view=assist');
+  console.log('SURF 効果レポート（合成データ・停止時に消去・外部送信なし）');
+  console.log('高橋 蓮  管理者のレポート ' + origin + '/#assist?view=report');
   console.log('自動返信', count, '自己解決', totals.resolved, '再開', totals.reopened, '転送', totals.transferred,
     'ヘルプデスク受付', totals.helpdesk, '無回答', totals.unconfirmed);
 } catch (error) {

@@ -32,12 +32,14 @@ test('monitor shows simulated cost, records review and requires reapproval befor
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
-    const report='#reports?view=monitor';
+    const report='#assist?view=monitor';
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
     await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
     await click('#nav a[href="#assist"]');
+    await wait(`!!document.querySelector('.tabs a[href="#assist?view=report"]')`);
+    await click('.tabs a[href="#assist?view=report"]');
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
     await wait(`!!document.querySelector('.monitor-stop form')`);
@@ -48,16 +50,22 @@ test('monitor shows simulated cost, records review and requires reapproval befor
     await click('.monitor-cases button');
     await sleep(100);
     assert.equal((await api('admin','reports/monitor')).stats.find(s=>s.action==='transfer').wrong,0);
-    await click('.tabs a[href="#reports?view=shadow"]');
-    await wait(`!!document.querySelector('#shadow-mode')`);
-    assert.equal(await read(`!!document.querySelector('#shadow-mode option[value="normal"]')`),false);
+    await click('.tabs a[href="#assist?view=shadow"]');
+    await wait(`document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')`);
+    assert.equal(await read(`!!document.querySelector('#shadow-mode')`),false);
+    assert.equal(await read(`!!document.querySelector('.shadow-settings a[href="#assist"]')`),true);
+    await click('.shadow-settings a[href="#assist"]');
+    await wait(`location.hash==='#assist' && !!document.querySelector('#assist-hub-mode')`);
+    assert.equal(await read(`!!document.querySelector('#assist-hub-mode option[value="normal"]')`),false);
+    await click('.tabs a[href="#assist?view=report"]');
+    await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
     await wait(`!!document.querySelector('.monitor-stop form')`);
     await read(`document.querySelector('.monitor-stop select').value='knowledge'`);
     await click('.monitor-stop button');
-    await wait(`!!document.querySelector('.improvement-note a[href="#reports?view=improvement"]')`);
+    await wait(`!!document.querySelector('.improvement-note a[href="#assist?view=improvement"]')`);
     assert.equal((await api('admin','assist/mode')).mode,'shadow');
-    await click('.improvement-note a[href="#reports?view=improvement"]');
+    await click('.improvement-note a[href="#assist?view=improvement"]');
     await wait(`document.querySelectorAll('.improvement-approve form').length===1`);
     await read(`window.confirm=()=>true`);
     assert.equal(await read(`document.querySelector('.improvement-approve [name="dialogue"]').checked`),false);
@@ -73,8 +81,10 @@ test('monitor shows simulated cost, records review and requires reapproval befor
     await send(path,2,'TS2307');
     await read(`import('/ui.js').then(ui=>ui.loadLanguage('en'))`);
     await read(`document.documentElement.dataset.theme='dark'`);
+    await click('.tabs a[href="#assist?view=report"]');
+    await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
     await click(`.tabs a[href="${report}"]`);
-    await wait(`document.querySelector('#main h1')?.textContent==='AI monitoring'`);
+    await wait(`document.querySelector('#main h1')?.textContent==='Operations quality'`);
     assert.match(await read("document.querySelector('#main').innerText"),/Synthetic demo/);
     await wait(`!!document.querySelector('.monitor-dialogue')`);
     assert.match(await read("document.querySelector('.monitor-stats').innerText"),/After questions only/);
@@ -86,9 +96,9 @@ test('monitor shows simulated cost, records review and requires reapproval befor
     }
     await read(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'requester'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url:origin + '/?requester=1' + report });
+    await cdp.send('Page.navigate', { url:origin + '/?requester=1#reports?view=monitor' });
     await wait(`location.search==='?requester=1' && !!document.querySelector('#report-filters')`);
-    assert.equal(await read(`!!document.querySelector('.monitor-stats,.tabs a[href="${report}"]')`), false);
+    assert.equal(await read(`!!document.querySelector('.monitor-stats,.tabs a[href="#reports?view=monitor"]')`), false);
   } finally {
     await cdp?.close();
     await stopChrome(chrome);

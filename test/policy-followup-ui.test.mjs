@@ -74,7 +74,7 @@ test('policy decisions, independent routing permission and revision report work 
     await wait("!!document.querySelector('#ticket-survey')");
     assert.equal((await api('requester','tickets/'+b.id)).ticket.status,'resolved');
 
-    await login('admin','#reports?view=assist&source=policy',2);
+    await login('admin','#assist?view=report&source=policy',2);
     await wait("document.querySelector('.assist-policies')?.innerText.includes('撮影器具規程')");
     assert.ok(await read("Array.from(document.querySelectorAll('.assist-policies a')).some(a=>a.hash==='#policies/"+cam.id+"')"));
     assert.match(await read("document.querySelector('.assist-policies').innerText"),/66.7%/);
@@ -84,8 +84,8 @@ test('policy decisions, independent routing permission and revision report work 
     await wait("document.querySelector('.assist-policies')?.innerText.includes('Policy performance')");
     await layout('#assist-report-filters,.assist-policies');
     await click('#assist-report-filters [name=last30]');
-    await wait("location.hash==='#reports?view=assist&source=policy' && !!document.querySelector('.assist-policies')");
-    await read("location.hash='#automation'");
+    await wait("location.hash==='#assist?view=report&source=policy' && !!document.querySelector('.assist-policies')");
+    await read("location.hash='#assist?view=transfer'");
     await wait("!!document.querySelector('#escalation-policy [name=policyFollowUp]')");
     await read("document.querySelector('#escalation').open=true;window.confirm=()=>true");
     await layout('#escalation-policy');

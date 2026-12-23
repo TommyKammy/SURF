@@ -113,7 +113,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await evaluate(`document.querySelector('[data-action="login"][data-id="admin"]').click()`);
     await wait("!!document.querySelector('#nav a')");
-    await evaluate("location.hash='#automation'");
+    await evaluate("location.hash='#assist?view=reply'");
     await wait(`!!${form}`);
     await evaluate(`${host}.open=true; window.confirm = message => { window.question = message; return false; }`);
     const excludedHost = `${form}.querySelector('[data-excluded-host]')`;
@@ -152,10 +152,11 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await wait(`!!${form}.querySelector('option[value=guide-1]')`);
     assert.equal(await evaluate(`${form}.querySelector('.reply-excerpt').textContent`), body);
     await save();
+    await wait("typeof window.question === 'string'");
     assert.match(await evaluate('window.question'), /TypeScript.*v1/);
     assert.equal((await read()).provider, 'off');
     await evaluate("location.hash='#home'");
-    await wait("location.hash==='#automation' && window.question.includes('破棄')");
+    await wait("location.hash==='#assist?view=reply' && window.question.includes('破棄')");
     assert.equal(await evaluate(`${form}.elements.keyword.value`), approval.keyword);
     await evaluate('window.confirm = () => true');
     await save();
@@ -167,7 +168,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
       'UPDATE articles SET current_version=2,published_version=2 WHERE id=?').bind(approval.id)]);
     await evaluate("import('/ui.js').then(ui => ui.loadLanguage('en'))");
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:375, height:860, deviceScaleFactor:1, mobile:false });
-    await evaluate("location.hash='#automation?mobile=1'");
+    await evaluate("location.hash='#assist?view=reply&mobile=1'");
     await wait(`!!${form}?.querySelector('.reply-stale')`);
     await evaluate(`${host}.open=true`);
     assert.doesNotMatch(await evaluate(`${host}.innerText`), /再試行/);

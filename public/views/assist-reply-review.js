@@ -5,12 +5,12 @@ import {table} from './assist-report.js';
 
 const ja={
   effect:'再評価・効果測定',
-  title:'通常運用の自動返信',intro:'記事と規程の版ごとに、有人対応の依頼と再オープンを確認します。',
-  back:'AI 運用品質に戻る',all:'すべて',article:'ナレッジ記事',policy:'社内規程',source:'返信の根拠',
+  title:'全対象の自動返信',intro:'記事と規程の版ごとに、有人対応の依頼と再オープンを確認します。',
+  back:'運用品質に戻る',all:'すべて',article:'ナレッジ記事',policy:'社内規程',source:'返信の根拠',
   replies:'自動返信',responses:'結果の回答',resolved:'自己解決',alerts:'注意が必要な根拠',days:'直近30日',
   unknown:'未回答',excluding:'再オープンを除く',unit:'記事の版・規程の条文',signals:'根拠別の実績',requested:'有人希望率',
   reopened:'再オープン',rate:'再開率',notice:'注意',focus:'対象を絞る',queue:'返信の確認と改善',clear:'絞り込みを解除',
-  explanation:'集計方法と注意の基準',rule:(n,p)=>`有人希望率は解決確認に回答した件数、再開率は解決申告数を分母とします。各分母が${n}件以上で割合が${p}%以上なら注意を表示します。未回答はどちらにも含めません。通常運用は自動停止しません。`,
+  explanation:'集計方法と注意の基準',rule:(n,p)=>`有人希望率は解決確認に回答した件数、再開率は解決申告数を分母とします。各分母が${n}件以上で割合が${p}%以上なら注意を表示します。未回答はどちらにも含めません。全対象は自動停止しません。`,
   workflow:'確認対象は全期間です。チケットと当時の根拠を確認し、見直しが必要な場合は改善後に結果を記録してください。記録だけでは記事・規程・転送設定は変わりません。',
   pending:'未確認',active:'改善中',done:'確認済み',previous:'前へ',next:'次へ',ticket:'チケット',outcome:'経緯',
   helpdesk:'ヘルプデスク受付',transferred:'チーム移管',finding:'判定',result:'改善結果',choose:'選択してください',
@@ -21,12 +21,12 @@ const ja={
 };
 const en={
   effect:'Re-evaluate',
-  title:'Normal-mode replies',intro:'Review requests for human help and reopened tickets by article revision or policy clause.',
-  back:'Back to AI monitoring',all:'All',article:'Articles',policy:'Policies',source:'Reply source',
+  title:'All-ticket replies',intro:'Review requests for human help and reopened tickets by article revision or policy clause.',
+  back:'Back to Operations quality',all:'All',article:'Articles',policy:'Policies',source:'Reply source',
   replies:'Replies',responses:'Outcomes reported',resolved:'Self-resolved',alerts:'Sources to check',days:'Last 30 days',
   unknown:'Unanswered',excluding:'Excludes reopened',unit:'Revisions or clauses',signals:'Source performance',requested:'Help requested',
   reopened:'Reopened',rate:'Reopen rate',notice:'Check',focus:'Filter reviews',queue:'Review and improve',clear:'Clear filter',
-  explanation:'How the flags work',rule:(n,p)=>`Help requests use all reported outcomes. Reopenings use reported resolutions. A rate of at least ${p}% with at least ${n} observations is flagged. Unanswered replies are excluded. Flags do not stop normal operation.`,
+  explanation:'How the flags work',rule:(n,p)=>`Help requests use all reported outcomes. Reopenings use reported resolutions. A rate of at least ${p}% with at least ${n} observations is flagged. Unanswered replies are excluded. Flags do not stop automation in All tickets mode.`,
   workflow:'Reviews cover all dates. Check the ticket and its original source. If changes are needed, record the result after verifying them. Recording a finding leaves sources and routing unchanged.',
   pending:'To review',active:'In progress',done:'Reviewed',previous:'Previous',next:'Next',ticket:'Ticket',outcome:'Outcome',
   helpdesk:'Help desk',transferred:'Transferred',finding:'Finding',result:'Follow-up',choose:'Choose a finding',
@@ -37,7 +37,7 @@ const en={
 };
 const copy=()=>getLanguage()==='en'?en:ja;
 const key=r=>[r.sourceId,r.revision,r.ordinal].join('/');
-const base='#reports?view=monitor&scope=normal';
+const base='#assist?view=monitor&scope=normal';
 export function source(r) {
   const policy=r.source==='policy';
   const url=policy?'#policies/'+encodeURIComponent(r.sourceId)+'?clause='+r.ordinal
@@ -104,9 +104,9 @@ export async function render(tabs) {
     `<a href="${href({focus:key(r),page:null,stage:null})}">${c.focus}</a>`]);
   const cases=d.entries.map(r=>[
     `<a href="#tickets?id=${e(r.ticketId)}">${e(number(r.number,r.kind))}</a><small class="muted">${time(r.occurredAt)}</small>
-      <a href="#reports?view=monitor&amp;scope=effect&amp;replyId=${e(r.replyId)}${q.size?'&amp;'+e(q.toString()):''}">${c.effect}</a>`,
+      <a href="#assist?view=monitor&amp;scope=effect&amp;replyId=${e(r.replyId)}${q.size?'&amp;'+e(q.toString()):''}">${c.effect}</a>`,
     source(r),c[r.handling],decision(c,r,d.stage)]);
-  return header(c.title,c.intro,`<a class="button secondary" href="#reports?view=monitor">${c.back}</a>`)+tabs+
+  return header(c.title,c.intro,`<a class="button secondary" href="#assist?view=monitor">${c.back}</a>`)+tabs+
     group(['all','article','policy'],'source',c.source)+stats(c,d)+
     (signals.length?table(c.signals,c.days,[c.source,c.replies,c.requested,c.rate,c.queue],signals,'shadow-cases reply-signals'):empty(c.noReplies))+
     pager('sources',d.moreSources)+

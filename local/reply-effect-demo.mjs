@@ -15,6 +15,6 @@ try {
   assert.deepEqual(p.after.metrics.reopen,[0,5]);
   assert.equal(calls,0);
   console.log({help:[a.before.metrics.help,a.after.metrics.help],reopen:[p.before.metrics.reopen,p.after.metrics.reopen],calls});
-  if(demo) console.log('合成事例・高橋 蓮',app.url.origin+'/#reports?view=monitor&scope=normal&stage=active');
+  if(demo) console.log('合成事例・高橋 蓮',app.url.origin+'/#assist?view=monitor&scope=normal&stage=active');
   keep=demo;
 } finally {if(!keep) await app.mf.dispose();}

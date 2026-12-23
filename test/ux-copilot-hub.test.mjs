@@ -468,17 +468,16 @@ test('Chrome: reports shows three tabs and AI Operations hub works in standard m
     const tabs = await evaluate(`[...document.querySelectorAll('.tabs a')].map(a => ({
       href: a.getAttribute('href'), text: a.textContent.trim()
     }))`);
-    assert.equal(await evaluate("document.querySelectorAll('.tabs a').length"), 3);
+    assert.equal(await evaluate("document.querySelectorAll('.tabs a').length"), 2);
     assert.deepEqual(tabs, [
       { href: '#reports', text: '期間の集計' },
       { href: '#reports?view=monthly', text: '月次レポート' },
-      { href: '#reports?view=assist', text: 'AI 効果レポート' },
     ]);
     const hubLink = await evaluate(`(() => {
       const a = document.querySelector('#main a.ai-hub-link');
       return a ? { href: a.getAttribute('href'), text: a.textContent.trim() } : null;
     })()`);
-    assert.match(hubLink.text, /AI 運用ハブ/);
+    assert.match(hubLink.text, /AI 運用/);
     assert.equal(hubLink.href, '#assist');
 
     await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
@@ -489,12 +488,14 @@ test('Chrome: reports shows three tabs and AI Operations hub works in standard m
     assert.match(hubText, /有効/);
     assert.match(hubText, /全チャネル・全優先度・会社別受付対応/);
     assert.match(hubText, /現在のモード/);
-    assert.match(hubText, /通常/);
+    assert.match(hubText, /未設定/);
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '未設定');
+    assert.equal(await evaluate("document.querySelectorAll('[data-assist-hub-stages] [aria-current=\"step\"]').length"), 0);
     assert.match(await evaluate("document.querySelector('[data-assist-hub-quota]').textContent"), /0 \/ 20/);
     const options = await evaluate("[...document.querySelector('#assist-hub-mode').elements.mode.options].map(o => o.value).filter(Boolean)");
     assert.ok(options.includes('shadow') && options.includes('paused'));
     await evaluate(`(() => { const f=document.querySelector('#assist-hub-mode'); f.elements.mode.value='paused'; f.requestSubmit(); })()`);
-    await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='一時停止'");
+    await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='停止'");
     assert.equal(await evaluate("fetch('/api/v1/assist/mode').then(r=>r.json()).then(d=>d.mode)"), 'paused');
 
     await evaluate("window.confirm=()=>false");
@@ -503,17 +504,21 @@ test('Chrome: reports shows three tabs and AI Operations hub works in standard m
     assert.equal(await evaluate("fetch('/api/v1/assist/mode').then(r=>r.json()).then(d=>d.mode)"), 'paused');
     await evaluate("window.confirm=()=>true");
     await evaluate(`(() => { const f=document.querySelector('#assist-hub-mode'); f.elements.mode.value='normal'; f.requestSubmit(); })()`);
-    await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='通常'");
+    await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='未設定'");
     assert.equal(await evaluate("fetch('/api/v1/assist/mode').then(r=>r.json()).then(d=>d.mode)"), 'normal');
 
-    await evaluate("document.querySelector('#main .tabs a[href=\"#reports?view=shadow\"]').click()");
-    await until("location.hash==='#reports?view=shadow' && !!document.querySelector('#shadow-mode')");
+    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=shadow\"]').click()");
+    await until("location.hash==='#assist?view=shadow' && document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')");
     await evaluate("document.querySelector('#main .tabs a[href=\"#assist\"]').click()");
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]')");
-    await evaluate("document.querySelector('#main .tabs a[href=\"#reports?view=monitor\"]').click()");
-    await until("location.hash==='#reports?view=monitor' && document.querySelector('#main h1')?.textContent==='AI 運用品質'");
-    await evaluate("document.querySelector('#main .tabs a[href=\"#reports?view=gaps\"]').click()");
-    await until("location.hash==='#reports?view=gaps' && !!document.querySelector('.gap-filters') && document.querySelector('#main h1')?.textContent==='ナレッジ改善'");
+    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=report\"]').click()");
+    await until("location.hash==='#assist?view=report' && !!document.querySelector('#main .tabs a[href=\"#assist?view=monitor\"]')");
+    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=monitor\"]').click()");
+    await until("location.hash==='#assist?view=monitor' && document.querySelector('#main h1')?.textContent==='運用品質'");
+    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=shadow\"]').click()");
+    await until("location.hash==='#assist?view=shadow' && !!document.querySelector('#main .tabs a[href=\"#assist?view=gaps\"]')");
+    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=gaps\"]').click()");
+    await until("location.hash==='#assist?view=gaps' && !!document.querySelector('.gap-filters') && document.querySelector('#main h1')?.textContent==='ナレッジ改善'");
 
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'requester'})}).then(r=>r.status)`);
@@ -548,17 +553,17 @@ test('Chrome: company intake AI Operations hub shows copilot active and automati
     assert.match(text, /会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。/);
     assert.equal(await evaluate("!!document.querySelector('#assist-hub-mode')"), false);
     const companyTabs = await evaluate("[...document.querySelectorAll('#main .tabs a')].map(a => a.textContent.trim())");
-    assert.deepEqual(companyTabs, ['概要・モード', 'ナレッジ改善']);
-    for (const label of ['シャドーモード', '判断差と限定運用', 'AI 運用品質', 'AI 品質評価']) {
-      assert.equal(await evaluate(`!!document.querySelector('#main .tabs a[href="#reports?view=${label === 'シャドーモード' ? 'shadow' : label === '判断差と限定運用' ? 'improvement' : label === 'AI 運用品質' ? 'monitor' : 'quality'}"]')`), false);
+    assert.deepEqual(companyTabs, ['ホーム', 'ナレッジ改善', '効果レポート']);
+    for (const view of ['shadow', 'improvement', 'monitor', 'quality']) {
+      assert.equal(await evaluate(`!!document.querySelector('#main .tabs a[href="#assist?view=${view}"]')`), false);
     }
     await sleep(150);
     assert.deepEqual(requests.filter((url) => /\/api\/v1\/(assist\/mode|reports\/monitor)/.test(url)), []);
 
-    await evaluate("location.hash='#reports?view=shadow'");
-    await until("location.hash==='#reports?view=shadow' && !!document.querySelector('[data-ai-company-notice]')");
+    await evaluate("location.hash='#assist?view=shadow'");
+    await until("location.hash==='#assist?view=shadow' && !!document.querySelector('[data-ai-company-notice]')");
     assert.equal(await evaluate("!!document.querySelector('#shadow-mode')"), false);
-    assert.equal(await evaluate("document.querySelectorAll('#main .tabs a').length"), 2);
+    assert.equal(await evaluate("document.querySelectorAll('#main .tabs a').length"), 3);
     assert.match(await evaluate("document.querySelector('[data-ai-company-notice]').innerText"), /会社別構造化受付モードでは自動返信・自動転送は無効です/);
     assert.equal(await evaluate("!!document.querySelector('[data-ai-company-notice] a[href=\"#assist\"]')"), true);
     await sleep(100);
@@ -571,9 +576,9 @@ test('Chrome: company intake AI Operations hub shows copilot active and automati
     assert.equal(await evaluate("!!document.querySelector('#nav a[href=\"#assist\"]')"), true);
     assert.match(await evaluate("document.querySelector('[data-assist-hub-gaps]')?.innerText ?? ''"), /ナレッジ改善/);
     assert.equal(await evaluate("!!document.querySelector('#assist-hub-mode')"), false);
-    assert.deepEqual(await evaluate("[...document.querySelectorAll('#main .tabs a')].map(a => a.textContent.trim())"), ['概要・モード', 'ナレッジ改善']);
-    assert.equal(await evaluate("!!document.querySelector('#main .tabs a[href=\"#reports?view=shadow\"]')"), false);
-    assert.equal(await evaluate("!!document.querySelector('#main .tabs a[href=\"#reports?view=gaps\"]')"), true);
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('#main .tabs a')].map(a => a.textContent.trim())"), ['ホーム', 'ナレッジ改善', '効果レポート']);
+    assert.equal(await evaluate("!!document.querySelector('#main .tabs a[href=\"#assist?view=shadow\"]')"), false);
+    assert.equal(await evaluate("!!document.querySelector('#main .tabs a[href=\"#assist?view=gaps\"]')"), true);
   });
 });
 
@@ -882,14 +887,14 @@ test('Chrome: #assist?tab=gaps preview and refresh actions work end-to-end', {
     await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]')");
     await evaluate("location.hash='#assist?tab=gaps'");
-    await until("location.hash==='#assist?tab=gaps' && document.querySelectorAll('.gap-cases tbody tr').length===3");
+    await until("location.hash==='#assist?view=gaps' && document.querySelectorAll('.gap-cases tbody tr').length===3");
     await evaluate("document.querySelector('.gap-cases [data-action=\"gap-preview\"]').click()");
     await until("!!document.querySelector('#dialog[open] #knowledge-assist')");
     assert.match(await evaluate("document.querySelector('#dialog[open]').innerText"), /RoomBoard/);
     await evaluate("document.querySelector('#dialog [data-action=\"close\"]')?.click()");
     await sleep(100);
     await evaluate("document.querySelector('[data-action=\"shadow-refresh\"]').click()");
-    await until("location.hash==='#assist?tab=gaps' && !document.querySelector('#main').hasAttribute('aria-busy') && document.querySelectorAll('.gap-cases tbody tr').length===3");
+    await until("location.hash==='#assist?view=gaps' && !document.querySelector('#main').hasAttribute('aria-busy') && document.querySelectorAll('.gap-cases tbody tr').length===3");
   });
 });
 
@@ -1031,17 +1036,17 @@ test('Chrome: AI Operations hub shows effective inactive status then updates aft
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-automation]')");
     const card = () => evaluate("document.querySelector('[data-assist-hub-automation]').innerText");
     const initial = await card();
-    assert.match(initial, /未有効化（機能停止中）/);
-    assert.match(initial, /運用モードは「通常」ですが、自動一次返信・自動転送のどちらも停止中のため自動実行されません。有効にするには自動化ルールで方式と対象記事を設定してください。/);
-    assert.match(initial, /自動化ルールで設定する/);
+    assert.match(initial, /未設定/);
+    assert.match(initial, /自動返信・自動転送が設定されていないため、AI は依頼者への返信・転送を行いません。/);
+    assert.match(initial, /有効にするには自動返信・自動転送の設定を行ってください。/);
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-automation] [data-assist-hub-status]').dataset.assistHubStatus"), 'inactive');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-automation] [data-assist-hub-status]').className"), 'badge rejected');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-inactive]').getAttribute('role')"), 'note');
-    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive] a[href=\"#automation\"]')"), true);
+    assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive] a[href=\"#assist?view=reply\"]')"), true);
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), '停止（off）（承認記事 0 件）');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-routing]').textContent"), '停止（off）（転送先 0 件）');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-quota]').textContent"), '0 / 20');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '通常');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '未設定');
 
     const articleId = await publishArticle(s, admin, {
       title: 'Marktest WidgetMark 同期の確認手順', body: '## 見出し\n\n- 手順1\n- **手順2**',
@@ -1057,14 +1062,14 @@ test('Chrome: AI Operations hub shows effective inactive status then updates aft
     await evaluate("document.querySelector('[data-action=\"assist-hub-refresh\"]').click()");
     await until("document.querySelector('[data-assist-hub-status]')?.dataset.assistHubStatus === 'active'");
     const active = await card();
-    assert.doesNotMatch(active, /未有効化（機能停止中）/);
-    assert.match(active, /通常/);
+    assert.doesNotMatch(active, /未設定/);
+    assert.match(active, /全対象/);
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge resolved');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '通常');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '全対象');
     assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive]')"), false);
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), 'ローカル（社内検索）（承認記事 1 件）');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-routing]').textContent"), '停止（off）（転送先 0 件）');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '通常');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '全対象');
   });
 });
 
@@ -1104,11 +1109,12 @@ test('Chrome: AI Operations hub reflects limited-scope mismatch, policy grants, 
 
     assert.equal(await status(), 'inactive');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge rejected');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '未有効化（機能停止中）');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '限定運用');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '動作なし');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '動作なし');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), 'ローカル（社内検索）（承認記事 1 件） · 現在未適用');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-policy-reply]').textContent"), '停止');
-    assert.match(await evaluate("document.querySelector('[data-assist-hub-inactive]').innerText"), /承認された範囲または利用可能な方式に一致しない/);
+    assert.match(await evaluate("document.querySelector('[data-assist-hub-inactive]').innerText"), /限定運用の承認範囲に一致しないため動作していません/);
+    assert.match(await evaluate("document.querySelector('[data-assist-hub-inactive]').innerText"), /観測のみに切り替え/);
 
     const off = await ok(await s.call('assist/auto-reply', admin, {
       version: enabled.version, provider: 'off', articles: enabled.articles,
@@ -1126,7 +1132,7 @@ test('Chrome: AI Operations hub reflects limited-scope mismatch, policy grants, 
     await ok(await s.call('assist/mode', admin, { version: 2, mode: 'normal' }, 'PUT'));
     await refresh('active');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge resolved');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '通常');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '全対象');
     assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive]')"), false);
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-policy-reply]').textContent"), '有効');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), '停止（off）（承認記事 1 件）');
@@ -1140,8 +1146,8 @@ test('Chrome: AI Operations hub reflects limited-scope mismatch, policy grants, 
     await ok(await s.call('assist/mode', admin, { version: 3, mode: 'shadow' }, 'PUT'));
     await refresh('shadow');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').className"), 'badge pending');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), 'シャドー（観測のみ）');
-    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), 'シャドー');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-status]').textContent"), '観測のみ');
+    assert.equal(await evaluate("document.querySelector('[data-assist-hub-mode]').textContent"), '観測のみ');
     assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-inactive]')"), false);
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-reply]').textContent"), 'ローカル（社内検索）（承認記事 1 件）');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-policy-reply]').textContent"), '停止');
