@@ -1,7 +1,7 @@
 import {
   api, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, submit, update,
 } from '../core.js';
-import { escape as e, t } from '../ui.js';
+import { escape as e, getLanguage, t } from '../ui.js';
 import { markdown } from '../markdown.js';
 import * as view from '../views/knowledge.js';
 
@@ -30,10 +30,24 @@ function watchRichDialog(dialog, form) {
   watched.addEventListener('close', richClose);
 }
 
-export function openArticleDialog(article = {}) {
+export function openArticleDialog(article = {}, { notice = '', publishReturn = '' } = {}) {
   releaseRichDraft();
-  openDialog(t('記事を作成'), view.articleEditor(article, { rich: true }));
+  openDialog(t('記事を作成'), view.articleEditor(article, { rich: true, notice, publishReturn }));
   mount();
+}
+
+function articleTemplate(name) {
+  if (name !== 'auto-reply') return null;
+  const template = view.autoReplyTemplate(getLanguage());
+  return {
+    article: {
+      title: template.title,
+      category: template.category,
+      body: template.body,
+      visibility: 'company',
+    },
+    notice: template.notice,
+  };
 }
 
 function isAbort(error) {
@@ -437,7 +451,10 @@ export function submitForm(form, values, formData) {
       data.body = draftBody(values.body);
     }
     submit(form,editing ? 'articles/' + state.current.id : 'articles',editing ? 'PATCH' : 'POST',data, async (outcome) => {
-      const next = '#edit/' + outcome.targetId;
+      const fromReply = form.dataset.publishReturn === 'article';
+      const next = !editing && data.publication === 'publish' && fromReply
+        ? '#article/' + outcome.targetId
+        : '#edit/' + outcome.targetId;
       if (location.hash === next) await update(t('記事を保存しました。'));
       else location.hash = next;
     });
@@ -492,6 +509,18 @@ export function mount() {
       event.preventDefault();
       panel.querySelector('[data-action="clause-search"]').click();
     });
+  }
+  if (state.page === 'knowledge' && state.user?.role === 'admin' && state.params.get('mode') === 'edit') {
+    const templateName = state.params.get('template');
+    const blank = state.params.get('new') === '1';
+    const template = templateName ? articleTemplate(templateName) : null;
+    if (template || blank) {
+      state.params.delete('template');
+      state.params.delete('new');
+      history.replaceState(null, '', '#knowledge?mode=edit');
+      if (template) openArticleDialog(template.article, { notice: template.notice, publishReturn: 'article' });
+      else openArticleDialog({}, { publishReturn: 'article' });
+    }
   }
 }
 

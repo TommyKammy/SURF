@@ -127,7 +127,8 @@ test('Chrome: reply editor has four ordered sections, unified searchable list, k
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] .reply-excerpt').textContent`), '手順1を実行します。');
     assert.ok(await evaluate(`${form}.querySelectorAll('[data-article="a1"] [data-keyword]').length`) > 0);
     await evaluate(`${form}.querySelector('[data-article="a1"] [data-keyword="guide"]').click()`);
-    assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] input').value`), 'guide');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] input').value`), '');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] [data-keyword-chip]').dataset.keywordChip`), 'guide');
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] [data-keyword="guide"]').getAttribute('aria-pressed')`), 'true');
 
     // Duplicate keyword names the other article before saving.
@@ -140,13 +141,17 @@ test('Chrome: reply editor has four ordered sections, unified searchable list, k
     assert.match(await evaluate(`${form}.querySelector('[data-article="a1"] [data-duplicate]').textContent`), /WidgetMark Guide/);
     await evaluate(`(() => { const k=${form}.querySelector('[data-article="a2"] input'); k.value='WidgetMark'; k.dispatchEvent(new Event('input',{bubbles:true})); })()`);
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a2"] [data-duplicate]').hidden`), true);
+    await evaluate(`${form}.querySelector('[data-article="a2"] [data-add-keyword]').click()`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="a2"] [data-keyword-chip]').dataset.keywordChip`), 'WidgetMark');
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a2"] [data-keyword="widgetmark"]').getAttribute('aria-pressed')`), 'true');
 
     // A title without two independent terms explains why there is no suggestion.
     await search('Alpha', `!!${form}.querySelector('[data-candidate][data-id="a3"][data-state="available"]')`);
+    assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-id="a3"]').innerText`), /タイトルに区別できる語が足りません/);
+    assert.ok(await evaluate(`!!${form}.querySelector('[data-candidate][data-id="a3"] [data-add]:not([disabled])')`));
     await evaluate(`${form}.querySelector('[data-candidate][data-id="a3"] [data-add]').click()`);
     await until(`!!${form}.querySelector('[data-article="a3"]')`);
-    assert.match(await evaluate(`${form}.querySelector('[data-article="a3"] .reply-keyword-note').innerText`), /タイトルに独立した語が2つ以上ないため、返信候補になりません/);
+    assert.match(await evaluate(`${form}.querySelector('[data-article="a3"] .reply-keyword-note').innerText`), /候補キーワードがありません。手入力で使える場合があります/);
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a3"] .reply-keyword-note a').getAttribute('href')`), '#article/a3?version=1');
     await evaluate(`${form}.querySelector('[data-article="a3"] [data-remove]').click()`);
     await until(`!${form}.querySelector('[data-article="a3"]')`);
@@ -154,6 +159,7 @@ test('Chrome: reply editor has four ordered sections, unified searchable list, k
     // Excluded rows show reasons, a fix link and the max-10 overflow count.
     await search('OverLimit', `!!${form}.querySelector('[data-candidate][data-id="over-10"][data-state="unavailable"]') && !${form}.querySelector('[data-candidate][data-id="limit-0"]')`);
     assert.equal(await evaluate(`${form}.querySelectorAll('[data-candidate][data-state="unavailable"]').length`), 10);
+    await evaluate(`${form}.querySelector('details.reply-unavailable summary').click()`);
     assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-id="over-10"]').innerText`), /1,200 文字を超えています/);
     assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-id="over-10"]').innerText`), /記事を開いて直す/);
     assert.match(await evaluate(`${form}.querySelector('[data-excluded-note]').innerText`), /最大10件/);
@@ -203,7 +209,8 @@ test('Chrome: trial result ignores late responses, shows external/mode notes and
     await loginAdmin(evaluate, until, app.url.origin);
     await evaluate("location.hash='#assist?view=reply'");
     await until(`!!${form} && !!${form}.querySelector('[data-article="trial-a"]')`);
-    assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] input').value`), 'TypeScript');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] [data-keyword-chip]').dataset.keywordChip`), 'TypeScript');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] input[name="keyword"]').value`), '');
     assert.match(await evaluate(`${form}.querySelector('[data-save-effect]').innerText`), /観測のみ/);
     assert.doesNotMatch(await evaluate(`${form}.querySelector('[data-save-effect]').innerText`), /送信され得ます/);
     await evaluate(`(() => {
@@ -257,17 +264,23 @@ test('Chrome: trial result ignores late responses, shows external/mode notes and
     await evaluate(`${form}.querySelector('[data-trial-focus]').click()`);
     assert.equal(await evaluate('document.activeElement?.name'), 'provider');
 
-    // Error messages also scroll into view without taking focus.
+    // Missing subject or details shows the message near the fields and focuses
+    // the first empty field instead of failing silently.
     await evaluate(`(() => { const t=${form}.elements.title; t.value=''; t.dispatchEvent(new Event('input',{bubbles:true})); })()`);
-    const scrollCount = await evaluate('window.__trialScrolls.length');
     await evaluate(`${form}.querySelector('[data-trial]').click()`);
-    await until(`!${form}.querySelector('[data-trial-result]').hidden && !!${form}.querySelector('[data-trial-result] .form-error')`);
-    assert.equal(await evaluate('window.__trialScrolls.length'), scrollCount + 1);
-    assert.equal(await evaluate('window.__trialScrolls.at(-1)?.block'), 'nearest');
-    assert.equal(await evaluate('document.activeElement?.name'), 'provider');
+    await until(`!${form}.querySelector('[data-trial-fields-error]').hidden`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-trial-fields-error]').innerText`), '件名と詳細を入力してください。');
+    assert.equal(await evaluate(`${form}.querySelector('[data-trial-result]').hidden`), true);
+    assert.equal(await evaluate('document.activeElement?.name'), 'title');
+    await evaluate(`(() => { const t=${form}.elements.title; t.value='TypeScript TS2307 Guide'; t.dispatchEvent(new Event('input',{bubbles:true}));
+      const d=${form}.elements.description; d.value=''; d.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+    await evaluate(`${form}.querySelector('[data-trial]').click()`);
+    await until(`!${form}.querySelector('[data-trial-fields-error]').hidden`);
+    assert.equal(await evaluate('document.activeElement?.name'), 'description');
 
     await evaluate("location.hash='#assist?view=reply&article=a1000000-0000-4000-8000-000000000099'");
     await until(`!!${form} && !!${form}.querySelector('[data-focus-missing]')`);
+    assert.equal(await evaluate(`${form}.querySelector('details.reply-unavailable').open`), false);
     assert.match(await evaluate(`${form}.querySelector('[data-focus-missing]').innerText`), /指定した記事は全社公開の公開済み記事ではない/);
 
     // English and 390px with a visible result.
@@ -313,6 +326,7 @@ test('Chrome: published company article links to the focused reply settings with
     await evaluate("document.querySelector('[data-auto-reply-link]').click()");
     await until("location.hash==='#assist?view=reply&article=a1000000-0000-4000-8000-000000000001' && !!document.querySelector('#auto-reply-policy')");
     await until(`!!${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000001"][data-focus="true"]')`);
+    assert.equal(await evaluate(`${form}.querySelector('details.reply-unavailable').open`), false);
     assert.equal(await evaluate(`${form}.querySelectorAll('[data-article]').length`), 0);
     assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-focus="true"]').innerText`), /GoodArticle 手順 \(v1\)/);
     await evaluate(`(() => { const q=${form}.elements.query; q.value='NoSuchOtherTerm'; q.dispatchEvent(new Event('input',{bubbles:true})); })()`);
@@ -326,6 +340,7 @@ test('Chrome: published company article links to the focused reply settings with
     await evaluate("document.querySelector('[data-auto-reply-link]').click()");
     await until("location.hash==='#assist?view=reply&article=a1000000-0000-4000-8000-000000000002' && !!document.querySelector('#auto-reply-policy')");
     await until(`!!${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000002"][data-state="unavailable"][data-focus="true"]')`);
+    assert.equal(await evaluate(`${form}.querySelector('details.reply-unavailable').open`), true);
     assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000002"]').innerText`), /1,200 文字を超えています/);
     assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000002"] [data-add]')`), null);
 

@@ -3,7 +3,7 @@
 // Observe only, and limited approvals are invalidated by a policy revision.
 import { api, notify, sessionExpired, setNavigationGuard, state } from '../core.js';
 import { escape as e, getLanguage } from '../ui.js';
-import { approvedVersion, autoReplyEditor, replyArticle, replyCandidateList, replyCopy, replyFrom, replyIssue, replyKeywordPressed, replyModeCopy, trialResultHTML } from './auto-reply.js';
+import { approvedVersion, articleKeywords, autoReplyEditor, replyArticle, replyCandidateList, replyCopy, replyEmptyState, replyFrom, replyIssue, replyKeywordChips, replyKeywordKey, replyKeywordPressed, replyKeywordValid, replyModeCopy, sameReplyKeywords, trialResultHTML } from './auto-reply.js';
 import { escalationCopy, escalationEditor, policyFrom, policyIssue, routeRow } from './escalation.js';
 
 const lang = () => (getLanguage() === 'en' ? 'en' : 'ja');
@@ -72,11 +72,12 @@ function bindEscalation({ form, data, c, changed }) {
 function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, retry }) {
   const list = form.querySelector('[data-articles]');
   const candidateHost = form.querySelector('[data-candidate-host]');
+  const emptyHost = form.querySelector('[data-article-empty-host]');
   const search = form.querySelector('[data-search]');
   const query = form.elements.query;
   const trial = form.querySelector('[data-trial]');
   const trialHost = form.querySelector('[data-trial-result]');
-  const trialEmpty = form.querySelector('[data-trial-empty]');
+  const trialFieldError = form.querySelector('[data-trial-fields-error]');
   let choices = data.candidates ?? [];
   let excluded = data.excluded ?? [];
   let excludedTotal = data.excludedTotal ?? excluded.length;
@@ -89,49 +90,185 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
   let searchSequence = 0;
   let searchTimer;
   let composing = false;
+  let keywordComposing = false;
+  let lastQuery = '';
   let trialSequence = 0;
   let trialBusy = false;
+  let trialSuggestions = [];
   const draft = () => replyFrom(form);
 
-  function refreshChoices() {
-    if (candidateHost) {
-      candidateHost.innerHTML = replyCandidateList(choices, draft().articles, excluded, excludedTotal, focusArticle, focusMissing);
+  function rowKeywords(row) {
+    return [...row.querySelectorAll('[data-keyword-chip]')]
+      .map(chip => chip.dataset.keywordChip ?? '').filter(Boolean);
+  }
+  function rowKeywordState(row) {
+    const keywords = rowKeywords(row);
+    const input = row.querySelector('input[name="keyword"]');
+    const pending = input && !input.readOnly ? input.value.normalize('NFKC').trim() : '';
+    const duplicate = Boolean(pending) && keywords.some(keyword => replyKeywordKey(keyword) === replyKeywordKey(pending));
+    const append = Boolean(pending) && !duplicate;
+    // The same text stops a trial or save when it cannot become a keyword.
+    const issue = !append ? '' : keywords.length >= 8 ? c.keywordLimit
+      : replyKeywordValid(pending, row.dataset.title) ? '' : c.invalidTerm;
+    return { keywords, input, issue, effective: append ? [...keywords, pending] : keywords };
+  }
+  function setRowKeywords(row, keywords) {
+    const host = row.querySelector('[data-keyword-chips-host]');
+    if (host) host.innerHTML = replyKeywordChips(keywords, true, c);
+  }
+  function showKeywordError(row, message) {
+    const error = row.querySelector('[data-keyword-error]');
+    if (error) {
+      error.textContent = message;
+      error.hidden = false;
     }
+    const input = row.querySelector('input[name="keyword"]');
+    input?.setAttribute('aria-invalid', 'true');
+  }
+  function clearKeywordError(row) {
+    const error = row.querySelector('[data-keyword-error]');
+    if (error) {
+      error.textContent = '';
+      error.hidden = true;
+    }
+    row.querySelector('input[name="keyword"]')?.removeAttribute('aria-invalid');
+  }
+  function addKeyword(row, keyword) {
+    const keywords = rowKeywords(row);
+    if (keywords.length >= 8 || !replyKeywordValid(keyword, row.dataset.title)) return false;
+    if (keywords.some(item => replyKeywordKey(item) === replyKeywordKey(keyword))) return false;
+    setRowKeywords(row, [...keywords, keyword.normalize('NFKC').trim()]);
+    return true;
+  }
+  function removeKeyword(row, keyword, moveFocus = false) {
+    const keywords = rowKeywords(row);
+    const index = keywords.findIndex(item => replyKeywordKey(item) === replyKeywordKey(keyword));
+    if (index < 0) return false;
+    setRowKeywords(row, keywords.filter((_, i) => i !== index));
+    row.dispatchEvent(new Event('input', { bubbles: true }));
+    if (moveFocus) {
+      const remaining = [...row.querySelectorAll('[data-keyword-chip]')];
+      const next = remaining[index]?.querySelector('[data-remove-keyword]');
+      if (next) next.focus();
+      else row.querySelector('input[name="keyword"]')?.focus();
+    }
+    return true;
+  }
+  function addManualKeyword(input) {
+    const row = input.closest('[data-article]');
+    if (!row || input.readOnly) return false;
+    const raw = input.value;
+    const keyword = raw.normalize('NFKC').trim();
+    const keywords = rowKeywords(row);
+    if (!keyword) {
+      showKeywordError(row, c.invalidTerm);
+      input.focus();
+      return false;
+    }
+    if (keywords.length >= 8) {
+      showKeywordError(row, c.keywordLimit);
+      input.focus();
+      return false;
+    }
+    if (!replyKeywordValid(keyword, row.dataset.title)) {
+      showKeywordError(row, c.invalidTerm);
+      input.focus();
+      return false;
+    }
+    if (keywords.some(item => replyKeywordKey(item) === replyKeywordKey(keyword))) {
+      showKeywordError(row, c.duplicateOwn.replace('{keyword}', keyword));
+      input.focus();
+      return false;
+    }
+    clearKeywordError(row);
+    setRowKeywords(row, [...keywords, keyword]);
+    input.value = '';
+    row.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+    return true;
+  }
+
+  function renderCandidateList(current = draft()) {
+    if (candidateHost) {
+      candidateHost.innerHTML = replyCandidateList(choices, current.articles, excluded, excludedTotal, focusArticle, focusMissing);
+    }
+    const empty = replyEmptyState(choices, current.articles, lastQuery);
+    if (emptyHost) emptyHost.innerHTML = empty;
+    const showGuides = empty === '';
+    for (const selector of ['[data-article-hint]', '[data-article-guide]']) {
+      const guide = form.querySelector(selector);
+      if (guide) guide.hidden = !showGuides;
+    }
+  }
+  function refreshChoices() {
+    renderCandidateList();
     changed();
+  }
+  function updateSteps(current) {
+    const count = current.articles.length;
+    const keywordCompact = form.querySelector('[data-step-compact="keywords"]');
+    const keywordBody = form.querySelector('[data-step-body="keywords"]');
+    if (keywordCompact) keywordCompact.hidden = count > 0;
+    if (keywordBody) keywordBody.hidden = count === 0;
+    const methodVisible = count > 0 || data.provider !== 'off' || (data.articles?.length ?? 0) > 0;
+    const methodCompact = form.querySelector('[data-step-compact="method"]');
+    const methodBody = form.querySelector('[data-step-body="method"]');
+    if (methodCompact) methodCompact.hidden = methodVisible;
+    if (methodBody) methodBody.hidden = !methodVisible;
   }
   function updateDuplicates() {
     const entries = [...form.querySelectorAll('[data-article]')].map(row => {
-      const input = row.querySelector('input');
+      const state = rowKeywordState(row);
       return {
-        row, input,
-        key: String(input?.value ?? '').normalize('NFKC').trim().toLowerCase(),
+        row,
+        input: state.input,
         title: row.dataset.title || row.dataset.article || '',
+        keywords: state.effective.map(keyword => ({ keyword, key: replyKeywordKey(keyword) })),
       };
     });
     for (const entry of entries) {
       const message = entry.row.querySelector('[data-duplicate]');
-      if (!message || !entry.input) continue;
-      const others = entry.key ? entries.filter(other => other !== entry && other.key === entry.key) : [];
-      if (!others.length) {
+      if (!message) continue;
+      const hits = [];
+      for (const other of entries) {
+        if (other === entry) continue;
+        for (const item of entry.keywords) {
+          if (other.keywords.some(candidate => candidate.key === item.key)) {
+            hits.push({ keyword: item.keyword, title: other.title });
+          }
+        }
+      }
+      const unique = [...new Map(hits.map(hit => [hit.keyword + '\0' + hit.title, hit])).values()];
+      if (!unique.length) {
         message.hidden = true;
         message.textContent = '';
-        entry.input.removeAttribute('aria-invalid');
+        if (entry.input && entry.row.querySelector('[data-keyword-error]')?.hidden !== false) {
+          entry.input.removeAttribute('aria-invalid');
+        }
         continue;
       }
       message.hidden = false;
-      message.textContent = others.map(other => c.duplicateKeyword
-        .replace('{keyword}', entry.input.value.trim())
-        .replace('{title}', other.title)).join(' ');
-      entry.input.setAttribute('aria-invalid', 'true');
+      message.textContent = unique.map(({ keyword, title }) => c.duplicateKeyword
+        .replace('{keyword}', keyword)
+        .replace('{title}', title)).join(' ');
+      if (entry.input) entry.input.setAttribute('aria-invalid', 'true');
     }
   }
   function updateKeywordState() {
     for (const row of form.querySelectorAll('[data-article]')) {
-      const input = row.querySelector('input');
-      if (!input) continue;
+      const state = rowKeywordState(row);
+      const atLimit = state.keywords.length >= 8;
       for (const button of row.querySelectorAll('[data-keyword]')) {
-        button.setAttribute('aria-pressed', String(replyKeywordPressed(input.value, button.dataset.keyword)));
+        const pressed = replyKeywordPressed(state.keywords, button.dataset.keyword);
+        button.setAttribute('aria-pressed', String(pressed));
+        button.disabled = atLimit && !pressed;
       }
+      const add = row.querySelector('[data-add-keyword]');
+      if (add) add.disabled = atLimit;
+      const limit = row.querySelector('[data-keyword-limit]');
+      if (limit) limit.hidden = !atLimit;
+      const required = row.querySelector('[data-keyword-required]');
+      if (required) required.hidden = state.effective.length > 0;
     }
     updateDuplicates();
   }
@@ -145,6 +282,7 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       trialHost.hidden = true;
       trialHost.innerHTML = '';
     }
+    trialSuggestions = [];
   }
   function focusStep(step) {
     const targets = {
@@ -162,12 +300,13 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
 
   async function runSearch() {
     const sequence = ++searchSequence;
+    const term = query.value.trim();
     searching = true;
     search.textContent = c.searching;
     search.disabled = true;
     sync();
     try {
-      const result = await api(path + '?q=' + encodeURIComponent(query.value.trim()), { signal });
+      const result = await api(path + '?q=' + encodeURIComponent(term), { signal });
       if (!form.isConnected || signal.aborted || sequence !== searchSequence) return;
       // A search must not adopt a newer policy version under an existing draft.
       if (result.version !== data.version) {
@@ -177,14 +316,13 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       choices = result.candidates ?? [];
       excluded = result.excluded ?? [];
       excludedTotal = result.excludedTotal ?? excluded.length;
+      lastQuery = term;
       for (const item of choices) {
         const index = data.candidates.findIndex(a => a.id === item.id && a.version === item.version);
         if (index >= 0) data.candidates[index] = item;
         else data.candidates.push(item);
       }
-      if (candidateHost) {
-        candidateHost.innerHTML = replyCandidateList(choices, draft().articles, excluded, excludedTotal, focusArticle, focusMissing);
-      }
+      renderCandidateList();
       changed();
     } catch (error) {
       if (!form.isConnected || signal.aborted || sequence !== searchSequence) return;
@@ -202,7 +340,6 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
   async function runTrial() {
     if (!trialHost) return;
     const current = draft();
-    if (!current.articles.length) return;
     const title = String(form.elements.title?.value ?? '').trim();
     const description = String(form.elements.description?.value ?? '').trim();
     const reveal = () => {
@@ -210,10 +347,41 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       trialHost.scrollIntoView?.({ block: 'nearest' });
     };
     const showError = (message) => {
+      trialSuggestions = [];
       trialHost.innerHTML = `<p class="form-error" role="alert">${e(message)}</p>`;
       reveal();
     };
-    if (!title || !description) return showError(c.trialValidation);
+    if (!title || !description) {
+      trialHost.hidden = true;
+      trialHost.innerHTML = '';
+      if (trialFieldError) {
+        trialFieldError.textContent = c.trialValidation;
+        trialFieldError.hidden = false;
+      }
+      form.elements[!title ? 'title' : 'description']?.focus();
+      return;
+    }
+    if (trialFieldError) {
+      trialFieldError.hidden = true;
+      trialFieldError.textContent = '';
+    }
+    const emptyRow = [...form.querySelectorAll('[data-article]')]
+      .find(row => rowKeywordState(row).effective.length === 0);
+    if (emptyRow) {
+      updateKeywordState();
+      showError(c.keywordsRequired);
+      emptyRow.scrollIntoView?.({ block: 'nearest' });
+      emptyRow.querySelector('input[name="keyword"]')?.focus();
+      return;
+    }
+    const invalidRow = [...form.querySelectorAll('[data-article]')].find(row => rowKeywordState(row).issue);
+    if (invalidRow) {
+      const { issue, input } = rowKeywordState(invalidRow);
+      showKeywordError(invalidRow, issue);
+      showError(issue);
+      input.focus();
+      return;
+    }
     const sequence = ++trialSequence;
     trialBusy = true;
     trial.textContent = c.trialRunning;
@@ -228,6 +396,7 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
     try {
       const result = await api('assist/auto-reply-trial', { method: 'POST', payload, signal });
       if (!form.isConnected || signal.aborted || sequence !== trialSequence) return;
+      trialSuggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
       trialHost.innerHTML = trialResultHTML(result);
       reveal();
     } catch (error) {
@@ -246,6 +415,19 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
   }
 
   form.addEventListener('click', event => {
+    const removeKeywordButton = event.target.closest('[data-remove-keyword]');
+    if (removeKeywordButton) {
+      const row = removeKeywordButton.closest('[data-article]');
+      if (row) removeKeyword(row, removeKeywordButton.dataset.removeKeyword ?? '', true);
+      return;
+    }
+    const addKeywordButton = event.target.closest('[data-add-keyword]');
+    if (addKeywordButton) {
+      if (addKeywordButton.disabled) return;
+      const input = addKeywordButton.closest('[data-article]')?.querySelector('input[name="keyword"]');
+      if (input) addManualKeyword(input);
+      return;
+    }
     const remove = event.target.closest('[data-remove]');
     if (remove) {
       remove.closest('[data-article]')?.remove();
@@ -264,21 +446,61 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
       if (!selected || selected.blocked) return;
       // Keep a selected excerpt even when a later search omits it.
       if (!approvedVersion(selected, data)) data.candidates.push(selected);
-      list.insertAdjacentHTML('beforeend', replyArticle({ ...selected, keyword: '' }, selected, selected));
+      list.insertAdjacentHTML('beforeend', replyArticle(
+        { id: selected.id, version: selected.version, keywords: [] }, selected, selected));
       invalidateTrial();
       updateKeywordState();
       refreshChoices();
-      list.lastElementChild?.querySelector('input')?.focus();
+      list.lastElementChild?.querySelector('input[name="keyword"]')?.focus();
       return;
     }
-    const keyword = event.target.closest('[data-keyword]');
-    if (keyword) {
-      const row = keyword.closest('[data-article]');
-      const input = row?.querySelector('input');
-      if (!input) return;
-      input.value = keyword.dataset.keyword ?? '';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
+    const trialAdd = event.target.closest('[data-trial-add]');
+    if (trialAdd) {
+      const current = draft();
+      if (current.articles.length >= 8) return;
+      const id = trialAdd.dataset.id ?? '';
+      const version = Number(trialAdd.dataset.version);
+      const suggestion = trialSuggestions.find(item => item.id === id && item.version === version);
+      const keyword = suggestion?.keyword ?? trialAdd.dataset.keyword ?? '';
+      const excerpt = suggestion?.excerpt ?? trialAdd.dataset.excerpt ?? '';
+      if (!id || current.articles.some(item => item.id === id && item.version === version)) return;
+      const existing = choices.find(a => a.id === id && a.version === version)
+        ?? data.candidates.find(a => a.id === id && a.version === version);
+      const candidate = existing
+        ? {
+          ...existing,
+          keywords: Array.isArray(existing.keywords) && existing.keywords.length
+            ? existing.keywords
+            : (keyword ? [keyword] : []),
+          body: existing.body || excerpt,
+        }
+        : {
+          id, version, title: trialAdd.dataset.title ?? id,
+          keywords: keyword ? [keyword] : [], body: excerpt,
+        };
+      if (!Array.isArray(data.candidates)) data.candidates = [];
+      const stored = data.candidates.findIndex(a => a.id === id && a.version === version);
+      if (stored >= 0) data.candidates[stored] = candidate;
+      else data.candidates.push(candidate);
+      choices = choices.map(item => item.id === id && item.version === version ? candidate : item);
+      list.insertAdjacentHTML('beforeend', replyArticle(
+        { id, version, keywords: keyword ? [keyword] : [] }, candidate, candidate));
+      invalidateTrial();
       updateKeywordState();
+      refreshChoices();
+      list.lastElementChild?.querySelector('input[name="keyword"]')?.focus();
+      return;
+    }
+    const keywordButton = event.target.closest('[data-keyword]');
+    if (keywordButton) {
+      const row = keywordButton.closest('[data-article]');
+      if (!row) return;
+      const word = keywordButton.dataset.keyword ?? '';
+      if (replyKeywordPressed(rowKeywords(row), word)) {
+        removeKeyword(row, word);
+      } else if (rowKeywords(row).length < 8 && addKeyword(row, word)) {
+        row.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       return;
     }
     const focusLink = event.target.closest('[data-trial-focus]');
@@ -305,10 +527,24 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
     }
   });
   form.addEventListener('keydown', event => {
+    const keywordInput = event.target.closest?.('input[name="keyword"]');
+    if (keywordInput && event.key === 'Enter') {
+      if (event.isComposing || event.keyCode === 229 || keywordComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      addManualKeyword(keywordInput);
+      return;
+    }
     // Enter must never submit the settings form from a single-line input.
     if (event.key === 'Enter' && !event.isComposing && event.target?.tagName === 'INPUT') {
       event.preventDefault();
     }
+  });
+  form.addEventListener('compositionstart', event => {
+    if (event.target.matches?.('input[name="keyword"]')) keywordComposing = true;
+  });
+  form.addEventListener('compositionend', event => {
+    if (event.target.matches?.('input[name="keyword"]')) keywordComposing = false;
   });
   const scheduleSearch = () => {
     clearTimeout(searchTimer);
@@ -333,6 +569,19 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
   });
   form.addEventListener('input', event => {
     invalidateTrial();
+    if (event.target.closest?.('[data-trial-fields]') && trialFieldError) {
+      trialFieldError.hidden = true;
+      trialFieldError.textContent = '';
+    }
+    if (event.target.matches?.('input[name="keyword"]')) {
+      const row = event.target.closest('[data-article]');
+      const error = row?.querySelector('[data-keyword-error]');
+      if (error) {
+        error.hidden = true;
+        error.textContent = '';
+      }
+      event.target.removeAttribute('aria-invalid');
+    }
     if (event.target.closest?.('[data-article]')) updateKeywordState();
   });
   form.addEventListener('change', () => invalidateTrial());
@@ -345,15 +594,16 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
         add.disabled = searching || current.articles.length >= 8;
       }
       if (trial) {
-        trial.disabled = trialBusy || current.articles.length === 0;
+        trial.disabled = trialBusy;
         trial.textContent = trialBusy ? c.trialRunning : c.trialRun;
       }
-      if (trialEmpty) trialEmpty.hidden = current.articles.length > 0;
+      updateSteps(current);
     },
     approve(draft, resultingMode) {
       const approved = draft.articles.filter(a => {
         if (draft.provider !== 'off') return true;
-        return !data.articles.some(previous => previous.id === a.id && previous.version === a.version && previous.keyword === a.keyword);
+        const previous = (data.articles ?? []).find(item => item.id === a.id && item.version === a.version);
+        return !previous || !sameReplyKeywords(previous, a);
       });
       if (!approved.length) return null;
       return resultingMode === 'normal' ? (draft.provider === 'off' ? c.approve : c.confirm) : c.saveQuestion;
@@ -361,7 +611,7 @@ function bindAutoReply({ form, data, c, sync, changed, path, signal, problem, re
     details(draft) {
       const target = draft.articles.map(a => {
         const approved = approvedVersion(a, data);
-        return `${approved?.title ?? a.id} v${a.version} · ${a.keyword}`;
+        return `${approved?.title ?? a.id} v${a.version} · ${articleKeywords(a).join(c.keywordSeparator)}`;
       }).join(' / ') || c.noTargets;
       return { method: c[draft.provider], target };
     },
@@ -381,7 +631,7 @@ function mountPolicy(id, c, editor, read, validate, bind) {
     const form = body.querySelector('form');
     const save = form.querySelector('[type="submit"]');
     const retry = form.querySelector('[data-reload]');
-    const error = form.querySelector('.form-error');
+    const error = form.querySelector('[data-policy-error]') ?? form.querySelector('.form-error');
     const initial = JSON.stringify(read(form));
     const current = form.elements.provider.selectedOptions[0].textContent
       + (data.suspended ? ' · ' + c.suspended + ' ' + data.suspended : '')

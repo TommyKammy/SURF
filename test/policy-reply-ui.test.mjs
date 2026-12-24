@@ -64,8 +64,10 @@ test('admin sees policy hold in both languages and explicitly restores a reviewe
     await click('[data-remove]');
     await wait(`!${form}.querySelector('[data-article="${id}"]')`);
     await wait(`!!${form}.querySelector('[data-candidate][data-id="${id}"][data-state="unavailable"]')`);
+    assert.equal(await evaluate(`${form}.querySelector('details.reply-unavailable').open`), false);
     assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"] [data-add]')`), null);
-    assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"]').innerText`), /規程による停止|規程改訂/);
+    const blockedText = await evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"]').textContent`);
+    assert.match(blockedText, /規程による停止|規程改訂/);
     await repair(api,id);
     await evaluate("window.confirm=()=>true;import('/ui.js').then(ui=>ui.loadLanguage('en'))");
     await evaluate("location.hash='#assist?view=reply&review=1'");

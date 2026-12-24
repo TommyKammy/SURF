@@ -145,7 +145,7 @@ test('only admins can enable auto-reply with a current, safe company article and
   const key = crypto.randomUUID();
   const saved = await ok('admin', policy, config, 'PUT', key);
   assert.equal(saved.version, version + 1);
-  assert.deepEqual(saved.articles, [approved]);
+  assert.deepEqual(saved.articles, [{ id: approved.id, version: approved.version, keywords: [approved.keyword] }]);
   assert.equal((await ok('requester', 'assist/providers')).autoReplyProvider, 'local');
   assert.equal((await ok('admin', policy, config, 'PUT', key)).version, saved.version);
   assert.equal((await api('admin', policy, config, 'PUT')).status, 409);
