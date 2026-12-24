@@ -1,4 +1,5 @@
-import { api, state, submit, update } from '../core.js';
+import { api, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { categories, escape as e, getLanguage, number, t, time } from '../ui.js';
 import { empty, errorSlot, header } from './common.js';
 import { table } from './assist-report.js';

@@ -6,7 +6,8 @@
  * linked open ticket and resolve them. Requesters see published outages and
  * their public updates. Loaded only for #outages.
  */
-import { api, notify, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, notify, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { badge, escape as e, getLanguage, icon, number, time } from '../ui.js';
 import { empty } from '../views/common.js';
 

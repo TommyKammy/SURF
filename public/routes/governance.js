@@ -5,9 +5,8 @@
  * reconciliation from the real /api/v1/governance routes. The right detail
  * pane carries the review decision workflow. No sample rows are embedded.
  */
-import {
-  api, closeDetail, notify, setHash, showDetail, showDetailError, state, submit, update,
-} from '../core.js';
+import { api, closeDetail, notify, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, t } from '../ui.js';
 import { localizeOperations } from '../operations-labels.js';
 

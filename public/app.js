@@ -1,5 +1,5 @@
 import {
-  accountName, allowsNavigation, api, applyLanguage, applyStaticText, channel, closeDetail, dom, loadAccounts,
+  accountName, allowsNavigation, api, applyLanguage, applyStaticText, channel, closeDetail, confirmDetailFallback, dom, loadAccounts,
   loadAuditorStatus, refreshChrome, rememberLocation, reset, setRenderer,
   setUnauthorizedHandler, showError, stableLocation, state,
 } from './core.js';
@@ -224,6 +224,7 @@ async function render(focus = false) {
         activeModule = null;
         html = notFoundHtml();
       } else {
+        if (page !== 'home') await import('./detail-panel.js').catch(() => {});
         await loadRouteTranslations(page);
         if (signal.aborted || state.loadingSession) return;
         const module = await load();
@@ -278,12 +279,20 @@ async function authenticate(id) {
   }
 }
 
-function closeActiveDetail(restoreFocus = true) {
+async function detailCanLeave() {
+  try {
+    return await (await import('./detail-panel.js')).canLeave();
+  } catch {
+    return confirmDetailFallback();
+  }
+}
+
+export async function closeActiveDetail(restoreFocus = true) {
+  if (shell.classList.contains('reading') && !(await detailCanLeave())) return false;
   activeModule?.cancelDetail?.();
   closeDetail(restoreFocus);
-  // The pane is hidden (and the list is full width again) before the route
-  // puts back the list position captured prior to the detail reflow.
-  activeModule?.restoreDetailScroll?.();
+  if (matchMedia('(max-width: 720px)').matches) activeModule?.restoreDetailScroll?.();
+  return true;
 }
 
 document.addEventListener('click', async (event) => {
@@ -312,6 +321,7 @@ document.addEventListener('click', async (event) => {
     // Rows open into the detail pane; the mounted list keeps its data,
     // filters and scroll position.
     if (path === state.page && activeModule?.openDetail) {
+      if (shell.classList.contains('reading') && !(await detailCanLeave())) return;
       state.params = params;
       if (location.hash !== hash) {
         history.pushState(null, '', hash);
@@ -320,8 +330,10 @@ document.addEventListener('click', async (event) => {
       await activeModule.openDetail(opener.dataset.open);
       return;
     }
-    if (location.hash === hash) await render(true);
-    else location.hash = hash;
+    if (location.hash === hash) {
+      if (shell.classList.contains('reading') && !(await detailCanLeave())) return;
+      await render(true);
+    } else location.hash = hash;
     return;
   }
   const button = event.target.closest('[data-action]');
@@ -426,8 +438,9 @@ document.addEventListener('keydown', (event) => {
   if (!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement?.tagName) && !document.activeElement?.isContentEditable) {
     if (event.key === '/') {
       event.preventDefault();
-      if (shell.classList.contains('reading')) closeActiveDetail(false);
-      pageSearchInput()?.focus();
+      if (shell.classList.contains('reading')) {
+        void closeActiveDetail(false).then((closed) => { if (closed) pageSearchInput()?.focus(); });
+      } else pageSearchInput()?.focus();
     } else if ((event.key === 'j' || event.key === 'k') && !event.metaKey && !event.ctrlKey && !event.altKey) {
       keys('step', event.key === 'j');
     }
@@ -438,9 +451,10 @@ document.addEventListener('keydown', (event) => {
     return;
   }
   if (event.key === 'Escape' && nav.contains(event.target)) return main.focus();
-  if (event.key === 'Escape' && shell.classList.contains('reading')) {
+  if (event.key === 'Escape' && shell.classList.contains('reading')
+    && !event.isComposing && !document.querySelector(':popover-open')) {
     event.preventDefault();
-    closeActiveDetail(true);
+    void closeActiveDetail(true);
   }
 }, true);
 

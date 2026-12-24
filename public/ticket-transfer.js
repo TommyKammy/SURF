@@ -1,4 +1,5 @@
-import { api,dom,notify,openDialog,sessionExpired,state,submit } from './core.js';
+import { api, dom, notify, openDialog, sessionExpired, state } from './core.js';
+import { submit } from './submit.js';
 import { number, t } from './ui.js';
 import { handoverForm, linkDialog, say, unlinkForm } from './views/ticket-transfer.js';
 

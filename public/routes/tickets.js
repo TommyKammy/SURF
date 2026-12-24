@@ -1,4 +1,5 @@
-import { api, dom, errorMessage, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, dom, errorMessage, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import {
   createArticleSuggestionController, intakeSuggestionTerm, isComposingInput,
 } from '../article-suggestions.js';

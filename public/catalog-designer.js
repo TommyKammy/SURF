@@ -3045,6 +3045,7 @@ export function startCatalogDesigner({
 
   document.addEventListener('keydown', (event) => {
     if (!isCurrent() || detailEl.hidden || document.querySelector('dialog[open]')) return;
+    if (event.isComposing || document.querySelector(':popover-open')) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       void requestClose({ restoreFocus: true });

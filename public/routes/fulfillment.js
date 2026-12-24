@@ -6,7 +6,8 @@
  * of the item then get one child task per row, with a due date counted in
  * business days on the SLA calendar. Loaded only for #fulfillment.
  */
-import { api, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, icon, time } from '../ui.js';
 import { empty } from '../views/common.js';
 

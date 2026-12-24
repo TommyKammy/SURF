@@ -648,6 +648,8 @@ test('Chrome: inline quick properties, requester form order, hidden source, inbo
 
     // Admin: reports show 全期間 instead of the raw sentinel ISO strings.
     await cdp.send('Page.navigate', { url: `${s.origin}/?as=admin#reports` });
+    await until(`document.querySelector('#dialog')?.open && document.querySelector('#dialog-title')?.textContent === '未保存の変更があります'`, 'dirty quick edit confirm');
+    await evaluate(`document.querySelector('#dialog [data-detail-confirm="discard"]')?.click()`);
     await until(`!!document.querySelector('[data-governance-report]')`);
     const reportText = await evaluate(`document.querySelector('#main').innerText`);
     assert.match(reportText, /全期間/);

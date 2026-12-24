@@ -1,5 +1,6 @@
 import { authorizationKey } from '../tickets-cache.js';
-import { api, dom, errorMessage, openDialog, setHash, state, submit } from '../core.js';
+import { api, dom, errorMessage, openDialog, setHash, state } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, isEnglish, time } from '../ui.js';
 import { errorSlot } from '../views/common.js';
 import { renderRuntimeFields, refreshRuntimeForm, runtimeRequestPayload } from '../workflow-runtime-ui.js';

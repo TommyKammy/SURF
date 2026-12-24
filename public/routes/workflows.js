@@ -1,4 +1,5 @@
-import { api, dom, notify, openDialog, rememberLocation, setNavigationGuard, showDetail, state, submit, update } from '../core.js';
+import { api, dom, notify, openDialog, rememberLocation, setNavigationGuard, showDetail, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, options, t } from '../ui.js';
 import { errorSlot, header } from '../views/common.js';
 
@@ -63,7 +64,7 @@ function syncDesignerHash() {
   }
 }
 
-async function requestCloseDesigner(options = {}) {
+export async function requestCloseDesigner(options = {}) {
   if (!designer?.requestClose) {
     designer?.close?.();
     syncDesignerHash();
@@ -86,6 +87,7 @@ function bindDesignerKeys(mount) {
       }
       return;
     }
+    if (event.isComposing || document.querySelector(':popover-open')) return;
     const editable = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)
       || document.activeElement?.isContentEditable;
     if (event.key === 'Escape') {

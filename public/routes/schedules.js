@@ -6,7 +6,8 @@
  * Administrators and members of a schedule's group edit it. Loaded only for
  * #schedules.
  */
-import { api, notify, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, notify, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { badge, escape as e, getLanguage, icon, number, time } from '../ui.js';
 import { empty } from '../views/common.js';
 

@@ -1,6 +1,7 @@
 // Dedicated AI Operations hub (#assist). Consolidates status, automatic
 // reply/transfer settings, observation results and reports under one menu.
-import { api, closeDetail, errorMessage, refreshChrome, sessionExpired, setHash, state, submit, update } from '../core.js';
+import { api, closeDetail, errorMessage, refreshChrome, sessionExpired, setHash, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, getLanguage, t } from '../ui.js';
 import { errorSlot, header } from '../views/common.js';
 import { assistTabs } from '../views/assist-tabs.js';

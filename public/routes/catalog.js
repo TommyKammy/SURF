@@ -1,4 +1,5 @@
-import { api, notify, showDetail, showDetailError, state, submit } from '../core.js';
+import { api, notify, showDetail, showDetailError, state } from '../core.js';
+import { submit } from '../submit.js';
 import { t } from '../ui.js';
 import * as view from '../views/catalog.js';
 import { refreshRuntimeForm, runtimeRequestPayload } from '../workflow-runtime-ui.js';

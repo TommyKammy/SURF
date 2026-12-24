@@ -1,6 +1,5 @@
-import {
-  api, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, submit, update,
-} from '../core.js';
+import { api, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, getLanguage, t } from '../ui.js';
 import { markdown } from '../markdown.js';
 import * as view from '../views/knowledge.js';

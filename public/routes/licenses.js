@@ -7,7 +7,8 @@
  * members of the license's group can change it, other agents read it.
  * Loaded only for #licenses.
  */
-import { api, dom, notify, sessionExpired, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, dom, notify, sessionExpired, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, getLanguage, icon, time } from '../ui.js';
 import { empty } from '../views/common.js';
 
@@ -300,7 +301,10 @@ export async function render(refresh) {
       showDetail({ label: l('title'), id, ref: '', title: detail.license.name, body: licenseDetail(detail) });
       for (const edit of edits) {
         const field = document.getElementById(edit.form)?.elements.namedItem(edit.name);
-        if (field) field[edit.property] = edit.value;
+        if (!field) continue;
+        field[edit.property] = edit.value;
+        // Restored edits are still unsaved for the detail panel's guard.
+        field.dispatchEvent(new Event('change', { bubbles: true }));
       }
       if (editing && detail.license.canManage) document.querySelector('#license-form').closest('details').open = true;
     } catch (error) {

@@ -209,6 +209,12 @@ test('Chrome: swapping two activity flags during paging refreshes to the current
     assert.equal(await evaluate(form+'.elements.active.checked'),false);
     assert.equal(await evaluate(email+'.value'),'new@example.test');
     assert.equal(await evaluate('!!window.question'),false);
+    // Edits put back by a refresh are still unsaved: closing must ask first.
+    await evaluate("document.querySelector('#item-detail [data-action=close-detail]').click()");
+    await until("!!document.querySelector('#dialog[open] [data-detail-confirm=continue]')");
+    await evaluate("document.querySelector('[data-detail-confirm=continue]').click()");
+    await until("!document.querySelector('#dialog[open]')");
+    assert.equal(await evaluate(form+'.elements.notes.value'),'Unsaved note');
     await evaluate(next);
     await until(status+"?.includes('2 / 3')");
     await s.sql("UPDATE saas_licenses SET notes='New revision',version=version+1 WHERE id=?",license).run();

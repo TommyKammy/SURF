@@ -6,7 +6,8 @@
  * viewer can read. Administrators choose the recipients and can fix a past
  * month by hand. Low satisfaction ratings link to their tickets.
  */
-import { api, notify, setHash, state, submit, update } from '../core.js';
+import { api, notify, setHash, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { categories, escape as e, getLanguage, number, t, time } from '../ui.js';
 import { empty } from './common.js';
 

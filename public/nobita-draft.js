@@ -394,6 +394,7 @@ export function mountNobitaDraft(form, { notify = () => {} } = {}) {
     const changed = nextBodyDirty !== bodyDirty || nextTitleDirty !== titleDirty;
     bodyDirty = nextBodyDirty;
     titleDirty = nextTitleDirty;
+    root.toggleAttribute('data-dirty', bodyDirty || titleDirty);
     if (!changed) return;
     updateButtons();
     if (bodyDirty) {
@@ -431,6 +432,7 @@ export function mountNobitaDraft(form, { notify = () => {} } = {}) {
     baselineTitle = currentDoc.title;
     bodyDirty = false;
     titleDirty = false;
+    root.removeAttribute('data-dirty');
     warningNode.hidden = true;
     updateButtons();
   }
@@ -659,6 +661,7 @@ export function mountNobitaDraft(form, { notify = () => {} } = {}) {
     if (disposed) return;
     if (!bodyDirty && !titleDirty && !reflected) return;
     if (root.contains(event.target) || form.contains(event.target)) return;
+    if (root.closest('#item-detail') && document.documentElement.hasAttribute('data-detail-panel')) return;
     const anchor = event.target.closest('a[href]');
     const action = event.target.closest('[data-action]')?.dataset.action;
     if (!anchor && action !== 'close-detail') return;
@@ -670,6 +673,7 @@ export function mountNobitaDraft(form, { notify = () => {} } = {}) {
     bodyDirty = false;
     titleDirty = false;
     reflected = false;
+    root.removeAttribute('data-dirty');
   }
 
   function onBeforeUnload(event) {

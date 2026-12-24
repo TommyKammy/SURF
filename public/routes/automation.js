@@ -6,7 +6,8 @@
  * read-only GET /automation/preview, and publishing turns the draft into the
  * next immutable revision. Loaded only for #automation.
  */
-import { api, notify, setHash, setNavigationGuard, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, notify, setHash, setNavigationGuard, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, getLanguage, number, time } from '../ui.js';
 import { errorSlot, empty } from '../views/common.js';
 
