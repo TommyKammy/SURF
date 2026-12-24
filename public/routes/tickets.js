@@ -12,6 +12,7 @@ import * as view from '../views/tickets.js';
 import { bindAdvice } from '../views/intake-advice.js';
 import { acknowledgeTeamsReply, bindTeamsCases } from '../views/teams-cases.js';
 import { bindIntake, bindClassification } from '../views/incident-intake.js';
+import { withoutAgoLabels } from '../views/people.js';
 
 let assetsUiPromise;
 function assetsUi() {
@@ -2295,8 +2296,8 @@ function syncTicketStateSections(flow, ticket, user) {
   const syncKey = (key, html, afterNode) => {
     const existing = [...flow.querySelectorAll(`:scope > [data-ticket-section="${key}"]`)];
     const freshNodes = htmlNodes(html).filter((node) => node.nodeType === 1);
-    const existingHtml = existing.map((node) => node.outerHTML).join('');
-    const freshHtml = freshNodes.map((node) => node.outerHTML).join('');
+    const existingHtml = existing.map((node) => withoutAgoLabels(node.outerHTML)).join('');
+    const freshHtml = freshNodes.map((node) => withoutAgoLabels(node.outerHTML)).join('');
     if (existingHtml === freshHtml) {
       return existing.length ? existing[existing.length - 1] : afterNode;
     }
@@ -2367,8 +2368,8 @@ function syncTicketConversation(host, ticket, data, previous) {
   // The handoff summary and follow-up texts above and below the replies also
   // name the owner and the state, so compare what would be shown.
   const html = view.conversationHistory(ticket, newReplies, Boolean(data.truncated), user);
-  if (history && (!oldReplies
-    || view.conversationHistory(previous, oldReplies, Boolean(data.truncated), user) !== html)) {
+  const previousHtml = oldReplies ? view.conversationHistory(previous, oldReplies, Boolean(data.truncated), user) : null;
+  if (history && (!oldReplies || withoutAgoLabels(previousHtml) !== withoutAgoLabels(html))) {
     const toggle = section.querySelector('[data-action="ticket-timeline-toggle"]');
     const timelineActive = Boolean(conversationTimeline);
     const timelinePending = Boolean(toggle?.disabled && !conversationTimeline);
@@ -2913,8 +2914,8 @@ async function renderListPage(params, signal, user) {
     ? `<div class="form-actions"><button class="button secondary" data-action="incident-proposals">${locale().startsWith('en')?'Incident proposals':'起票候補'}</button>${newTicket()}</div>`
     : newTicket();
   return header('チケット', '受け付けた問い合わせと対応状況を確認できます。', actions) +
-    view.ticketViews(params, { ...filterContext, groupId: groupId || navigation.groups[0]?.id || '' }) +
-    `<section class="card">${view.ticketFilters(params, filterContext)}${bulkList ? view.bulkBar(filterContext) + '<p class="bulk-result" data-bulk-result role="status" hidden></p>' : ''}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor, bulk: bulkList, selectedIds: [...bulkSelected] })}</div></section>`;
+    view.ticketListControls(params, filterContext, { ...filterContext, groupId: groupId || navigation.groups[0]?.id || '' }) +
+    `<section class="card">${bulkList ? view.bulkBar(filterContext) + '<p class="bulk-result" data-bulk-result role="status" hidden></p>' : ''}<div data-ticket-list>${view.ticketTable(list.tickets, list.truncated, selected, { nextCursor: list.nextCursor, bulk: bulkList, selectedIds: [...bulkSelected] })}</div></section>`;
 }
 
 export async function render() {

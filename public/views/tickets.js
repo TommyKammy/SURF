@@ -10,6 +10,7 @@ import { ticketDraftKey } from '../tickets-cache.js';
 import { dialogueConsent, dialoguePanel, policyQuestionConsent, policyQuestionPanel } from './assist-dialog.js';
 import { dueLabel } from './due.js';
 import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
+import { agoNote, personAvatar } from './people.js';
 
 export { labelChips, ticketRow, ticketTable };
 
@@ -196,19 +197,15 @@ export function ticketConditions(params, context = {}) {
   return chips;
 }
 
-export function ticketFilters(params, context = {}) {
+export function ticketFilterForm(params, context = {}) {
   const staff = context.role !== 'requester';
   const groups = context.groups ?? [];
   const labels = context.labels ?? [];
   const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
   const chips = ticketConditions(params, context);
-  const active = activeTicketView(params, context.role);
-  const reset = new URLSearchParams((active ? viewHref(active, context) : '#tickets').split('?')[1] ?? '');
-  if (params.get('q')) reset.set('q', params.get('q'));
   const count = chips.length ? ` <span class="view-count">${chips.length}</span>` : '';
-  return `<form id="filters" class="filters ticket-filters">
-    ${field('検索', `<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="80" value="${e(params.get('q'))}" placeholder="${e(t('件名またはチケット番号'))}" aria-label="${e(t('件名またはチケット番号'))}"></span>`)}
-    <button class="button secondary" type="submit">${e(t('絞り込む'))}</button>
+  return `<form id="filters" class="filters ticket-filters" role="search" aria-label="${e(t('検索'))}">
+    <div class="search-field"><button class="search-submit" type="submit" aria-label="${e(t('検索'))}" title="${e(t('検索'))}">${icon('search')}</button><input name="q" type="search" maxlength="80" value="${e(params.get('q'))}" placeholder="${e(t('件名またはチケット番号'))}" aria-label="${e(t('件名またはチケット番号'))}"></div>
     <button class="button secondary condition-toggle" type="button" popovertarget="ticket-conditions" aria-haspopup="dialog">${icon('filter')}${e(t('条件'))}${count}</button>
     <div id="ticket-conditions" class="condition-pop" popover role="dialog" aria-label="${e(t('条件'))}">
       <div class="condition-grid">
@@ -232,7 +229,24 @@ export function ticketFilters(params, context = {}) {
         <button class="button primary" type="submit">${e(t('適用'))}</button>
       </div>
     </div>
-  </form>${chips.length ? `<div class="condition-chips">${chips.join('')}<a class="condition-reset" href="${e('#tickets' + (reset.size ? '?' + reset : ''))}">${e(t('条件をすべて解除'))}</a></div>` : ''}`;
+  </form>`;
+}
+
+export function ticketConditionChips(params, context = {}) {
+  const chips = ticketConditions(params, context);
+  if (!chips.length) return '';
+  const active = activeTicketView(params, context.role);
+  const reset = new URLSearchParams((active ? viewHref(active, context) : '#tickets').split('?')[1] ?? '');
+  if (params.get('q')) reset.set('q', params.get('q'));
+  return `<div class="condition-chips">${chips.join('')}<a class="condition-reset" href="${e('#tickets' + (reset.size ? '?' + reset : ''))}">${e(t('条件をすべて解除'))}</a></div>`;
+}
+
+export function ticketFilters(params, context = {}) {
+  return ticketFilterForm(params, context) + ticketConditionChips(params, context);
+}
+
+export function ticketListControls(params, filterContext = {}, viewContext = filterContext) {
+  return `<div class="ticket-list-bar"><div class="ticket-list-row">${ticketViews(params, viewContext)}${ticketFilterForm(params, filterContext)}</div></div>${ticketConditionChips(params, filterContext)}`;
 }
 
 function effort(impact = 1, urgency = 1, matrix) {
@@ -434,7 +448,7 @@ function assistFollowup(ticket, user) {
       <span class="muted">${e(t('依頼者の回答'))}</span>
       <strong>${e(t(label))}</strong>
       ${owner && follow.attempt ? `<span>${e(attemptLabel(follow.attempt))}</span>` : ''}
-      <small class="muted">${time(follow.respondedAt)}</small>
+      <small class="muted">${time(follow.respondedAt)}${agoNote(follow.respondedAt)}</small>
       ${owner && follow.outcome==='unresolved' && follow.attempt==='blocked' && !isMerged(ticket) && ['open','pending'].includes(ticket.status)
         ? `<button type="button" class="button secondary" data-action="assist-add-progress">${isEnglish()?'Add the step and screen message (optional)':'止まった手順と表示内容を追記（任意）'}</button>` : ''}
     </div>`;
@@ -491,7 +505,7 @@ export function conversationHistory(ticket, replies, truncated, user) {
         <div${reply.auto_reply ? ' class="assist-row"' : ''}><strong>${e(reply.author)}</strong> ${reply.visibility === 'private' ? `<span class="note-label">${icon('lock')} ${e(t('内部メモ'))}</span>` : ''}
           ${reply.channel ? `<span class="ticket-label" data-reply-source>${e(channelLabels()[reply.channel])}</span>` : ''}
           ${reply.auto_reply ? `<span class="ticket-label" data-auto-reply>${e(t(reply.auto_reply_source === 'draflow' ? '自動案内' : '自動返信'))}</span>` : ''}
-          <span class="muted">${time(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
+          <span class="muted">${time(reply.created_at)}${agoNote(reply.created_at)}</span></div><p class="body-text">${e(reply.body)}</p>${citationLink(reply)}
       </li>`).join('')}</ol>` : pending ? `<p class="muted" role="status">${e(t('自動返信の対象か確認しています。'))}</p>` : ticket.assist_dialog || ticket.policy_question ? '' : empty(t('返信はまだありません。'))}
       ${truncated ? `<p class="muted">${e(t('最新の100件の会話を表示しています。'))}</p>` : ''}
     </div>
@@ -548,7 +562,7 @@ export function ticketActionBar(ticket, user, context = {}) {
     ticket.assist_followup.respondedAt === ticket.resolved_at;
   const terminal = ['resolved', 'closed'].includes(ticket.status);
   const assignee = ticket.assignee
-    ? `<span class="actionbar-assignee">${icon('user')}${e(ticket.assignee)}</span>`
+    ? `<span class="actionbar-assignee">${personAvatar(ticket.assignee)}${e(ticket.assignee)}</span>`
     : `<span class="actionbar-assignee muted">${icon('user')}${e(t('未割当'))}</span>`;
   const currentState = ticket.incident_state ?? ticket.status;
   // The server refuses every write while an auditor grant is active.
@@ -607,7 +621,10 @@ export function ticketInformation(ticket, user, context = {}) {
     : '';
   const rows = [];
   if (staff && !managing) rows.push(`<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>`);
-  if (!managing || absence) rows.push(`<dt>${e(t('担当者'))}</dt><dd>${managing ? '' : e(ticket.assignee ?? t('未割り当て'))}${absence}</dd>`);
+  const assigneeName = ticket.assignee
+    ? `<span class="ticket-assignee">${personAvatar(ticket.assignee)}<span>${e(ticket.assignee)}</span></span>`
+    : e(t('未割り当て'));
+  if (!managing || absence) rows.push(`<dt>${e(t('担当者'))}</dt><dd>${managing ? '' : assigneeName}${absence}</dd>`);
   if (!managing) {
     rows.push(`<dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd>`);
     rows.push(`<dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>`);
@@ -830,7 +847,7 @@ function overviewSection(ticket, user) {
         ${teamsNotice(ticket)}
         ${completionNote(ticket,user?.incident_intake)}
         ${mergeNotice(ticket)}
-        <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
+        <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}${agoNote(ticket.created_at)}</p>
       </section>`;
 }
 
