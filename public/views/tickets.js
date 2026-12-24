@@ -16,6 +16,11 @@ export { labelChips, ticketRow, ticketTable };
 const field = (label, inner) => `<label>${e(t(label))}${inner}</label>`;
 const select = (name, entries, value, placeholder) => `<select name="${name}">${options(entries, value, placeholder ? t(placeholder) : undefined)}</select>`;
 
+function statusChoices(ticket) {
+  return ticket.incident_state ? incidentChoices(ticket)
+    : Object.fromEntries((transitions[ticket.status] ?? [ticket.status]).map((state) => [state, statuses[state]]));
+}
+
 let storageKey = '';
 
 export function setDraftUser(user) {
@@ -529,7 +534,7 @@ export function ticketDeadlines(sla, status = '') {
 
 // The line under the heading: state, priority, who has it, the deadlines and
 // the next step, so the common decisions need no scrolling.
-function actionBar(ticket, user) {
+export function ticketActionBar(ticket, user, context = {}) {
   const merged = isMerged(ticket);
   const staff = user?.role !== 'requester';
   const mine = ticket.requester_id === user?.id;
@@ -539,17 +544,39 @@ function actionBar(ticket, user) {
   const assignee = ticket.assignee
     ? `<span class="actionbar-assignee">${icon('user')}${e(ticket.assignee)}</span>`
     : `<span class="actionbar-assignee muted">${icon('user')}${e(t('未割当'))}</span>`;
+  const currentState = ticket.incident_state ?? ticket.status;
+  // The server refuses every write while an auditor grant is active.
+  const canSwitch = staff && ticket.can_manage && !merged && !context.auditor;
+  const statusControl = canSwitch
+    ? `<div class="status-switch" role="group" aria-label="${e(t('状態'))}" data-ticket-status-group tabindex="-1">${
+      Object.entries(statusChoices(ticket)).map(([state, label]) => {
+        const text = e(t(label));
+        if (state === currentState) {
+          return `<button type="button" class="button secondary actionbar-status" data-ticket-status="${e(state)}" aria-current="true" disabled>${text}</button>`;
+        }
+        if (state === 'resolved') {
+          return `<button type="button" class="button secondary actionbar-status" data-action="resolve-ticket" data-ticket-status="resolved">${text}</button>`;
+        }
+        if (state === 'closed') {
+          return `<button type="button" class="button secondary actionbar-status" data-action="close-ticket" data-ticket-status="closed">${text}</button>`;
+        }
+        return `<button type="button" class="button secondary actionbar-status" data-action="set-ticket-status" data-ticket-status="${e(state)}" data-status="${e(state)}">${text}</button>`;
+      }).join('')
+    }</div>`
+    : ticketBadge(ticket);
   const buttons = [
-    ticket.can_accept && !merged ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : '',
-    ticket.can_manage && !merged && !terminal ? `<button class="button secondary" type="button" data-action="resolve-ticket">${e(t('解決にする'))}</button>` : '',
-    staff && ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="manage-ticket">${e(t('編集'))}</button>` : '',
+    ticket.can_accept && !merged && !context.auditor ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : '',
+    canSwitch ? `<button class="button secondary" type="button" data-action="manage-ticket">${e(t('編集'))}</button>` : '',
     mine && ticket.status === 'resolved' && !merged ? `<button class="button primary" type="button" data-action="confirm-ticket">${e(t(selfResolved ? 'クローズする' : '解決を確認'))}</button>` : '',
     mine && terminal && !merged ? `<button class="button secondary" type="button" data-action="reopen-ticket">${e(t('再開する'))}</button>` : '',
   ].join('');
-  return `<div class="ticket-actionbar">
-    <div class="actionbar-state">${ticketBadge(ticket)}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span>${assignee}</div>
-    ${staff ? `<div class="actionbar-deadlines" data-ticket-deadlines aria-live="polite"></div>` : ''}
-    ${buttons ? `<div class="actionbar-buttons">${buttons}</div>` : ''}
+  return `<div class="ticket-actionbar-wrap">
+    <div class="ticket-actionbar">
+      <div class="actionbar-state">${statusControl}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span>${assignee}</div>
+      ${staff ? `<div class="actionbar-deadlines" data-ticket-deadlines aria-live="polite"></div>` : ''}
+      ${buttons ? `<div class="actionbar-buttons">${buttons}</div>` : ''}
+    </div>
+    <div class="ticket-action-error" data-ticket-action-error role="alert" hidden></div>
   </div>`;
 }
 
@@ -564,22 +591,34 @@ function tools(ticket, staff) {
   return items ? `<div class="tools">${items}</div>` : '';
 }
 
-function ticketInformation(ticket, user) {
+function ticketInformation(ticket, user, context = {}) {
   const staff = user?.role !== 'requester';
   const merged = isMerged(ticket);
-  return `<aside class="card padded details"><h2>${e(t('チケット情報'))}</h2>
-    <dl>${staff ? `<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>` : ''}<dt>${e(t('担当者'))}</dt><dd>${e(ticket.assignee ?? t('未割り当て'))}${staff && ticket.assignee_absence ? `<small class="muted assignee-away">${e(t('不在'))} 〜${time(ticket.assignee_absence.until)} · ${e(t('代理担当'))}: ${e(ticket.assignee_absence.standIn)}</small>` : ''}</dd>
-      <dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd><dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>
-      <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
-        ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
-      ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}
-      ${staff ? outageRow(ticket, merged) : ''}
-      ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}
-      ${staff && ticket.survey ? `<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>` : ''}</dl>
-    ${staff && ticket.can_manage && !merged ? `<section class="quick-manage-section" data-quick-manage>${quickManageForm(ticket, [], [], true)}</section>` : ''}
+  const managing = staff && ticket.can_manage && !merged && !context.auditor;
+  const absence = staff && ticket.assignee_absence
+    ? `<small class="muted assignee-away">${e(t('不在'))} 〜${time(ticket.assignee_absence.until)} · ${e(t('代理担当'))}: ${e(ticket.assignee_absence.standIn)}</small>`
+    : '';
+  const rows = [];
+  if (staff && !managing) rows.push(`<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>`);
+  if (!managing || absence) rows.push(`<dt>${e(t('担当者'))}</dt><dd>${managing ? '' : e(ticket.assignee ?? t('未割り当て'))}${absence}</dd>`);
+  if (!managing) {
+    rows.push(`<dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd>`);
+    rows.push(`<dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>`);
+  }
+  if (ticket.labels?.length || (staff && !merged)) rows.push(`<dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
+    ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>`);
+  if (ticket.tags) rows.push(`<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>`);
+  if (staff) rows.push(outageRow(ticket, merged));
+  if (staff && ticket.schedule_id) rows.push(`<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>`);
+  if (staff && ticket.survey) {
+    rows.push(`<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>`);
+  }
+  return `<section class="card padded details ticket-info" data-ticket-info><h2>${e(t('チケット情報'))}</h2>
+    <dl>${rows.filter(Boolean).join('')}</dl>
+    ${managing ? `<section class="quick-manage-section" data-quick-manage>${quickManageForm(ticket, [], [], true)}</section>` : ''}
     ${tools(ticket, staff)}
     ${transferControls(ticket,user)}
-  </aside>`;
+  </section>`;
 }
 
 // Outage announcements (src/outages.ts). Staff see the linked outage in the
@@ -779,8 +818,8 @@ function loanSection(lines) {
 }
 
 function ticketFlow(ticket, replies, truncated, user, context = {}) {
-  return `<div class="detail-grid"><div class="detail-flow">
-      ${actionBar(ticket, user)}
+  return `<div class="detail-flow ticket-detail" data-ticket-detail>
+      ${context.hideActionBar ? '' : ticketActionBar(ticket, user, context)}
       <section class="card padded"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span>${user?.role === 'requester' ? '' : `<span>${e(ticket.group_name)}</span>`}</div>
         ${intakeSummary(ticket.intake,ticket.classification,ticket.guidance_delivered)}
         ${teamsNotice(ticket)}
@@ -788,6 +827,7 @@ function ticketFlow(ticket, replies, truncated, user, context = {}) {
         ${mergeNotice(ticket)}
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
       </section>
+      ${ticketInformation(ticket, user, context)}
       ${loanSection(ticket.equipment)}
       ${deviceWork(ticket.deviceJob)}
       ${contractWork(ticket)}
@@ -795,9 +835,7 @@ function ticketFlow(ticket, replies, truncated, user, context = {}) {
       ${outageSection(ticket, user)}
       ${surveySection(ticket, user)}
       ${ticketConversation(ticket, replies, truncated, { ...context, user })}
-    </div>
-    ${ticketInformation(ticket, user)}
-  </div>`;
+    </div>`;
 }
 
 export function ticketView(ticket, replies, truncated, user, context = {}) {

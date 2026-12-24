@@ -181,8 +181,9 @@ test('Chrome shows the right status and clock to each role', {skip:!chromeAvaila
         await click('#create-ticket [data-action="close"]');
       }
       await evaluate(`location.hash='#ticket/${ticket.id}'`);
-      await until("!!document.querySelector('.actionbar-state [data-incident-state]')");
-      const stateIs = label => until(`document.querySelector('.actionbar-state [data-incident-state]')?.innerText.includes('${label}')`);
+      const current = `.actionbar-state [data-incident-state], .actionbar-state [data-ticket-status][aria-current="true"]`;
+      await until(`!!document.querySelector('${current}')`);
+      const stateIs = label => until(`document.querySelector('${current}')?.innerText.includes('${label}')`);
       await run({click,evaluate,until,stateIs});
     });
   }

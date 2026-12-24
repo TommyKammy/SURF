@@ -1,4 +1,4 @@
-import { api, dom, errorMessage, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, update } from '../core.js';
+import { api, confirmDetailFallback, dom, errorMessage, hideDetail, notify, openDialog, sessionExpired, showDetail, showDetailError, state, update } from '../core.js';
 import { submit } from '../submit.js';
 import {
   createArticleSuggestionController, intakeSuggestionTerm, isComposingInput,
@@ -86,6 +86,8 @@ const quickForms = new WeakMap();
 const bulkSelected = new Set();
 let bulkBusy = false;
 let bulkRunToken = 0;
+let staleAction = null;
+let pendingClose = null;
 // Set while the list reload after a bulk action is in flight, so opening a
 // detail row on the same page does not abort that reload.
 let postBulkRefresh = null;
@@ -364,7 +366,12 @@ function detailBody(ticket, replies, truncated, user, params, conversationPage) 
   return view.ticketPanel(ticket, replies, truncated, user, {
     articles: [], citation: null, auditor: Boolean(state.auditor?.granted),
     draft: replyDrafts.get(replyDraftKey(ticket.id)),
+    hideActionBar: true,
   }) + extrasPlaceholder();
+}
+
+function detailStatus(ticket, user) {
+  return view.ticketActionBar(ticket, user, { auditor: Boolean(state.auditor?.granted) });
 }
 
 function applyCitationContext(root, context, loadState) {
@@ -1483,18 +1490,18 @@ async function ticketExtras(ticket, signal) {
     if (result instanceof Error && result.status === 401) throw result;
   }
   let html = '';
-  if (!failed(sla)) {
-    const ui = await slaUi();
-    const alertList = failed(alerts) ? [] : (alerts.alerts ?? []);
-    html += ui.slaPanel(sla.sla, alertList, state.user, ticket.guidance_delivered, ticket.status);
-  }
+  html += `<div class="card padded ticket-attachment-host" data-ticket-attachments></div>`;
   if (!failed(linked)) {
     const ui = await assetsUi();
     html += ui.ticketAssetsPanel(ticket, linked.assets ?? []);
     if (!failed(suggestions) && suggestions) html += ui.assetSuggestions(ticket, suggestions.assets ?? []);
   }
+  if (!failed(sla)) {
+    const ui = await slaUi();
+    const alertList = failed(alerts) ? [] : (alerts.alerts ?? []);
+    html += ui.slaPanel(sla.sla, alertList, state.user, ticket.guidance_delivered, ticket.status);
+  }
   if (hasMergeHistory && !failed(merged)) html += mergeHistoryPanel(merged);
-  html += `<div class="card padded ticket-attachment-host" data-ticket-attachments></div>`;
   if (ticket.can_manage && staff()) {
     html += `<section class="card padded" data-ticket-delivery aria-label="${e(t('支援提案と作業実行'))}"></section>`;
     html += `<section class="card padded" data-ticket-automation hidden></section>`;
@@ -1831,19 +1838,174 @@ dom.dialog.addEventListener('compositionend', (event) => {
   updateSuggestions(form);
 });
 
-async function ticketAction(button, run, message) {
-  if (button) button.disabled = true;
+function ticketActionHost(button) {
+  return button?.closest?.('#item-detail') ?? document.querySelector('#main');
+}
+
+function ticketActionSlot(button) {
+  return ticketActionHost(button)?.querySelector('[data-ticket-action-error]') ?? null;
+}
+
+function ticketActionError(error, button) {
+  const slot = ticketActionSlot(button);
+  const message = errorMessage(error);
+  if (!slot) {
+    notify(message);
+    return;
+  }
+  slot.replaceChildren();
+  const text = document.createElement('span');
+  text.textContent = message;
+  slot.append(text);
+  const add = (actionName, label) => {
+    const control = document.createElement('button');
+    control.type = 'button';
+    control.className = 'button secondary';
+    control.dataset.action = actionName;
+    control.textContent = t(label);
+    slot.append(control);
+  };
+  if (error?.code === 'CONFLICT') add('reload-ticket', '読み直す');
+  else if (error?.code === 'ASSIGNEE_REQUIRED') add('focus-assignee', '担当者を選ぶ');
+  slot.hidden = false;
+}
+
+function quickFormDirty() {
+  const form = document.querySelector('#quick-manage-ticket');
+  if (!form || form.dataset.ticketId !== String(state.current?.id)) return false;
+  const info = quickForms.get(form) ?? quickState(form);
+  if (!info) return false;
+  const current = {
+    status: form.elements.status?.value ?? '',
+    groupId: form.elements.groupId?.value ?? '',
+    assigneeId: form.elements.assigneeId?.value ?? '',
+    impact: form.elements.impact?.value ?? '',
+    urgency: form.elements.urgency?.value ?? '',
+  };
+  return Object.keys(current).some((key) => current[key] !== info.initial[key]);
+}
+
+function guardQuickForm(button) {
+  if (!quickFormDirty()) return false;
+  const slot = ticketActionSlot(button);
+  if (slot) {
+    slot.replaceChildren();
+    const text = document.createElement('span');
+    text.textContent = t('先に属性を更新してください');
+    slot.append(text);
+    slot.hidden = false;
+  } else notify(t('先に属性を更新してください'));
+  const submit = document.querySelector('#quick-manage-ticket [data-quick-submit]');
+  submit?.scrollIntoView?.({ block: 'center' });
+  submit?.focus({ preventScroll: true });
+  return true;
+}
+
+function saveCurrentReplyDraft() {
+  const form = (dom.detailPane && !dom.detailPane.hidden ? dom.detailPane.querySelector('#reply') : null)
+    ?? document.querySelector('#main #reply');
+  if (form) saveReplyDraft(form);
+}
+
+function focusAfterTicketAction(button, inPanel) {
+  const host = inPanel ? dom.detailPane : dom.main;
+  if (!host) return;
+  const group = host.querySelector('[data-ticket-status-group]');
+  if (group) {
+    group.focus({ preventScroll: true });
+    return;
+  }
+  const heading = host.querySelector(inPanel ? '.detail-head h2' : 'h1');
+  if (heading?.tabIndex >= 0 || heading?.hasAttribute?.('tabindex')) heading.focus({ preventScroll: true });
+  else host.focus?.({ preventScroll: true });
+}
+
+async function ticketAction(button, run, message, { statusChange = false } = {}) {
+  const ticket = state.current;
+  if (!ticket) return true;
+  const bar = button?.closest?.('.ticket-actionbar');
+  if (bar?.dataset.busy === 'true') return true;
+  if (staleAction && staleAction.id === ticket.id && staleAction.version === ticket.version) return true;
+  if (statusChange && guardQuickForm(button)) return true;
+  const inPanel = Boolean(dom.detailPane && !dom.detailPane.hidden && dom.detailPane.contains(button));
+  const original = new Map();
+  if (bar) {
+    bar.dataset.busy = 'true';
+    for (const control of bar.querySelectorAll('button')) {
+      original.set(control, control.disabled);
+      control.disabled = true;
+    }
+  }
+  saveCurrentReplyDraft();
   try {
     await run();
-    cache.invalidateLists();
-    await update(message);
+    staleAction = null;
+    saveCurrentReplyDraft();
+    if (inPanel) {
+      await openDetail(ticket.id);
+      notify(message);
+    } else {
+      cache.invalidateLists();
+      await update(message);
+    }
+    focusAfterTicketAction(button, inPanel);
   } catch (error) {
-    if (button) button.disabled = false;
-    if (error.status === 401) throw error;
-    notify(error.message);
+    if (bar?.isConnected) {
+      const conflict = error?.code === 'CONFLICT';
+      for (const [control, disabled] of original) {
+        control.disabled = conflict ? true : disabled;
+      }
+      bar.removeAttribute('data-busy');
+      if (conflict) staleAction = { id: ticket.id, version: ticket.version };
+    }
+    if (error?.status === 401) throw error;
+    ticketActionError(error, button);
+  } finally {
+    if (bar?.isConnected) bar.removeAttribute('data-busy');
   }
   return true;
 }
+
+function changeTicketStatus(status, button, message) {
+  const ticket = state.current;
+  if (!ticket) return true;
+  return ticketAction(button, () => api('tickets/' + encodeURIComponent(ticket.id), {
+    method: 'PATCH', payload: statusPayload(state.current, status), operation: crypto.randomUUID(),
+  }), message, { statusChange: true });
+}
+
+function ticketResolution(resolution, button, statusChange = false) {
+  const ticket = state.current;
+  if (!ticket) return true;
+  return ticketAction(button, () => api('tickets/' + encodeURIComponent(ticket.id) + '/resolution', {
+    method: 'POST',
+    payload: { action: resolution, version: ticket.version },
+    operation: crypto.randomUUID(),
+  }), t(resolution === 'confirm' ? 'チケットをクローズしました。' : 'チケットを再開しました。'), { statusChange });
+}
+
+function openCloseConfirm(button) {
+  const ticket = state.current;
+  if (!ticket || pendingClose || dom.dialog.open) return true;
+  if (guardQuickForm(button)) return true;
+  pendingClose = { id: ticket.id, trigger: button };
+  openDialog(t('チケットをクローズ'), `<div class="form-stack">
+    <p>${e(t('クローズすると、担当者は状態を戻せません。再開できるのは依頼者だけです。'))}</p>
+    <div class="form-actions">
+      <button type="button" class="button secondary" data-action="close-ticket-cancel">${e(t('キャンセル'))}</button>
+      <button type="button" class="button danger" data-action="close-ticket-confirm">${e(t('クローズする'))}</button>
+    </div>
+  </div>`);
+  dom.dialogContent.querySelector('[data-action="close-ticket-cancel"]')?.focus();
+  return true;
+}
+
+dom.dialog.addEventListener('close', () => {
+  if (!pendingClose || dom.dialog.open) return;
+  const trigger = pendingClose.trigger;
+  pendingClose = null;
+  if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+});
 
 async function renderTicketPage(params, pathId, signal, user) {
   const replayKey = teamsReplayKey;
@@ -1934,6 +2096,7 @@ async function renderListPage(params, signal, user) {
       cache.patchTicket(detail.ticket);
       showDetail({
         label:'チケット詳細', id: detail.ticket.id, ref: ticketRef(detail.ticket), title: detail.ticket.title,
+        status: detailStatus(detail.ticket, activeUser),
         body: detailBody(detail.ticket, detail.replies, detail.truncated, activeUser, params, detail.conversationPage),
       });
       const current = () => !signal.aborted && state.detailRecordId === detail.ticket.id;
@@ -2157,6 +2320,7 @@ export async function openDetail(id) {
       }
       showDetail({
         label:'チケット詳細', id: detail.ticket.id, ref: ticketRef(detail.ticket), title: detail.ticket.title,
+        status: detailStatus(detail.ticket, viewer),
         body: detailBody(detail.ticket, detail.replies, detail.truncated, viewer, state.params, detail.conversationPage),
       });
       const current = () => sequence === detailSequence && !signal.aborted
@@ -2451,22 +2615,100 @@ export async function action(name, button) {
     const ticket = state.current;
     return ticketAction(button, () => api('tickets/' + encodeURIComponent(ticket.id) + '/accept', {
       method: 'POST', operation: crypto.randomUUID(),
-    }), t('チケットを引き受けました。'));
+    }), t('チケットを引き受けました。'), { statusChange: true });
   }
   if (name === 'resolve-ticket') {
     const ticket = state.current;
     return ticketAction(button, () => api('tickets/' + encodeURIComponent(ticket.id), {
       method: 'PATCH', payload: requestPayload(), operation: crypto.randomUUID(),
-    }), t('解決済みにしました。依頼者の確認を待ちます。'));
+    }), t('解決済みにしました。依頼者の確認を待ちます。'), { statusChange: true });
   }
-  if (name === 'confirm-ticket' || name === 'reopen-ticket') {
+  if (name === 'set-ticket-status') {
+    const status = button?.dataset.status ?? '';
+    if (!status) return true;
+    return changeTicketStatus(status, button, t('チケットを更新しました。'));
+  }
+  if (name === 'close-ticket') return openCloseConfirm(button);
+  // The requester can reopen a closed ticket, so confirming needs no warning.
+  if (name === 'confirm-ticket') return ticketResolution('confirm', button, true);
+  if (name === 'close-ticket-cancel') {
+    const pending = pendingClose;
+    pendingClose = null;
+    dom.dialog.close();
+    if (pending?.trigger?.isConnected) pending.trigger.focus({ preventScroll: true });
+    return true;
+  }
+  if (name === 'close-ticket-confirm') {
+    const pending = pendingClose;
+    pendingClose = null;
+    dom.dialog.close();
+    if (!pending || state.current?.id !== pending.id || !pending.trigger?.isConnected) return true;
+    return changeTicketStatus('closed', pending.trigger, t('チケットをクローズしました。'));
+  }
+  if (name === 'reopen-ticket') {
+    return ticketResolution('reopen', button, true);
+  }
+  if (name === 'reload-ticket') {
     const ticket = state.current;
-    const resolution = name === 'confirm-ticket' ? 'confirm' : 'reopen';
-    return ticketAction(button, () => api('tickets/' + encodeURIComponent(ticket.id) + '/resolution', {
-      method: 'POST',
-      payload: { action: resolution, version: ticket.version },
-      operation: crypto.randomUUID(),
-    }), t(resolution === 'confirm' ? 'チケットをクローズしました。' : 'チケットを再開しました。'));
+    if (!ticket || button?.dataset.busy === 'true') return true;
+    if (button) {
+      button.dataset.busy = 'true';
+      button.disabled = true;
+    }
+    const quick = document.querySelector('#quick-manage-ticket');
+    const markDirty = Boolean(quick && quickFormDirty() && !quick.hasAttribute('data-dirty'));
+    if (markDirty) quick.setAttribute('data-dirty', '');
+    try {
+      let allowed = true;
+      try {
+        const panel = await import('../detail-panel.js');
+        if (panel?.canLeave && (await panel.canLeave()) === false) allowed = false;
+      } catch {
+        allowed = confirmDetailFallback();
+      }
+      if (!allowed) return true;
+      staleAction = null;
+      if (dom.detailPane && !dom.detailPane.hidden && dom.detailPane.contains(button)) {
+        await openDetail(ticket.id);
+      } else {
+        cache.invalidateLists();
+        await update('');
+      }
+    } finally {
+      if (markDirty && quick?.isConnected) quick.removeAttribute('data-dirty');
+      if (button?.isConnected) {
+        button.disabled = false;
+        delete button.dataset.busy;
+      }
+    }
+    return true;
+  }
+  if (name === 'focus-assignee') {
+    const focusSelect = () => {
+      const select = document.querySelector('#quick-manage-ticket [name="assigneeId"]');
+      if (!select) return;
+      select.scrollIntoView?.({ block: 'center' });
+      select.focus({ preventScroll: true });
+    };
+    const form = document.querySelector('#quick-manage-ticket');
+    const select = form?.querySelector('[name="assigneeId"]');
+    if (select?.disabled && form?.hasAttribute('aria-busy')) {
+      let tries = 0;
+      const timer = setInterval(() => {
+        const currentForm = document.querySelector('#quick-manage-ticket');
+        const current = currentForm?.querySelector('[name="assigneeId"]');
+        if (!current || currentForm.dataset.assignmentReady === 'true' || ++tries > 100) {
+          clearInterval(timer);
+          if (current) {
+            current.scrollIntoView?.({ block: 'center' });
+            current.focus({ preventScroll: true });
+          }
+        }
+      }, 50);
+      return true;
+    }
+    focusSelect();
+    return true;
   }
   if (name === 'article-draft-ticket') {
     const ticket = state.current;

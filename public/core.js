@@ -278,9 +278,11 @@ export function hideDetail(clear = true) {
 // Pass ref: '' to hide an internal id such as a UUID.
 export function showDetail({ label, id, ref, title, status = '', body }) {
   const shown = ref === undefined ? id : ref;
-  detailPane.innerHTML = `<header class="detail-bar"><span><b>${e(t(label))}</b></span>
-    <button class="back" type="button" data-action="close-detail" title="${e(t('詳細を閉じる'))} (Esc)"><span aria-hidden="true">×</span><span class="back-label">${e(t('戻る'))}</span></button></header>
-    <div class="detail-body">${shown ? `<small class="mono">${e(shown)}</small>` : ''}<h2 tabindex="-1">${e(title)}</h2>${status}${body}</div>`;
+  detailPane.innerHTML = `<header class="detail-bar detail-head">
+    <div class="detail-title-row"><div><small class="detail-kind"><b>${e(t(label))}</b>${shown ? ` · <span class="mono">${e(shown)}</span>` : ''}</small><h2 tabindex="-1" title="${e(title)}">${e(title)}</h2></div>
+    <button class="back" type="button" data-action="close-detail" title="${e(t('詳細を閉じる'))} (Esc)"><span aria-hidden="true">×</span><span class="back-label">${e(t('戻る'))}</span></button></div>
+    ${status ? `<div class="detail-status">${status}</div>` : ''}</header>
+    <div class="detail-body">${body}</div>`;
   detailPane.hidden = false;
   shell.classList.add('reading');
   state.detailRecordId = id ?? null;

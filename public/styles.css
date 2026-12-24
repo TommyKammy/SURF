@@ -1938,3 +1938,101 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
   .inbox-row { gap: 0; }
   .inbox-row .inbox-open-link { margin-right: 12px; }
 }
+
+/* UX-6B: fixed detail heading, one-click ticket status and denser ticket detail */
+.detail-bar.detail-head { position: sticky; top: 0; z-index: 3; flex: none; display: block; min-height: 0; padding: 0; background: var(--ui-canvas); border-bottom: 1px solid var(--ui-edge); }
+.detail-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; min-width: 0; padding: 10px var(--gutter) 8px; }
+.detail-title-row > div { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.detail-kind { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 4px; color: var(--ui-muted); font-size: 11px; font-weight: 500; line-height: 1.4; overflow-wrap: anywhere; }
+.detail-kind b { color: var(--ui-text); font-weight: 650; }
+.detail-kind .mono { color: var(--ui-muted); font-size: 11px; }
+.detail-head h2 { margin: 0; font-size: 1.2rem; line-height: 1.35; letter-spacing: -.015em; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.detail-head .back { flex: none; }
+.detail-status { min-width: 0; }
+.detail-head .detail-status { border-top: 1px solid var(--ui-line); }
+
+.ticket-actionbar-wrap { display: grid; gap: 8px; min-width: 0; }
+.ticket-actionbar { min-width: 0; flex-wrap: wrap; gap: 8px 14px; padding: 10px 14px; }
+.actionbar-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.status-switch { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.status-switch .button.actionbar-status { width: auto; min-height: 28px; margin: 0; padding: 2px 8px; font-size: 12px; line-height: 18px; white-space: normal; }
+.status-switch .button[aria-current="true"] { opacity: 1; cursor: default; border-color: var(--ui-accent); background: var(--ui-selected); color: var(--ui-accent-text); font-weight: 700; box-shadow: inset 0 -2px 0 currentColor; }
+.actionbar-deadlines { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-width: 0; }
+.detail-head .ticket-actionbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 8px var(--gutter) 10px; background: transparent; border: 0; border-radius: 0; }
+.detail-head .actionbar-state { grid-column: 1; grid-row: 1; }
+.detail-head .actionbar-buttons { grid-column: 2; grid-row: 1; margin-left: 0; justify-content: flex-end; }
+.detail-head .actionbar-buttons .button { min-height: 30px; padding: 3px 10px; font-size: 12px; white-space: normal; }
+.detail-head .actionbar-deadlines { grid-column: 1 / -1; grid-row: 2; display: flex; min-height: 22px; align-items: center; gap: 2px 16px; }
+.detail-head .actionbar-deadlines:empty { display: flex; }
+.detail-head .deadline-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+.detail-head .deadline-item strong { font-size: 12px; }
+.detail-head .deadline-item small { font-size: .7rem; }
+.detail-head .ticket-actionbar :is(.button, .primary) { max-width: 100%; min-width: 0; white-space: normal; }
+.ticket-action-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--ui-urgent) 45%, var(--ui-edge)); border-radius: 6px; background: var(--ui-urgent-bg); color: var(--ui-urgent); font-size: .84rem; overflow-wrap: anywhere; }
+.ticket-action-error > span { flex: 1 1 200px; min-width: 0; }
+.ticket-action-error .button { width: auto; min-height: 30px; padding: 2px 10px; font-size: 12px; }
+.detail-head .ticket-action-error { margin: 0 var(--gutter) 10px; }
+.detail-body > .detail-status { margin-bottom: 12px; }
+.detail-body > .detail-status .ticket-actionbar { padding: 0 0 10px; background: transparent; border: 0; border-bottom: 1px solid var(--ui-line); border-radius: 0; }
+.detail-body > .detail-status .ticket-action-error { margin: 8px 0 0; }
+
+[data-ticket-detail] { container-type: inline-size; container-name: ticket-detail; }
+#item-detail [data-ticket-detail] { display: grid; gap: 0; min-width: 0; }
+#item-detail [data-ticket-detail] > :not([hidden]) { min-width: 0; margin: 0; padding: 12px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+#item-detail [data-ticket-detail] > :not([hidden]) + :not([hidden]) { border-top: 1px solid var(--ui-line); }
+#item-detail [data-ticket-detail] > :first-child { padding-top: 0; }
+#item-detail [data-ticket-detail] > :last-child { padding-bottom: 0; }
+#item-detail [data-ticket-detail] > .outage-notice { border-inline-start: 4px solid var(--ui-urgent); padding-inline-start: 10px; }
+#item-detail [data-ticket-detail] > .ticket-info { display: grid; gap: 8px; }
+#item-detail [data-ticket-detail] .reply-form { margin: 4px 0 0; }
+
+.ticket-info > h2 { margin: 0; }
+.ticket-info dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 4px 0 0; }
+.ticket-info dd { min-width: 0; margin: 0 0 6px; }
+.ticket-info dt { min-width: 0; }
+.ticket-info .detail-labels { justify-content: flex-start; }
+@container ticket-detail (min-width: 600px) {
+  .ticket-info dl { grid-template-columns: minmax(7em, max-content) minmax(0, 1fr); column-gap: 16px; row-gap: 5px; }
+  .ticket-info dd { margin: 0; }
+}
+.ticket-info .button { width: auto; min-height: 32px; margin: 0; padding: 4px 10px; font-size: 12px; white-space: normal; }
+.ticket-info .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 8px 0 0; }
+.ticket-info .tools:empty { display: none; }
+.ticket-info .quick-manage-section { margin: 8px 0 0; padding-top: 10px; }
+.ticket-info .quick-manage-actions .button { min-height: 32px; padding: 4px 12px; font-size: .84rem; }
+.ticket-info .article-links li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.ticket-info .article-links a { flex: 1 1 200px; min-height: 38px; padding: 6px 0; }
+.quick-manage-grid { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px 8px; }
+.quick-manage-grid select { min-height: 30px; padding: 3px 6px; font-size: 12px; }
+.quick-manage-actions { margin-top: 0; }
+
+#item-detail [data-ticket-extras] { display: grid; gap: 0; min-width: 0; margin-top: 12px; }
+#item-detail [data-ticket-extras] > :not([hidden]) { min-width: 0; margin: 0; padding: 12px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+#item-detail [data-ticket-extras] > :not([hidden]) + :not([hidden]) { border-top: 1px solid var(--ui-line); }
+#item-detail [data-ticket-extras] > :first-child { border-top: 1px solid var(--ui-line); }
+#item-detail [data-ticket-extras] > .suggestions { margin: 4px 0; padding: 8px; border: 1px solid var(--ui-edge); border-radius: 6px; background: var(--ui-sidebar); }
+
+@media (max-width: 720px) {
+  .detail-bar.detail-head { position: sticky; top: 0; z-index: 3; min-height: 0; padding: 0; border-bottom: 0; }
+  .detail-bar.detail-head:has(> .detail-status) { position: static; }
+  .detail-head .detail-title-row { align-items: center; gap: 8px; padding: 8px 12px; background: var(--ui-canvas); border-bottom: 1px solid var(--ui-edge); }
+  .detail-head .detail-kind { font-size: 0; gap: 0; }
+  .detail-head .detail-kind b { display: none; }
+  .detail-head .detail-kind .mono { font-size: 11px; line-height: 1.2; }
+  .detail-head h2 { display: block; font-size: 1rem; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; line-clamp: unset; }
+  .detail-body > .detail-status .ticket-actionbar { display: flex; gap: 8px 12px; padding: 0 0 10px; }
+  .detail-body > .detail-status .actionbar-deadlines { min-height: 0; }
+  .detail-body > .detail-status .deadline-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; }
+  .detail-body > .detail-status .actionbar-buttons { margin-left: 0; }
+}
+
+@media (max-height: 600px) and (min-width: 721px) {
+  .detail-bar.detail-head { max-height: 33.333vh; overflow-x: hidden; overflow-y: auto; }
+  .detail-head .detail-title-row { padding-block: 6px 4px; }
+  .detail-head h2 { font-size: 1.05rem; -webkit-line-clamp: 1; line-clamp: 1; }
+  .detail-head .ticket-actionbar { gap: 4px 10px; padding-block: 6px 7px; }
+  .detail-head .actionbar-deadlines { min-height: 18px; }
+}
+@media (max-height: 600px) {
+  .detail-bar.detail-head .detail-title-row { max-height: 33.333vh; }
+}
