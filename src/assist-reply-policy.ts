@@ -1,4 +1,4 @@
-import { inScope, assistProviders, keywordIn, providers, type Provider } from './assist-common.js';
+import { inScope, assistProviders, keywordIn, normalizeReplySelections, providers, type Provider, type ReplySelection } from './assist-common.js';
 import { restrictedText } from './assist-restricted.js';
 export { restrictedText } from './assist-restricted.js';
 import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
@@ -11,7 +11,6 @@ import { activeActor, commit, committed, replayed, rows, statement, type Context
 type Publication = { id: string; version: number; title: string; body: string };
 type PublicationRow = Publication & { created_at: string };
 type LongPublicationRow = Pick<Publication, 'id' | 'version' | 'title'> & { created_at: string };
-type Selection = { id: string; version: number; keyword: string };
 type Policy = { version: number; provider: Provider | 'off'; articles: string };
 
 export type EligibilityReason = 'empty' | 'too_long' | 'too_many_lines' | 'restricted' | 'unsafe' | 'formatting';
@@ -180,25 +179,45 @@ export function approvedText(article: Publication) {
   return articleDraft(article.body);
 }
 
-export function parseReplyArticles(raw: unknown) {
+function parseKeyword(value: unknown) {
+  const keyword = field(value, 'キーワード', 48, 3).normalize('NFKC').trim();
+  const key = keyword.toLowerCase();
+  if ([...key].length < 3 || key.length > 48 || !/\p{L}/u.test(key) || /[\r\n]/.test(key)) {
+    return invalid('キーワードは文字を含む3〜48文字で指定してください。');
+  }
+  return { keyword, key };
+}
+
+export function parseReplyArticles(raw: unknown): ReplySelection[] {
   if (!Array.isArray(raw) || raw.length > 8) return invalid('自動返信に使える記事は8件までです。');
   const ids = new Set<string>();
   const terms = new Set<string>();
-  return raw.map((item): Selection => {
-    if (!item || typeof item !== 'object' || Object.keys(item).some(k => !['id','version','keyword'].includes(k))) {
+  return raw.map((item): ReplySelection => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
       return invalid('記事とキーワードを確認してください。');
     }
-    const id = field(item.id, '記事', 80);
-    const version = integer(item.version, 1, 2147483647);
-    const keyword = field(item.keyword, 'キーワード', 48, 3).normalize('NFKC').trim();
-    const key = keyword.toLowerCase();
-    if ([...key].length < 3 || key.length > 48 || !/\p{L}/u.test(key) || /[\r\n]/.test(key)) {
-      return invalid('キーワードは文字を含む3〜48文字で指定してください。');
+    const keys = Object.keys(item);
+    const hasLegacy = Object.hasOwn(item, 'keyword');
+    const hasKeywords = Object.hasOwn(item, 'keywords');
+    if (keys.some(k => !['id','version','keyword','keywords'].includes(k)) || hasLegacy === hasKeywords) {
+      return invalid('記事とキーワードを確認してください。');
     }
-    if (ids.has(id) || terms.has(key)) return invalid('記事とキーワードは重複できません。');
+    const id = field((item as { id?: unknown }).id, '記事', 80);
+    const version = integer((item as { version?: unknown }).version, 1, 2147483647);
+    const source = (item as { keyword?: unknown; keywords?: unknown })[hasKeywords ? 'keywords' : 'keyword'];
+    if (hasKeywords && (!Array.isArray(source) || source.length < 1 || source.length > 8)) {
+      return invalid('記事のキーワードは1〜8件で指定してください。');
+    }
+    if (ids.has(id)) return invalid('記事とキーワードは重複できません。');
     ids.add(id);
-    terms.add(key);
-    return { id, version, keyword };
+    const parsed = (hasKeywords ? source as unknown[] : [source]).map(parseKeyword);
+    const own = new Set<string>();
+    for (const { key } of parsed) {
+      if (own.has(key) || terms.has(key)) return invalid('記事とキーワードは重複できません。');
+      own.add(key);
+    }
+    for (const { key } of parsed) terms.add(key);
+    return { id, version, keywords: parsed.map(({ keyword }) => keyword) };
   });
 }
 
@@ -227,7 +246,7 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
     const current = await ctx.db.prepare('SELECT version,provider,articles FROM assist_reply_policies ORDER BY version DESC LIMIT 1')
       .first<Policy>();
     if (!current) return missing();
-    const articles: Selection[] = JSON.parse(current.articles);
+    const articles: ReplySelection[] = normalizeReplySelections(JSON.parse(current.articles));
     const modeInfoQuery = ctx.db.prepare(`SELECT CASE WHEN m.scopes IS NOT NULL THEN 'limited' ELSE m.mode END AS mode,
         CASE WHEN m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
           WHERE json_extract(x.value,'$.action')='answer' AND json_extract(x.value,'$.policy')=r.version)
@@ -314,7 +333,7 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
       const article = found.find(a => a.id === item.id && a.version === item.version);
       if (!article || !approvedText(article)) return invalid('自動返信に利用できる全社公開記事の最新版を選択してください。');
       if(check.blocked.has(item.id)) return invalid('規程の見直し対象です。修正・レビュー済みの公開版を確認してください。');
-      if (!keywordIn(article.title.normalize('NFKC').toLowerCase(), item.keyword)) {
+      if (!item.keywords.every(keyword => keywordIn(article.title.normalize('NFKC').toLowerCase(), keyword))) {
         return invalid('記事のタイトルに含まれるキーワードを指定してください。');
       }
     }

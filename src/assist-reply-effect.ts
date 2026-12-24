@@ -1,5 +1,5 @@
 import { restrictedReply, supported } from './assist-auto-reply.js';
-import { caution, type Ticket } from './assist-common.js';
+import { caution, normalizeReplySelections, type ReplySelection, type Ticket } from './assist-common.js';
 import { localAdvice } from './assist-local.js';
 import { matchPolicy } from './assist-regulations.js';
 import { draftEvidence } from './assist-search.js';
@@ -17,7 +17,6 @@ type Case=Ticket & {
   code:string|null;edition:string|null;original:string;quote:string;answers:string|null;
   prior:string;approved:string;provider:string;stamp:string;
 };
-type Selection={id:string;version:number;keyword:string};
 type Counts={replies:number;responded:number;requested:number;resolved:number;reopened:number;
   firstAt:string|null;lastAt:string|null};
 
@@ -71,11 +70,11 @@ async function assess(ctx:Context,row:Case):Promise<{status:'unchanged'|'unavail
   const article=check.articles[0];
   if(!article || check.blocked.size) return unavailable;
   if(article.version<=row.revision) return unchanged;
-  const approved:Selection[]=JSON.parse(row.approved);
+  const approved:ReplySelection[]=normalizeReplySelections(JSON.parse(row.approved));
   const live=approved.find(a=>a.id===article.id && a.version===article.version);
-  // Before reapproval the original keyword is hypothetical. Never grant
+  // Before reapproval the original keywords are hypothetical. Never grant
   // permission, discard another selection, or invoke an external provider.
-  const prior=(JSON.parse(row.prior) as Selection[]).find(a=>a.id===article.id && a.version===row.revision);
+  const prior=normalizeReplySelections(JSON.parse(row.prior)).find(a=>a.id===article.id && a.version===row.revision);
   const evidence=await draftEvidence(db,row.requester_id,ticket.title+'\n'+row.description);
   if(!prior || evidence.sourceConflict || await matchPolicy(db,ticket)) return held;
   const selections=[...approved.filter(a=>a.id!==article.id),live??{...prior,version:article.version}];

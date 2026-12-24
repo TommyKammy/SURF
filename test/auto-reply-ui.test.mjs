@@ -214,7 +214,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await evaluate('window.confirm = () => true');
     await save();
     await saved();
-    assert.deepEqual((await read()).articles, [approval]);
+    assert.deepEqual((await read()).articles, [{ id: approval.id, version: 1, keywords: [approval.keyword] }]);
 
     const revised = 'プロジェクトのルートで npm ci を実行し、ビルドを再試行します。';
     await app.db.batch([version(approval.id, 2, title, revised), app.db.prepare(
@@ -223,13 +223,18 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:375, height:860, deviceScaleFactor:1, mobile:false });
     await evaluate("location.hash='#assist?view=reply&mobile=1'");
     await wait(`!!${form}?.querySelector('.reply-stale')`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-keyword-chip]').dataset.keywordChip`), approval.keyword);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-remove-keyword]')`), null);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-add-keyword]')`), null);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-keyword]')`), null);
+    assert.ok(await evaluate(`!!${form}.querySelector('[data-article] [data-remove]')`));
     await evaluate(`${host}.open=true`);
     assert.doesNotMatch(await evaluate(`${host}.innerText`), /再試行/);
     await set('provider', 'off');
     await save();
     await saved();
     assert.equal((await read()).provider, 'off');
-    assert.deepEqual((await read()).articles, [approval]);
+    assert.deepEqual((await read()).articles, [{ id: approval.id, version: 1, keywords: [approval.keyword] }]);
     await set('provider', 'local');
     await save();
     assert.match(await evaluate(`${form}.querySelector('[data-policy-error]').textContent`), /unavailable/);
@@ -244,7 +249,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     await save();
     await saved();
     assert.match(await evaluate('window.question'), /TypeScript.*v2/);
-    assert.deepEqual((await read()).articles, [{ ...approval, version:2 }]);
+    assert.deepEqual((await read()).articles, [{ id: approval.id, version: 2, keywords: [approval.keyword] }]);
   } finally {
     await cdp?.close();
     await stopChrome(chrome);

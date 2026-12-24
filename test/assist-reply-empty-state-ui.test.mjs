@@ -182,18 +182,140 @@ test('Chrome: initial data guides an administrator from the empty reply state th
     assert.equal(await evaluate(`${form}.querySelector('[data-step-compact="method"]').hidden`), true);
     assert.equal(await evaluate(`document.activeElement === ${form}.querySelector('[data-article="${publishedId}"] input')`), true);
     await until(`!!${form}.querySelector('[data-article="${publishedId}"] [data-keyword="プリンター"]')`);
-    await evaluate(`${form}.querySelector('[data-article="${publishedId}"] [data-keyword="プリンター"]').click()`);
-    assert.equal(await evaluate(`${form}.querySelector('[data-article="${publishedId}"] input').value`), 'プリンター');
+    const row = `[data-article="${publishedId}"]`;
+    const chips = () => evaluate(`[...${form}.querySelectorAll('${row} [data-keyword-chip]')].map(el => el.dataset.keywordChip)`);
+    const pressed = word => evaluate(`${form}.querySelector('${row} [data-keyword="${word}"]').getAttribute('aria-pressed')`);
+    const inputValue = () => evaluate(`${form}.querySelector('${row} input[name="keyword"]').value`);
+    const setManual = value => evaluate(`(() => {
+      const input=${form}.querySelector('${row} input[name="keyword"]');
+      input.focus();
+      input.value=${JSON.stringify(value)};
+      input.dispatchEvent(new InputEvent('input',{bubbles:true,data:${JSON.stringify(value)},inputType:'insertText'}));
+    })()`);
+    const enterKeyword = async (options = {}) => evaluate(`(() => {
+      const input=${form}.querySelector('${row} input[name="keyword"]');
+      input.focus();
+      const event=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true,isComposing:${Boolean(options.composing)}});
+      ${options.keyCode ? `Object.defineProperty(event,'keyCode',{value:${options.keyCode}});` : ''}
+      input.dispatchEvent(event);
+      return { prevented:event.defaultPrevented, value:input.value, active:document.activeElement===input };
+    })()`);
+    assert.deepEqual(await chips(), []);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword-required]').hidden`), false);
+    assert.equal(await evaluate(`${form}.querySelector('${row} input[name="keyword"]').required`), false);
+    await evaluate(fillTrial(jaCopy.trialTitlePlaceholder, jaCopy.trialDescriptionPlaceholder));
+    await evaluate(`${form}.querySelector('[data-trial]').click()`);
+    await until(`!${form}.querySelector('[data-trial-result]').hidden && ${form}.querySelector('[data-trial-result]').innerText.includes(${JSON.stringify(jaCopy.keywordsRequired)})`);
+    await evaluate(`${form}.requestSubmit()`);
+    await until(`!${form}.querySelector('[data-policy-error]').hidden`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-policy-error]').innerText`), jaCopy.keywordsRequired);
 
-    // The placeholder example becomes an automatic reply candidate with the template excerpt.
+    // Candidate buttons add and remove independently without clearing other choices.
+    await evaluate(`${form}.querySelector('${row} [data-keyword="プリンター"]').click()`);
+    assert.deepEqual(await chips(), ['プリンター']);
+    assert.equal(await evaluate(`${form}.querySelector('${row} input[name="keyword"]').value`), '');
+    assert.equal(await pressed('プリンター'), 'true');
+    await evaluate(`${form}.querySelector('${row} [data-keyword="対処手順"]').click()`);
+    assert.deepEqual(await chips(), ['プリンター', '対処手順']);
+    assert.equal(await pressed('プリンター'), 'true');
+    assert.equal(await pressed('対処手順'), 'true');
+    await evaluate(`${form}.querySelector('${row} [data-keyword="対処手順"]').click()`);
+    assert.deepEqual(await chips(), ['プリンター']);
+    assert.equal(await pressed('プリンター'), 'true');
+    assert.equal(await pressed('対処手順'), 'false');
+    await evaluate(`${form}.querySelector('${row} [data-keyword="対処手順"]').click()`);
+    await evaluate(`${form}.querySelector('${row} [data-keyword="用紙切れ"]').click()`);
+    assert.deepEqual(await chips(), ['プリンター', '対処手順', '用紙切れ']);
+
+    // Removing a chip with × focuses the next remove control, then the input.
+    const removedFirst = await evaluate(`(() => {
+      const button=${form}.querySelector('${row} [data-keyword-chip="プリンター"] [data-remove-keyword]');
+      const label=button.getAttribute('aria-label');
+      button.click();
+      return { label, next:document.activeElement?.dataset?.removeKeyword ?? null };
+    })()`);
+    assert.equal(removedFirst.label, '「プリンター」を削除');
+    assert.equal(removedFirst.next, '対処手順');
+    assert.deepEqual(await chips(), ['対処手順', '用紙切れ']);
+    const removedLast = await evaluate(`(() => {
+      const button=${form}.querySelector('${row} [data-keyword-chip="用紙切れ"] [data-remove-keyword]');
+      button.click();
+      return { name:document.activeElement?.name, tag:document.activeElement?.tagName };
+    })()`);
+    assert.deepEqual(removedLast, { name: 'keyword', tag: 'INPUT' });
+    assert.deepEqual(await chips(), ['対処手順']);
+
+    // Candidate clicks preserve manual text; Enter and the add button add chips.
+    await setManual('切れの');
+    await evaluate(`${form}.querySelector('${row} [data-keyword="プリンター"]').click()`);
+    assert.deepEqual(await chips(), ['対処手順', 'プリンター']);
+    assert.equal(await inputValue(), '切れの');
+    await setManual('');
+    await setManual('紙切れ');
+    const entered = await enterKeyword();
+    assert.deepEqual(entered, { prevented: true, value: '', active: true });
+    assert.deepEqual(await chips(), ['対処手順', 'プリンター', '紙切れ']);
+    await setManual('TS');
+    await enterKeyword();
+    assert.equal(await inputValue(), 'TS');
+    assert.match(await evaluate(`${form}.querySelector('${row} [data-keyword-error]').innerText`), /3〜48/);
+    assert.deepEqual(await chips(), ['対処手順', 'プリンター', '紙切れ']);
+    await setManual('紙切れ');
+    await evaluate(`${form}.querySelector('${row} [data-add-keyword]').click()`);
+    assert.equal(await inputValue(), '紙切れ');
+    assert.match(await evaluate(`${form}.querySelector('${row} [data-keyword-error]').innerText`), /すでに選択/);
+    assert.deepEqual(await chips(), ['対処手順', 'プリンター', '紙切れ']);
+    await setManual('');
+
+    // Unusable leftover text stops both trial and save, and is never dropped silently.
+    await setManual('存在しない語');
+    await evaluate(`${form}.querySelector('[data-trial]').click()`);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword-error]').innerText`), jaCopy.invalidTerm);
+    assert.equal(await evaluate(`${form}.querySelector('[data-trial-result]').innerText`), jaCopy.invalidTerm);
+    assert.equal(await evaluate('document.activeElement.name'), 'keyword');
+    await evaluate(`${form}.requestSubmit()`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-policy-error]').innerText`), jaCopy.invalidTerm);
+    assert.equal(await inputValue(), '存在しない語');
+    assert.equal(await evaluate(`${host}.hasAttribute('data-dirty')`), true);
+    await setManual('');
+
+    // IME composition Enter is ignored and preserves the pending text.
+    await setManual('切れの');
+    const composing = await enterKeyword({ composing: true });
+    assert.equal(composing.prevented, false);
+    assert.equal(composing.value, '切れの');
+    assert.deepEqual(await chips(), ['対処手順', 'プリンター', '紙切れ']);
+    const keyCode229 = await enterKeyword({ keyCode: 229 });
+    assert.equal(keyCode229.prevented, false);
+    assert.equal(keyCode229.value, '切れの');
+    assert.deepEqual(await chips(), ['対処手順', 'プリンター', '紙切れ']);
+    assert.equal(await evaluate(`${host}.hasAttribute('data-dirty')`), true);
+
+    // Pending manual text counts for trial and save, while the inquiry example stays.
+    await evaluate(`(() => {
+      window.__trialPayloads=[];
+      const real=window.fetch.bind(window);
+      window.__restoreFetch=real;
+      window.fetch=(input,init={})=>{
+        const url=typeof input==='string'?input:input.url;
+        if(url.endsWith('/api/v1/assist/auto-reply-trial') && (init.method??'GET').toUpperCase()==='POST') {
+          window.__trialPayloads.push(JSON.parse(init.body));
+        }
+        return real(input,init);
+      };
+    })()`);
     await evaluate(fillTrial(jaCopy.trialTitlePlaceholder, jaCopy.trialDescriptionPlaceholder));
     await evaluate(`${form}.querySelector('[data-trial]').click()`);
     await until(`!${form}.querySelector('[data-trial-result]').hidden && ${form}.querySelector('[data-trial-result]').innerText.includes('返信候補になる')`);
+    const trialPayloads = await evaluate('window.__trialPayloads');
+    assert.deepEqual(trialPayloads.at(-1).articles[0].keywords, ['対処手順', 'プリンター', '紙切れ', '切れの']);
+    await evaluate('window.fetch=window.__restoreFetch; delete window.__restoreFetch');
     const replyResult = await evaluate(`${form}.querySelector('[data-trial-result]').innerText`);
     assert.match(replyResult, /承認済みの記事と一致/);
     assert.match(replyResult, /用紙トレイを開けて用紙を補充します。/);
+    assert.equal(await inputValue(), '切れの');
 
-    // Existing first-enable confirmation is kept, saves to Observe only, and stays within 390px/dark.
+    // Existing first-enable confirmation is kept, saves pending text and stays within 390px/dark.
     await evaluate(`(() => {
       window.__confirms=[];
       window.confirm=message => { window.__confirms.push(message); return true; };
@@ -205,18 +327,76 @@ test('Chrome: initial data guides an administrator from the empty reply state th
     const confirms = await evaluate('window.__confirms');
     assert.ok(confirms.length >= 1);
     assert.match(confirms[0], /プリンター 用紙切れの対処手順/);
+    assert.match(confirms[0], /プリンター 用紙切れの対処手順 v1 · 対処手順、プリンター、紙切れ、切れの/);
     assert.match(confirms[0], /観測のみ/);
     const saved = await app.db.prepare('SELECT provider,articles FROM assist_reply_policies ORDER BY version DESC LIMIT 1').first();
     assert.equal(saved.provider, 'local');
-    assert.deepEqual(JSON.parse(saved.articles), [{ id: publishedId, version: 1, keyword: 'プリンター' }]);
+    assert.deepEqual(JSON.parse(saved.articles), [
+      { id: publishedId, version: 1, keywords: ['対処手順', 'プリンター', '紙切れ', '切れの'] },
+    ]);
     assert.equal((await app.db.prepare('SELECT mode FROM assist_modes ORDER BY version DESC LIMIT 1').first()).mode, 'shadow');
+
+    // Reopening the settings reloads every saved keyword as chips.
+    await evaluate("location.hash='#home'");
+    await until(`!${form}`);
+    await evaluate("location.hash='#assist?view=reply'");
+    await until(`!!${form} && !!${form}.querySelector('${row}')`);
+    assert.deepEqual(await chips(), ['対処手順', 'プリンター', '紙切れ', '切れの']);
+    assert.equal(await inputValue(), '');
+    assert.equal(await evaluate(`${host}.hasAttribute('data-dirty')`), false);
     assert.match(await evaluate(`${form}.querySelector('[data-save-effect]').innerText`), /観測のみ/);
 
+    // Keyboard input and activation reach the 8-keyword limit, disabling additions.
+    for (const keyword of ['リンター', 'ンター', 'れの対', 'の対処']) {
+      await evaluate(`${form}.querySelector('${row} input[name="keyword"]').focus()`);
+      await cdp.send('Input.insertText', { text: keyword });
+      await cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+      });
+      await cdp.send('Input.dispatchKeyEvent', {
+        type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+      });
+      await until(`${form}.querySelectorAll('${row} [data-keyword-chip]').length === ${5 + ['リンター', 'ンター', 'れの対', 'の対処'].indexOf(keyword)}`);
+    }
+    assert.deepEqual(await chips(), [
+      '対処手順', 'プリンター', '紙切れ', '切れの', 'リンター', 'ンター', 'れの対', 'の対処',
+    ]);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword="用紙切れ"]').disabled`), true);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword="プリンター"]').disabled`), false);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-add-keyword]').disabled`), true);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword-limit]').hidden`), false);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword-limit]').innerText`), jaCopy.keywordLimit);
+    await evaluate(`${form}.querySelector('${row} [data-keyword="用紙切れ"]').click()`);
+    assert.equal((await chips()).length, 8);
+    await setManual('用紙切れ');
+    await enterKeyword();
+    assert.equal((await chips()).length, 8);
+    assert.equal(await inputValue(), '用紙切れ');
+    assert.match(await evaluate(`${form}.querySelector('${row} [data-keyword-error]').innerText`), /8件まで/);
+    await setManual('');
+
+    // 390px and dark mode stay within the viewport even with eight chips.
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await evaluate("document.documentElement.dataset.theme='dark'");
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 390'), true);
     assert.equal(await evaluate(`${host}.scrollWidth <= ${host}.clientWidth + 1`), true);
+    assert.notEqual(await evaluate("getComputedStyle(document.body).backgroundColor"), 'rgb(255, 255, 255)');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+
+    // Keyboard activation of a chip's × removes it and re-enables additions.
+    await evaluate(`${form}.querySelector('${row} [data-keyword-chip="の対処"] [data-remove-keyword]').focus()`);
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r',
+      windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+    });
+    await cdp.send('Input.dispatchKeyEvent', {
+      type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+    });
+    await until(`${form}.querySelectorAll('${row} [data-keyword-chip]').length === 7`);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword="用紙切れ"]').disabled`), false);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-add-keyword]').disabled`), false);
+    assert.equal(await evaluate(`${form}.querySelector('${row} [data-keyword-limit]').hidden`), true);
+    assert.equal(await evaluate(`document.activeElement === ${form}.querySelector('${row} input[name="keyword"]')`), true);
 
     // Removing the last article keeps the method save area available for stopping.
     await evaluate(`${form}.querySelector('[data-article="${publishedId}"] [data-remove]').click()`);
@@ -310,6 +490,16 @@ test('Chrome: English empty state, fold, search miss and template example contai
     await until(`!!${form}.querySelector('[data-candidate][data-focus="true"][data-state="available"]')`);
     assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-focus="true"]').innerText`), /Printer out of paper troubleshooting/);
     assert.deepEqual(await leftoverFor('#main'), []);
+    await evaluate(`${form}.querySelector('[data-candidate][data-focus="true"] [data-add]').click()`);
+    await until(`!!${form}.querySelector('[data-article] [data-keyword]')`);
+    assert.deepEqual(await leftoverFor('#main'), []);
+    const enKeyword = await evaluate(`${form}.querySelector('[data-article] [data-keyword]').dataset.keyword`);
+    await evaluate(`${form}.querySelector('[data-article] [data-keyword]').click()`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-keyword-chip]').dataset.keywordChip`), enKeyword);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-remove-keyword]').getAttribute('aria-label')`), `Remove “${enKeyword}”`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-add-keyword]').innerText`), 'Add');
+    assert.match(await evaluate(`${form}.querySelector('[data-article] [data-keyword-limit]').innerText`), /Up to 8 keywords/);
+    assert.deepEqual(await leftoverFor('#main'), []);
   });
 });
 
@@ -378,7 +568,8 @@ test('Chrome: no-article trial renders ready, not-ready and unusable suggestions
     assert.match(ready, /この記事を追加/);
     await evaluate(`${form}.querySelector('[data-trial-suggestion][data-status="ready"] [data-trial-add]').click()`);
     await until(`!!${form}.querySelector('[data-article="${readyId}"]')`);
-    assert.equal(await evaluate(`${form}.querySelector('[data-article="${readyId}"] input').value`), 'uisuggestready');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="${readyId}"] input').value`), '');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="${readyId}"] [data-keyword-chip]').dataset.keywordChip`), 'uisuggestready');
     assert.equal(await evaluate(`${form}.querySelector('[data-article="${readyId}"] .reply-excerpt').innerText`), '手順を実行します。');
     assert.equal(await evaluate(`${form}.elements.title.value`), 'UiSuggestReady Alpha');
     assert.equal(await evaluate(`${form}.elements.description.value`), '状況を確認したいです。');
@@ -461,7 +652,8 @@ test('Chrome: a ready suggestion outside the 30-candidate list still shows its e
     await evaluate(`${form}.querySelector('[data-trial-suggestion][data-id="${targetId}"] [data-trial-add]').click()`);
     await until(`!!${form}.querySelector('[data-article="${targetId}"]')`);
     assert.equal(await evaluate(`${form}.querySelector('[data-article="${targetId}"] .reply-excerpt').innerText`), excerpt);
-    assert.equal(await evaluate(`${form}.querySelector('[data-article="${targetId}"] input').value`), 'overflowtarget');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="${targetId}"] input').value`), '');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="${targetId}"] [data-keyword-chip]').dataset.keywordChip`), 'overflowtarget');
     await evaluate(`(() => {
       window.confirm=() => true;
       const p=${form}.elements.provider;
@@ -471,7 +663,7 @@ test('Chrome: a ready suggestion outside the 30-candidate list still shows its e
     await until(`!${host}.hasAttribute('data-dirty')`);
     const saved = await app.db.prepare('SELECT provider,articles FROM assist_reply_policies ORDER BY version DESC LIMIT 1').first();
     assert.equal(saved.provider, 'local');
-    assert.deepEqual(JSON.parse(saved.articles), [{ id: targetId, version: 1, keyword: 'overflowtarget' }]);
+    assert.deepEqual(JSON.parse(saved.articles), [{ id: targetId, version: 1, keywords: ['overflowtarget'] }]);
     assert.equal(await evaluate(`${form}.querySelector('[data-article="${targetId}"] .reply-excerpt').innerText`), excerpt);
   });
 });

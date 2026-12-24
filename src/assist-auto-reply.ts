@@ -1,6 +1,6 @@
 import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
 import { metered } from './assist-usage.js';
-import { inScope, dialogueScope, caution, keptOutcome, keyFor, keywordIn, models, unattended, withinBudget, type Db, type Provider, type Ticket } from './assist-common.js';
+import { inScope, dialogueScope, caution, keptOutcome, keyFor, keywordIn, models, normalizeReplySelections, unattended, withinBudget, type Db, type Provider, type ReplySelection, type Ticket } from './assist-common.js';
 import { efforts, providerAdvice } from './assist-provider.js';
 import { approvedText, restrictedText } from './assist-reply-policy.js';
 import { samePublication, searchTerms, type AssistArticle } from './assist-search.js';
@@ -8,7 +8,6 @@ import { activeActor, staffTicket, statement, type Context } from './store.js';
 import type { Env } from './identity.js';
 
 type AutomaticTicket = Ticket & { run:string; dialogue:number; providerInput?:{title:string;description:string}; shadow:number; reply_provider:Provider|null; approvals:string|null };
-type Selection = { id:string; version:number; keyword:string };
 
 export type ReplyReason =
   | 'matched'
@@ -38,16 +37,22 @@ export type ReplyDecision =
   | { outcome:'reply'; reason:'matched'; article:AssistArticle; excerpt:string }
   | { outcome:'no_reply'; reason:FailureReason; related?: ReplyArticleRef };
 
-// Require two independent title terms, including the administrator's keyword.
-// Neither a substring nor an error code for a different procedure suffices.
-function strongMatchDecision(ticket: Ticket, approvals: Selection[], article: AssistArticle): FailureReason | null {
+// Require two independent title terms, including at least one selected keyword
+// that would qualify on its own. Keywords on the same article are alternatives;
+// a match on another article is ambiguity.
+function strongMatchDecision(ticket: Ticket, approvals: ReplySelection[], article: AssistArticle): FailureReason | null {
   const title = ticket.title.normalize('NFKC').toLowerCase();
   const text = title + '\n' + ticket.description.normalize('NFKC').toLowerCase();
-  const matches = approvals.filter(item => keywordIn(text, item.keyword));
-  if (matches.length !== 1) return matches.length ? 'multiple_keywords' : 'keyword_mismatch';
-  const { id, version, keyword } = matches[0];
-  if (id !== article.id || version !== article.version) return 'top_article_mismatch';
-  if (!keywordIn(title, keyword)) return 'keyword_not_in_title';
+  const matched = approvals.map((item) => ({
+    item,
+    keywords: item.keywords.filter((keyword) => keywordIn(text, keyword)),
+  })).filter((item) => item.keywords.length > 0);
+  if (matched.length === 0) return 'keyword_mismatch';
+  if (matched.length > 1) return 'multiple_keywords';
+  const { item, keywords } = matched[0];
+  if (item.id !== article.id || item.version !== article.version) return 'top_article_mismatch';
+  const titleKeywords = keywords.filter((keyword) => keywordIn(title, keyword));
+  if (titleKeywords.length === 0) return 'keyword_not_in_title';
   const headline = article.title.normalize('NFKC').toLowerCase();
   const terms = searchTerms(headline, false);
   const codes = terms.filter(term => /[a-z]/.test(term) && /\d/.test(term));
@@ -55,11 +60,15 @@ function strongMatchDecision(ticket: Ticket, approvals: Selection[], article: As
   if (codes.length && (text.match(/\b[a-z]{1,12}[-_]?\d{3,}\b/g) ?? []).some(code => !codes.includes(code))) {
     return 'error_code_mismatch';
   }
-  return terms.some(term => !keyword.toLowerCase().includes(term) && !term.includes(keyword.toLowerCase())
-    && !/^\d+$/.test(term) && keywordIn(title, term)) ? null : 'other_title_term_missing';
+  if (titleKeywords.some((keyword) => {
+    const word = keyword.toLowerCase();
+    return terms.some(term => !word.includes(term) && !term.includes(word)
+      && !/^\d+$/.test(term) && keywordIn(title, term));
+  })) return null;
+  return 'other_title_term_missing';
 }
 
-function strongMatch(ticket: Ticket, approvals: Selection[], article: AssistArticle) {
+function strongMatch(ticket: Ticket, approvals: ReplySelection[], article: AssistArticle) {
   return strongMatchDecision(ticket, approvals, article) === null;
 }
 
@@ -104,7 +113,7 @@ export function replyDecision(ticket:Ticket, approvals:string, local:{decision:s
       related: { id: competing.id, version: competing.version, title: competing.title },
     };
   }
-  const failure = strongMatchDecision(ticket, JSON.parse(approvals), article);
+  const failure = strongMatchDecision(ticket, normalizeReplySelections(JSON.parse(approvals)), article);
   if (failure) {
     return {
       outcome:'no_reply',
@@ -124,7 +133,8 @@ export function supported(ticket:Ticket, approvals:string, local:{decision:strin
 
 async function ask(db:Db, ticket:AutomaticTicket, approvals:string) {
   const text = (ticket.title + '\n' + ticket.description).normalize('NFKC').toLowerCase();
-  const known = (JSON.parse(approvals) as Selection[]).some(item => keywordIn(text,item.keyword));
+  const known = normalizeReplySelections(JSON.parse(approvals))
+    .some(item => item.keywords.some(keyword => keywordIn(text, keyword)));
   const result = await db.prepare(`INSERT INTO assist_dialogs(ticket_id,run_id,question,started_at)
     SELECT t.id,s.id,?,? FROM assist_reply_jobs j JOIN tickets t ON t.id=j.ticket_id
     JOIN ticket_assist_runs s ON s.id=j.run_id AND s.ticket_id=t.id

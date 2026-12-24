@@ -23,7 +23,7 @@ const en={
   title:'Re-evaluate a reply',back:'Back to reviews',ticket:'Open ticket',
   intro:'Check the original request against current sources locally. No external AI calls or replies are sent.',
   old:'Original reply',now:'Current candidate',enabled:'Approved for auto-reply',disabled:'No auto-reply approval',
-  trial:'Tested with the original keyword.',unchanged:'No newer published revision.',
+  trial:'Tested with the original keywords.',unchanged:'No newer published revision.',
   unavailable:'The current revision is unpublished, suspended or ineligible for replies.',
   held:'Re-evaluation paused. A single safe answer from the same source could not be verified.',
   verdict:'Rate the candidate',better:'Better',same:'Same',worse:'Worse',choose:'Choose a rating',record:'Record rating',

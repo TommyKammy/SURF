@@ -127,7 +127,8 @@ test('Chrome: reply editor has four ordered sections, unified searchable list, k
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] .reply-excerpt').textContent`), '手順1を実行します。');
     assert.ok(await evaluate(`${form}.querySelectorAll('[data-article="a1"] [data-keyword]').length`) > 0);
     await evaluate(`${form}.querySelector('[data-article="a1"] [data-keyword="guide"]').click()`);
-    assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] input').value`), 'guide');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] input').value`), '');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] [data-keyword-chip]').dataset.keywordChip`), 'guide');
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a1"] [data-keyword="guide"]').getAttribute('aria-pressed')`), 'true');
 
     // Duplicate keyword names the other article before saving.
@@ -140,6 +141,8 @@ test('Chrome: reply editor has four ordered sections, unified searchable list, k
     assert.match(await evaluate(`${form}.querySelector('[data-article="a1"] [data-duplicate]').textContent`), /WidgetMark Guide/);
     await evaluate(`(() => { const k=${form}.querySelector('[data-article="a2"] input'); k.value='WidgetMark'; k.dispatchEvent(new Event('input',{bubbles:true})); })()`);
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a2"] [data-duplicate]').hidden`), true);
+    await evaluate(`${form}.querySelector('[data-article="a2"] [data-add-keyword]').click()`);
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="a2"] [data-keyword-chip]').dataset.keywordChip`), 'WidgetMark');
     assert.equal(await evaluate(`${form}.querySelector('[data-article="a2"] [data-keyword="widgetmark"]').getAttribute('aria-pressed')`), 'true');
 
     // A title without two independent terms explains why there is no suggestion.
@@ -206,7 +209,8 @@ test('Chrome: trial result ignores late responses, shows external/mode notes and
     await loginAdmin(evaluate, until, app.url.origin);
     await evaluate("location.hash='#assist?view=reply'");
     await until(`!!${form} && !!${form}.querySelector('[data-article="trial-a"]')`);
-    assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] input').value`), 'TypeScript');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] [data-keyword-chip]').dataset.keywordChip`), 'TypeScript');
+    assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] input[name="keyword"]').value`), '');
     assert.match(await evaluate(`${form}.querySelector('[data-save-effect]').innerText`), /観測のみ/);
     assert.doesNotMatch(await evaluate(`${form}.querySelector('[data-save-effect]').innerText`), /送信され得ます/);
     await evaluate(`(() => {

@@ -60,7 +60,7 @@ async function replySuggestions(
     for (const candidate of replyKeywords(full.title)) {
       const decision = replyDecision(
         ticket,
-        JSON.stringify([{ id: full.id, version: full.version, keyword: candidate }]),
+        JSON.stringify([{ id: full.id, version: full.version, keywords: [candidate] }]),
         { decision: advice.action, articles },
       );
       if (decision.outcome === 'reply') { keyword = candidate; break; }
@@ -130,7 +130,7 @@ export async function autoReplyTrial(ctx: Context, env: Env) {
       if (check.blocked.has(item.id)) {
         return invalid('規程の見直し対象です。修正・レビュー済みの公開版を確認してください。');
       }
-      if (!keywordIn(article.title.normalize('NFKC').toLowerCase(), item.keyword)) {
+      if (!item.keywords.every(keyword => keywordIn(article.title.normalize('NFKC').toLowerCase(), keyword))) {
         return invalid('記事のタイトルに含まれるキーワードを指定してください。');
       }
     }

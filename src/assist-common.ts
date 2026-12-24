@@ -9,6 +9,27 @@ export type Ticket = {
   title: string; description: string; kind: string; priority: number; eligible: number; structured?: number; assignee_id?: string | null;
   application?: string | null;
 };
+export type ReplySelection = { id: string; version: number; keywords: string[] };
+
+// Stored settings can still contain legacy single-keyword selections. Convert
+// every read to the current multi-keyword shape without rewriting history.
+export function normalizeReplySelections(raw: unknown): ReplySelection[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((value) => {
+    if (!value || typeof value !== 'object') return [];
+    const item = value as { id?: unknown; version?: unknown; keyword?: unknown; keywords?: unknown };
+    if (typeof item.id !== 'string' || typeof item.version !== 'number'
+      || !Number.isSafeInteger(item.version)) return [];
+    const values = Array.isArray(item.keywords)
+      ? item.keywords
+      : typeof item.keyword === 'string' ? [item.keyword] : [];
+    return [{
+      id: item.id,
+      version: item.version,
+      keywords: values.filter((keyword): keyword is string => typeof keyword === 'string'),
+    }];
+  });
+}
 export const providers = ['openai','opencode-go'] as const;
 export const models = { local: 'local-extractive-v2', ...defaultModels };
 export const keyFor = (env: Env, provider: AssistProvider) =>

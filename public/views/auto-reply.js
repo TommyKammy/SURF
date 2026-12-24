@@ -64,10 +64,17 @@ const copy = {
     createArticleLink: 'ナレッジ記事を作成',
     focusMissing: '指定した記事は全社公開の公開済み記事ではないため、自動返信に使えません。',
     hint: '最大8件まで選べます。',
-    keyword: 'キーワード', excerpt: '返信に使う抜粋', stale: 'この版は利用できません。削除して公開中の版を追加してください。',
+    excerpt: '返信に使う抜粋', stale: 'この版は利用できません。削除して公開中の版を追加してください。',
     required: '自動返信を有効にするには記事を追加してください。',
-    invalidTerm: '記事タイトルから3〜48文字を選んでください。数字と記号だけのキーワードは使えません。',
-    invalid: '記事またはキーワードが重複しています。記事は8件まで選択できます。',
+    invalidTerm: '記事タイトルに含まれる3〜48文字のキーワードを選んでください。文字を1つ以上含め、改行や数字・記号だけの語は使えません。',
+    invalid: '記事は8件まで、キーワードは1記事につき1〜8件まで選択でき、重複はできません。',
+    keywordsRequired: 'キーワードを1件以上追加してください。',
+    keywordLimit: 'キーワードは1記事につき8件までです。追加するには不要なキーワードを削除してください。',
+    addKeyword: '追加',
+    selectedKeywordsLabel: '選択中のキーワード',
+    removeKeyword: '「{keyword}」を削除',
+    duplicateOwn: '「{keyword}」はこの記事ですでに選択されています。',
+    keywordSeparator: '、',
     missing: '選択した判定方法は利用できません。別の方法に変更するか、自動返信を停止してください。',
     discard: '自動返信の未保存の変更を破棄しますか？',
     confirm: '表示された版の抜粋を承認し、今後の起票時に依頼者への自動返信を有効にしますか？',
@@ -85,8 +92,8 @@ const copy = {
     reason_unknown: '理由を確認してください',
     reasonSeparator: '・',
     stepArticles: '記事を選ぶ', stepKeywords: 'キーワードを決める', stepTrial: '試す', stepMethod: '判定方法と保存',
-    keywordHint: '記事ごとに、タイトルに含まれる3〜48文字のキーワードを候補から選ぶか手入力します。件名と記事タイトルで、キーワードを含む2語以上が一致すると返信候補になります。更新した記事は再承認が必要です。',
-    keywordCandidatesLabel: '候補キーワード',
+    keywordHint: 'タイトルに含まれる3〜48文字の語を、候補から選ぶか手入力します。1記事につき8件まで選べ、どれか1つが一致すれば十分です。件名と記事タイトルで、一致したキーワードを含む2語以上が共通すると返信候補になります。別の記事のキーワードにも一致する問い合わせには返信しません。更新した記事は再承認が必要です。',
+    keywordCandidatesLabel: '候補キーワード', keywordCandidatesHint: '候補（押すと追加、もう一度押すと外れます）', keywordManual: '手入力で追加',
     keywordFew: 'タイトルに区別できる語が足りません。手入力でも追加できます。',
     noKeywords: '候補キーワードがありません。手入力で使える場合があります',
     cannotUse: 'この記事は自動返信には使えません',
@@ -136,7 +143,7 @@ const copy = {
       article_not_found: '問い合わせに一致する公開記事が見つかりません。',
       clarify_required: '適用できる手順を1つに絞れません。問い合わせ内容を具体的にしてください。',
       keyword_mismatch: '選択したキーワードが件名や詳細に含まれていません。',
-      multiple_keywords: '複数のキーワードが一致しています。キーワードを1つに絞ってください。',
+      multiple_keywords: '別の記事のキーワードも一致しています。記事どうしで重ならないキーワードにしてください。',
       keyword_not_in_title: '一致したキーワードが件名に含まれていません。',
       top_article_mismatch: '検索結果の最上位の記事が、選択した記事と異なります。',
       other_title_term_missing: '記事タイトルの別の語が件名に含まれていません。',
@@ -220,10 +227,17 @@ const copy = {
     createArticleLink: 'Create a knowledge article',
     focusMissing: 'The specified article is not a published company-wide article, so automatic replies cannot use it.',
     hint: 'You can select up to 8 articles.',
-    keyword: 'Keyword', excerpt: 'Reply excerpt', stale: 'This version is unavailable. Remove it and add the published version to approve it again.',
+    excerpt: 'Reply excerpt', stale: 'This version is unavailable. Remove it and add the published version to approve it again.',
     required: 'Add an article to enable automatic replies.',
-    invalidTerm: 'Use 3–48 characters from the title, including at least one letter.',
-    invalid: 'Select up to 8 articles. Each article and keyword must be unique.',
+    invalidTerm: 'Use 3–48 characters from the title, including at least one letter. Newlines and keywords with only numbers or symbols are not allowed.',
+    invalid: 'Select up to 8 articles and 1–8 unique keywords per article; duplicates are not allowed.',
+    keywordsRequired: 'Add at least one keyword.',
+    keywordLimit: 'Up to 8 keywords per article. Remove one before adding another.',
+    addKeyword: 'Add',
+    selectedKeywordsLabel: 'Selected keywords',
+    removeKeyword: 'Remove “{keyword}”',
+    duplicateOwn: '“{keyword}” is already selected for this article.',
+    keywordSeparator: ', ',
     missing: 'This method is unavailable. Change it or turn off automatic replies.',
     discard: 'Discard unsaved automatic reply settings?',
     confirm: 'Approve the excerpts for these versions and enable automatic replies to requesters on new tickets?',
@@ -241,8 +255,8 @@ const copy = {
     reason_unknown: 'Review the reason',
     reasonSeparator: ', ',
     stepArticles: 'Choose articles', stepKeywords: 'Choose keywords', stepTrial: 'Try an example', stepMethod: 'Method and save',
-    keywordHint: 'For each article, choose a 3–48 character keyword from its title or type one manually. The subject and article title must share at least two distinct terms, including the keyword. Updated articles need approval again.',
-    keywordCandidatesLabel: 'Suggested keywords',
+    keywordHint: 'Choose suggested keywords or type 3–48 characters from the title. You can select up to 8 per article, and any one of them is enough to match. The subject and article title must also share at least two distinct terms, including the matched keyword. No reply is sent if another article’s keyword matches too. Updated articles need approval again.',
+    keywordCandidatesLabel: 'Suggested keywords', keywordCandidatesHint: 'Suggestions (press to add, press again to remove)', keywordManual: 'Add your own',
     keywordFew: 'The title does not have enough distinct terms. You can still add it and type a keyword manually.',
     noKeywords: 'No suggested keywords. You may be able to use it by typing a keyword manually.',
     cannotUse: 'This article cannot be used for automatic replies',
@@ -291,8 +305,8 @@ const copy = {
       policy_stopped: 'The source article is stopped after a policy change, so no automatic reply is sent.',
       article_not_found: 'No published article matched the inquiry.',
       clarify_required: 'The applicable procedure cannot be narrowed to one article. Make the inquiry more specific.',
-      keyword_mismatch: 'The selected keyword is not in the subject or details.',
-      multiple_keywords: 'Multiple keywords match. Narrow the selection to one keyword.',
+      keyword_mismatch: 'None of the selected keywords appears in the subject or details.',
+      multiple_keywords: 'Keywords from another article also match. Use keywords that do not overlap between articles.',
       keyword_not_in_title: 'The matched keyword is not in the subject.',
       top_article_mismatch: 'The top search result differs from the selected article.',
       other_title_term_missing: 'Another term from the article title is not in the subject.',
@@ -333,9 +347,48 @@ export function approvedVersion(article, data) {
   return data.candidates.find(a => a.id === article.id && a.version === article.version);
 }
 
+export function replyKeywordKey(value) {
+  return String(value ?? '').normalize('NFKC').trim().toLowerCase();
+}
+
+// The API returns selected keywords under `keywords`; accept legacy test data
+// and old preferences without making this the server storage normalizer.
+export function articleKeywords(article) {
+  if (Array.isArray(article?.keywords)) return article.keywords.filter(keyword => typeof keyword === 'string');
+  return typeof article?.keyword === 'string' ? [article.keyword] : [];
+}
+
+export function replyKeywordSet(article) {
+  return articleKeywords(article).map(replyKeywordKey).filter(Boolean).sort();
+}
+
+export function sameReplyKeywords(a, b) {
+  const left = replyKeywordSet(a), right = replyKeywordSet(b);
+  return left.length === right.length && left.every((term, index) => term === right[index]);
+}
+
 export function replyKeywordPressed(value, keyword) {
-  const normalize = (text) => String(text ?? '').normalize('NFKC').trim().toLowerCase();
-  return normalize(value) === normalize(keyword);
+  const key = replyKeywordKey(keyword);
+  const values = Array.isArray(value) ? value : [value];
+  return values.some(item => replyKeywordKey(item) === key);
+}
+
+export function replyKeywordValid(raw, title = '') {
+  if (typeof raw !== 'string') return false;
+  const keyword = raw.normalize('NFKC').trim();
+  const key = keyword.toLowerCase();
+  if (keyword.length < 3 || keyword.length > 48 || [...key].length < 3 || key.length > 48
+    || !/\p{L}/u.test(key) || /[\r\n\0]/.test(key)) return false;
+  return !title || titleMatches(title, key);
+}
+
+export function replyKeywordChips(keywords = [], editable = true, c = replyCopy()) {
+  return `${keywords.length ? `<span class="muted" aria-hidden="true">${e(c.selectedKeywordsLabel)}</span>` : ''}<ul class="reply-keyword-chips" data-keyword-chips aria-label="${e(c.selectedKeywordsLabel)}">${keywords.map(keyword => {
+    const label = c.removeKeyword.replace('{keyword}', keyword);
+    return `<li class="reply-keyword-chip" data-keyword-chip="${e(keyword)}"><span data-no-i18n>${e(keyword)}</span>${editable
+      ? `<button type="button" class="reply-keyword-remove" data-remove-keyword="${e(keyword)}" aria-label="${e(label)}">×</button>`
+      : ''}</li>`;
+  }).join('')}</ul>`;
 }
 
 function blockedLink(article, c) {
@@ -373,19 +426,32 @@ function issueReasonLabels(reasons, c) {
 
 export function replyArticle(article, candidate, current = candidate) {
   const c = replyCopy();
-  const held = current?.blocked || (!candidate && current?.stoppedVersion === article.version);
+  const held = Boolean(current?.blocked) || (!candidate && current?.stoppedVersion === article.version);
   const reason = current?.blocked
     ? (current.blocked === 'stopped' ? c.suspended : (c[current.blocked] ?? c.impact))
     : c.reapprove;
   const title = candidate?.title ?? (held ? current.title : article.id);
-  const keywords = Array.isArray(candidate?.keywords) ? candidate.keywords : null;
-  const keyword = article.keyword ?? '';
-  const keywordOptions = keywords?.length
-    ? `<div class="reply-keyword-options" role="group" aria-label="${e(c.keywordCandidatesLabel)}">${keywords.map(k =>
-      `<button type="button" class="button secondary reply-keyword" data-keyword="${e(k)}" aria-pressed="${replyKeywordPressed(keyword, k)}">${e(k)}</button>`).join('')}</div>`
+  const suggestions = Array.isArray(candidate?.keywords) ? candidate.keywords : null;
+  const selected = articleKeywords(article);
+  const editable = Boolean(candidate) && !held;
+  const atLimit = selected.length >= 8;
+  const keywordOptions = editable && suggestions?.length
+    ? `<div><span class="muted">${e(c.keywordCandidatesHint)}</span><div class="reply-keyword-options" role="group" aria-label="${e(c.keywordCandidatesLabel)}">${suggestions.map(keyword => {
+      const pressed = replyKeywordPressed(selected, keyword);
+      return `<button type="button" class="button secondary reply-keyword" data-keyword="${e(keyword)}" aria-pressed="${pressed}"${atLimit && !pressed ? ' disabled' : ''}>${e(keyword)}</button>`;
+    }).join('')}</div></div>`
     : '';
-  const noKeywords = keywords !== null && keywords.length === 0
+  const noKeywords = editable && suggestions !== null && suggestions.length === 0
     ? `<p class="muted reply-keyword-note">${e(c.noKeywords)} <a href="#article/${encodeURIComponent(article.id)}?version=${e(article.version)}">${e(c.reviewTitle)}</a></p>`
+    : '';
+  const keywordEntry = editable
+    ? `<div class="reply-keyword-entry">
+        <label>${e(c.keywordManual)}<input name="keyword" maxlength="48" autocomplete="off" aria-describedby="reply-hint"></label>
+        <button type="button" class="button secondary" data-add-keyword${atLimit ? ' disabled' : ''}>${e(c.addKeyword)}</button>
+      </div>
+      <p class="form-error" data-keyword-error role="alert" hidden></p>
+      <p class="muted reply-keyword-note" data-keyword-required${selected.length ? ' hidden' : ''}>${e(c.keywordsRequired)}</p>
+      <p class="muted reply-keyword-note" data-keyword-limit${atLimit ? '' : ' hidden'}>${e(c.keywordLimit)}</p>`
     : '';
   return `<section class="reply-article" data-article="${e(article.id)}" data-version="${e(article.version)}" data-title="${e(candidate?.title ?? article.title ?? article.id)}">
     <div class="reply-article-heading">
@@ -397,9 +463,10 @@ export function replyArticle(article, candidate, current = candidate) {
     ${candidate && !held
       ? (candidate.body ? `<div><span class="muted">${c.excerpt}</span><p class="reply-excerpt" data-no-i18n>${e(candidate.body)}</p></div>` : '')
       : held ? '' : `<p class="reply-stale">${c.stale}</p>`}
-    <label>${c.keyword}<input name="keyword" required maxlength="48" aria-describedby="reply-hint" value="${e(keyword)}"${candidate ? '' : ' readonly'}></label>
+    <div data-keyword-chips-host>${replyKeywordChips(selected, editable, c)}</div>
     ${keywordOptions}
     ${noKeywords}
+    ${keywordEntry}
     <p class="reply-stale reply-duplicate" data-duplicate hidden></p>
   </section>`;
 }
@@ -595,7 +662,7 @@ export function autoReplyEditor(data) {
       <h3><span class="reply-step-number">2</span> ${e(c.stepKeywords)}</h3>
       <p class="muted" data-step-compact="keywords"${articles.length ? ' hidden' : ''}>${e(c.stepAddFirst)}</p>
       <div data-step-body="keywords"${articles.length ? '' : ' hidden'}>
-        <p class="muted">${e(c.keywordHint)}</p>
+        <p class="muted" id="reply-hint">${e(c.keywordHint)}</p>
         <div data-articles>${articles.map(a => replyArticle(a, approvedVersion(a, data), candidates.find(row => row.id === a.id))).join('')}</div>
       </div>
     </section>
@@ -643,9 +710,20 @@ export function autoReplyEditor(data) {
 export function replyFrom(form) {
   return {
     provider: form.elements.provider.value,
-    articles: [...form.querySelectorAll('[data-article]')].map(row => ({
-      id: row.dataset.article, version: Number(row.dataset.version), keyword: row.querySelector('input').value.trim(),
-    })),
+    articles: [...form.querySelectorAll('[data-article]')].map(row => {
+      const keywords = [...row.querySelectorAll('[data-keyword-chip]')]
+        .map(chip => chip.dataset.keywordChip ?? '').filter(Boolean);
+      const input = row.querySelector('input[name="keyword"]');
+      // Text left in the field counts as selected. Invalid text is kept so that
+      // replyIssue stops the save instead of silently discarding it.
+      if (input && !input.readOnly) {
+        const pending = input.value.normalize('NFKC').trim();
+        if (pending && !keywords.some(keyword => replyKeywordKey(keyword) === replyKeywordKey(pending))) {
+          keywords.push(pending);
+        }
+      }
+      return { id: row.dataset.article, version: Number(row.dataset.version), keywords };
+    }),
   };
 }
 
@@ -769,17 +847,23 @@ export function replyIssue({ provider, articles }, data) {
   if (articles.length > 8) return c.invalid;
   const ids = new Set(), terms = new Set();
   for (const article of articles) {
-    const { id, keyword } = article;
+    const { id } = article;
+    const keywords = articleKeywords(article);
     const candidate = approvedVersion(article, data);
     if (candidate?.blocked && provider !== 'off') return c.blocked;
-    if (!candidate && (provider !== 'off' || !data.articles.some(a =>
-      a.id === id && a.version === article.version && a.keyword === keyword))) return c.stale;
-    const key = keyword.normalize('NFKC').trim().toLowerCase();
-    if (keyword.length < 3 || keyword.length > 48 || [...key].length < 3 || key.length > 48
-      || !/\p{L}/u.test(key) || /[\r\n\0]/.test(key) || (candidate && !titleMatches(candidate.title, key))) return c.invalidTerm;
-    if (ids.has(id) || terms.has(key)) return c.invalid;
+    if (!candidate && (provider !== 'off' || !(data.articles ?? []).some(previous =>
+      previous.id === id && previous.version === article.version
+      && sameReplyKeywords(previous, article)))) return c.stale;
+    if (!keywords.length) return c.keywordsRequired;
+    if (keywords.length > 8) return c.keywordLimit;
+    if (ids.has(id)) return c.invalid;
     ids.add(id);
-    terms.add(key);
+    for (const keyword of keywords) {
+      if (!replyKeywordValid(keyword, candidate?.title ?? '')) return c.invalidTerm;
+      const key = replyKeywordKey(keyword);
+      if (terms.has(key)) return c.invalid;
+      terms.add(key);
+    }
   }
   return '';
 }
