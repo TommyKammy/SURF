@@ -2,6 +2,7 @@ import { escape as e, icon, options, number, t, visibility } from '../ui.js';
 import { markdown } from '../markdown.js';
 import { empty, errorSlot, header } from './common.js';
 import { articleLinks } from './lists.js';
+import { conditionChips, listBar, listFilterForm, listTabs, searchField } from './list-bar.js';
 
 export { articleLinks };
 
@@ -39,11 +40,16 @@ function draftLinks(drafts, selectedId = '', reviewMode = false) {
   }).join('')}</ul>`;
 }
 
-function modeHref(mode, params) {
+function knowledgeHref({ q = '', category = '', mode = 'published' } = {}) {
   const search = new URLSearchParams();
-  for (const key of ['q', 'category']) if (params.get(key)) search.set(key, params.get(key));
-  if (mode !== 'published') search.set('mode', mode);
+  if (q) search.set('q', q);
+  if (category) search.set('category', category);
+  if (mode && mode !== 'published') search.set('mode', mode);
   return '#knowledge' + (search.size ? '?' + search : '');
+}
+
+function modeHref(mode, params) {
+  return knowledgeHref({ q: params.get('q') ?? '', category: params.get('category') ?? '', mode });
 }
 
 function articleManagementLinks(articles, selectedId = '') {
@@ -79,14 +85,37 @@ export function knowledge(params, articles, admin, edit, truncated, selectedId =
     : mode === 'reviews' ? context.reviews ?? []
       : articles;
   const list = listItems(mode, items, context.selectedDraftId || selectedId, context);
+  const q = params.get('q') ?? '';
+  const category = params.get('category') ?? '';
+  const tabItems = tabs.map(([value, label]) => ({
+    href: modeHref(value, params), label, current: mode === value,
+  }));
+  tabItems.push({ href: '#policies', label: '社内規程' });
+  const chipItems = category
+    ? [{ href: knowledgeHref({ q, mode }), text: `${t('カテゴリ')}: ${category}` }]
+    : [];
+  const filters = listFilterForm({
+    id: 'kb-filters',
+    search: searchField({
+      value: q,
+      maxlength: 120,
+      placeholder: t('記事を検索'),
+      label: t('記事を検索'),
+    }),
+    hidden: `<input type="hidden" name="mode" value="${e(mode)}">`,
+    conditions: {
+      id: 'kb-conditions',
+      count: chipItems.length,
+      fields: `<label>${e(t('カテゴリ'))}<input name="category" maxlength="80" value="${e(category)}" placeholder="${e(t('例：IT/ネットワーク'))}"></label>`,
+    },
+  });
   return `${header('ナレッジベース', 'IT に関する手順やよくある質問を検索できます。', create)}
-    <nav class="tabs" aria-label="${e(t('ナレッジ'))}">${tabs.map(([value, label]) =>
-      `<a href="${e(modeHref(value, params))}" ${mode === value ? 'aria-current="page"' : ''}>${e(t(label))}</a>`).join('')}<a href="#policies">${e(t('社内規程'))}</a></nav>
+    ${listBar({
+      tabs: listTabs({ label: 'ナレッジ', items: tabItems }),
+      form: filters,
+      chips: conditionChips(chipItems, chipItems.length ? { href: knowledgeHref({ q, mode }) } : null),
+    })}
     <section class="card">
-      <form id="kb-filters" class="filters"><input type="hidden" name="mode" value="${e(mode)}">
-      <label>${e(t('検索'))}<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="120" value="${e(params.get('q'))}" placeholder="${e(t('記事を検索'))}" aria-label="${e(t('記事を検索'))}"></span></label>
-      <label>${e(t('カテゴリ'))}<input name="category" maxlength="80" value="${e(params.get('category'))}" placeholder="${e(t('例：IT/ネットワーク'))}"></label>
-      <button class="button secondary">${e(t('検索'))}</button></form>
       <div data-knowledge-list>${list}${loadMoreButton(context.nextCursor)}</div>
     </section>`;
 }
