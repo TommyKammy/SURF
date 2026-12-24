@@ -95,6 +95,10 @@ const refreshSuperseded = Symbol('refresh-superseded');
 let inlineRefreshAbort = null;
 let inlineRefreshToken = 0;
 const extrasAlerts = new WeakMap();
+// Assist and copilot hosts that already have a controller. A status change can
+// come before the first load gets to them; two controllers would overwrite
+// what the agent is editing.
+const mountedHosts = new WeakSet();
 
 function failed(result) {
   return result instanceof Error;
@@ -1026,8 +1030,9 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   }
   bindCitationContext(root, params, signal, isCurrent);
   const assist = root.querySelector('[data-ticket-assist], [data-ticket-handoff]');
-  if (assist) void import('../ticket-assist.js').then(({ mountAssist }) => {
-    if (signal.aborted || !isCurrent() || !assist.isConnected) return;
+  if (assist && !mountedHosts.has(assist)) void import('../ticket-assist.js').then(({ mountAssist }) => {
+    if (signal.aborted || !isCurrent() || !assist.isConnected || mountedHosts.has(assist)) return;
+    mountedHosts.add(assist);
     mountAssist(assist, ticket.id, signal, isCurrent, change => {
       if (change === 'answered') return refreshAutoReply(root, ticket, signal, isCurrent);
       assignmentChanged(ticket.id, change === 'lost');
@@ -1037,7 +1042,8 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   if (copilot && !state.auditor?.granted) void import('../ticket-copilot.js').then(({ mountCopilot }) => {
     const active = () => !signal.aborted && isCurrent() && token === detailSequence
       && state.current?.id === ticket.id && copilot.isConnected;
-    if (!active()) return;
+    if (!active() || mountedHosts.has(copilot)) return;
+    mountedHosts.add(copilot);
     mountCopilot(copilot, ticket.id, signal, active);
   }).catch((error) => { if (!signal.aborted) console.error(error); });
   // Requesters cannot access staff assistance. Poll the ordinary ticket
@@ -2319,17 +2325,6 @@ function syncTicketStateSections(flow, ticket, user) {
   }
 }
 
-function sameReplyList(left, right) {
-  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    const a = left[index];
-    const b = right[index];
-    if (a?.id !== b?.id || a?.body !== b?.body || a?.visibility !== b?.visibility
-      || a?.created_at !== b?.created_at) return false;
-  }
-  return true;
-}
-
 function updateReplyFormForTicket(form, ticket, user) {
   const staff = user?.role !== 'requester';
   const canMove = staff && ticket.can_manage && !['resolved', 'closed'].includes(ticket.status);
@@ -2361,7 +2356,7 @@ function updateReplyFormForTicket(form, ticket, user) {
   saveReplyDraft(form);
 }
 
-function syncTicketConversation(host, ticket, data) {
+function syncTicketConversation(host, ticket, data, previous) {
   const section = host?.querySelector('[data-ticket-conversation]');
   if (!section) return;
   const user = state.user;
@@ -2369,11 +2364,14 @@ function syncTicketConversation(host, ticket, data) {
   const oldReplies = conversationData?.ticketId === ticket.id ? conversationData.replies : null;
   const newReplies = Array.isArray(data.replies) ? data.replies : [];
   const history = section.querySelector('[data-conversation-history]');
-  if (history && !sameReplyList(oldReplies, newReplies)) {
+  // The handoff summary and follow-up texts above and below the replies also
+  // name the owner and the state, so compare what would be shown.
+  const html = view.conversationHistory(ticket, newReplies, Boolean(data.truncated), user);
+  if (history && (!oldReplies
+    || view.conversationHistory(previous, oldReplies, Boolean(data.truncated), user) !== html)) {
     const toggle = section.querySelector('[data-action="ticket-timeline-toggle"]');
     const timelineActive = Boolean(conversationTimeline);
     const timelinePending = Boolean(toggle?.disabled && !conversationTimeline);
-    const html = view.conversationHistory(ticket, newReplies, Boolean(data.truncated), user);
     if (timelinePending) {
       destroyConversationTimeline();
       history.innerHTML = html;
@@ -2404,6 +2402,7 @@ function syncTicketConversation(host, ticket, data) {
     } else {
       history.innerHTML = html;
     }
+    showHandoffDeadlines(host);
   }
   const merged = ticketMerged(ticket);
   const staffManager = ['agent', 'admin'].includes(user?.role) && ticket.can_manage;
@@ -2434,7 +2433,9 @@ function syncTicketConversation(host, ticket, data) {
     && state.current?.id === ticket.id && node.isConnected;
   const mountAssistHost = (node) => {
     void import('../ticket-assist.js').then(({ mountAssist }) => {
-      if (mountSignal.aborted || !host.isConnected || state.current?.id !== ticket.id || !node.isConnected) return;
+      if (mountSignal.aborted || !host.isConnected || state.current?.id !== ticket.id || !node.isConnected
+        || mountedHosts.has(node)) return;
+      mountedHosts.add(node);
       mountAssist(node, ticket.id, mountSignal, nodeCurrent(node), (change) => {
         if (change === 'answered') return refreshAutoReply(host, ticket, mountSignal, nodeCurrent(node));
         assignmentChanged(ticket.id, change === 'lost');
@@ -2443,13 +2444,17 @@ function syncTicketConversation(host, ticket, data) {
   };
   const mountCopilotHost = (node) => {
     void import('../ticket-copilot.js').then(({ mountCopilot }) => {
-      if (mountSignal.aborted || !host.isConnected || state.current?.id !== ticket.id || !node.isConnected) return;
+      if (mountSignal.aborted || !host.isConnected || state.current?.id !== ticket.id || !node.isConnected
+        || mountedHosts.has(node)) return;
+      mountedHosts.add(node);
       mountCopilot(node, ticket.id, mountSignal, nodeCurrent(node));
     }).catch((error) => { if (!mountSignal.aborted) console.error(error); });
   };
   // Suggestions belong to one ticket version and assignee: read them again, but
   // leave the previous text in place until the answer arrives.
   const remountAssist = (node) => {
+    // Not read yet: the first load will ask for the current version.
+    if (!mountedHosts.has(node)) return node;
     const fresh = node.cloneNode(true);
     node.replaceWith(fresh);
     mountAssistHost(fresh);
@@ -2672,7 +2677,7 @@ async function refreshTicketAfterStatus({ ticket, host, inPanel, detailSeq, life
     if (flow) {
       syncTicketStateSections(flow, nextTicket, state.user);
       syncTicketInfo(host, nextTicket, state.user, context);
-      syncTicketConversation(host, nextTicket, data);
+      syncTicketConversation(host, nextTicket, data, ticket);
     }
   } finally {
     restoreScroll(host, scroll);
