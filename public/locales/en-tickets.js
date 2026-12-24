@@ -223,6 +223,7 @@ export default {
   '修正した内容で再申請しました。': 'The request was resubmitted.',
   '申請を取り消しました。': 'Request cancelled.',
   'チケットを更新しました。': 'Ticket updated.',
+  '変更は保存しました。最新の内容を読み込めませんでした。': 'Your change was saved, but the latest details could not be loaded.',
   '例：社内 VPN に接続できない': 'e.g. Cannot connect to the internal VPN',
   '発生時刻、影響範囲、試したことを入力してください': 'Include the time, scope and what you tried.',
   'チケットを送信': 'Send ticket',

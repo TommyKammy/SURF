@@ -98,6 +98,7 @@ function ticketSummary(ticket) {
     kind: ticket.kind,
     title: ticket.title,
     status: ticket.status,
+    incident_state: ticket.incident_state ?? null,
     category: ticket.category,
     priority: ticket.priority,
     updated_at: ticket.updated_at,

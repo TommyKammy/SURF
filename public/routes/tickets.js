@@ -92,6 +92,9 @@ let pendingClose = null;
 // detail row on the same page does not abort that reload.
 let postBulkRefresh = null;
 const refreshSuperseded = Symbol('refresh-superseded');
+let inlineRefreshAbort = null;
+let inlineRefreshToken = 0;
+const extrasAlerts = new WeakMap();
 
 function failed(result) {
   return result instanceof Error;
@@ -245,6 +248,12 @@ function resetConversation() {
   conversationData = null;
 }
 
+function cancelInlineRefresh() {
+  inlineRefreshToken += 1;
+  inlineRefreshAbort?.abort();
+  inlineRefreshAbort = null;
+}
+
 // Also called by the shell when Esc or back closes the pane, so a detail
 // still loading cannot reopen it when its response arrives.
 export function cancelDetail() {
@@ -252,6 +261,7 @@ export function cancelDetail() {
   detailSequence += 1;
   detailRequest?.abort();
   detailRequest = null;
+  cancelInlineRefresh();
 }
 
 function clearListRefresh() {
@@ -985,8 +995,9 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   let extras = '';
   let sla;
   let assignment = null;
+  let alerts = null;
   try {
-    ({html:extras, sla, assignment} = await ticketExtras(ticket, signal));
+    ({html:extras, sla, assignment, alerts} = await ticketExtras(ticket, signal));
   } catch (error) {
     if (isAbort(error)) return;
     if (error.status === 401) {
@@ -999,12 +1010,20 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
   const root = document.querySelector(selector);
   if (!root) return;
   const host = root.querySelector('[data-ticket-extras]');
-  if (host) host.innerHTML = extras;
+  if (host) {
+    host.innerHTML = extras;
+    if (Array.isArray(alerts)) extrasAlerts.set(host, alerts);
+  }
   const liveTicket = state.current?.id === ticket.id ? state.current : ticket;
   populateQuickAssignment(root, liveTicket, assignment);
   const deadlines = root.querySelector('[data-ticket-deadlines]');
   if (deadlines) deadlines.innerHTML = sla ? view.ticketDeadlines(sla, liveTicket.status) : '';
   showHandoffDeadlines(root);
+  // The status changed while these were loading: they may hold old deadlines.
+  if (liveTicket.version !== ticket.version) {
+    void refreshTicketExtrasSla(root, liveTicket, signal,
+      () => isCurrent() && state.current?.id === ticket.id && state.current.version === liveTicket.version);
+  }
   bindCitationContext(root, params, signal, isCurrent);
   const assist = root.querySelector('[data-ticket-assist], [data-ticket-handoff]');
   if (assist) void import('../ticket-assist.js').then(({ mountAssist }) => {
@@ -1257,7 +1276,7 @@ function listLoading() {
   syncBulkUi();
 }
 
-async function refreshList(user, search, signal, isCurrent, { throwAbort = false } = {}) {
+async function refreshList(user, search, signal, isCurrent, { throwAbort = false, quiet = false } = {}) {
   // A refresh is also a list revalidation generation: abort and supersede any
   // detail-triggered page revalidation so its late failure cannot touch the DOM.
   const revalidationSeq = ++listRevalidationSeq;
@@ -1280,7 +1299,9 @@ async function refreshList(user, search, signal, isCurrent, { throwAbort = false
       ? Math.max(Array.isArray(cached.tickets) ? cached.tickets.length : 0, meta?.firstPageCount ?? 0)
       : 0,
   };
-  const snapshot = multiPage && cached && meta ? hideUnvalidatedPages(user, search) : null;
+  const snapshot = multiPage && cached && meta
+    ? (quiet ? captureListUi(user, search) : hideUnvalidatedPages(user, search))
+    : null;
   const generation = cache.generation;
   const abort = (error) => {
     if (error?.name === 'AbortError') return error;
@@ -1335,7 +1356,7 @@ async function refreshList(user, search, signal, isCurrent, { throwAbort = false
   }
 }
 
-function scheduleListRefresh(user, search, signal, isCurrent = () => true) {
+function scheduleListRefresh(user, search, signal, isCurrent = () => true, options = {}) {
   if (!cache.getList(user, search)) return;
   clearListRefresh();
   const generation = cache.generation;
@@ -1353,13 +1374,13 @@ function scheduleListRefresh(user, search, signal, isCurrent = () => true) {
     }
     syncBulkUi();
     void refreshList(user, search, signal,
-      () => generation === cache.generation && isCurrent()).finally(end);
+      () => generation === cache.generation && isCurrent(), options).finally(end);
   }, 0);
 }
 
-function scheduleCurrentListRefresh(signal, isCurrent) {
+function scheduleCurrentListRefresh(signal, isCurrent, options = {}) {
   if (!currentListQuery) return;
-  scheduleListRefresh(currentListQuery.user, currentListQuery.search, signal, isCurrent);
+  scheduleListRefresh(currentListQuery.user, currentListQuery.search, signal, isCurrent, options);
 }
 
 async function loadMoreTickets(button) {
@@ -1509,6 +1530,7 @@ async function ticketExtras(ticket, signal) {
   return {
     html, sla:failed(sla) ? null : sla.sla,
     assignment: failed(assignmentOptions) ? null : assignmentOptions,
+    alerts: failed(alerts) ? null : (alerts.alerts ?? []),
   };
 }
 
@@ -1530,12 +1552,11 @@ function mountWhenVisible(host, signal, isCurrent, run) {
   signal.addEventListener('abort', () => observer.disconnect(), { once: true });
 }
 
-async function mountTicketIntegration(ticket, selector, signal, isCurrent = () => true) {
-  if (signal.aborted || !isCurrent()) return;
-  const root = document.querySelector(selector);
-  if (!root) return;
-  const knowledge = root.querySelector('[data-knowledge-assist]');
-  if (knowledge) mountWhenVisible(knowledge.parentElement, signal, isCurrent, async () => {
+function mountKnowledgeAssistHost(root, ticket, signal, isCurrent = () => true) {
+  const knowledge = root?.querySelector('[data-knowledge-assist]');
+  if (!knowledge) return;
+  const host = knowledge.closest('[data-ticket-tools]') ?? knowledge.parentElement;
+  mountWhenVisible(host, signal, isCurrent, async () => {
     try {
       const { mountKnowledgeAssist } = await import('../assist-knowledge.js');
       if (signal.aborted || !isCurrent() || !knowledge.isConnected) return;
@@ -1544,6 +1565,13 @@ async function mountTicketIntegration(ticket, selector, signal, isCurrent = () =
       if (!isAbort(error)) console.error(error);
     }
   });
+}
+
+async function mountTicketIntegration(ticket, selector, signal, isCurrent = () => true) {
+  if (signal.aborted || !isCurrent()) return;
+  const root = document.querySelector(selector);
+  if (!root) return;
+  mountKnowledgeAssistHost(root, ticket, signal, isCurrent);
   const attachmentHost = root.querySelector('[data-ticket-attachments]');
   if (attachmentHost) {
     // Attachments sit below the core conversation. Load them when the panel
@@ -1920,6 +1948,741 @@ function focusAfterTicketAction(button, inPanel) {
   else host.focus?.({ preventScroll: true });
 }
 
+function htmlNodes(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html ?? '';
+  return [...template.content.childNodes];
+}
+
+function htmlElement(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html ?? '';
+  return template.content.firstElementChild;
+}
+
+function outerHtmlOfHtml(html) {
+  return [...htmlNodes(html)].filter((node) => node.nodeType === 1).map((node) => node.outerHTML).join('');
+}
+
+function copyAttributes(target, source) {
+  for (const attr of [...target.attributes]) {
+    if (!source.hasAttribute(attr.name)) target.removeAttribute(attr.name);
+  }
+  for (const attr of [...source.attributes]) {
+    if (target.getAttribute(attr.name) !== attr.value) target.setAttribute(attr.name, attr.value);
+  }
+}
+
+function deepActiveElement() {
+  let active = document.activeElement;
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+  return active;
+}
+
+function isEditableFocus(element, bar) {
+  if (!element || element === document.body || !element.isConnected) return false;
+  if (bar?.contains(element)) return false;
+  return Boolean(element.matches?.('input,textarea,select')
+    || element.isContentEditable
+    || element.getAttribute?.('contenteditable') === 'true'
+    || element.getAttribute?.('role') === 'textbox');
+}
+
+function clearTicketActionError(host) {
+  const slot = host?.querySelector('[data-ticket-action-error]');
+  if (!slot) return;
+  slot.hidden = true;
+  slot.replaceChildren();
+}
+
+function showTicketReloadFailure(host, ticket) {
+  staleAction = { id: ticket.id, version: ticket.version };
+  const bar = host?.querySelector('.ticket-actionbar');
+  if (bar) {
+    for (const control of bar.querySelectorAll('button')) control.disabled = true;
+  }
+  const slot = host?.querySelector('[data-ticket-action-error]');
+  const textValue = t('変更は保存しました。最新の内容を読み込めませんでした。');
+  if (!slot) {
+    notify(textValue);
+    return;
+  }
+  slot.replaceChildren();
+  const text = document.createElement('span');
+  text.textContent = textValue;
+  slot.append(text);
+  const reload = document.createElement('button');
+  reload.type = 'button';
+  reload.className = 'button secondary';
+  reload.dataset.action = 'reload-ticket';
+  reload.textContent = t('読み直す');
+  slot.append(reload);
+  slot.hidden = false;
+}
+
+function scrollAnchorKey(element) {
+  if (!element) return '';
+  if (element.hasAttribute('data-ticket-section')) return 'section:' + element.getAttribute('data-ticket-section');
+  if (element.hasAttribute('data-ticket-info')) return 'info';
+  if (element.hasAttribute('data-ticket-conversation')) return 'conversation';
+  if (element.hasAttribute('data-ticket-extras')) return 'extras';
+  return '';
+}
+
+function findScrollAnchor(container, key) {
+  if (!container || !key) return null;
+  if (key.startsWith('section:')) {
+    return container.querySelector(`[data-ticket-section="${CSS.escape(key.slice(8))}"]`);
+  }
+  if (key === 'info') return container.querySelector('[data-ticket-info]');
+  if (key === 'conversation') return container.querySelector('[data-ticket-conversation]');
+  if (key === 'extras') return container.querySelector('[data-ticket-extras]');
+  return null;
+}
+
+function captureScroll(container) {
+  if (!container) return null;
+  const top = container.scrollTop;
+  const box = container.getBoundingClientRect();
+  const candidates = container.querySelectorAll(
+    '[data-ticket-section], [data-ticket-info], [data-ticket-conversation], [data-ticket-extras]',
+  );
+  for (const element of candidates) {
+    const rect = element.getBoundingClientRect();
+    if (rect.bottom > box.top + 1) {
+      return { top, key: scrollAnchorKey(element), offset: rect.top - box.top };
+    }
+  }
+  return { top, key: '', offset: 0 };
+}
+
+function restoreScroll(container, snapshot) {
+  if (!container || !snapshot) return;
+  container.scrollTop = snapshot.top;
+  const anchor = findScrollAnchor(container, snapshot.key);
+  if (!anchor) return;
+  const box = container.getBoundingClientRect();
+  const offset = anchor.getBoundingClientRect().top - box.top;
+  const delta = offset - snapshot.offset;
+  if (Math.abs(delta) > 0.5) container.scrollTop = Math.max(0, container.scrollTop + delta);
+}
+
+function ticketMerged(ticket) {
+  return Boolean(ticket?.merged || ticket?.merged_into);
+}
+
+function updateTicketHeading(host, ticket, inPanel) {
+  if (inPanel) {
+    const title = host.querySelector('.detail-head h2');
+    if (title) {
+      if (title.textContent !== ticket.title) title.textContent = ticket.title;
+      if (title.title !== ticket.title) title.title = ticket.title;
+    }
+    const ref = host.querySelector('.detail-head .detail-kind .mono');
+    if (ref && ticket.number != null) {
+      const label = number(ticket.number, ticket.kind);
+      if (ref.textContent !== label) ref.textContent = label;
+    }
+  } else {
+    const title = host.querySelector('.page-heading h1');
+    if (title && title.textContent !== ticket.title) title.textContent = ticket.title;
+  }
+}
+
+function syncActionBar(host, ticket, user, context) {
+  const bar = host?.querySelector('.ticket-actionbar');
+  if (!bar) return;
+  const freshWrap = htmlElement(view.ticketActionBar(ticket, user, context));
+  const freshBar = freshWrap?.querySelector('.ticket-actionbar');
+  if (!freshBar) return;
+  const oldState = bar.querySelector('.actionbar-state');
+  const newState = freshBar.querySelector('.actionbar-state');
+  if (oldState && newState) {
+    const oldGroup = oldState.querySelector('[data-ticket-status-group]');
+    const newGroup = newState.querySelector('[data-ticket-status-group]');
+    if (oldGroup && newGroup) {
+      const freshButtons = new Map([...newGroup.querySelectorAll('[data-ticket-status]')]
+        .map((button) => [button.dataset.ticketStatus, button]));
+      const oldButtons = [...oldGroup.querySelectorAll('[data-ticket-status]')];
+      const sameKeys = oldButtons.length === freshButtons.size
+        && oldButtons.every((button) => freshButtons.has(button.dataset.ticketStatus));
+      if (sameKeys) {
+        copyAttributes(oldGroup, newGroup);
+        for (const oldButton of oldButtons) {
+          const freshButton = freshButtons.get(oldButton.dataset.ticketStatus);
+          copyAttributes(oldButton, freshButton);
+          if (oldButton.textContent !== freshButton.textContent) oldButton.textContent = freshButton.textContent;
+        }
+      } else {
+        oldGroup.replaceWith(newGroup);
+      }
+    } else if (oldGroup && !newGroup) {
+      oldGroup.remove();
+    } else if (!oldGroup && newGroup) {
+      const anchor = oldState.querySelector(':scope > .badge, :scope > .priority, :scope > .actionbar-assignee');
+      if (anchor) anchor.before(newGroup);
+      else oldState.prepend(newGroup);
+    }
+    const oldBadges = [...oldState.querySelectorAll(':scope > .badge')];
+    const newBadges = [...newState.querySelectorAll(':scope > .badge')];
+    for (let index = 0; index < Math.max(oldBadges.length, newBadges.length); index += 1) {
+      const oldBadge = oldBadges[index];
+      const newBadge = newBadges[index];
+      if (oldBadge && newBadge) {
+        if (oldBadge.outerHTML !== newBadge.outerHTML) oldBadge.replaceWith(newBadge);
+      } else if (oldBadge) {
+        oldBadge.remove();
+      } else if (newBadge) {
+        const anchor = oldState.querySelector(':scope > .priority, :scope > .actionbar-assignee');
+        if (anchor) anchor.before(newBadge);
+        else oldState.append(newBadge);
+      }
+    }
+    const oldPriority = oldState.querySelector('.priority');
+    const newPriority = newState.querySelector('.priority');
+    if (oldPriority && newPriority) {
+      if (oldPriority.className !== newPriority.className) oldPriority.className = newPriority.className;
+      if (oldPriority.textContent !== newPriority.textContent) oldPriority.textContent = newPriority.textContent;
+    }
+    const oldAssignee = oldState.querySelector('.actionbar-assignee');
+    const newAssignee = newState.querySelector('.actionbar-assignee');
+    if (oldAssignee && newAssignee && oldAssignee.outerHTML !== newAssignee.outerHTML) {
+      oldAssignee.replaceWith(newAssignee);
+    }
+  }
+  const oldButtons = bar.querySelector('.actionbar-buttons');
+  const newButtons = freshBar.querySelector('.actionbar-buttons');
+  if (newButtons) {
+    if (!oldButtons) {
+      const anchor = bar.querySelector('.actionbar-deadlines') ?? bar.querySelector('.actionbar-state');
+      if (anchor) anchor.after(newButtons);
+      else bar.append(newButtons);
+    } else {
+      const freshItems = [...newButtons.children];
+      const oldItems = [...oldButtons.children];
+      const used = new Set();
+      for (const freshItem of freshItems) {
+        const action = freshItem.getAttribute('data-action') ?? '';
+        let match = oldItems.find((item) => !used.has(item)
+          && (item.getAttribute('data-action') ?? '') === action);
+        if (match) {
+          used.add(match);
+          copyAttributes(match, freshItem);
+          if (match.innerHTML !== freshItem.innerHTML) match.innerHTML = freshItem.innerHTML;
+        } else {
+          match = freshItem;
+        }
+        oldButtons.append(match);
+      }
+      for (const item of oldItems) {
+        if (!used.has(item) && item.parentElement === oldButtons) item.remove();
+      }
+    }
+  } else if (oldButtons) {
+    oldButtons.remove();
+  }
+}
+
+function normalizedToolsHtml(info) {
+  const tools = info?.querySelector('[data-ticket-tools]');
+  if (!tools) return '';
+  const clone = tools.cloneNode(true);
+  for (const slot of clone.querySelectorAll('[data-knowledge-assist-slot]')) slot.replaceChildren();
+  return clone.outerHTML;
+}
+
+function syncQuickFormForTicket(form, ticket) {
+  if (!form || form.dataset.ticketId !== String(ticket.id)) return;
+  const wasLoading = form.hasAttribute('data-assignment-loading') || form.hasAttribute('aria-busy');
+  const stored = quickForms.get(form);
+  const groups = stored?.groups ?? [];
+  const agents = stored?.agents ?? [];
+  const fresh = htmlElement(view.quickManageForm(ticket, groups, agents, false));
+  if (!fresh) return;
+  for (const name of ['status', 'groupId', 'assigneeId', 'impact', 'urgency']) {
+    if (wasLoading && (name === 'groupId' || name === 'assigneeId')) continue;
+    const oldSelect = form.elements.namedItem(name);
+    const freshSelect = fresh.querySelector(`select[name="${name}"]`);
+    if (!oldSelect || !freshSelect) continue;
+    if (oldSelect.innerHTML !== freshSelect.innerHTML) oldSelect.innerHTML = freshSelect.innerHTML;
+    copyAttributes(oldSelect, freshSelect);
+    oldSelect.value = freshSelect.value;
+  }
+  const oldNotice = form.querySelector('[data-move-notice]');
+  const freshNotice = fresh.querySelector('[data-move-notice]');
+  if (oldNotice && freshNotice) oldNotice.hidden = freshNotice.hidden;
+  form.dataset.version = String(ticket.version);
+  form.dataset.ticketId = String(ticket.id);
+  if (!wasLoading) {
+    form.removeAttribute('aria-busy');
+    form.removeAttribute('data-assignment-loading');
+    form.dataset.assignmentReady = 'true';
+  }
+  const error = form.querySelector('.form-error');
+  if (error) {
+    error.hidden = true;
+    error.textContent = '';
+  }
+  quickForms.set(form, { ticket, groups, agents, initial: quickInitial(ticket) });
+  syncQuickForm(form);
+}
+
+function syncTicketInfo(host, ticket, user, context) {
+  const info = host?.querySelector('[data-ticket-info]');
+  if (!info) return;
+  const freshInfo = htmlElement(view.ticketInformation(ticket, user, context));
+  if (!freshInfo) return;
+  const oldDl = info.querySelector('dl');
+  const freshDl = freshInfo.querySelector('dl');
+  if (oldDl && freshDl) {
+    if (oldDl.outerHTML !== freshDl.outerHTML) oldDl.replaceWith(freshDl);
+  } else if (!oldDl && freshDl) {
+    info.prepend(freshDl);
+  } else if (oldDl && !freshDl) {
+    oldDl.remove();
+  }
+  const oldQuick = info.querySelector('[data-quick-manage]');
+  const freshHasQuick = Boolean(freshInfo.querySelector('[data-quick-manage]'));
+  if (oldQuick && !freshHasQuick) {
+    oldQuick.remove();
+  } else if (oldQuick) {
+    syncQuickFormForTicket(oldQuick.querySelector('#quick-manage-ticket'), ticket);
+  }
+  const oldTools = info.querySelector('[data-ticket-tools]');
+  const freshTools = freshInfo.querySelector('[data-ticket-tools]');
+  if (normalizedToolsHtml(info) !== normalizedToolsHtml(freshInfo)) {
+    if (oldTools && freshTools) {
+      oldTools.replaceWith(freshTools);
+    } else if (oldTools) {
+      oldTools.remove();
+    } else if (freshTools) {
+      const anchor = info.querySelector('[data-quick-manage]') ?? info.querySelector('dl');
+      if (anchor) anchor.after(freshTools);
+      else info.append(freshTools);
+    }
+    if (freshTools?.querySelector('[data-knowledge-assist]')) {
+      mountKnowledgeAssistHost(host, ticket, state.signal,
+        () => host.isConnected && state.current?.id === ticket.id);
+    }
+  }
+  const oldTransfer = [...info.querySelectorAll('[data-ticket-transfer]')];
+  const freshTransfer = [...freshInfo.querySelectorAll('[data-ticket-transfer]')];
+  const oldTransferHtml = oldTransfer.map((node) => node.outerHTML).join('');
+  const freshTransferHtml = freshTransfer.map((node) => node.outerHTML).join('');
+  if (oldTransferHtml !== freshTransferHtml) {
+    if (oldTransfer.length) {
+      const anchor = oldTransfer[0];
+      for (const node of freshTransfer) anchor.before(node);
+      for (const node of oldTransfer) node.remove();
+    } else {
+      for (const node of freshTransfer) info.append(node);
+    }
+  }
+}
+
+function syncTicketStateSections(flow, ticket, user) {
+  if (!flow) return;
+  const htmls = view.ticketStateSections(ticket, user);
+  const actionbar = flow.querySelector(':scope > .ticket-actionbar-wrap');
+  const info = flow.querySelector(':scope > [data-ticket-info]');
+  const conversation = flow.querySelector(':scope > [data-ticket-conversation]');
+  const syncKey = (key, html, afterNode) => {
+    const existing = [...flow.querySelectorAll(`:scope > [data-ticket-section="${key}"]`)];
+    const freshNodes = htmlNodes(html).filter((node) => node.nodeType === 1);
+    const existingHtml = existing.map((node) => node.outerHTML).join('');
+    const freshHtml = freshNodes.map((node) => node.outerHTML).join('');
+    if (existingHtml === freshHtml) {
+      return existing.length ? existing[existing.length - 1] : afterNode;
+    }
+    if (existing.length) {
+      const anchor = existing[0];
+      for (const node of freshNodes) anchor.before(node);
+      for (const node of existing) node.remove();
+    } else if (freshNodes.length) {
+      if (afterNode && afterNode.parentNode === flow) {
+        const reference = afterNode.nextSibling;
+        for (const node of freshNodes) flow.insertBefore(node, reference);
+      } else if (info && info.parentNode === flow) {
+        const reference = info;
+        for (const node of freshNodes) flow.insertBefore(node, reference);
+      } else {
+        const reference = conversation ?? flow.querySelector(':scope > [data-ticket-extras]') ?? null;
+        for (const node of freshNodes) flow.insertBefore(node, reference);
+      }
+    }
+    return freshNodes.length ? freshNodes[freshNodes.length - 1] : afterNode;
+  };
+  syncKey('overview', htmls.overview, actionbar ?? null);
+  let after = info ?? actionbar ?? flow.firstElementChild ?? null;
+  for (const key of ['loans', 'device', 'contract', 'fulfillment', 'outage', 'survey']) {
+    after = syncKey(key, htmls[key], after);
+  }
+}
+
+function sameReplyList(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index];
+    const b = right[index];
+    if (a?.id !== b?.id || a?.body !== b?.body || a?.visibility !== b?.visibility
+      || a?.created_at !== b?.created_at) return false;
+  }
+  return true;
+}
+
+function updateReplyFormForTicket(form, ticket, user) {
+  const staff = user?.role !== 'requester';
+  const canMove = staff && ticket.can_manage && !['resolved', 'closed'].includes(ticket.status);
+  const existing = form.querySelector('select[name="nextStatus"]');
+  const label = existing?.closest('label') ?? null;
+  if (!canMove) {
+    if (label) label.remove();
+    saveReplyDraft(form);
+    return;
+  }
+  const entries = view.ticketNextStatusOptions(ticket);
+  const draftNext = replyDrafts.get(replyDraftKey(ticket.id))?.nextStatus ?? '';
+  const current = existing ? existing.value : draftNext;
+  const value = Object.hasOwn(entries, current) ? current : '';
+  if (existing) {
+    const html = options(entries, value);
+    if (existing.innerHTML !== html) existing.innerHTML = html;
+    if (existing.value !== value) existing.value = value;
+    saveReplyDraft(form);
+    return;
+  }
+  const actions = form.querySelector('.reply-actions');
+  if (!actions) return;
+  const wrap = document.createElement('label');
+  wrap.innerHTML = `${e(t('送信後の状態'))}<select name="nextStatus">${options(entries, value)}</select>`;
+  const send = actions.querySelector('.reply-send');
+  if (send) actions.insertBefore(wrap, send);
+  else actions.append(wrap);
+  saveReplyDraft(form);
+}
+
+function syncTicketConversation(host, ticket, data) {
+  const section = host?.querySelector('[data-ticket-conversation]');
+  if (!section) return;
+  const user = state.user;
+  const auditor = Boolean(state.auditor?.granted);
+  const oldReplies = conversationData?.ticketId === ticket.id ? conversationData.replies : null;
+  const newReplies = Array.isArray(data.replies) ? data.replies : [];
+  const history = section.querySelector('[data-conversation-history]');
+  if (history && !sameReplyList(oldReplies, newReplies)) {
+    const toggle = section.querySelector('[data-action="ticket-timeline-toggle"]');
+    const timelineActive = Boolean(conversationTimeline);
+    const timelinePending = Boolean(toggle?.disabled && !conversationTimeline);
+    const html = view.conversationHistory(ticket, newReplies, Boolean(data.truncated), user);
+    if (timelinePending) {
+      destroyConversationTimeline();
+      history.innerHTML = html;
+      if (toggle) {
+        toggle.disabled = false;
+        toggle.setAttribute('aria-pressed', 'false');
+        toggle.textContent = t('タイムライン表示');
+      }
+      void toggleConversationTimeline(toggle);
+    } else if (timelineActive) {
+      const oldHost = history.querySelector('[data-ticket-conversation-timeline]');
+      if (oldHost) {
+        const template = document.createElement('template');
+        template.innerHTML = html;
+        const freshHost = template.content.querySelector('[data-ticket-conversation-timeline]');
+        const freshList = template.content.querySelector('[data-ticket-conversation-list]');
+        if (freshHost) freshHost.replaceWith(oldHost);
+        if (freshList) freshList.hidden = true;
+        oldHost.hidden = false;
+        if (toggle) {
+          toggle.setAttribute('aria-pressed', 'true');
+          toggle.textContent = t('標準表示に戻す');
+        }
+        history.replaceChildren(...template.content.childNodes);
+      } else {
+        history.innerHTML = html;
+      }
+    } else {
+      history.innerHTML = html;
+    }
+  }
+  const merged = ticketMerged(ticket);
+  const staffManager = ['agent', 'admin'].includes(user?.role) && ticket.can_manage;
+  const handoff = staffManager && ticket.has_handoff;
+  const assist = staffManager && !ticket.assist_dialog && !handoff && !merged && !newReplies.length
+    && ticket.status === 'open' && !ticket.parent_ticket_id && !ticket.has_tasks
+    && !ticket.schedule_id && !ticket.outage_id;
+  const copilot = staffManager && !merged && !['resolved', 'closed'].includes(ticket.status) && !auditor;
+  let handoffHost = section.querySelector('[data-ticket-handoff]');
+  let assistHost = section.querySelector('[data-ticket-assist]');
+  let copilotHost = section.querySelector('[data-ticket-copilot]');
+  if (!handoff && handoffHost) {
+    handoffHost.remove();
+    handoffHost = null;
+  }
+  if (!assist && assistHost) {
+    assistHost.remove();
+    assistHost = null;
+  }
+  if (!copilot && copilotHost) {
+    copilotHost.remove();
+    copilotHost = null;
+  }
+  const heading = section.querySelector('.conversation-heading');
+  const replyOrNotice = () => section.querySelector('#reply, [data-ticket-reply-unavailable]');
+  const mountSignal = state.signal;
+  const nodeCurrent = (node) => () => !mountSignal.aborted && host.isConnected
+    && state.current?.id === ticket.id && node.isConnected;
+  const mountAssistHost = (node) => {
+    void import('../ticket-assist.js').then(({ mountAssist }) => {
+      if (mountSignal.aborted || !host.isConnected || state.current?.id !== ticket.id || !node.isConnected) return;
+      mountAssist(node, ticket.id, mountSignal, nodeCurrent(node), (change) => {
+        if (change === 'answered') return refreshAutoReply(host, ticket, mountSignal, nodeCurrent(node));
+        assignmentChanged(ticket.id, change === 'lost');
+      });
+    }).catch((error) => { if (!mountSignal.aborted) console.error(error); });
+  };
+  const mountCopilotHost = (node) => {
+    void import('../ticket-copilot.js').then(({ mountCopilot }) => {
+      if (mountSignal.aborted || !host.isConnected || state.current?.id !== ticket.id || !node.isConnected) return;
+      mountCopilot(node, ticket.id, mountSignal, nodeCurrent(node));
+    }).catch((error) => { if (!mountSignal.aborted) console.error(error); });
+  };
+  // Suggestions belong to one ticket version and assignee: read them again, but
+  // leave the previous text in place until the answer arrives.
+  const remountAssist = (node) => {
+    const fresh = node.cloneNode(true);
+    node.replaceWith(fresh);
+    mountAssistHost(fresh);
+    return fresh;
+  };
+  if (handoffHost) handoffHost = remountAssist(handoffHost);
+  if (assistHost) assistHost = remountAssist(assistHost);
+  if (handoff && !handoffHost) {
+    handoffHost = htmlElement('<section class="ticket-assist" data-ticket-handoff hidden aria-live="polite"></section>');
+    if (heading) heading.after(handoffHost);
+    else section.prepend(handoffHost);
+    mountAssistHost(handoffHost);
+  }
+  if (assist && !assistHost) {
+    assistHost = htmlElement('<section class="ticket-assist" data-ticket-assist hidden aria-live="polite"></section>');
+    const anchor = copilotHost ?? replyOrNotice() ?? null;
+    if (anchor) section.insertBefore(assistHost, anchor);
+    else section.append(assistHost);
+    mountAssistHost(assistHost);
+  }
+  if (copilot && !copilotHost) {
+    copilotHost = htmlElement('<section class="ticket-copilot" data-ticket-copilot hidden aria-live="polite"></section>');
+    const anchor = replyOrNotice() ?? null;
+    if (anchor) section.insertBefore(copilotHost, anchor);
+    else section.append(copilotHost);
+    mountCopilotHost(copilotHost);
+  }
+  const replyAllowed = !((ticket.status === 'closed'
+    && !(ticket.incident_state && ticket.requester_id === user?.id)) || merged);
+  let form = section.querySelector('#reply');
+  const notice = section.querySelector('[data-ticket-reply-unavailable]');
+  saveCurrentReplyDraft();
+  if (replyAllowed) {
+    if (form) {
+      if (notice) notice.remove();
+      updateReplyFormForTicket(form, ticket, user);
+    } else {
+      const draft = replyDrafts.get(replyDraftKey(ticket.id)) ?? {};
+      const fresh = htmlElement(view.ticketReplyForm(ticket, { user, draft, articles: [], citation: null }));
+      if (fresh) {
+        if (notice) notice.replaceWith(fresh);
+        else section.append(fresh);
+        updateReplyFormForTicket(fresh, ticket, user);
+        bindCitationContext(host, state.params, state.signal,
+          () => host.isConnected && state.current?.id === ticket.id);
+      }
+    }
+  } else {
+    const html = view.replyUnavailableNotice(ticket, user);
+    if (form) {
+      const fresh = htmlElement(html);
+      if (fresh) form.replaceWith(fresh);
+      else form.remove();
+    } else if (notice) {
+      if (notice.outerHTML !== outerHtmlOfHtml(html)) {
+        const fresh = htmlElement(html);
+        if (fresh) notice.replaceWith(fresh);
+        else notice.remove();
+      }
+    } else {
+      const fresh = htmlElement(html);
+      if (fresh) section.append(fresh);
+    }
+  }
+  rememberConversation(ticket, newReplies, data.conversationPage, user);
+}
+
+async function refreshTicketExtrasSla(host, ticket, signal, isActive) {
+  const extrasHost = host?.querySelector('[data-ticket-extras]');
+  let alerts = extrasHost && extrasAlerts.has(extrasHost) ? extrasAlerts.get(extrasHost) : null;
+  try {
+    const slaResult = await api('tickets/' + encodeURIComponent(ticket.id) + '/sla', { signal })
+      .catch((error) => error);
+    if (signal.aborted || !isActive()) return;
+    if (failed(slaResult) && slaResult.status === 401) {
+      sessionExpired();
+      return;
+    }
+    if (alerts === null) {
+      const result = await api('sla/alerts?' + new URLSearchParams({ ticketId: ticket.id, state: 'all' }), { signal })
+        .catch((error) => error);
+      if (signal.aborted || !isActive()) return;
+      if (failed(result)) {
+        if (result.status === 401) {
+          sessionExpired();
+          return;
+        }
+      } else {
+        alerts = result.alerts ?? [];
+        if (extrasHost?.isConnected) extrasAlerts.set(extrasHost, alerts);
+      }
+    }
+    if (failed(slaResult) || !slaResult?.sla) return;
+    const ui = await slaUi();
+    if (signal.aborted || !isActive()) return;
+    const alertList = Array.isArray(alerts) ? alerts : [];
+    const html = ui.slaPanel(slaResult.sla, alertList, state.user, ticket.guidance_delivered, ticket.status);
+    if (extrasHost?.isConnected) {
+      const current = extrasHost.querySelector('[data-sla-ticket]');
+      const freshNodes = htmlNodes(html).filter((node) => node.nodeType === 1);
+      const freshHtml = freshNodes.map((node) => node.outerHTML).join('');
+      if (current) {
+        if (current.outerHTML !== freshHtml) {
+          const anchor = current;
+          for (const node of freshNodes) anchor.before(node);
+          current.remove();
+        }
+      } else if (freshNodes.length) {
+        const anchor = extrasHost.querySelector('[data-ticket-merge-history], [data-ticket-delivery], [data-ticket-automation]');
+        for (const node of freshNodes) {
+          if (anchor) anchor.before(node);
+          else extrasHost.append(node);
+        }
+      }
+    }
+    const deadlines = host?.querySelector('[data-ticket-deadlines]');
+    if (deadlines) {
+      const deadlineHtml = view.ticketDeadlines(slaResult.sla, ticket.status);
+      const holder = document.createElement('div');
+      holder.innerHTML = deadlineHtml;
+      if (deadlines.innerHTML !== holder.innerHTML) deadlines.innerHTML = deadlineHtml;
+    }
+    showHandoffDeadlines(host);
+  } catch (error) {
+    if (!signal.aborted && isActive()) {
+      if (error?.status === 401) sessionExpired();
+      else console.error(error);
+    }
+  }
+}
+
+function updateListForTicket(ticket) {
+  if (state.page !== 'tickets') {
+    cache.invalidateLists();
+    return;
+  }
+  if (!currentListQuery) return;
+  const listHost = document.querySelector('#main [data-ticket-list]');
+  if (!listHost) return;
+  const top = dom.main.scrollTop;
+  replaceListItem(cache.findTicket(ticket.id) ?? ticket);
+  dom.main.scrollTop = top;
+  // The server decides the deadline column, the order and whether the ticket
+  // still belongs in a filtered list.
+  scheduleCurrentListRefresh(state.signal, () => state.page === 'tickets', { quiet: true });
+  if (document.querySelector('#main [data-view-count]')) {
+    void refreshViewCounts(state.signal, false).catch(() => {});
+  }
+}
+
+// The save went through but its ticket is no longer on screen (pane closed,
+// another ticket opened, page left): the list still has to follow it.
+function refreshListAfterLeaving(authKey) {
+  if (authorizationKey(state.user) !== authKey) return;
+  if (state.page === 'tickets' && currentListQuery) {
+    scheduleCurrentListRefresh(state.signal, () => state.page === 'tickets', { quiet: true });
+  } else cache.invalidateLists();
+}
+
+async function refreshTicketAfterStatus({ ticket, host, inPanel, detailSeq, lifecycleSignal, authKey }) {
+  cancelInlineRefresh();
+  const token = inlineRefreshToken;
+  const controller = new AbortController();
+  inlineRefreshAbort = controller;
+  const signal = AbortSignal.any([lifecycleSignal, controller.signal]);
+  const isActive = () => token === inlineRefreshToken
+    && !signal.aborted && !lifecycleSignal.aborted && !state.signal.aborted
+    && authorizationKey(state.user) === authKey
+    && host?.isConnected && state.current?.id === ticket.id
+    && (inPanel
+      ? state.page === 'tickets' && !dom.detailPane.hidden && state.detailRecordId === ticket.id
+        && detailSeq === detailSequence && dom.detailPane.contains(host)
+      : state.page === 'ticket' && state.pathId === ticket.id
+        && detailSeq === detailSequence && dom.main.contains(host));
+  let data;
+  try {
+    data = await api('tickets/' + encodeURIComponent(ticket.id), { signal });
+  } catch (error) {
+    if (!isActive() || signal.aborted) return 'stale';
+    if (error.status === 401) {
+      sessionExpired();
+      return 'session';
+    }
+    if (error.status === 403 || error.status === 404) {
+      assignmentChanged(ticket.id, true);
+      return 'lost';
+    }
+    showTicketReloadFailure(host, ticket);
+    return 'reload-failed';
+  }
+  if (!isActive()) return 'stale';
+  let viewer;
+  try {
+    viewer = data.viewer ? adoptViewer(data.viewer) : await verifyUser(signal);
+  } catch (error) {
+    if (!isActive()) return 'stale';
+    if (error.status === 401) {
+      sessionExpired();
+      return 'session';
+    }
+    showTicketReloadFailure(host, ticket);
+    return 'reload-failed';
+  }
+  if (!viewer || !isActive()) return 'stale';
+  withTasks(data);
+  const nextTicket = data.ticket;
+  if (!nextTicket || nextTicket.id !== ticket.id) return 'stale';
+  if (ticket.can_manage && !nextTicket.can_manage) {
+    assignmentChanged(ticket.id, true);
+    return 'lost';
+  }
+  if (authorizationKey(viewer) !== authKey) return 'stale';
+  state.current = nextTicket;
+  const scroll = captureScroll(host);
+  try {
+    const context = { auditor: Boolean(state.auditor?.granted) };
+    updateTicketHeading(host, nextTicket, inPanel);
+    syncActionBar(host, nextTicket, state.user, context);
+    const flow = host.querySelector('[data-ticket-detail]');
+    if (flow) {
+      syncTicketStateSections(flow, nextTicket, state.user);
+      syncTicketInfo(host, nextTicket, state.user, context);
+      syncTicketConversation(host, nextTicket, data);
+    }
+  } finally {
+    restoreScroll(host, scroll);
+  }
+  cache.patchTicket(nextTicket);
+  updateListForTicket(nextTicket);
+  void refreshTicketExtrasSla(host, nextTicket, signal, isActive);
+  return 'ok';
+}
+
 async function ticketAction(button, run, message, { statusChange = false } = {}) {
   const ticket = state.current;
   if (!ticket) return true;
@@ -1928,6 +2691,18 @@ async function ticketAction(button, run, message, { statusChange = false } = {})
   if (staleAction && staleAction.id === ticket.id && staleAction.version === ticket.version) return true;
   if (statusChange && guardQuickForm(button)) return true;
   const inPanel = Boolean(dom.detailPane && !dom.detailPane.hidden && dom.detailPane.contains(button));
+  const host = inPanel ? dom.detailPane : dom.main;
+  const detailSeq = detailSequence;
+  const lifecycleSignal = state.signal;
+  const authKey = authorizationKey(state.user);
+  const stillSameAction = () => !lifecycleSignal.aborted && !state.signal.aborted
+    && authorizationKey(state.user) === authKey && host?.isConnected
+    && state.current?.id === ticket.id
+    && (inPanel
+      ? state.page === 'tickets' && !dom.detailPane.hidden && state.detailRecordId === ticket.id
+        && detailSeq === detailSequence && dom.detailPane.contains(host)
+      : state.page === 'ticket' && state.pathId === ticket.id
+        && detailSeq === detailSequence && dom.main.contains(host));
   const original = new Map();
   if (bar) {
     bar.dataset.busy = 'true';
@@ -1939,17 +2714,25 @@ async function ticketAction(button, run, message, { statusChange = false } = {})
   saveCurrentReplyDraft();
   try {
     await run();
+    if (!stillSameAction()) {
+      refreshListAfterLeaving(authKey);
+      return true;
+    }
     staleAction = null;
     saveCurrentReplyDraft();
-    if (inPanel) {
-      await openDetail(ticket.id);
-      notify(message);
-    } else {
-      cache.invalidateLists();
-      await update(message);
+    clearTicketActionError(host);
+    const result = await refreshTicketAfterStatus({
+      ticket, host, inPanel, detailSeq, lifecycleSignal, authKey,
+    });
+    if (result === 'session' || result === 'lost') return true;
+    if (result !== 'ok') refreshListAfterLeaving(authKey);
+    if (!stillSameAction() || result === 'stale') return true;
+    notify(message);
+    if ((result === 'ok' || result === 'reload-failed') && !isEditableFocus(deepActiveElement(), bar)) {
+      focusAfterTicketAction(button, inPanel);
     }
-    focusAfterTicketAction(button, inPanel);
   } catch (error) {
+    if (!stillSameAction()) return true;
     if (bar?.isConnected) {
       const conflict = error?.code === 'CONFLICT';
       for (const [control, disabled] of original) {
@@ -2014,6 +2797,7 @@ async function renderTicketPage(params, pathId, signal, user) {
   if (signal.aborted) return null;
   const current = data.viewer ? adoptViewer(data.viewer) : await verifyUser(signal);
   if (signal.aborted || !current) return null;
+  withTasks(data);
   state.current = data.ticket;
   cache.patchTicket(data.ticket);
   rememberConversation(data.ticket, data.replies, data.conversationPage, current);
@@ -2152,6 +2936,7 @@ export async function render() {
 export async function openDetail(id) {
   if (!id || state.page !== 'tickets') return false;
   resetConversation();
+  cancelInlineRefresh();
   cache.activate(state.user);
   const sequence = ++detailSequence;
   detailRequest?.abort();

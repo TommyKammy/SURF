@@ -11,12 +11,12 @@ export function transferControls(ticket,user) {
   const move = ticket.incident_state && ['open','pending'].includes(ticket.status);
   const buttons = `${move ? `<button class="button secondary" type="button" data-action="handover-ticket">${say('移管・引継ぎ','Transfer or hand over')}</button>` : ''}
     <button class="button secondary" type="button" data-action="related-ticket">${say('チケットを関連付ける','Link a ticket')}</button>`;
-  return `<h3>${say('関連チケット','Related tickets')}</h3>
-    ${ticket.related.length ? `<ul class="article-links">${ticket.related.map(other =>
+  return `<h3 data-ticket-transfer>${say('関連チケット','Related tickets')}</h3>
+    ${ticket.related.length ? `<ul class="article-links" data-ticket-transfer>${ticket.related.map(other =>
       `<li><a href="#ticket/${e(other.id)}">${e(ref(other))}</a>
       ${user?.role==='admin' ? `<button type="button" class="button secondary" data-action="unlink-ticket" data-id="${e(other.id)}"
         aria-label="${say('関連付けを解除','Unlink')} ${e(number(other.number,other.kind))}">${say('解除','Unlink')}</button>` : ''}</li>`).join('')}</ul>` : ''}
-    <div class="tools">${buttons}</div>`;
+    <div class="tools" data-ticket-transfer>${buttons}</div>`;
 }
 
 export function handoverForm(data) {
