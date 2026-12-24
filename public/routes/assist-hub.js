@@ -471,7 +471,7 @@ export async function action(name, button) {
     return true;
   }
   if (name === 'assist-hub-stop') {
-    if (!confirm(t('緊急停止します。よろしいですか？'))) return true;
+    if (!confirm(t('緊急停止します。自動の返信・振り分けと、担当者の操作を含む外部AIへの送信をすべて止めます。よろしいですか？'))) return true;
     const card = button.closest('[data-assist-hub-automation]');
     const error = card?.querySelector('[data-assist-hub-error]');
     if (error) { error.hidden = true; error.textContent = ''; }

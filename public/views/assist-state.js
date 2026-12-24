@@ -9,7 +9,7 @@ const copy = {
     stage: { paused: '停止', shadow: '観測のみ', limited: '限定運用', normal: '全対象' },
     status: { stopped: '自動停止中' },
     effect: {
-      paused: 'AI は依頼者への返信・転送を行いません。',
+      paused: 'AI は依頼者への返信・転送を行いません。担当者の操作を含め、外部AIへの送信もすべて止めています。',
       stopped: 'AI は依頼者への返信・転送を行いません。',
       shadow: 'AI は判定だけを記録し、依頼者への返信・転送は行いません。',
       shadowPolicyOnly: 'AI は判定だけを記録し、規程による自動返信は観測対象外ですが、全対象にすると規程返信が動作します。',
@@ -28,7 +28,7 @@ const copy = {
     stage: { paused: 'Paused', shadow: 'Observe only', limited: 'Limited', normal: 'All tickets' },
     status: { stopped: 'Automatically stopped' },
     effect: {
-      paused: 'AI does not reply to or transfer tickets for requesters.',
+      paused: 'AI does not reply to or transfer tickets for requesters. All requests to external AI, including those started by staff, are also stopped.',
       stopped: 'AI does not reply to or transfer tickets for requesters.',
       shadow: 'AI records decisions only and does not reply to or transfer tickets for requesters.',
       shadowPolicyOnly: 'AI records decisions only, and policy-based automatic replies are not observed; they run in All tickets.',

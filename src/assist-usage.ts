@@ -1,6 +1,29 @@
 import type { AssistProvider, Observation } from './assist-provider.js';
 import type { Db } from './assist-common.js';
 
+// The newest mode decides the emergency stop. It covers every external AI
+// request, whether automatic or started by staff.
+export const assistPaused = `EXISTS (SELECT 1 FROM assist_modes
+  WHERE version=(SELECT max(version) FROM assist_modes) AND mode='paused')`;
+
+export async function isAssistPaused(db: Db) {
+  return Boolean(await db.prepare('SELECT 1 WHERE ' + assistPaused).first());
+}
+
+export class AssistPausedError extends Error {
+  status = 409;
+  code = 'ASSIST_PAUSED';
+  constructor() {
+    super('緊急停止中のため、外部AIは使えません。');
+  }
+}
+
+// Name the stop when it is what refused a reservation.
+export const pausedConflict = (db: Db) => async (error: unknown): Promise<never> => {
+  if ((error as { code?: string }).code === 'CONFLICT' && await isAssistPaused(db)) throw new AssistPausedError();
+  throw error;
+};
+
 // Standard short-context USD per million tokens. Go is a reference
 // valuation at Console rates, not the customer's incremental invoice.
 export const rates = {
@@ -27,6 +50,8 @@ export async function metered<T>(db:Db,id:string,purpose:'reply'|'routing'|'draf
   const observation:Observation={};
   let success=0;
   try {
+    // Last check before the network, shared by every feature.
+    if (await isAssistPaused(db)) throw new AssistPausedError();
     const result=await send(observation);
     success=1;
     return result;

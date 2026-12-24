@@ -1,5 +1,5 @@
 import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
-import { metered } from './assist-usage.js';
+import { assistPaused, metered } from './assist-usage.js';
 import { inScope, dialogueScope, caution, keptOutcome, keyFor, keywordIn, models, normalizeReplySelections, unattended, withinBudget, type Db, type Provider, type ReplySelection, type Ticket } from './assist-common.js';
 import { efforts, providerAdvice } from './assist-provider.js';
 import { approvedText, restrictedText } from './assist-reply-policy.js';
@@ -212,7 +212,7 @@ export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env
         return 'stop';
       }
       const claim = await db.prepare(`UPDATE assist_reply_jobs SET state='running',started_at=?,model=?,effort=?
-        WHERE run_id=? AND state='pending' AND EXISTS (` + allowed + ') AND ' + withinBudget)
+        WHERE run_id=? AND state='pending' AND EXISTS (` + allowed + ') AND NOT ' + assistPaused + ' AND ' + withinBudget)
         .bind(new Date().toISOString(), model, efforts[provider], run, ...expected('pending')).run();
       if (!claim.meta.changes || !await db.prepare(allowed).bind(...expected('running')).first()) {
         await finish(db, run, 'changed_or_limit');

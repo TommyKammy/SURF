@@ -147,7 +147,8 @@ function panel(data, done) {
     ${external.length ? `<div class="assist-row">
         <small class="muted">${e(t('外部AIで再検討'))}</small>
         ${external.map((id) => `<button type="button" data-assist-provider="${id}" class="button secondary">${providers[id]}</button>`).join('')}
-      </div>` : ''}`;
+      </div>` : ''}
+    ${data.externalPaused ? `<p class="muted" role="status" data-assist-paused>${e(t('緊急停止中のため、外部AIは使えません。'))}</p>` : ''}`;
 }
 
 function insertDraft(form, suggestion) {
