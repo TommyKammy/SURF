@@ -16,6 +16,11 @@ export { labelChips, ticketRow, ticketTable };
 const field = (label, inner) => `<label>${e(t(label))}${inner}</label>`;
 const select = (name, entries, value, placeholder) => `<select name="${name}">${options(entries, value, placeholder ? t(placeholder) : undefined)}</select>`;
 
+function statusChoices(ticket) {
+  return ticket.incident_state ? incidentChoices(ticket)
+    : Object.fromEntries((transitions[ticket.status] ?? [ticket.status]).map((state) => [state, statuses[state]]));
+}
+
 let storageKey = '';
 
 export function setDraftUser(user) {
@@ -344,7 +349,7 @@ export function citationOptions(articles = [], selected = null) {
 
 // Status changes a staff reply can carry. Only the ones that move the ticket
 // from its current state are offered.
-function nextStatusOptions(ticket) {
+export function ticketNextStatusOptions(ticket) {
   const entries = { '': '状態を変えない' };
   if (ticket.incident_state) return {...entries,...incidentChoices(ticket,true)};
   if (ticket.status === 'pending') entries.open = '未対応に戻す';
@@ -359,7 +364,7 @@ export function templateStatusNotice(status) {
     .replace('{status}', t(label)) : '';
 }
 
-function replyForm(ticket, context) {
+export function ticketReplyForm(ticket, context) {
   const staff = context.user?.role !== 'requester';
   const draft = context.draft ?? {};
   const memo = staff && draft.visibility === 'private';
@@ -385,7 +390,7 @@ function replyForm(ticket, context) {
       ${staff ? `<p class="muted" role="status" data-template-status="${e(draft.unavailableStatus ?? '')}"${draft.unavailableStatus ? '' : ' hidden'}>${e(templateStatusNotice(draft.unavailableStatus))}</p>` : ''}
       <div class="reply-actions">
         ${staff ? `<label>${e(t('記事版を引用'))}<select name="citation" data-ticket-citation${draft.assistId ? ' disabled' : ''}${draft.citationTouched || draft.citation ? ' data-citation-touched="1"' : ''}>${citationOptions(context.articles, draft.assistArticle ?? draft.citation ?? context.citation)}</select></label>` : ''}
-        ${canMove ? `<label>${e(t('送信後の状態'))}${select('nextStatus', nextStatusOptions(ticket), draft.nextStatus ?? '')}</label>` : ''}
+        ${canMove ? `<label>${e(t('送信後の状態'))}${select('nextStatus', ticketNextStatusOptions(ticket), draft.nextStatus ?? '')}</label>` : ''}
         <span class="reply-send"><small class="muted">${e(t('⌘/Ctrl + Enter で送信'))}</small><button class="button primary">${e(t('送信'))}</button></span>
       </div>
     </form>`;
@@ -470,6 +475,12 @@ export function assistConfirmation(outcome) {
 }
 
 // Updating just the history keeps the live composer, selection and draft intact.
+export function replyUnavailableNotice(ticket, user) {
+  const merged = isMerged(ticket);
+  if (!(ticket.status === 'closed' && !(ticket.incident_state && ticket.requester_id === user?.id)) && !merged) return '';
+  return `<p class="muted" data-ticket-reply-unavailable>${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>`;
+}
+
 export function conversationHistory(ticket, replies, truncated, user) {
   const requester = user?.role === 'requester';
   const pending = requester && ticket.auto_reply_pending;
@@ -504,7 +515,7 @@ function ticketConversation(ticket, replies, truncated, context = {}) {
     <div data-conversation-history>${conversationHistory(ticket, replies, truncated, context.user)}</div>
     ${assist ? '<section class="ticket-assist" data-ticket-assist hidden aria-live="polite"></section>' : ''}
     ${copilot ? '<section class="ticket-copilot" data-ticket-copilot hidden aria-live="polite"></section>' : ''}
-    ${(ticket.status === 'closed' && !(ticket.incident_state && ticket.requester_id === context.user?.id)) || merged ? `<p class="muted">${e(t(merged ? '統合済みのチケットには返信できません。' : 'クローズ済みのチケットです。'))}</p>` : replyForm(ticket, context)}
+    ${replyUnavailableNotice(ticket, context.user) || ticketReplyForm(ticket, context)}
   </section>`;
 }
 
@@ -529,7 +540,7 @@ export function ticketDeadlines(sla, status = '') {
 
 // The line under the heading: state, priority, who has it, the deadlines and
 // the next step, so the common decisions need no scrolling.
-function actionBar(ticket, user) {
+export function ticketActionBar(ticket, user, context = {}) {
   const merged = isMerged(ticket);
   const staff = user?.role !== 'requester';
   const mine = ticket.requester_id === user?.id;
@@ -539,17 +550,40 @@ function actionBar(ticket, user) {
   const assignee = ticket.assignee
     ? `<span class="actionbar-assignee">${icon('user')}${e(ticket.assignee)}</span>`
     : `<span class="actionbar-assignee muted">${icon('user')}${e(t('未割当'))}</span>`;
+  const currentState = ticket.incident_state ?? ticket.status;
+  // The server refuses every write while an auditor grant is active.
+  const canSwitch = staff && ticket.can_manage && !merged && !context.auditor;
+  // Every state keeps its own place, so a button never moves after a click.
+  // States that cannot follow the current one stay visible but disabled.
+  const slots = ticket.incident_state
+    ? { ...incidentChoices({ incident_state: 'working' }), ...incidentChoices({ incident_state: 'resolved' }) }
+    : Object.fromEntries(['open', 'pending', 'resolved', 'closed'].map((state) => [state, statuses[state]]));
+  const allowed = canSwitch ? statusChoices(ticket) : {};
+  const statusControl = canSwitch
+    ? `<div class="status-switch" role="group" aria-label="${e(t('状態'))}" data-ticket-status-group tabindex="-1">${
+      Object.entries(slots).map(([state, label]) => {
+        const attrs = state === currentState ? ' aria-current="true" disabled'
+          : !Object.hasOwn(allowed, state) ? ` disabled title="${e(t('現在の状態からは選べません'))}"`
+            : state === 'resolved' ? ' data-action="resolve-ticket"'
+              : state === 'closed' ? ' data-action="close-ticket"'
+                : ` data-action="set-ticket-status" data-status="${e(state)}"`;
+        return `<button type="button" class="button secondary actionbar-status" data-ticket-status="${e(state)}"${attrs}>${e(t(label))}</button>`;
+      }).join('')
+    }</div>${Object.hasOwn(slots, currentState) ? '' : ticketBadge(ticket)}`
+    : ticketBadge(ticket);
   const buttons = [
-    ticket.can_accept && !merged ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : '',
-    ticket.can_manage && !merged && !terminal ? `<button class="button secondary" type="button" data-action="resolve-ticket">${e(t('解決にする'))}</button>` : '',
-    staff && ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="manage-ticket">${e(t('編集'))}</button>` : '',
+    ticket.can_accept && !merged && !context.auditor ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : '',
+    canSwitch ? `<button class="button secondary" type="button" data-action="manage-ticket">${e(t('編集'))}</button>` : '',
     mine && ticket.status === 'resolved' && !merged ? `<button class="button primary" type="button" data-action="confirm-ticket">${e(t(selfResolved ? 'クローズする' : '解決を確認'))}</button>` : '',
     mine && terminal && !merged ? `<button class="button secondary" type="button" data-action="reopen-ticket">${e(t('再開する'))}</button>` : '',
   ].join('');
-  return `<div class="ticket-actionbar">
-    <div class="actionbar-state">${ticketBadge(ticket)}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span>${assignee}</div>
-    ${staff ? `<div class="actionbar-deadlines" data-ticket-deadlines aria-live="polite"></div>` : ''}
-    ${buttons ? `<div class="actionbar-buttons">${buttons}</div>` : ''}
+  return `<div class="ticket-actionbar-wrap">
+    <div class="ticket-actionbar">
+      <div class="actionbar-state">${statusControl}<span class="priority p${e(ticket.priority)}">P${e(ticket.priority)}</span>${assignee}</div>
+      ${staff ? `<div class="actionbar-deadlines" data-ticket-deadlines aria-live="polite"></div>` : ''}
+      ${buttons ? `<div class="actionbar-buttons">${buttons}</div>` : ''}
+    </div>
+    <div class="ticket-action-error" data-ticket-action-error role="alert" hidden></div>
   </div>`;
 }
 
@@ -557,29 +591,41 @@ function tools(ticket, staff) {
   const merged = isMerged(ticket);
   const terminal = ['resolved', 'closed'].includes(ticket.status);
   const items = [
-    staff && ticket.can_manage && !merged && terminal ? '<button class="button secondary" type="button" data-knowledge-assist hidden></button>' : '',
+    staff && ticket.can_manage && !merged && terminal ? '<span data-knowledge-assist-slot><button class="button secondary" type="button" data-knowledge-assist hidden></button></span>' : '',
     ticket.can_manage && !merged && terminal ? `<button class="button secondary" type="button" data-action="article-draft-ticket">${e(t('記事の下書きを作成'))}</button>` : '',
     ticket.can_manage && !merged ? `<button class="button secondary" type="button" data-action="merge-ticket">${e(t('重複を統合'))}</button>` : '',
   ].join('');
-  return items ? `<div class="tools">${items}</div>` : '';
+  return items ? `<div class="tools" data-ticket-tools>${items}</div>` : '';
 }
 
-function ticketInformation(ticket, user) {
+export function ticketInformation(ticket, user, context = {}) {
   const staff = user?.role !== 'requester';
   const merged = isMerged(ticket);
-  return `<aside class="card padded details"><h2>${e(t('チケット情報'))}</h2>
-    <dl>${staff ? `<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>` : ''}<dt>${e(t('担当者'))}</dt><dd>${e(ticket.assignee ?? t('未割り当て'))}${staff && ticket.assignee_absence ? `<small class="muted assignee-away">${e(t('不在'))} 〜${time(ticket.assignee_absence.until)} · ${e(t('代理担当'))}: ${e(ticket.assignee_absence.standIn)}</small>` : ''}</dd>
-      <dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd><dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>
-      <dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
-        ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>
-      ${ticket.tags ? `<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>` : ''}
-      ${staff ? outageRow(ticket, merged) : ''}
-      ${staff && ticket.schedule_id ? `<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>` : ''}
-      ${staff && ticket.survey ? `<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>` : ''}</dl>
-    ${staff && ticket.can_manage && !merged ? `<section class="quick-manage-section" data-quick-manage>${quickManageForm(ticket, [], [], true)}</section>` : ''}
+  const managing = staff && ticket.can_manage && !merged && !context.auditor;
+  const absence = staff && ticket.assignee_absence
+    ? `<small class="muted assignee-away">${e(t('不在'))} 〜${time(ticket.assignee_absence.until)} · ${e(t('代理担当'))}: ${e(ticket.assignee_absence.standIn)}</small>`
+    : '';
+  const rows = [];
+  if (staff && !managing) rows.push(`<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>`);
+  if (!managing || absence) rows.push(`<dt>${e(t('担当者'))}</dt><dd>${managing ? '' : e(ticket.assignee ?? t('未割り当て'))}${absence}</dd>`);
+  if (!managing) {
+    rows.push(`<dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd>`);
+    rows.push(`<dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>`);
+  }
+  if (ticket.labels?.length || (staff && !merged)) rows.push(`<dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
+    ${staff && !merged ? `<button type="button" class="linkbtn" data-action="edit-labels">${e(t('編集'))}</button>` : ''}</dd>`);
+  if (ticket.tags) rows.push(`<dt>${e(t('タグ'))}</dt><dd>${e(ticket.tags)}</dd>`);
+  if (staff) rows.push(outageRow(ticket, merged));
+  if (staff && ticket.schedule_id) rows.push(`<dt>${e(t('定期起票'))}</dt><dd><a href="#schedules?id=${e(ticket.schedule_id)}">${e(ticket.schedule_name)}</a></dd>`);
+  if (staff && ticket.survey) {
+    rows.push(`<dt>${e(t('満足度'))}</dt><dd><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))}${ticket.survey.comment ? `<small class="muted survey-comment">${e(ticket.survey.comment)}</small>` : ''}</dd>`);
+  }
+  return `<section class="card padded details ticket-info" data-ticket-info><h2>${e(t('チケット情報'))}</h2>
+    <dl>${rows.filter(Boolean).join('')}</dl>
+    ${managing ? `<section class="quick-manage-section" data-quick-manage>${quickManageForm(ticket, [], [], true)}</section>` : ''}
     ${tools(ticket, staff)}
     ${transferControls(ticket,user)}
-  </aside>`;
+  </section>`;
 }
 
 // Outage announcements (src/outages.ts). Staff see the linked outage in the
@@ -600,7 +646,7 @@ function outageRow(ticket, merged) {
 function outageSection(ticket, user) {
   const outage = ticket.outage;
   if (!outage || user?.role !== 'requester') return '';
-  return `<section class="card padded outage-notice"><h2>${e(t('障害のお知らせ'))}：${e(outage.title)}</h2>
+  return `<section class="card padded outage-notice" data-ticket-section="outage"><h2>${e(t('障害のお知らせ'))}：${e(outage.title)}</h2>
     <p><span class="badge ${outage.status === 'resolved' ? 'resolved' : 'pending'}"><i></i>${e(t(outageStates[outage.status]))}</span></p>
     ${outage.workaround && outage.status !== 'resolved' ? `<p class="body-text"><strong>${e(t('回避策'))}</strong>：${e(outage.workaround)}</p>` : ''}
     ${outage.updates?.length ? `<ol class="plain-list outage-timeline">${outage.updates.map((update) =>
@@ -615,13 +661,13 @@ const surveyRatings = { 1: 'とても不満', 2: '不満', 3: 'ふつう', 4: '�
 function surveySection(ticket, user) {
   if (user?.role === 'requester' || ticket.requester_id === user?.id) {
     if (ticket.survey && ticket.requester_id === user?.id) {
-      return `<section class="card padded survey-card"><h2>${e(t('対応の満足度'))}</h2>
+      return `<section class="card padded survey-card" data-ticket-section="survey"><h2>${e(t('対応の満足度'))}</h2>
         <p><span class="survey-score${ticket.survey.rating <= 2 ? ' low' : ''}">${e(ticket.survey.rating)}</span> ${e(t(surveyRatings[ticket.survey.rating]))} · ${e(t('ご回答ありがとうございました。'))}</p>
         ${ticket.survey.comment ? `<p class="body-text">${e(ticket.survey.comment)}</p>` : ''}</section>`;
     }
     if (!ticket.can_answer_survey) return '';
     const closes = new Date(Date.parse(ticket.resolved_at) + 14 * 86_400_000).toISOString();
-    return `<section class="card padded survey-card"><h2>${e(t('対応の満足度を教えてください'))}</h2>
+    return `<section class="card padded survey-card" data-ticket-section="survey"><h2>${e(t('対応の満足度を教えてください'))}</h2>
       <p class="muted">${e(t('今後の改善に使います。回答は1回だけで、担当者が読みます。'))} ${e(t('回答期限'))} ${time(closes)}</p>
       ${user?.incident_intake ? `<p class="muted" data-survey-disclosure>${e(t('1〜2点の場合は管理者にも通知します。コメントは通知メールに含めません。'))}</p>` : ''}
       <form id="ticket-survey" class="form-stack">
@@ -669,7 +715,7 @@ function fulfillmentSection(ticket, user) {
   const parts = [];
   if (info.tasks?.length) {
     const summary = info.summary ?? { total: info.tasks.length, open: 0 };
-    parts.push(`<section class="card padded task-progress"><h2>${e(t('作業の進捗'))}
+    parts.push(`<section class="card padded task-progress" data-ticket-section="fulfillment"><h2>${e(t('作業の進捗'))}
         <span class="muted">${e(t('完了'))} ${e(summary.total - summary.open)} / ${e(summary.total)}</span></h2>
       ${staff && info.block ? `<div class="impact-box">${e(t(info.block.message))}</div>` : ''}
       <ol class="task-list">${info.tasks.map((task) => `<li class="task-item">
@@ -690,7 +736,7 @@ function fulfillmentSection(ticket, user) {
         : task.check === 'license_recall' && subject
           ? `${e(t('割り当て中の席'))} ${e(subject.held_seats)} ${e(t('件'))} · <a href="#licenses${subject.active ? '' : '?view=reclaim'}">${e(t('ライセンス台帳'))}</a>`
           : '';
-    parts.push(`<section class="card padded task-progress"><h2>${e(t('承認後の作業'))}</h2>
+    parts.push(`<section class="card padded task-progress" data-ticket-section="fulfillment"><h2>${e(t('承認後の作業'))}</h2>
       ${info.block ? `<div class="impact-box">${e(t(info.block.message))}</div>` : ''}
       <dl class="props">
         ${task.parent ? `<dt>${e(t('作業チケット'))}</dt><dd><a href="#tickets?id=${e(task.parent.id)}" data-open="${e(task.parent.id)}">${number(task.parent.number, 'request')} ${e(task.parent.title)}</a></dd>` : ''}
@@ -712,7 +758,7 @@ function deviceWork(job) {
     mismatch:'配布結果と端末の状態が一致しません。再照合してください。',verified:'端末への反映を確認しました。'};
   const actions={inspect:'端末を照会',deploy:job.status==='failed'?'配布を再試行':'アプリを配布',check:'配布結果を照合'};
   const provider={none:'未配布',pending:'保留',failed:'失敗',installed:'配布済み'};
-  return `<section class="card padded" data-device-job>
+  return `<section class="card padded" data-device-job data-ticket-section="device">
     <h2>Intune アプリ配布（模擬）</h2>
     <p>${e(job.asset)} · ${e(job.app)}</p>
     ${job.os ? `<p>${e(job.os)} · ${e(job.serial)}</p>
@@ -735,7 +781,7 @@ function contractWork(ticket) {
     unreachable:'接続失敗',group_pending:'グループ未付与',unknown:'応答なし',retry:'照合済み・未反映',
     disabled:'無効なIDです。再発行には別のIDが必要です。',missing:'対象IDが見つかりません。',superseded:'後続の作業を確認してください。'};
   const verify=job.status!=='ready';
-  return `<section class="card padded" data-contract-job>
+  return `<section class="card padded" data-contract-job data-ticket-section="contract">
     <h2>${e(t(okta?'委託者ID作業（Okta）':'委託者ID作業（模擬）'))}</h2>
     <p>${e(t(job.kind==='issue'?'発行・グループ付与':'無効化'))} · ${e(job.target)}</p>
     <strong>${e(t(result[job.result]))}</strong>
@@ -769,7 +815,7 @@ function loanForm(line,mode) {
 
 function loanSection(lines) {
   if (!lines?.length) return '';
-  return `<section class="card padded" data-loans><h2>機器貸与</h2>
+  return `<section class="card padded" data-loans data-ticket-section="loans"><h2>機器貸与</h2>
     ${lines.map(line=>`<section class="section" data-equipment="${line.kind}">
       <h3>${loanLabels[line.kind]} · ${loanLabels[line.state]}</h3>
       <p>${e(line.method)}${line.tag?` · <span class="mono">${e(line.tag)}</span> · ${e(line.product)}`:''}</p>
@@ -778,26 +824,42 @@ function loanSection(lines) {
     </section>`).join('')}</section>`;
 }
 
-function ticketFlow(ticket, replies, truncated, user, context = {}) {
-  return `<div class="detail-grid"><div class="detail-flow">
-      ${actionBar(ticket, user)}
-      <section class="card padded"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span>${user?.role === 'requester' ? '' : `<span>${e(ticket.group_name)}</span>`}</div>
+function overviewSection(ticket, user) {
+  return `<section class="card padded" data-ticket-section="overview"><div class="detail-meta"><span>${e(t(categories[ticket.category]))}</span>${user?.role === 'requester' ? '' : `<span>${e(ticket.group_name)}</span>`}</div>
         ${intakeSummary(ticket.intake,ticket.classification,ticket.guidance_delivered)}
         ${teamsNotice(ticket)}
         ${completionNote(ticket,user?.incident_intake)}
         ${mergeNotice(ticket)}
         <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}</p>
-      </section>
-      ${loanSection(ticket.equipment)}
-      ${deviceWork(ticket.deviceJob)}
-      ${contractWork(ticket)}
-      ${fulfillmentSection(ticket, user)}
-      ${outageSection(ticket, user)}
-      ${surveySection(ticket, user)}
+      </section>`;
+}
+
+export function ticketStateSections(ticket, user) {
+  return {
+    overview: overviewSection(ticket, user),
+    loans: loanSection(ticket.equipment),
+    device: deviceWork(ticket.deviceJob),
+    contract: contractWork(ticket),
+    fulfillment: fulfillmentSection(ticket, user),
+    outage: outageSection(ticket, user),
+    survey: surveySection(ticket, user),
+  };
+}
+
+function ticketFlow(ticket, replies, truncated, user, context = {}) {
+  const sections = ticketStateSections(ticket, user);
+  return `<div class="detail-flow ticket-detail" data-ticket-detail>
+      ${context.hideActionBar ? '' : ticketActionBar(ticket, user, context)}
+      ${sections.overview}
+      ${ticketInformation(ticket, user, context)}
+      ${sections.loans}
+      ${sections.device}
+      ${sections.contract}
+      ${sections.fulfillment}
+      ${sections.outage}
+      ${sections.survey}
       ${ticketConversation(ticket, replies, truncated, { ...context, user })}
-    </div>
-    ${ticketInformation(ticket, user)}
-  </div>`;
+    </div>`;
 }
 
 export function ticketView(ticket, replies, truncated, user, context = {}) {

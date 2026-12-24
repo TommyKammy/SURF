@@ -28,6 +28,19 @@ function designerActive() {
   return Boolean(detailPane && !detailPane.hidden && detailPane.querySelector('.designer-editor'));
 }
 
+function placeDetailStatus() {
+  if (!detailPane || detailPane.hidden) return;
+  const status = detailPane.querySelector('.detail-status');
+  const body = detailPane.querySelector('.detail-body');
+  const head = detailPane.querySelector('.detail-head');
+  if (!status || !body || !head) return;
+  if (matchMedia('(max-width: 720px)').matches) {
+    if (status.parentElement !== body) body.prepend(status);
+  } else if (status.parentElement !== head) {
+    head.append(status);
+  }
+}
+
 function ignoredField(element) {
   if (element.matches('input[type="search"]')) return true;
   const form = element.form;
@@ -315,6 +328,7 @@ function attach() {
   document.addEventListener('focusin', trackActive, true);
   document.addEventListener('click', onClick);
   detailPane.addEventListener('detail-hidden', () => bindUnload(false));
+  matchMedia('(max-width: 720px)').addEventListener('change', placeDetailStatus);
 
   setNavigationGuard(async () => {
     if (designerActive()) return true;
@@ -346,13 +360,14 @@ function attach() {
     finishConfirm('continue');
   });
   dialog.addEventListener('close', () => {
-    if (pending) finishConfirm('continue');
+    if (pending && !dialog.open) finishConfirm('continue');
   });
   void loadTranslationPart('detail').catch(() => {});
 }
 
 export function watch() {
   attach();
+  placeDetailStatus();
   // A route may already have put back edits into the new content; keep those.
   for (const element of [...touched]) if (!inPanel(element)) touched.delete(element);
   if (!inPanel(lastField)) lastField = null;

@@ -117,20 +117,31 @@ const base = {
 test('the action row puts state, owner, deadlines and next steps under the title', () => {
   const html = ticketPanel(base, [], false, agentUser, { articles: [] });
   const bar = html.slice(html.indexOf('ticket-actionbar'), html.indexOf('detail-meta'));
-  assert.match(bar, /class="badge open"/);
+  assert.match(bar, /role="group" aria-label="状態"/);
+  assert.match(bar, /data-ticket-status="open" aria-current="true" disabled/);
+  assert.doesNotMatch(bar, /class="badge open"/);
   assert.match(bar, /P2/);
   assert.match(bar, /未割当/);
   assert.match(bar, /data-action="accept-ticket"/);
   assert.match(bar, /data-action="resolve-ticket"/);
   assert.match(bar, /data-action="manage-ticket"/);
   assert.match(bar, /data-ticket-deadlines/);
-  // The status badge appears once in the pane.
-  assert.equal(html.match(/class="badge /g).length, 1);
+  // Staff see the current state in the button group, not a duplicate badge.
+  assert.equal(html.match(/class="badge /g), null);
+  const resolvedStaff = ticketPanel({ ...base, status: 'resolved' }, [], false, agentUser, { articles: [] });
+  assert.doesNotMatch(resolvedStaff, /data-action="resolve-ticket"/);
+
+  // Staff who may only read see the state and the facts as text.
+  const readOnly = ticketPanel({ ...base, can_manage: false, can_accept: false }, [], false, agentUser, { articles: [] });
+  assert.doesNotMatch(readOnly, /data-ticket-status-group|quick-manage-ticket|data-action="manage-ticket"/);
+  assert.match(readOnly, /class="badge open"/);
+  for (const label of ['担当グループ', '担当者', '依頼者', '優先度']) assert.match(readOnly, new RegExp(`<dt>${label}</dt>`));
 
   const requesterHtml = ticketPanel({ ...base, status: 'resolved', can_manage: false, can_accept: false },
     [], false, { id: 'requester', role: 'requester' }, {});
-  assert.doesNotMatch(requesterHtml, /data-ticket-deadlines|data-action="manage-ticket"|name="visibility"|name="nextStatus"/);
+  assert.doesNotMatch(requesterHtml, /data-ticket-deadlines|data-action="manage-ticket"|data-ticket-status-group|name="visibility"|name="nextStatus"/);
   assert.match(requesterHtml, /data-action="confirm-ticket"/);
+  assert.equal(requesterHtml.match(/class="badge /g).length, 1);
 });
 
 test('the composer switches public reply and memo, and restores a draft', () => {

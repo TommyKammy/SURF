@@ -267,7 +267,7 @@ export async function render() {
       const canAutoReply = admin && !state.auditor?.granted
         && !(state.user?.company && state.user?.incident_intake);
       showDetail({
-        label:'ナレッジ', id: detail.article.id, title: detail.article.title,
+        label:'ナレッジ', id: detail.article.id, ref:'', title: detail.article.title,
         body: view.articlePanel(detail.article, admin, { staff: staffMember, fixed: detail.fixed, canAutoReply }),
       });
     }
