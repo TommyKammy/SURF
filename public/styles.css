@@ -1956,7 +1956,8 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 .actionbar-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .status-switch { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .status-switch .button.actionbar-status { width: auto; min-height: 28px; margin: 0; padding: 2px 8px; font-size: 12px; line-height: 18px; white-space: normal; }
-.status-switch .button[aria-current="true"] { opacity: 1; cursor: default; border-color: var(--ui-accent); background: var(--ui-selected); color: var(--ui-accent-text); font-weight: 700; box-shadow: inset 0 -2px 0 currentColor; }
+.status-switch .button[aria-current="true"] { opacity: 1; cursor: default; border-color: var(--ui-accent); background: var(--ui-selected); color: var(--ui-accent-text); box-shadow: inset 0 -2px 0 currentColor; }
+.status-switch .button:disabled { cursor: default; }
 .actionbar-deadlines { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; min-width: 0; }
 .detail-head .ticket-actionbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 12px; padding: 8px var(--gutter) 10px; background: transparent; border: 0; border-radius: 0; }
 .detail-head .actionbar-state { grid-column: 1; grid-row: 1; }

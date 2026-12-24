@@ -125,6 +125,7 @@ export default {
   'クローズする': 'Close ticket',
   'チケットをクローズ': 'Close ticket',
   'クローズすると、担当者は状態を戻せません。再開できるのは依頼者だけです。': 'After closing, staff cannot change the status. Only the requester can reopen the ticket.',
+  '現在の状態からは選べません': 'Not available from the current status',
   '読み直す': 'Reload',
   '担当者を選ぶ': 'Choose assignee',
   '先に属性を更新してください': 'Update attributes first',

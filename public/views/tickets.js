@@ -547,22 +547,23 @@ export function ticketActionBar(ticket, user, context = {}) {
   const currentState = ticket.incident_state ?? ticket.status;
   // The server refuses every write while an auditor grant is active.
   const canSwitch = staff && ticket.can_manage && !merged && !context.auditor;
+  // Every state keeps its own place, so a button never moves after a click.
+  // States that cannot follow the current one stay visible but disabled.
+  const slots = ticket.incident_state
+    ? { ...incidentChoices({ incident_state: 'working' }), ...incidentChoices({ incident_state: 'resolved' }) }
+    : Object.fromEntries(['open', 'pending', 'resolved', 'closed'].map((state) => [state, statuses[state]]));
+  const allowed = canSwitch ? statusChoices(ticket) : {};
   const statusControl = canSwitch
     ? `<div class="status-switch" role="group" aria-label="${e(t('状態'))}" data-ticket-status-group tabindex="-1">${
-      Object.entries(statusChoices(ticket)).map(([state, label]) => {
-        const text = e(t(label));
-        if (state === currentState) {
-          return `<button type="button" class="button secondary actionbar-status" data-ticket-status="${e(state)}" aria-current="true" disabled>${text}</button>`;
-        }
-        if (state === 'resolved') {
-          return `<button type="button" class="button secondary actionbar-status" data-action="resolve-ticket" data-ticket-status="resolved">${text}</button>`;
-        }
-        if (state === 'closed') {
-          return `<button type="button" class="button secondary actionbar-status" data-action="close-ticket" data-ticket-status="closed">${text}</button>`;
-        }
-        return `<button type="button" class="button secondary actionbar-status" data-action="set-ticket-status" data-ticket-status="${e(state)}" data-status="${e(state)}">${text}</button>`;
+      Object.entries(slots).map(([state, label]) => {
+        const attrs = state === currentState ? ' aria-current="true" disabled'
+          : !Object.hasOwn(allowed, state) ? ` disabled title="${e(t('現在の状態からは選べません'))}"`
+            : state === 'resolved' ? ' data-action="resolve-ticket"'
+              : state === 'closed' ? ' data-action="close-ticket"'
+                : ` data-action="set-ticket-status" data-status="${e(state)}"`;
+        return `<button type="button" class="button secondary actionbar-status" data-ticket-status="${e(state)}"${attrs}>${e(t(label))}</button>`;
       }).join('')
-    }</div>`
+    }</div>${Object.hasOwn(slots, currentState) ? '' : ticketBadge(ticket)}`
     : ticketBadge(ticket);
   const buttons = [
     ticket.can_accept && !merged && !context.auditor ? `<button class="button primary" type="button" data-action="accept-ticket">${e(t('引き受ける'))}</button>` : '',

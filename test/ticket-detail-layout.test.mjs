@@ -546,6 +546,19 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
       document.querySelector('#quick-manage-ticket').dataset.assignmentReady === 'true'`, 'assignment ready');
     const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
     const statusValues = () => evaluate(`[...document.querySelectorAll('#item-detail [data-ticket-status]')].map((b) => b.dataset.ticketStatus)`);
+    const choices = () => evaluate(`[...document.querySelectorAll('#item-detail [data-ticket-status]:not([disabled])')].map((b) => b.dataset.ticketStatus)`);
+    // Measure once the panel has finished sliding in.
+    const places = () => evaluate(`Promise.all(document.querySelector('#item-detail').getAnimations().map((a) => a.finished.catch(() => {})))
+      .then(() => [...document.querySelectorAll('#item-detail [data-ticket-status]')].map((b) => {
+        const box = b.getBoundingClientRect(); return [b.dataset.ticketStatus, Math.round(box.left), Math.round(box.top), Math.round(box.width)];
+      }))`);
+    // Order, left edge and width exactly; the row height may round by a pixel.
+    const samePlaces = (now, before, message) => {
+      assert.deepEqual(now.map(([state, left, , width]) => [state, left, width]),
+        before.map(([state, left, , width]) => [state, left, width]), message);
+      now.forEach(([state, , top], index) => assert.ok(Math.abs(top - before[index][2]) <= 1, `${message}: ${state}`));
+    };
+    const allStates = ['open', 'pending', 'resolved', 'closed'];
     const currentStatus = () => evaluate(`document.querySelector('#item-detail [data-ticket-status][aria-current="true"]')?.dataset.ticketStatus ?? ''`);
     const setQuickValue = async (name, value) => evaluate(`(() => {
       const el = document.querySelector('#quick-manage-ticket [name=${JSON.stringify(name)}]');
@@ -557,7 +570,9 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     // One-click status changes, draft retention, list row refresh and focus.
     await open(ids.flow);
     await quickReady();
-    assert.deepEqual(await statusValues(), ['open', 'pending', 'resolved']);
+    assert.deepEqual(await statusValues(), allStates);
+    assert.deepEqual(await choices(), ['pending', 'resolved']);
+    const fixedPlaces = await places();
     assert.equal(await currentStatus(), 'open');
     assert.equal(await evaluate(`document.querySelector('#item-detail [data-ticket-status="open"]').disabled`), true);
     assert.equal(await evaluate(`[...document.querySelectorAll('#item-detail button')].some((b) => b.textContent.trim() === '解決にする')`), false);
@@ -570,19 +585,21 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     await until(`document.querySelector('#item-detail [data-ticket-status="pending"][aria-current="true"]') &&
       document.querySelector('#main [data-row-id="${ids.flow}"] .badge.pending') &&
       (document.activeElement?.matches('[data-ticket-status-group], .detail-head h2'))`, 'pending transition');
-    assert.deepEqual(await statusValues(), ['pending', 'open', 'resolved']);
+    samePlaces(await places(), fixedPlaces, 'buttons stay in place when pending');
+    assert.deepEqual(await choices(), ['open', 'resolved']);
     assert.equal(await evaluate(`document.querySelector('#reply textarea[name="body"]').value`), '状態変更でも残る下書き');
     assert.equal(await evaluate(`document.querySelectorAll('#item-detail [data-ticket-status="pending"]').length`), 1);
 
     await click('#item-detail [data-action="set-ticket-status"][data-status="open"]');
     await until(`document.querySelector('#item-detail [data-ticket-status="open"][aria-current="true"]')`, 'open transition');
-    assert.deepEqual(await statusValues(), ['open', 'pending', 'resolved']);
+    samePlaces(await places(), fixedPlaces, 'buttons stay in place when open again');
     assert.equal(await evaluate(`document.querySelector('#reply textarea[name="body"]').value`), '状態変更でも残る下書き');
     await click('#item-detail [data-action="resolve-ticket"]');
     await until(`document.querySelector('#item-detail [data-ticket-status="resolved"][aria-current="true"]')`, 'resolved transition');
     await until(`!document.querySelector('#item-detail [data-action="resolve-ticket"]') &&
       document.querySelector('#main [data-row-id="${ids.flow}"] .badge.resolved')`, 'resolved button removed');
-    assert.deepEqual(await statusValues(), ['resolved', 'open', 'closed']);
+    samePlaces(await places(), fixedPlaces, 'buttons stay in place when resolved');
+    assert.deepEqual(await choices(), ['open', 'closed']);
     assert.equal(await evaluate(`document.querySelector('#reply textarea[name="body"]').value`), '状態変更でも残る下書き');
     assert.equal((await s.db.prepare('SELECT status FROM tickets WHERE id=?').bind(ids.flow).first()).status, 'resolved');
 
@@ -601,7 +618,8 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     await click('#dialog [data-action="close-ticket-confirm"]');
     await until(`document.querySelector('#item-detail [data-ticket-status="closed"][aria-current="true"]')`, 'closed transition');
     await until(`document.querySelector('#toast').textContent.includes('クローズしました')`, 'close message');
-    assert.deepEqual(await statusValues(), ['closed']);
+    samePlaces(await places(), fixedPlaces, 'buttons stay in place when closed');
+    assert.deepEqual(await choices(), []);
     assert.equal((await s.db.prepare('SELECT status FROM tickets WHERE id=?').bind(ids.flow).first()).status, 'closed');
 
     // Unsaved quick attributes block a status press, keep the input and focus
@@ -702,9 +720,14 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     // points at the assignee select.
     await open(incident.id, 'admin', 'インシデント状態の試験');
     await quickReady();
-    assert.deepEqual(await statusValues(), ['open', 'working', 'waiting_user', 'waiting_vendor', 'resolved']);
+    // Awaiting review is set by the system, so it is a badge, not a button.
+    assert.deepEqual(await statusValues(), ['working', 'waiting_user', 'waiting_vendor', 'resolved', 'closed']);
+    assert.deepEqual(await choices(), ['working', 'waiting_user', 'waiting_vendor', 'resolved']);
+    assert.match(await evaluate(`document.querySelector('#item-detail .actionbar-state [data-incident-state]').innerText`), /オープン/);
+    const incidentPlaces = await places();
     await click('#item-detail [data-action="set-ticket-status"][data-status="working"]');
     await until(`document.querySelector('#item-detail [data-ticket-status="working"][aria-current="true"]')?.innerText.includes('対応中')`, 'incident working');
+    samePlaces(await places(), incidentPlaces, 'incident buttons stay in place');
     assert.equal(await s.db.prepare('SELECT state FROM surf_incidents WHERE ticket_id=?').bind(incident.id).first('state'), 'working');
     await click('#item-detail [data-action="resolve-ticket"]');
     await until(`!document.querySelector('#item-detail [data-ticket-action-error]').hidden &&
@@ -772,7 +795,8 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     await evaluate(`location.hash = '#tickets?id=${ids.resolved}'`);
     await until(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail .detail-head h2')?.innerText === ${JSON.stringify(titles[ids.resolved])} &&
       document.documentElement.lang === 'en' && !!document.querySelector('#item-detail [data-ticket-status-group]')`, 'English resolved detail');
-    assert.deepEqual(await statusValues(), ['resolved', 'open', 'closed']);
+    assert.deepEqual(await statusValues(), allStates);
+    assert.deepEqual(await choices(), ['open', 'closed']);
     assert.equal(await evaluate(`document.querySelector('#item-detail [data-ticket-status="closed"]').innerText`), 'Closed');
     await click('#item-detail [data-action="close-ticket"]');
     await until(`document.querySelector('#dialog').open && document.querySelector('#dialog-content').innerText.includes('Only the requester can reopen')`, 'English close dialog');
