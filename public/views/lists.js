@@ -1,7 +1,8 @@
-import { categories, escape as e, icon, number, t, time } from '../ui.js';
+import { categories, escape as e, icon, number, t } from '../ui.js';
 import { empty } from './common.js';
 import { dueCell } from './due.js';
 import { ticketBadge } from './incident-status.js';
+import { agoTime, personAvatar } from './people.js';
 
 const labelColors = {
   紫: '#8063AC', 青: '#467DB0', 緑: '#428267', 橙: '#AE743B', 赤: '#B75560',
@@ -57,11 +58,11 @@ export function ticketRow(ticket, selectedId = '', options = {}) {
       ${bulk}${options.due ? dueCell(ticket) : ''}<td><a class="ticket-title" href="#tickets?id=${e(ticket.id)}" data-open="${e(ticket.id)}" aria-expanded="${selected}">
         <span class="ticket-subject"><strong>${e(ticket.title)}</strong>${ticketBadge(ticket)}</span>
         <small>${number(ticket.number, ticket.kind)} <span>・</span> ${e(t(categories[ticket.category]))} <span>・</span> P${e(ticket.priority)}
-          ${ticket.assignee ? ` <span>・</span> ${e(ticket.assignee)}` : ''}
+          ${ticket.assignee ? ` <span>・</span> <span class="ticket-assignee">${personAvatar(ticket.assignee)}<span>${e(ticket.assignee)}</span></span>` : ''}
           ${mergeSummary(ticket)}</small>
       </a></td>
       <td class="row-labels">${labelChips(ticket.labels)}</td>
-      <td class="date date-column">${time(ticket.updated_at)}</td>
+      <td class="date date-column">${agoTime(ticket.updated_at)}</td>
     </tr>`;
 }
 
