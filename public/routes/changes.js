@@ -6,9 +6,8 @@
  * read/write goes through the normal /api/v1 changes routes with the current
  * session cookie. No mock records are embedded here.
  */
-import {
-  api, closeDetail, notify, openDialog, setHash, showDetail, showDetailError, state, submit, update,
-} from '../core.js';
+import { api, closeDetail, notify, openDialog, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, t } from '../ui.js';
 import { localizeOperations } from '../operations-labels.js';
 
@@ -310,7 +309,8 @@ export async function action(name, button) {
     return true;
   }
   if (name === 'change-close') {
-    closeDetail(true);
+    const { closeActiveDetail } = await import('../app.js');
+    await closeActiveDetail(true);
     return true;
   }
   if (name === 'change-cancel-edit') {

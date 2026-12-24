@@ -6,9 +6,8 @@
  * owns the shell, left navigation, right detail pane, URL/hash restoration and
  * the shared form/idempotency helpers.
  */
-import {
-  api, notify, openDialog, sessionExpired, setHash, showDetail, showDetailError, state, submit, update,
-} from '../core.js';
+import { api, notify, openDialog, sessionExpired, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { options as selectOptions, t } from '../ui.js';
 
 let assetsUiPromise;

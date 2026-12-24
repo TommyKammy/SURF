@@ -6,7 +6,8 @@
  * global templates unused for 90 days. Templates are inserted from the reply
  * box of a ticket; this page only manages them. Loaded only for #templates.
  */
-import { api, notify, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, notify, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, getLanguage, icon, time } from '../ui.js';
 import { markdown } from '../markdown.js';
 import { empty } from '../views/common.js';

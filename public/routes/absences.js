@@ -6,7 +6,8 @@
  * on-call person and next shifts. Administrators and group members edit a
  * group's rotation. Loaded only for #absences.
  */
-import { api, notify, setHash, showDetail, showDetailError, state, submit, update } from '../core.js';
+import { api, notify, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, getLanguage, icon, number, badge, time } from '../ui.js';
 import { empty } from '../views/common.js';
 

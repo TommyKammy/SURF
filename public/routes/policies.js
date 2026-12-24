@@ -1,5 +1,6 @@
 import { mountImport, importContent } from '../policy-import.js';
-import { api, notify, showError, state, submit, update } from '../core.js';
+import { api, notify, showError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { number as ticketNumber, t } from '../ui.js';
 import { catalogue, detail, editor } from '../views/policies.js';
 

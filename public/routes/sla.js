@@ -3,9 +3,8 @@
  * right-detail behaviour; sla-ui.js is imported lazily so the first workspace
  * paint never downloads the SLA forms or assets tables.
  */
-import {
-  api, notify, setHash, showDetail, showDetailError, state, submit, update,
-} from '../core.js';
+import { api, notify, setHash, showDetail, showDetailError, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { mergeHolidayText, readHolidayCsvFile } from '../holiday-csv.js';
 import { t } from '../ui.js';
 

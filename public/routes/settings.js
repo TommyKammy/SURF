@@ -1,4 +1,5 @@
-import { api, applyLanguage, notify, showDetail, state, submit, update } from '../core.js';
+import { api, applyLanguage, notify, showDetail, state, update } from '../core.js';
+import { submit } from '../submit.js';
 import { escape as e, getLanguage, roles, saveLanguage, t } from '../ui.js';
 import { errorSlot } from '../views/common.js';
 

@@ -1,4 +1,5 @@
-import { api, openDialog, submit, update } from '../core.js';
+import { api, openDialog, update } from '../core.js';
+import { submit } from '../submit.js';
 import { createArticleSuggestionController } from '../article-suggestions.js';
 import { escape as e, icon, loadTranslations, t } from '../ui.js';
 

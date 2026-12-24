@@ -35,13 +35,14 @@ export const channel = new BroadcastChannel('surf-local-session');
 
 // A route can guard unsaved input on hash changes; returning false cancels
 // the navigation and app.js restores the last committed hash.
-let navigationGuard = null;
+const navigationGuards = [];
 let rememberedLocation = globalThis.location?.hash || '#home';
 
 export function setNavigationGuard(guard) {
-  navigationGuard = guard;
+  navigationGuards.push(guard);
   return () => {
-    if (navigationGuard === guard) navigationGuard = null;
+    const index = navigationGuards.indexOf(guard);
+    if (index >= 0) navigationGuards.splice(index, 1);
   };
 }
 
@@ -53,14 +54,23 @@ export function stableLocation() {
   return rememberedLocation;
 }
 
+export function confirmDetailFallback() {
+  const panel = dom.detailPane;
+  return !panel?.querySelector('input,textarea,select') || confirm(document.documentElement.lang === 'en'
+    ? 'Discard changes?' : '未保存の変更を破棄しますか？');
+}
+
 export async function allowsNavigation(target) {
-  if (!navigationGuard) return true;
-  try {
-    return (await navigationGuard(target)) !== false;
-  } catch (error) {
-    console.error(error);
-    return false;
+  for (const guard of [...navigationGuards]) {
+    try {
+      if ((await guard(target)) === false) return false;
+    } catch (error) {
+      console.error(error);
+      return false;
+    }
   }
+  if (dom.detailPane.dataset.fallback && !dom.detailPane.hidden && !confirmDetailFallback()) return false;
+  return true;
 }
 
 let renderer = async () => {};
@@ -261,6 +271,7 @@ export function hideDetail(clear = true) {
   shell.classList.remove('reading');
   if (clear) detailPane.replaceChildren();
   state.detailRecordId = null;
+  detailPane.dispatchEvent?.(new Event('detail-hidden'));
 }
 
 // `id` identifies the open record; `ref` is the label people use for it (INC-0006).
@@ -275,6 +286,17 @@ export function showDetail({ label, id, ref, title, status = '', body }) {
   state.detailRecordId = id ?? null;
   detailPane.scrollTop = 0;
   detailPane.querySelector('h2')?.focus({ preventScroll: true });
+  void import('./detail-panel.js').then((module) => module.watch()).catch(() => {
+    if (detailPane.dataset.fallback) return;
+    detailPane.dataset.fallback = '1';
+    window.addEventListener('beforeunload', (event) => {
+      if (detailPane.dataset.fallback && !detailPane.hidden
+        && detailPane.querySelector('input,textarea,select')) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    });
+  });
 }
 
 export function showDetailError({ label, id, ref, title, error }) {
@@ -344,43 +366,6 @@ export function showError(container, error) {
   }
 }
 
-export function routeHash(page, params) {
-  return '#' + page + (params.size ? '?' + params : '');
-}
-
-const submissions = new WeakMap();
-
-export async function submit(form, path, method, payload, done, failed) {
-  const signal = state.signal;
-  const fingerprint = JSON.stringify([method,path,payload]);
-  // Keep uncertain submissions across edits until this form succeeds.
-  const attempt = submissions.get(form) ?? { keys:new Map() };
-  if (attempt.running) return;
-  const operation = attempt.keys.get(fingerprint) ?? crypto.randomUUID();
-  attempt.keys.set(fingerprint,operation);
-  attempt.running = true;
-  submissions.set(form,attempt);
-  const buttons = form.querySelectorAll('button');
-  buttons.forEach((button) => { button.disabled = true; });
-  form.setAttribute('aria-busy','true');
-  const errorSlot = form.querySelector('.form-error');
-  if (errorSlot) errorSlot.hidden = true;
-  try {
-    const data = await api(path, { method, payload, operation, signal });
-    if (!signal.aborted && form.isConnected) await done(data);
-    submissions.delete(form);
-    return data;
-  } catch (error) {
-    failed?.(error);
-    if (!signal.aborted && error.status === 401) return unauthorized();
-    if (!signal.aborted && form.isConnected) showError(form,error);
-  } finally {
-    attempt.running = false;
-    form.removeAttribute('aria-busy');
-    buttons.forEach((button) => { button.disabled = false; });
-  }
-}
-
 export async function update(message) {
   await renderer(true);
   notify(message);
@@ -389,10 +374,6 @@ export async function update(message) {
 export function setHash(value) {
   if (location.hash === value) return renderer(true);
   location.hash = value;
-}
-
-export function roleLabel(role) {
-  return roles[role] ?? role;
 }
 
 export { getLanguage };
