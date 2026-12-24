@@ -11,6 +11,9 @@ import { dialogueConsent, dialoguePanel, policyQuestionConsent, policyQuestionPa
 import { dueLabel } from './due.js';
 import { isMerged, labelChips, mergeTarget, ticketRow, ticketTable } from './lists.js';
 import { agoNote, personAvatar } from './people.js';
+import {
+  conditionChip, conditionChips, listBar, listFilterForm, listTabs, searchField,
+} from './list-bar.js';
 
 export { labelChips, ticketRow, ticketTable };
 
@@ -144,13 +147,19 @@ export function ticketViews(params, context = {}) {
   const active = activeTicketView(params, context.role);
   const hasGroups = (context.groups ?? []).length > 0;
   const groupName = (context.groups ?? []).find((group) => group.id === context.groupId)?.name ?? '';
-  const tabs = viewList(context.role)
+  const items = viewList(context.role)
     .filter(([key]) => hasGroups || !groupViews.has(key))
     .map(([key, label]) => {
       const title = groupViews.has(key) && groupName ? ` title="${e(groupName)}"` : '';
-      return `<a href="${e(viewHref(key, context))}" data-ticket-view="${key}"${title}${key === active ? ' aria-current="page"' : ''}>${e(t(label))}<span class="view-count" data-view-count="${key}"></span></a>`;
+      return {
+        href: viewHref(key, context),
+        label,
+        current: key === active,
+        attrs: ` data-ticket-view="${e(key)}"${title}`,
+        countAttr: key,
+      };
     });
-  return `<nav class="ticket-views" aria-label="${e(t('保存済みビュー'))}">${tabs.join('')}</nav>`;
+  return listTabs({ label: '保存済みビュー', items });
 }
 
 function chipValue(key, value, context) {
@@ -181,20 +190,24 @@ const chipFields = [
 ];
 
 // One removable chip per condition the current view does not already imply.
-export function ticketConditions(params, context = {}) {
+function ticketConditionItems(params, context = {}) {
   const active = activeTicketView(params, context.role);
   const implied = new Set(active ? viewKeys : []);
   if (groupViews.has(active)) implied.add('groupId');
-  const chips = [];
+  const items = [];
   for (const [key, label] of chipFields) {
     const value = params.get(key);
     if (!value || implied.has(key) || (key === 'queue' && value === 'all')) continue;
     const next = new URLSearchParams(params);
     for (const drop of [key, 'id', 'cursor']) next.delete(drop);
     const text = `${t(label)}: ${t(chipValue(key, value, context))}`;
-    chips.push(`<a class="condition-chip" href="${e('#tickets' + (next.size ? '?' + next : ''))}" aria-label="${e(t('条件を外す'))}: ${e(text)}">${e(text)}${icon('close')}</a>`);
+    items.push({ href: '#tickets' + (next.size ? '?' + next : ''), text });
   }
-  return chips;
+  return items;
+}
+
+export function ticketConditions(params, context = {}) {
+  return ticketConditionItems(params, context).map(conditionChip);
 }
 
 export function ticketFilterForm(params, context = {}) {
@@ -202,43 +215,45 @@ export function ticketFilterForm(params, context = {}) {
   const groups = context.groups ?? [];
   const labels = context.labels ?? [];
   const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));
-  const chips = ticketConditions(params, context);
-  const count = chips.length ? ` <span class="view-count">${chips.length}</span>` : '';
-  return `<form id="filters" class="filters ticket-filters" role="search" aria-label="${e(t('検索'))}">
-    <div class="search-field"><button class="search-submit" type="submit" aria-label="${e(t('検索'))}" title="${e(t('検索'))}">${icon('search')}</button><input name="q" type="search" maxlength="80" value="${e(params.get('q'))}" placeholder="${e(t('件名またはチケット番号'))}" aria-label="${e(t('件名またはチケット番号'))}"></div>
-    <button class="button secondary condition-toggle" type="button" popovertarget="ticket-conditions" aria-haspopup="dialog">${icon('filter')}${e(t('条件'))}${count}</button>
-    <div id="ticket-conditions" class="condition-pop" popover role="dialog" aria-label="${e(t('条件'))}">
-      <div class="condition-grid">
-        ${field('キュー', select('queue', queueNames(staff), context.queue ?? 'all'))}
-        ${staff ? field('担当グループ', select('groupId', groupNames, context.groupId ?? '', 'すべてのグループ')) : ''}
-        ${field('ステータス', select('status', context.intake ? {...statuses,...incidentFilters(!staff)} : statuses, params.get('status'), 'すべて'))}
-        ${field('カテゴリ', select('category', categories, params.get('category'), 'すべて'))}
-        ${field('受付種別', select('kind', kinds, params.get('kind'), 'すべて'))}
-        ${field('優先度', select('priority', priorityNames, params.get('priority'), 'すべて'))}
-        ${staff ? field('期限', select('due', dueTargetNames, params.get('due'), '指定なし')) : ''}
-        ${staff ? field('期限の状態', select('dueState', dueStateNames, params.get('dueState'), 'すべて（未完了）')) : ''}
-        ${staff ? field('ラベル', `<select name="label">
+  const fields = [
+    field('キュー', select('queue', queueNames(staff), context.queue ?? 'all')),
+    staff ? field('担当グループ', select('groupId', groupNames, context.groupId ?? '', 'すべてのグループ')) : '',
+    field('ステータス', select('status', context.intake ? {...statuses,...incidentFilters(!staff)} : statuses, params.get('status'), 'すべて')),
+    field('カテゴリ', select('category', categories, params.get('category'), 'すべて')),
+    field('受付種別', select('kind', kinds, params.get('kind'), 'すべて')),
+    field('優先度', select('priority', priorityNames, params.get('priority'), 'すべて')),
+    staff ? field('期限', select('due', dueTargetNames, params.get('due'), '指定なし')) : '',
+    staff ? field('期限の状態', select('dueState', dueStateNames, params.get('dueState'), 'すべて（未完了）')) : '',
+    staff ? field('ラベル', `<select name="label">
           <option value="">${e(t('すべて'))}</option>
           <option value="none" ${params.get('label') === 'none' ? 'selected' : ''}>${e(t('ラベルなし'))}</option>
           <option value="any" ${params.get('label') === 'any' ? 'selected' : ''}>${e(t('ラベルあり'))}</option>
           ${labels.map((label) => `<option value="${e(label.id)}" ${params.get('label') === label.id ? 'selected' : ''}>${e(label.name)}</option>`).join('')}
-        </select>`) : ''}
-      </div>
-      <div class="condition-actions">
-        <button class="button secondary" type="button" popovertarget="ticket-conditions" popovertargetaction="hide">${e(t('閉じる'))}</button>
-        <button class="button primary" type="submit">${e(t('適用'))}</button>
-      </div>
-    </div>
-  </form>`;
+        </select>`) : '',
+  ].filter(Boolean).join('\n        ');
+  return listFilterForm({
+    id: 'filters',
+    search: searchField({
+      value: params.get('q') ?? '',
+      placeholder: t('件名またはチケット番号'),
+      label: t('件名またはチケット番号'),
+      maxlength: 80,
+    }),
+    conditions: {
+      id: 'ticket-conditions',
+      count: ticketConditionItems(params, context).length,
+      fields,
+    },
+  });
 }
 
 export function ticketConditionChips(params, context = {}) {
-  const chips = ticketConditions(params, context);
-  if (!chips.length) return '';
+  const items = ticketConditionItems(params, context);
+  if (!items.length) return '';
   const active = activeTicketView(params, context.role);
   const reset = new URLSearchParams((active ? viewHref(active, context) : '#tickets').split('?')[1] ?? '');
   if (params.get('q')) reset.set('q', params.get('q'));
-  return `<div class="condition-chips">${chips.join('')}<a class="condition-reset" href="${e('#tickets' + (reset.size ? '?' + reset : ''))}">${e(t('条件をすべて解除'))}</a></div>`;
+  return conditionChips(items, { href: '#tickets' + (reset.size ? '?' + reset : '') });
 }
 
 export function ticketFilters(params, context = {}) {
@@ -246,7 +261,11 @@ export function ticketFilters(params, context = {}) {
 }
 
 export function ticketListControls(params, filterContext = {}, viewContext = filterContext) {
-  return `<div class="ticket-list-bar"><div class="ticket-list-row">${ticketViews(params, viewContext)}${ticketFilterForm(params, filterContext)}</div></div>${ticketConditionChips(params, filterContext)}`;
+  return listBar({
+    tabs: ticketViews(params, viewContext),
+    form: ticketFilterForm(params, filterContext),
+    chips: ticketConditionChips(params, filterContext),
+  });
 }
 
 function effort(impact = 1, urgency = 1, matrix) {

@@ -33,6 +33,11 @@ export default {
   // Stage 2/3 normal screens
   '担当グループ': 'Assignment group',
   'レビュー待ち': 'Waiting for review',
+  '件名・番号で検索': 'Search by subject or number',
+  '条件': 'Conditions',
+  '適用': 'Apply',
+  '条件を外す': 'Remove condition',
+  '条件をすべて解除': 'Clear all conditions',
   '差し戻し': 'Return for changes',
   '判断': 'Decision',
   '記事管理': 'Article management',

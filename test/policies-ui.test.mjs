@@ -33,7 +33,7 @@ test('policy upload, preview, independent approval and reading at phone and desk
     const fits=async()=>{
       for (const width of [1440,1024,768,640,375,320]) {
         await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:840,deviceScaleFactor:1,mobile:false});
-        const overflow=await read(`[...document.querySelectorAll('#main,.policy-sheet,.props,.form-grid,fieldset,.tabs,.article-links,.body-text,.policy-search,.policy-citation')]
+        const overflow=await read(`[...document.querySelectorAll('#main,.policy-sheet,.props,.form-grid,fieldset,.tabs,.ticket-views,.article-links,.body-text,.policy-search,.policy-citation')]
           .filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>[el.className,el.scrollWidth,el.clientWidth])`);
         assert.deepEqual(overflow,[],'Overflow at '+width+' '+JSON.stringify(overflow));
       }
@@ -43,8 +43,8 @@ test('policy upload, preview, independent approval and reading at phone and desk
     await click('[data-action="login"][data-id="admin"]');
     await wait(`!!document.querySelector('#nav a[href="#knowledge"]')`);
     await click('#nav a[href="#knowledge"]');
-    await wait(`!!document.querySelector('.tabs a[href="#policies"]')`);
-    await click('.tabs a[href="#policies"]');
+    await wait(`!!document.querySelector('.ticket-views a[href="#policies"]')`);
+    await click('.ticket-views a[href="#policies"]');
     await wait(`!!document.querySelector('a[href="#policies/new"]')`);
     await click('a[href="#policies/new"]');
     await wait(`!!document.querySelector('#policy-import')`);

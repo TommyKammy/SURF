@@ -11,13 +11,14 @@ import { submit } from '../submit.js';
 import { escape as e, getLanguage, icon, time } from '../ui.js';
 import { markdown } from '../markdown.js';
 import { empty } from '../views/common.js';
+import { listFilterForm, searchField } from '../views/list-bar.js';
 import { templateVariables, variableToken } from '../reply-template-vars.js';
 
 const copy = {
   ja: {
     title: '定型返信',
     intro: 'よく使う返信文を登録し、チケットの返信欄から「/」またはボタンで挿入します。差し込み変数は挿入時に展開され、送信前に編集できます。自動では送信しません。',
-    add: '定型返信を追加', search: '題名・本文で検索', find: '検索', clear: '解除',
+    add: '定型返信を追加', search: '題名・本文で検索', find: '検索', clear: 'クリア',
     list: '定型返信', none: '定型返信はまだありません。「定型返信を追加」から作成します。', noMatch: '一致する定型返信はありません。',
     personal: '個人', group: 'グループ', global: '全体', scope: '範囲',
     scopeHint: '個人は自分だけ、グループ共有は所属者と管理者、全体は担当者全員が使えます。全体の返信は管理者だけが編集できます。',
@@ -186,11 +187,17 @@ export async function render() {
         error: Object.assign(new Error(l('missing')), { status: 404 }) });
     }
   }
-  const filter = `<form id="template-filter" class="filters" role="search">
-    <label>${e(l('search'))}<span class="search-field">${icon('search')}<input name="q" type="search" value="${e(q)}" maxlength="80"></span></label>
-    <button class="button secondary" type="submit">${e(l('find'))}</button>
-    ${q ? `<a class="button secondary" href="#templates">${e(l('clear'))}</a>` : ''}
-  </form>`;
+  const filter = listFilterForm({
+    id: 'template-filter',
+    className: 'template-filters',
+    search: searchField({
+      value: q,
+      maxlength: 80,
+      placeholder: l('search'),
+      label: l('search'),
+    }),
+    after: q ? `<a class="button secondary" href="#templates">${e(l('clear'))}</a>` : '',
+  });
   const staleCard = stale
     ? `<section class="card list"><div class="card-heading"><h2>${e(l('stale', { days: stale.staleDays }))}</h2></div>
         <p class="muted padded-note">${e(l('staleNote', { days: stale.staleDays }))}</p>
@@ -199,8 +206,7 @@ export async function render() {
     : '';
   return `<div class="page-heading"><div><h1>${e(l('title'))}</h1><p>${e(l('intro'))}</p></div>
       <div class="form-actions"><a class="button primary" href="#templates?id=new" data-open="new">${e(l('add'))}</a></div></div>
-    <section class="card list"><div class="card-heading"><h2>${e(l('list'))}</h2></div>
-      ${filter}
+    <section class="card list"><div class="card-heading template-heading"><h2>${e(l('list'))}</h2>${filter}</div>
       ${data.templates.length ? data.templates.map((template) => templateRow(template, id)).join('') : empty(l(q ? 'noMatch' : 'none'))}
       ${data.templates.length >= data.limit ? `<p class="muted padded-note">${e(l('limit', { n: data.limit }))}</p>` : ''}
     </section>

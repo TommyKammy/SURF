@@ -9,6 +9,7 @@
  */
 import { escape as e, icon, t, time } from '../ui.js';
 import { empty, header, pager } from '../views/common.js';
+import { listBar, listFilterForm, listTabs, searchField } from '../views/list-bar.js';
 
 const workLabel = {
   policy_review:'規程の見直し', policy_deadline:'規程の期限管理',
@@ -91,17 +92,29 @@ function row(item, selected) {
 export function inboxPage(data, filter, q, selectedId = '') {
   const tabs = [['all', 'すべて'], ['unread', '新着'], ['action', '対応待ち'], ['due', '期限あり']];
   const items = data.items ?? [];
+  const filters = listFilterForm({
+    id: 'filters',
+    search: searchField({
+      value: q,
+      maxlength: 80,
+      placeholder: t('件名・番号で検索'),
+      label: t('件名・番号で検索'),
+    }),
+    hidden: `<input type="hidden" name="filter" value="${e(filter)}">`,
+  });
   return header('受信箱', '自分の申請、指名承認、担当作業、変更予定を、権限のある対象だけから表示します。',
     `<a class="button secondary" href="#tickets">${e(t('チケット一覧'))}</a>`) +
     countsMarkup(data.counts ?? { total: 0, unread: 0, action: 0, due: 0, overdue: 0 }) +
-    `<nav class="tabs" aria-label="${e(t('受信箱の表示'))}">${tabs.map(([value, label]) =>
-      `<a href="#inbox${queryFor(value, q)}" ${filter === value ? 'aria-current="page"' : ''}>${e(t(label))}</a>`).join('')}</nav>
-    <form id="filters" class="filters">
-      <label>${e(t('検索'))}<span class="search-field">${icon('search')}<input name="q" type="search" maxlength="80" value="${e(q)}" placeholder="${e(t('件名・番号で検索'))}" aria-label="${e(t('件名・番号で検索'))}"></span></label>
-      <input type="hidden" name="filter" value="${e(filter)}">
-      <button class="button secondary" type="submit">${e(t('絞り込む'))}</button>
-    </form>
-    <p class="muted">${e(t('該当件数'))} ${e(data.matched ?? items.length)}</p>
+    listBar({
+      tabs: listTabs({
+        label: '受信箱の表示',
+        items: tabs.map(([value, label]) => ({
+          href: '#inbox' + queryFor(value, q), label, current: filter === value,
+        })),
+      }),
+      form: filters,
+    }) +
+    `<p class="muted">${e(t('該当件数'))} ${e(data.matched ?? items.length)}</p>
     <section class="card padded list approval-list">
       ${items.length ? items.map((item) => row(item, item.id === selectedId)).join('') : empty(t('現在の受信箱に該当する業務はありません。'))}
     </section>
