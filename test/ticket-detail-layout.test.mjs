@@ -50,7 +50,7 @@ test('ticket detail keeps a fixed heading, reordered dense sections and fits eve
   const s = await site(t, 'alpha');
   const origin = s.origin;
   const now = new Date().toISOString();
-  const longTitle = '社内ネットワークの接続設定と認証エラーについて詳しく確認したいとても長い件名'.repeat(3);
+  const longTitle = '社内ネットワークの接続設定と認証エラーについて詳しく確認したいとても長い件名'.repeat(5);
   const longId = 'e6b00000-0000-4000-8000-000000000001';
   await s.db.prepare(`INSERT INTO tickets
     (id,requester_id,title,description,category,impact,urgency,status,group_id,assignee_id,
