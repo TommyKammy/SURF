@@ -57,6 +57,7 @@ import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 import { developmentSettings } from './environment.js';
+import { describeAccess, targetExists } from './access-audit.js';
 
 const staticFile = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|css|svg|png|ico|webmanifest|json|woff2?)$/;
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -299,6 +300,7 @@ export default {
     const db = env.DB.withSession('first-primary');
     const correlation = crypto.randomUUID();
     let actor: Actor | null = null;
+    let ctx: Context | undefined;
     try {
       const company: Company | undefined = env.SURF_COMPANY ? JSON.parse(env.SURF_COMPANY) : undefined;
       if (company) await companyGate(db, company, url.pathname);
@@ -372,7 +374,8 @@ export default {
       }
       let postIntake: (() => Promise<void>) | undefined;
       if (company) restrictCompanyAccess(company, actor, url, request.method);
-      const response = await route({ db, actor, request, correlation, session, company }, url, env, task => { postIntake = task; });
+      ctx = { db, actor, request, correlation, session, company };
+      const response = await route(ctx, url, env, task => { postIntake = task; });
       const current = await actorFor(db, session);
       if (!current || current.authz_version !== actor.authz_version) throw unauthenticated();
       // Let the receipt, detail and final auth check finish before any KB
@@ -388,10 +391,14 @@ export default {
         : err instanceof ExternalNotApprovedError ? new HttpError(err.status, err.code, err.message)
         : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
       if ([401,403,404,409,429,500].includes(error.status)) {
-        const action = url.pathname.split('/')[3];
+        const access = describeAccess(request.method, url.pathname);
+        const target = ctx?.auditTargetId;
+        const kept = targetExists(target ? null : access.targetTable, '?5');
         try {
-          await db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,reason_code,occurred_at)
-            VALUES (?,?,?,?,?)`).bind(correlation, actor?.id ?? null, action, error.code, new Date().toISOString()).run();
+          await db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,operation,target_id,reason_code,occurred_at)
+            SELECT ?1,?2,?3,?4,CASE WHEN ${kept} THEN ?5 END,?6,?7`)
+            .bind(correlation, actor?.id ?? null, access.action, access.operation,
+              target ?? access.targetId, error.code, new Date().toISOString()).run();
         } catch {
           console.error(JSON.stringify({ correlation, code: 'AUDIT_WRITE_FAILED' }));
         }

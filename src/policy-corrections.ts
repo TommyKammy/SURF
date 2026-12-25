@@ -113,6 +113,7 @@ export async function policyCorrections(ctx:Context,url:URL) {
   const previous=await replayed(ctx,action,input);
   if(previous) return json(previous);
   const {items:[answer],stamp}=await pending(ctx,1,id);
+  if(answer) ctx.auditTargetId=answer.ticket;
   if(!answer || answer.token!==token || (send && !answer.canReply)) return conflict();
   if(send && text===answer.message.trim()) return invalid('訂正内容を入力してください。');
   return json(await commit(ctx,{

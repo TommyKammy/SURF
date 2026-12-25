@@ -2,6 +2,7 @@ import { live, requireLive } from './external-intake.js';
 import type { ExternalClient } from './external-auth.js';
 import { forbidden, HttpError, json, missing, uuid } from './http.js';
 import type { Actor } from './identity.js';
+import { describeAccess } from './access-audit.js';
 
 export interface DraftPolicy {
   client:string; itemId:string; mode:'open'|'paused'; fields:string[];
@@ -149,14 +150,17 @@ async function reportClient(company: Company, request: Request) {
 
 // Bound rejected credential receipts without letting anonymous callers exhaust
 // any authenticated client's allowance. Keep one overflow receipt per window.
-async function failedAuthentication(db: D1DatabaseSession, correlation: string) {
-  const result = await db.prepare(`INSERT INTO access_events(correlation_id,action,reason_code,occurred_at)
-    SELECT ?, 'external', CASE WHEN n < 10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,
+async function failedAuthentication(db: D1DatabaseSession, correlation: string, request: Request) {
+  const access = describeAccess(request.method, new URL(request.url).pathname);
+  const targetId = access.targetId && uuid.test(access.targetId) ? access.targetId : null;
+  const result = await db.prepare(`INSERT INTO access_events(correlation_id,action,operation,target_id,reason_code,occurred_at)
+    SELECT ?,'external',?,?,CASE WHEN n < 10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,
       strftime('%Y-%m-%dT%H:%M:%fZ','now')
     FROM (SELECT count(*) AS n FROM access_events WHERE action='external'
       AND reason_code IN ('CLIENT_INVALID','CLIENT_LIMIT')
       AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))
-    WHERE n <= 10 RETURNING reason_code`).bind(correlation).first<{reason_code:string}>();
+    WHERE n <= 10 RETURNING reason_code`)
+    .bind(correlation, access.operation, targetId).first<{reason_code:string}>();
   const limited = result?.reason_code !== 'CLIENT_INVALID';
   const response = json({schemaVersion:1, correlationId:correlation,
     code:limited ? 'CLIENT_LIMIT' : 'CLIENT_INVALID',
@@ -169,7 +173,7 @@ export async function externalSummary(db: D1DatabaseSession, company: Company | 
   request: Request, correlation: string) {
   if (!company?.clients.length) missing();
   const client = await reportClient(company,request);
-  if (!client) return failedAuthentication(db,correlation);
+  if (!client) return failedAuthentication(db,correlation,request);
   if (request.method !== 'GET' || new URL(request.url).search) forbidden();
   // Admission and its audit receipt are one conditional write. Retries use
   // new correlation IDs and count towards the same rolling quota.

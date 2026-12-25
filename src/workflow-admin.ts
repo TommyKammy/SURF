@@ -64,6 +64,7 @@ export async function workflows(ctx: Context) {
   const current = await statement(ctx, `SELECT o.approver_id FROM catalog_items i
     LEFT JOIN catalog_owners o ON o.item_id=i.item_id WHERE i.item_id=?`, item)
     .first<{ approver_id: string | null }>();
+  if (current) ctx.auditTargetId = item;
   const currentOwner = current?.approver_id ?? null;
   const workflow = await configuredWorkflow(ctx, item, version, owner, currentOwner);
   const carry = await prepareCatalogRevisionCarry(ctx, {

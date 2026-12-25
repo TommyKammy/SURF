@@ -1568,6 +1568,7 @@ export async function channelReply(ctx:Context) {
   const body=await jsonInput(ctx.request,['body','channel','channelCompany','messageId','inReplyTo']);
   const source=await inbound(ctx,body,true);
   if (!source.ticketId) return missing();
+  ctx.auditTargetId=source.ticketId;
   return replyCreate(ctx,source.ticketId,{source,body:body.body});
 }
 

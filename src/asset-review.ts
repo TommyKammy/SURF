@@ -41,6 +41,7 @@ async function decide(ctx:Context) {
     .first<{asset:string;before_values:string;proposed:string}>();
   if(!move)conflict();
   const {asset,before_values,proposed}=move;
+  ctx.auditTargetId = asset;
   const before=JSON.parse(before_values),p=JSON.parse(proposed);
   const apply=mode==='apply';
   if(apply && (!p.active || !p.department?.trim() || !p.location?.trim()))invalid('有効な使用者、確定した部署・場所が必要です。');

@@ -753,6 +753,7 @@ export async function inboxRead(ctx: Context) {
   const snapshot = await collect(ctx, new Date().toISOString());
   const item = snapshot.items.find((entry) => entry.type === targetType && entry.targetId === targetId);
   if (!item) missing();
+  ctx.auditTargetId = item.targetId;
   if (versionInput !== undefined) {
     const expected = integer(versionInput, 1, 2_147_483_647);
     if (expected !== item.version) {
