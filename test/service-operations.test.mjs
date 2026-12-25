@@ -623,6 +623,7 @@ test('local start runs SLA scan plus delivery/work jobs automatically and stops 
       cwd: root,
       env: {
         ...process.env,
+        SURF_ENVIRONMENT: 'development',
         SURF_PORT: '0',
         SURF_PERSIST: persistDir,
         SURF_OPERATIONS_INTERVAL_MS: '1000',

@@ -834,6 +834,7 @@ test('start.mjs keeps the delivery runner stopped for SSO-only demo companies an
     const dir = await temporary(t);
     const env = {
       ...process.env,
+      SURF_ENVIRONMENT: 'development',
       SURF_COMPANY_ID: 'alpha',
       SURF_COMPANY_MODE: 'demo',
       SURF_PORT: '0',

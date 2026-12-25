@@ -5,7 +5,7 @@
 上限、対象分類、認証方式は初期実装の設定で、実運用の承認は別途行う。
 
 - [操作・権限・状態・再送判定](../src/external-contract.ts) と [機械キーの検証](../src/external-auth.ts) は独立して試験できる。外部入力をそのまま権限や案件情報として渡してはならない。
-- [契約試験](../test/external-contract.test.mjs) はリポジトリのルートで `npm run build && node --test test/external-contract.test.mjs test/external-cases.test.mjs test/incident-proposals.test.mjs test/request-drafts.test.mjs test/catalog.test.mjs test/phase3-approval.test.mjs test/case-mcp.test.mjs` を実行する。実際の鍵、顧客データ、外部接続は不要。
+- [契約試験](../test/external-contract.test.mjs) はリポジトリのルートで `npm run build && SURF_ENVIRONMENT=development node --test test/external-contract.test.mjs test/external-cases.test.mjs test/incident-proposals.test.mjs test/request-drafts.test.mjs test/catalog.test.mjs test/phase3-approval.test.mjs test/case-mcp.test.mjs` を実行する。実際の鍵、顧客データ、外部接続は不要。
 - 既存の `GET /api/v1/external/summary` は親なし・未統合チケットの状態別件数を返す。従来の設定、キー、利用枠、応答、監査を維持する。個票一覧と母集団が異なり、件数の一致を期待しない。
 
 ## 1　操作と権限

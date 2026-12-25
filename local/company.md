@@ -37,7 +37,7 @@ SURF_COMPANY_ID=automation-demo SURF_COMPANY_MODE=demo SURF_PORT=8827 \
 
 ```sh
 npm run build
-node local/contractor-demo.mjs
+SURF_ENVIRONMENT=development node local/contractor-demo.mjs
 ```
 
 1. 出力されたローカルURLを開き、依頼者の佐藤美咲で「サービスを申請」から「委託者ID発行」または「委託者ID解除」を選ぶ。合成データを入力する。発行ではPESV完了確認が必須。受付番号と「承認先の確認待ち」が表示される。ここで取り消すこともできる。
@@ -61,7 +61,7 @@ node local/contractor-demo.mjs
 
 ```sh
 npm run build
-node local/contractor-demo.mjs --catalog
+SURF_ENVIRONMENT=development node local/contractor-demo.mjs --catalog
 ```
 
 1. ヘルプデスク担当の青木直樹で「資産・CMDB」を開く。「資産を登録」で分類を「端末」にし、資産ID `PHONE-01`、名称「検証用スマートフォン」、機器種別「モバイル」、製品名・型番 `Model-Z`、台帳上の部署「営業」、設置場所「東京」を入力する。状態を「利用中」、担当グループを「IT ヘルプデスク」、利用者を佐藤美咲にして保存する。
@@ -92,13 +92,13 @@ node local/contractor-demo.mjs --catalog
 2. 「月次レポート」で対象月を表示し、「月次集計CSV」と当月・前月の数値を比較する。月の境界は日本時間。満足度の分布は回答月、回答率の母数は月末時点で当月解決となっている親・単独チケット。分子はその解決に対して月末までに回答した件数。再解決時に以前の解決への回答を使い回さない。1チケット1回答の制限は維持する。低評価のコメントは画面で現在扱える案件に限り直近50件まで。CSVには含めない。
 3. 管理者で配信先を設定し、未確定の過去月を確定する。配信先に選んだ人には全社の集計が含まれるため対象者を確認する。定期処理は毎月1日9時以降のスキャンで前月を確定する。会社別の模擬宛先に配信記録を残す。実メールは送らない。管理者は確定値、担当者は確定月も現在の閲覧範囲で再集計した値を確認できる。依頼者・承認専任者と監査権限の有効な利用者は月次画面を利用できない。
 4. 確定時にメール宛先がなかった利用者のうち、設定と権限が変わらず、有効な模擬宛先が復旧した人がいる場合のみ、管理者に「未配信の … 人に再送」が表示される。配信先の追加や停止後の再開で過去の月次を送ることはできない。再送対象の記録がない旧確定月も対象外。
-5. 再現試験は `npm run build` の後に `node --test test/phase4-reports.test.mjs` を実行する。試験用の独立DBを使用し、実データや通常のデモ用DBは更新しない。
+5. 再現試験は `npm run build` の後に `SURF_ENVIRONMENT=development node --test test/phase4-reports.test.mjs` を実行する。試験用の独立DBを使用し、実データや通常のデモ用DBは更新しない。
 
 ## Phase 3 の23申請と模擬連携を試す
 
 ```sh
 npm run build
-node local/contractor-demo.mjs --catalog
+SURF_ENVIRONMENT=development node local/contractor-demo.mjs --catalog
 ```
 
 標準の合成アカウントで、上長を登録した状態から始める。通常のローカル環境・保存済みの会社環境は変更しない。会社名は `contractor-demo`。既存の標準品目に加え、委託者2件と `trial-` で始まる21品目を一時公開する。PC等で「発送」を指定すると受取先が必要。
@@ -219,7 +219,7 @@ npm run build
 SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
   SURF_INTAKE=1 SURF_INTAKE_PROXIES='{"agent":["requester"],"admin":["requester"]}' \
   SURF_INTAKE_PRIORITIES='[[4,4,3,2],[4,3,2,2],[3,2,2,1],[2,2,1,1]]' \
-  node local/start.mjs
+  SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 - 代理起票の許可表は任意。起票者IDごとに依頼対象者IDを最大50件指定する。指定がなければ本人のみ。有効な依頼者だけを候補とし、担当者は自グループ宛て、管理者は各グループ宛てに起票できる。承認専任者の制限も維持する。
@@ -239,7 +239,7 @@ SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
 3. 支援の停止中や優先度が高い間に引き受けて、一度も案が作成されていない場合は、通常モードの復帰や優先度の見直し後に詳細を開き直す。対象条件を満たすと現担当者が「ローカルで回答案を作成」を選べる。担当者を付け替える必要はない。
 4. 該当記事がない場合は「次に聞くこと」を確認する。必要であれば「質問を編集して返信に使う」から文面を調整して空の公開返信欄へ挿入する。記事が見つかった場合は現担当者が記事・版と手順を確認し、「返信欄に挿入」を選ぶ。必要なら編集し、送信する。挿入だけでは返信にならない。依頼者と担当者の双方が閲覧できる公開版だけを使える。記事の差し替えなどで古くなった場合は、内容を見直してから再作成する。検索に失敗しても引受は維持される。
 
-一時DBでの確認には `npm run build && node --test test/incident-assist.test.mjs` を使う。画面の比較は[作業負荷の測定手順](workload.md)を参照。
+一時DBでの確認には `npm run build && SURF_ENVIRONMENT=development node --test test/incident-assist.test.mjs` を使う。画面の比較は[作業負荷の測定手順](workload.md)を参照。
 
 ### 対象外アプリの部門案内と自動解決
 
@@ -248,7 +248,7 @@ SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
 ```sh
 SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
   SURF_INTAKE=1 SURF_INTAKE_CONTACTS='{"人事":{"email":"hr@intake-demo.example.test","owner":"agent"}}' \
-  node local/start.mjs
+  SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 1. 依頼者の「新規チケット」で「アプリの不具合」→「SmartHR」を選ぶ。表示された連絡先は依頼者が問い合わせる窓口。チケット内容をこの部門宛てに転送する処理はない。設定できるのはデモ用の `example.test` ドメインとそのサブドメインのメールアドレス。
@@ -262,7 +262,7 @@ SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
 
 - 受付時の版と分類は保持する。担当者はチケットの「編集」で「詳細分類を変更する」を選び、新しい分類の末端まで選択して保存する。詳細には受付時と変更後の分類が並ぶ。分類に触れずに保存した場合は廃止済みの分類も維持される。
 - APIでは `GET /api/v1/incident-options` の最新の `version` を `intakeVersion` として使用する。通常のチケット更新項目と一緒に `classification`、必要な `subcategory`、`item` を送る。詳細分類だけでは従来の集計用カテゴリ、担当グループ、SLAは変わらない。受付時は `ticket.intake.path`、変更後は `ticket.classification.path` で確認できる。
-- 再現試験は `npm run build && node --test test/incident-guidance.test.mjs test/incident-intake.test.mjs test/incident-matrix.test.mjs`。Chrome が使えるときは役割別の画面も検証する。
+- 再現試験は `npm run build && SURF_ENVIRONMENT=development node --test test/incident-guidance.test.mjs test/incident-intake.test.mjs test/incident-matrix.test.mjs`。Chrome が使えるときは役割別の画面も検証する。
 
 ### ステータスとSLA
 
@@ -298,7 +298,7 @@ SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
 3. 最新の依頼者返信の翌日から、毎日日本時間9時以降の最初の配送処理で「【リマインド】」の模擬メールを作る。件名とチケットへのリンクを含み、返信本文を転載しない。未割当時は当番、該当者がいなければ担当グループが対象。承認専用者と依頼者は除外する。
 4. 担当者の公開返信、状態変更、他グループへの移管で再通知は止まる。内部メモだけでは止まらない。同じグループ内の引継ぎ後は次の再通知から新担当者が対象。設定変更や権限喪失などで配送を取りやめた場合、作成済みの配送記録には停止理由が残る。
 
-ローカルの定期実行は既定で60秒間隔。手動では管理者の「キューを処理」も同じ処理を通す。1回の既定上限は再通知対象50件、配送イベント50件、配送メッセージ50件。待ち行列があれば次回以降に繰り越す。9時に停止していた場合は当日中の再開時に判定し、過去の日数分はまとめて送らない。端末の時計を変更せずに境界を確認するには `npm run build && node --test test/incident-reminders.test.mjs` を使う。公開APIで時刻の指定はできない。
+ローカルの定期実行は既定で60秒間隔。手動では管理者の「キューを処理」も同じ処理を通す。1回の既定上限は再通知対象50件、配送イベント50件、配送メッセージ50件。待ち行列があれば次回以降に繰り越す。9時に停止していた場合は当日中の再開時に判定し、過去の日数分はまとめて送らない。端末の時計を変更せずに境界を確認するには `npm run build && SURF_ENVIRONMENT=development node --test test/incident-reminders.test.mjs` を使う。公開APIで時刻の指定はできない。
 
 ### 依頼者への督促と自動クローズ
 
@@ -307,7 +307,7 @@ SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
 3. 有効な担当者、カテゴリ、関連作業、関連先、子チケットを確認する。関連付けを作った案件が関連先の完結を待つ。循環する関連がある場合は管理者が関係を確認して不要な関連を解除する。未完了のまま期限に達した場合はクローズせず、条件を満たした後の次回処理で再判定する。
 4. 「アカウント設定」→「通知と配送」の「状態変更」メールが有効なら会社別の模擬宛先に案内が届く。通知設定や宛先の状態によってはメールが届かないままクローズされる。担当者は配送履歴を確認する。外部送信は行わない。
 
-起動中は既存の定期実行と管理者の「キューを処理」で判定する。初回起動時も新受付で記録済みの状態開始日時を使うため、期限を過ぎた案件は初回処理でクローズされる場合がある。確認だけ行うときは `SURF_OPERATIONS_RUNNER=0` で起動し、キューを処理しない。時刻の境界を一時環境で再現するには `npm run build && node --test test/incident-closure.test.mjs` を使用する。
+起動中は既存の定期実行と管理者の「キューを処理」で判定する。初回起動時も新受付で記録済みの状態開始日時を使うため、期限を過ぎた案件は初回処理でクローズされる場合がある。確認だけ行うときは `SURF_OPERATIONS_RUNNER=0` で起動し、キューを処理しない。時刻の境界を一時環境で再現するには `npm run build && SURF_ENVIRONMENT=development node --test test/incident-closure.test.mjs` を使用する。
 
 ### 満足度と低評価通知
 
@@ -316,7 +316,7 @@ SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
 3. 管理者で「アカウント設定」→「通知と配送」→「配送履歴」を開く。絞り込みを解除して「すべて」を選び、「再読み込み」で直近10件の低評価を確認する。コメントは通知内に掲載しない。チケット番号を開いて詳細で確認する。
 4. 「状態変更・割当」のメールが有効な管理者には、定期実行または「キューを処理」で会社別の模擬メールも1件ずつ届く。メールを無効にしても画面で確認できる。Slack、Teams、外部メールへの送信は行わない。
 
-専用試験は `npm run build && node --test test/incident-survey.test.mjs` で実行する。Chrome が利用できる環境では依頼者、担当者、管理者の画面も検証する。
+専用試験は `npm run build && SURF_ENVIRONMENT=development node --test test/incident-survey.test.mjs` で実行する。Chrome が利用できる環境では依頼者、担当者、管理者の画面も検証する。
 
 ## 起動と停止
 
@@ -324,8 +324,8 @@ SURF_COMPANY_ID=intake-demo SURF_COMPANY_MODE=demo SURF_PORT=8813 \
 
 ```sh
 npm run build
-SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_APPROVERS=manager,service-owner SURF_PORT=8811 node local/start.mjs
-SURF_COMPANY_ID=bravo SURF_COMPANY_MODE=demo SURF_APPROVERS=manager,service-owner SURF_PORT=8812 node local/start.mjs
+SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_APPROVERS=manager,service-owner SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
+SURF_COMPANY_ID=bravo SURF_COMPANY_MODE=demo SURF_APPROVERS=manager,service-owner SURF_PORT=8812 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 - `SURF_COMPANY_ID` は英小文字で始まる2〜32文字の英小文字・数字・ハイフン。指定時の保存先は `.local/companies/<id>/data`。明示指定は `SURF_PERSIST`。会社関連の設定だけを渡して会社IDを省略すると起動を拒否する。
@@ -360,7 +360,7 @@ SURF_COMPANY_ID=bravo SURF_COMPANY_MODE=demo SURF_APPROVERS=manager,service-owne
 ```sh
 mkdir -m 700 .local/clients
 export SURF_REPORT_CLIENTS="$(node local/company-client.mjs alpha metrics 2027-01-15T00:00:00Z 30 .local/clients/metrics.key)"
-SURF_COMPANY_ID=alpha SURF_PORT=8811 node local/start.mjs
+SURF_COMPANY_ID=alpha SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 追加時は発行された各要素を1つの配列にまとめる。更新時は同じIDで新しいファイルに発行し、必要なら旧鍵の検証値を `previous` に移す。旧鍵・新鍵の利用枠は共通。旧鍵を取り除けば旧鍵だけ、要素を取り除けばその利用先だけが再起動で失効する。期限切れは再起動せず反映する。設定変更のための再起動では他の利用先にも短時間の停止があり、画面の再ログインが必要になる。
@@ -401,7 +401,7 @@ npm run build
 mkdir -p .local/clients
 SURF_CASE_CLIENTS="$(node local/case-client.mjs alpha ops-dashboard monitor group helpdesk incident.read,request.read 2027-01-15T00:00:00Z 30 .local/clients/alpha-cases.key)"
 export SURF_CASE_CLIENTS
-SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=locked SURF_PORT=8811 node local/start.mjs
+SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=locked SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 発行処理は鍵を権限0600の新規ファイルに保存する。既存ファイルは上書きしない。出力は検証値入りの設定配列で、鍵そのものは含めない。発行失敗時は起動せず設定を確認する。実際の鍵を引数・ログ・リポジトリに残さない。複数の利用先は設定配列の要素をまとめる。
@@ -469,8 +469,8 @@ unset SURF_VAULT_KEY SURF_RECEIPT_KEY
 - `audit` は申請者、操作、決裁・代理、作業結果、配送、監査閲覧、API利用、拒否の識別情報を抽出する。申請回答、チケット本文、秘密情報は抽出しない。`verify-audit` は復号・認証後に件数と保存判定を表示する。保存判定は退避日を起点とし、保留・期限内・方針未確定・見直し対象を区別する。削除は行わない。
 - `restore` は復旧結果の `summary` と `reportPath` を出力する。照合に失敗した復元先は起動しない。成功後の再試験には `SURF_PERSIST=.local/alpha-drill/recovered/data` を使う。停止時のセッションや署名付きURLは再利用できない。`snapshotAgeAtStartMs` は復元開始時のスナップショット経過時間。業務上の損失時間は停止前の確定記録を別途照合する。
 - `preserve-audit` は復号認証済みの監査退避ファイルをハッシュ名で別ディレクトリへコピーする。内容を再読込し、独立した鍵（小文字16進数64文字）のHMAC-SHA256で会社・ハッシュ・時刻・スナップショットを結び付けた受領記録を作る。コピーと受領記録は別に保管する。`verify-copy` は両者を検証し、最後の出力先を指定すると照合結果も認証付きで新規保存する。保留は検証ごとに明示する。ファイル権限だけでは管理者による改変や削除を防げない。外部保管サービスや法的保留の運用は含まない。
-- ビルド後に `node --test test/company.test.mjs test/tickets-cache.test.mjs` で試験する。Chromeの場所は `SURF_CHROME_BIN` で指定できる。
-- 通常構成は `node local/benchmark.mjs`、会社別は `node local/benchmark.mjs --company` で測定する。負荷の干渉を避けるため順番に実施する。`node local/company-drill.mjs` は合成チケット1万件・記事1千件・添付8件で復旧を検証し、退避後に追加した1件の欠落も照合する。専用の一時ディレクトリは終了時に削除される。
+- ビルド後に `SURF_ENVIRONMENT=development node --test test/company.test.mjs test/tickets-cache.test.mjs` で試験する。Chromeの場所は `SURF_CHROME_BIN` で指定できる。
+- 通常構成は `SURF_ENVIRONMENT=development node local/benchmark.mjs`、会社別は `SURF_ENVIRONMENT=development node local/benchmark.mjs --company` で測定する。負荷の干渉を避けるため順番に実施する。`SURF_ENVIRONMENT=development node local/company-drill.mjs` は合成チケット1万件・記事1千件・添付8件で復旧を検証し、退避後に追加した1件の欠落も照合する。専用の一時ディレクトリは終了時に削除される。
 
 ## 申請下書き
 

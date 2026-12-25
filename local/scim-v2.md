@@ -21,7 +21,7 @@ SURF_SCIM="{
   \"linkOidc\":false,
   \"allowReactivation\":false
 }" \
-node local/start.mjs
+SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 ### `SURF_SCIM` の項目

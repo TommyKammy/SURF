@@ -1,6 +1,7 @@
 import { HttpError } from './http.js';
 
 export interface Env {
+  SURF_ENVIRONMENT?: string;
   SURF_COMPANY?: string;
   SURF_UNSCOPED_PERSISTENCE?: string;
   DB: D1Database;
