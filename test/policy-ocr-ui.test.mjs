@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { server } from '../local/policy-ocr/fixture-server.mjs';
-import { chromeAvailable, launchChrome, stopChrome, sleep } from './chrome.mjs';
+import { chromeAvailable, describePage, launchChrome, stopChrome, sleep } from './chrome.mjs';
 
 const installed = existsSync(new URL('../local/policy-ocr/node_modules/pdfjs-dist/build/pdf.min.mjs', import.meta.url));
 test('OCR assets expose only the browser files and scope WebAssembly to the two workers', async t => {
@@ -46,7 +46,7 @@ test('browser PDF import keeps the original, edits the transcript and requires i
     async function wait(expression) {
       const deadline=Date.now()+30000;
       while (!await read(expression).catch(()=>false)) {
-        if (Date.now()>deadline) assert.fail(expression+' '+await read('document.body.innerText.slice(-700)')+' '+errors.join(' '));
+        if (Date.now()>deadline) assert.fail(expression+' '+await read('document.body.innerText.slice(-700)')+' '+errors.join(' ')+'\n'+await describePage(read));
         await sleep(60);
       }
     }

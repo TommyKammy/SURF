@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { performance } from 'node:perf_hooks';
 import { browser, site, ok } from './company-helpers.mjs';
+import { describePage } from './chrome.mjs';
 import { fixture } from '../local/assist-fixture.mjs';
 
 const [article] = fixture.articles;
@@ -51,7 +52,7 @@ async function visit(t, app, role, actions, run) {
         }
         check();
       })`);
-      assert.ok(done,expression);
+      if (!done) assert.fail(expression + '\n' + await describePage(evaluate));
     }
     await cdp.send('Page.navigate',{url:app.origin});
     await untilLogin('!!'+el('[data-action=login]'));

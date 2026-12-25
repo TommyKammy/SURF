@@ -10,7 +10,7 @@ import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const [article] = fixture.articles;
 
@@ -112,7 +112,7 @@ test('automatic replies refresh in place for both the requester and staff withou
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(40);
       }
-      assert.fail(`${expression} timed out. ${await evaluate('document.body.innerText.slice(0,900)')}`);
+      assert.fail(`${expression} timed out. ${await evaluate('document.body.innerText.slice(0,900)')}\n${await describePage(evaluate)}`);
     }
     await cdp.send('Page.navigate', { url: origin });
     await wait(`!!document.querySelector('[data-action="login"][data-id="requester"]')`);

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { publish,inquiry,camera } from '../local/policy-auto-fixture.mjs';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('admin enables and stops one clause, requester opts in and opens the exact policy in Japanese and English', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -30,7 +30,7 @@ test('admin enables and stops one clause, requester opts in and opens the exact 
         if (await read(expression).catch(() => false)) return;
         await sleep(50);
       }
-      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
+      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
     async function login(persona,hash,n) {

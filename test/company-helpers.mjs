@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { start } from '../local/runtime.mjs';
-import { launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 export async function temporary(t) {
   const dir = await mkdtemp(join(tmpdir(),'surf-company-'));
@@ -41,6 +41,14 @@ export async function ok(response) {
   return data;
 }
 
+const NAVIGATION_ERROR = /Inspected target navigated or closed|Execution context was destroyed|Cannot find context with specified id/;
+function untilTimeout(value) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  const fromEnv = Number(process.env.SURF_UNTIL_TIMEOUT_MS);
+  return Number.isFinite(fromEnv) && fromEnv > 0 ? fromEnv : 20000;
+}
+let loadSeq = 0;
+
 export async function browser(t, run) {
   const profile = await temporary(t);
   const {cdp,chrome} = await launchChrome(profile);
@@ -50,15 +58,113 @@ export async function browser(t, run) {
       if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description);
       return result.result.value;
     };
-    async function until(condition) {
-      const end = Date.now()+20000;
+    async function until(condition, timeout) {
+      const end = Date.now()+untilTimeout(timeout);
       while (Date.now()<end) {
-        if (await evaluate(condition)) return;
+        try {
+          if (await evaluate(condition)) return;
+        } catch (error) {
+          if (!NAVIGATION_ERROR.test(error?.message ?? '')) throw error;
+        }
         await sleep(50);
       }
-      assert.fail(condition+' / '+await evaluate('location.hash + document.body.innerText.slice(0,300)'));
+      let legacy = '';
+      try {
+        legacy = await evaluate('location.hash + document.body.innerText.slice(0,300)');
+      } catch (error) {
+        legacy = 'unavailable: ' + (error?.message ?? String(error));
+      }
+      assert.fail(condition+' / '+legacy+'\n'+await describePage(evaluate));
     }
-    await run({cdp,evaluate,until});
+    // The URL changes before the screen does, so wait for a render that started
+    // after the action.
+    async function rerender(action) {
+      const before = await evaluate(`({
+        starts: window.__surfTrace?.renderStarts ?? 0,
+        ends: window.__surfTrace?.renderEnds ?? 0,
+      })`);
+      await action();
+      await until(`(window.__surfTrace?.renderStarts ?? 0) > ${before.starts}
+        && (window.__surfTrace?.renderEnds ?? 0) > ${before.ends}
+        && !document.querySelector('#main')?.hasAttribute('aria-busy')`);
+    }
+    async function go(hash) {
+      if (typeof hash !== 'string' || !hash.startsWith('#')) {
+        throw new Error(`go() expects a hash starting with #: ${String(hash)}`);
+      }
+      if (await evaluate('location.hash') === hash) {
+        throw new Error(`go(${hash}): already at ${hash}; hashchange will not fire`);
+      }
+      await rerender(() => evaluate(`location.hash = ${JSON.stringify(hash)}`));
+      await until(`location.hash === ${JSON.stringify(hash)}`);
+    }
+    async function load(url) {
+      const current = await evaluate('location.href');
+      const target = new URL(url, current);
+      const token = `__surf_load=${Date.now()}-${++loadSeq}`;
+      const temp = new URL(target.href);
+      temp.search = temp.search ? temp.search + '&' + token : '?' + token;
+      const restore = target.origin === temp.origin
+        ? target.pathname + target.search + target.hash
+        : target.href;
+      await cdp.send('Page.navigate', { url: temp.href });
+      await until(`(() => {
+        if (location.href !== ${JSON.stringify(temp.href)}) return false;
+        const main = document.querySelector('#main');
+        const trace = window.__surfTrace;
+        return Boolean(main) && !main.hasAttribute('aria-busy')
+          && (trace?.renderEnds ?? 0) >= 1
+          && !main.querySelector(':scope > .loading');
+      })()`);
+      await evaluate(`history.replaceState(null, '', ${JSON.stringify(restore)})`);
+    }
+    // Screens move focus in the frame after they appear; act only after it.
+    async function painted(condition) {
+      await until(condition);
+      await evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    }
+    async function signIn(persona) {
+      const selector = `[data-action=login][data-id=${JSON.stringify(persona)}]`;
+      const node = `document.querySelector(${JSON.stringify(selector)})`;
+      await until(`(() => {
+        const el = ${node};
+        return !!el && !el.disabled && el.getClientRects().length > 0;
+      })()`);
+      await evaluate(`${node}.click()`);
+      await until(`!!document.querySelector('#nav a') && !document.querySelector('#main').hasAttribute('aria-busy')`);
+    }
+    async function checkRows(ids) {
+      for (const id of ids) {
+        const end = Date.now() + untilTimeout();
+        let selected = false;
+        while (Date.now() < end) {
+          let result;
+          try {
+            result = await evaluate(`(() => {
+              const id = ${JSON.stringify(String(id))};
+              const find = () => [...document.querySelectorAll('[data-bulk-check]')]
+                .find((box) => box.dataset.bulkCheck === id);
+              const box = find();
+              if (!box || box.disabled) return { ready: false };
+              if (!box.checked) box.click();
+              return { ready: true, checked: find()?.checked === true };
+            })()`);
+          } catch (error) {
+            if (!NAVIGATION_ERROR.test(error?.message ?? '')) throw error;
+          }
+          if (result?.ready) {
+            assert.ok(result.checked, `row ${id} was not selected\n${await describePage(evaluate)}`);
+            selected = true;
+            break;
+          }
+          await sleep(50);
+        }
+        if (!selected) {
+          assert.fail(`row ${id} was not selectable\n${await describePage(evaluate)}`);
+        }
+      }
+    }
+    await run({cdp,evaluate,until,go,load,signIn,checkRows,painted,rerender});
   } finally {
     cdp.close();
     await stopChrome(chrome);
