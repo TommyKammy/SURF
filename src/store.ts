@@ -18,6 +18,8 @@ export interface Context {
    * chat connection is available.
    */
   chat?: { source: 'slack' | 'teams'; address: string };
+  /** Server-determined primary target ID for a rejected request audit row. */
+  auditTargetId?: string;
 }
 
 export const activeActor = 'u.id = ? AND u.active = 1';

@@ -1,4 +1,6 @@
 import type { Company, ScimConfig } from './company.js';
+import { describeAccess } from './access-audit.js';
+import { uuid } from './http.js';
 
 const SCHEMA_USER = 'urn:ietf:params:scim:schemas:core:2.0:User';
 const SCHEMA_ENTERPRISE = 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User';
@@ -132,16 +134,18 @@ async function readScimBody(request: Request): Promise<Record<string, unknown>> 
   return parsed;
 }
 
-async function auditFailure(db: D1DatabaseSession, correlation: string) {
-  const result = await db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,reason_code,occurred_at)
-    SELECT ?,NULL,'scim.auth',
+async function auditFailure(db: D1DatabaseSession, correlation: string, request: Request) {
+  const access = describeAccess(request.method, new URL(request.url).pathname);
+  const targetId = access.targetId && uuid.test(access.targetId) ? access.targetId : null;
+  const result = await db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,operation,target_id,reason_code,occurred_at)
+    SELECT ?,NULL,'scim.auth',?,?,
       CASE WHEN n < 10 THEN 'SCIM_AUTH_INVALID' ELSE 'SCIM_AUTH_LIMIT' END,
       strftime('%Y-%m-%dT%H:%M:%fZ','now')
     FROM (SELECT count(*) AS n FROM access_events WHERE action='scim.auth'
       AND reason_code IN ('SCIM_AUTH_INVALID','SCIM_AUTH_LIMIT')
       AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))
     WHERE n <= 10 RETURNING reason_code`)
-    .bind(correlation).first<{ reason_code: string }>();
+    .bind(correlation, access.operation, targetId).first<{ reason_code: string }>();
   const limited = result?.reason_code !== 'SCIM_AUTH_INVALID';
   throw new ScimError(
     limited ? 429 : 401,
@@ -155,13 +159,13 @@ async function authenticate(db: D1DatabaseSession, company: Company, request: Re
   const scim = company.scim;
   if (!scim) throw new ScimError(404, undefined, 'SCIM is not configured');
   if (request.headers.has('cookie')) {
-    await auditFailure(db, correlation);
+    await auditFailure(db, correlation, request);
     return;
   }
   const authorization = request.headers.get('authorization') ?? '';
   const supplied = /^Bearer ([\x21-\x7E]{16,256})$/i.exec(authorization);
   if (!supplied) {
-    await auditFailure(db, correlation);
+    await auditFailure(db, correlation, request);
     return;
   }
   const token = supplied[1]!;
@@ -173,7 +177,7 @@ async function authenticate(db: D1DatabaseSession, company: Company, request: Re
     const expected = Uint8Array.from(key.digest.match(/../g)!, (pair) => parseInt(pair, 16));
     if (subtle.timingSafeEqual(hash, expected) && key.expiresAt > now) matched = true;
   }
-  if (!matched) await auditFailure(db, correlation);
+  if (!matched) await auditFailure(db, correlation, request);
 }
 
 async function limitRequests(db: D1DatabaseSession, scim: ScimConfig) {

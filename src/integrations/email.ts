@@ -218,6 +218,7 @@ export async function inboundEmail(ctx: Context) {
         subject, body: text, hash, reason: 'TICKET_CLOSED',
       });
     }
+    ctx.auditTargetId = ticket.id;
     return createReply(ctx, { sender, ticket, subject, text, messageId, threadKey, inReplyTo, hash });
   }
   return createTicket(ctx, { sender, subject, text, messageId, threadKey, inReplyTo, hash });
