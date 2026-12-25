@@ -7,6 +7,7 @@ const adminPrimary = [
   ['home', '#assist', 'ホーム'],
   ['reply', '#assist?view=reply', '自動返信'],
   ['transfer', '#assist?view=transfer', '自動転送'],
+  ['external', '#assist?view=external', '外部AI'],
   ['shadow', '#assist?view=shadow', '確認と改善'],
   ['report', '#assist?view=report', '実績'],
 ];
@@ -40,7 +41,7 @@ export function assistViewInfo(view = 'home', scope = '') {
   }
   if (['shadow', 'improvement', 'gaps'].includes(view)) return { group: 'shadow', second: view };
   if (['report', 'quality'].includes(view)) return { group: 'report', second: view };
-  if (view === 'reply' || view === 'transfer') return { group: view };
+  if (view === 'reply' || view === 'transfer' || view === 'external') return { group: view };
   return { group: 'home' };
 }
 

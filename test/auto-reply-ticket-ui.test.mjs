@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { fixture } from '../local/assist-fixture.mjs';
 import { entryFromReply } from '../public/tickets-timeline.js';
 import { start } from '../local/runtime.mjs';
+import { client } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
@@ -82,6 +84,7 @@ test('automatic replies refresh in place for both the requester and staff withou
         VALUES (?,1,?,'IT',?,'company','admin',?)`).bind(article.id, article.title, article.body, new Date().toISOString()),
     ]);
     const { origin } = app.url;
+    await approveAssist((await client(app)).api, 'openai', ['draft', 'reply']);
     const headers = { origin, 'content-type': 'application/json' };
     const login = await fetch(origin + '/api/v1/local/login', {
       method: 'POST', headers, body: JSON.stringify({ persona: 'admin' }),

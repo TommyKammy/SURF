@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
+import { client } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { escalationEditor, policyIssue } from '../public/views/escalation.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
@@ -41,6 +43,7 @@ test('administrator confirms live routing, preserves edits on conflict and stops
   try {
     // Fake availability only. No ticket creation or inference.
     app = await start({ assist:{ enabled:true, openai:'test-only' } });
+    await approveAssist((await client(app)).api, 'openai', ['routing']);
     ({ cdp, chrome } = await launchChrome(profile));
     async function evaluate(expression) {
       const response = await cdp.send('Runtime.evaluate', {

@@ -1,5 +1,7 @@
 import { auditorGrantFor } from './governance.js';
-import { assistProviders, type Provider } from './assist-common.js';
+import { type Provider } from './assist-common.js';
+import { approvedProviders } from './assist-external.js';
+import type { AssistProvider } from './assist-provider.js';
 import { hasPolicyGrant } from './policy-auto-reply.js';
 import type { Env } from './identity.js';
 import { choice, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
@@ -25,9 +27,9 @@ type ModeRow = {
 
 export async function assistMode(ctx: Context, env: Env) {
   await assistAdmin(ctx);
-  const available = assistProviders(env);
   const read = async () => {
-    const row = await statement(ctx, `SELECT m.version,${needsApproval} AS needsApproval,
+    const [row, approvedReply, approvedRouting] = await Promise.all([
+      statement(ctx, `SELECT m.version,${needsApproval} AS needsApproval,
       CASE WHEN m.scopes IS NOT NULL THEN 'limited' ELSE m.mode END AS mode,m.created_at AS changedAt,
       r.provider AS reply,g.provider AS routing,
       coalesce(json_array_length(r.articles),0) AS replyArticles,
@@ -44,20 +46,23 @@ export async function assistMode(ctx: Context, env: Env) {
       JOIN assist_reply_policies r ON r.version=(SELECT max(version) FROM assist_reply_policies)
       JOIN assist_routing_policies g ON g.version=(SELECT max(version) FROM assist_routing_policies)
       JOIN users u ON ${activeActor} WHERE u.role='admin'
-      ORDER BY m.version DESC LIMIT 1`,ctx.actor.id).first<ModeRow>();
+      ORDER BY m.version DESC LIMIT 1`,ctx.actor.id).first<ModeRow>(),
+      approvedProviders(ctx.db, env, 'reply'),
+      approvedProviders(ctx.db, env, 'routing'),
+    ]);
     if (!row) return json(null);
     const { scopedReply, scopedRouting, policyAutoReply, policyGrant, ...rest } = row;
-    const usable = (p: Provider | 'off' | null) =>
-      p === 'local' || Boolean(p && p !== 'off' && available.includes(p));
-    const effective = (p: Provider | 'off' | null) =>
-      row.mode === 'paused' ? 'off' : usable(p) ? p : 'off';
+    const usable = (p: Provider | 'off' | null, approved: AssistProvider[]) =>
+      p === 'local' || Boolean(p && p !== 'off' && approved.includes(p));
+    const effective = (p: Provider | 'off' | null, approved: AssistProvider[]) =>
+      row.mode === 'paused' ? 'off' : usable(p, approved) ? p : 'off';
     return json({ ...rest,
-      effectiveReply: effective(scopedReply),
-      effectiveRouting: effective(scopedRouting),
+      effectiveReply: effective(scopedReply, approvedReply),
+      effectiveRouting: effective(scopedRouting, approvedRouting),
       policyAutoReply: Boolean(policyAutoReply),
       ready: {
-        reply: usable(row.reply),
-        routing: usable(row.routing),
+        reply: usable(row.reply, approvedReply),
+        routing: usable(row.routing, approvedRouting),
         policy: Boolean(policyGrant),
       },
     });

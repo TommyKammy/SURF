@@ -7,6 +7,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fixture } from '../local/assist-fixture.mjs';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 
 let app;
 const cookies = {};
@@ -89,6 +90,7 @@ const ticket = id => one(`SELECT t.version,t.status,t.group_id,t.assignee_id,s.f
     FROM tickets t JOIN ticket_sla s ON s.ticket_id=t.id WHERE t.id=?`, id);
 
 async function configure(provider, articles = [approved]) {
+  if (provider !== 'local' && provider !== 'off') await approveAssist(ok, provider, ['reply']);
   const { version } = await ok('admin', policy);
   return ok('admin', policy, { version, provider, articles }, 'PUT');
 }
@@ -115,7 +117,7 @@ test('only admins can enable auto-reply with a current, safe company article and
   const { provider, version, providers } = await ok('admin', policy);
   assert.equal(provider, 'off');
   assert.equal((await ok('requester', 'assist/providers')).autoReplyProvider, null);
-  assert.ok(providers.includes('openai') && providers.includes('opencode-go'));
+  assert.deepEqual(providers, []);
   const config = { version, provider: 'local', articles: [approved] };
   for (const user of ['requester', 'agent']) {
     assert.equal((await api(user, policy)).status, 403);
@@ -353,6 +355,7 @@ test('a stale job or intervening staff, policy or publication change cancels the
 
 test('dual consent permits one decision, falling back to routing only before a reply attempt', async () => {
   await configure('openai');
+  await approveAssist(ok, 'openai', ['reply', 'routing']);
   const path = 'assist/escalation';
   const { version } = await ok('admin', path);
   const routes = [{ groupId: 'platform', keywords: ['TypeScript', 'ProxyGateway'] }];
@@ -381,6 +384,7 @@ test('dual consent permits one decision, falling back to routing only before a r
 
 test('the 24-hour model cap is shared across drafts and automated replies without disabling local answers', async () => {
   await configure('openai');
+  await approveAssist(ok, 'openai', ['reply', 'draft']);
   const id = await create({ title: 'TypeScript TS2307 failure', externalAssist: ['openai'] });
   await settled(id);
   const before = await calls();

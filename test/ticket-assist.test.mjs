@@ -4,6 +4,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 
 let app;
 const cookies = {};
@@ -29,13 +30,14 @@ before(async () => {
     const r=await api(persona,'local/login',{persona});
     cookies[persona]=r.headers.get('set-cookie').split(';')[0];
   }
+  await approveAssist(ok, 'openai', ['draft'], { keyFirst: true });
 });
 after(async () => app?.mf.dispose());
 
-function api(who, path, body, key = crypto.randomUUID()) {
+function api(who, path, body, key = crypto.randomUUID(), method = body ? 'POST' : 'GET') {
   const origin = app.url.origin;
   return fetch(origin+'/api/v1/'+path, {
-    method: body ? 'POST' : 'GET',
+    method,
     headers: { origin, cookie:cookies[who] || '', 'content-type':'application/json', 'idempotency-key':key },
     body: JSON.stringify(body),
   });

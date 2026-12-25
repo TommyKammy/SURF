@@ -339,7 +339,7 @@ export async function render() {
   const companyIntake = Boolean(state.user?.company && state.user?.incident_intake);
   const admin = role === 'admin';
   const tabs = assistTabs({ view, scope, role, companyIntake });
-  if (companyIntake && ['reply', 'transfer', 'shadow', 'improvement', 'monitor', 'quality'].includes(view)) {
+  if (companyIntake && ['reply', 'transfer', 'external', 'shadow', 'improvement', 'monitor', 'quality'].includes(view)) {
     return companyDisabled(tabs);
   }
   if (!admin) {
@@ -354,7 +354,7 @@ export async function render() {
       if (signal.aborted) return null;
       return report.render(tabs);
     }
-    if (['reply', 'transfer', 'shadow', 'improvement', 'monitor', 'quality'].includes(view)) {
+    if (['reply', 'transfer', 'external', 'shadow', 'improvement', 'monitor', 'quality'].includes(view)) {
       const error = new Error(t('権限がありません。'));
       error.status = 403;
       throw error;
@@ -375,6 +375,12 @@ export async function render() {
     if (signal.aborted) return null;
     const c = pageCopy[lang()];
     return header(c.transferTitle, c.transferIntro) + tabs + escalationPanel(true);
+  }
+  if (view === 'external') {
+    const external = await import('../views/assist-external.js');
+    if (signal.aborted) return null;
+    const c = external.externalCopy();
+    return header(c.pageTitle, c.pageIntro) + tabs + external.externalPanel();
   }
   if (view === 'shadow') {
     const shadow = await import('../views/assist-shadow.js');
@@ -541,10 +547,15 @@ export async function mount() {
     const { mountPolicies } = await import('../views/assist-policies.js');
     if (!state.signal.aborted) mountPolicies(view);
   }
+  if (state.user?.role === 'admin' && !(state.user?.company && state.user?.incident_intake)
+    && view === 'external') {
+    const { mountExternal } = await import('../views/assist-external.js');
+    if (!state.signal.aborted) mountExternal();
+  }
 }
 
 export const assistHubRoute = Object.freeze({
-  hashes: ['#assist', '#assist?view=reply', '#assist?view=transfer', '#assist?view=shadow',
+  hashes: ['#assist', '#assist?view=reply', '#assist?view=transfer', '#assist?view=external', '#assist?view=shadow',
     '#assist?view=improvement', '#assist?view=monitor', '#assist?view=gaps', '#assist?view=report',
     '#assist?view=quality', '#assist?tab=gaps'],
 });

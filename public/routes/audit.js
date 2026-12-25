@@ -9,6 +9,7 @@ const actions = {
   'automation.assist.wrong':'AI 誤転送の確認','automation.assist.review':'AI 自動停止の原因確認',
   'automation.assist.scope':'AI 限定運用の承認・撤回',
   'automation.assist.mode':'AI 一次対応のモード変更',
+  'assist.external.approve':'外部AIの承認','assist.external.revoke':'外部AIの承認の取消',
   'ticket.assist.policy-reply':'規程の自動返信','policy.reply.grant':'条文の自動返信設定',
   'ticket.assist.policy-question':'規程の確認質問への回答',
   'ticket.assist.outcome':'自動返信後の解決確認',

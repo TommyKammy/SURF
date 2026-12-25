@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { start } from '../local/runtime.mjs';
+import { client } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
@@ -65,6 +67,7 @@ test('requester opts into routing only and receiving staff acknowledge after a m
       modules: [{ type: 'ESModule', path, contents: stub + await readFile(path, 'utf8') }],
     });
     await app.db.prepare('CREATE TABLE test_release (ready INTEGER)').run();
+    await approveAssist((await client(app)).api, 'openai', ['draft', 'routing']);
     const { origin } = app.url;
     const headers = { origin, 'content-type': 'application/json' };
     const login = await fetch(origin + '/api/v1/local/login', {

@@ -65,7 +65,7 @@ test('approval limits actual actions by type, category and operation, rejects st
   assert.equal((await request('admin',scope,grant(3,ids[0]),'PUT')).status,409);
   assert.equal((await request('admin',scope,grant(2,ids[1]),'PUT')).status,409);
   assert.equal((await api('admin','assist/mode')).mode,'limited');
-  assert.deepEqual(await api('requester','assist/providers'),{providers:[],limitedVersion:3,autoProvider:null,autoReplyProvider:'local'});
+  assert.deepEqual(await api('requester','assist/providers'),{providers:[],policyProviders:[],knowledgeProviders:[],limitedVersion:3,autoProvider:null,autoReplyProvider:'local'});
   for (const invalid of [{shadowVersion:2},{limitedVersion:2},{},{limitedVersion:3,shadowVersion:2}]) {
     const res=await request('requester','tickets',{...incident,autoReply:'local',...invalid});
     assert.equal(res.status,invalid.limitedVersion && invalid.shadowVersion?400:409);

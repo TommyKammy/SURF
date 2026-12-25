@@ -37,7 +37,7 @@ export const suite = cases.map(([expected,title,description,patch], i) => ({
 }));
 export const models = { local:'local-extractive-v2', ...defaultModels };
 export { efforts };
-export { rates, usageOf } from '../src/assist-usage.ts';
+export { rates, usageOf } from '../src/assist-rates.ts';
 
 const answer = value => ['TS','LK','wrong'].includes(value);
 const transfer = value => ['apps','platform','other'].includes(value);

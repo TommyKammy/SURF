@@ -1,12 +1,14 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { fixture } from './assist-fixture.mjs';
 import { client, incident } from './assist-shadow-fixture.mjs';
+import { approveAssist } from './assist-approval.mjs';
 
 export const vague = {...incident,title:'作業中にエラーが出ます',description:'初回の作業で先に進めません。',dialogue:true};
 export async function setupDialogue(app,provider='local') {
   const {api,request}=await client(app);
   const {title,body}=fixture.articles[0];
   const {targetId:id}=await api('admin','articles',{title,body,category:'IT/開発',publication:'publish',visibility:'company'});
+  if (provider !== 'local') await approveAssist(api, provider, ['reply']);
   await api('admin','assist/auto-reply',{version:1,provider,articles:[{id,version:1,keyword:'TypeScript'}]},'PUT');
   await api('admin','assist/escalation',{version:1,provider:'local',followUp:true,
     routes:[{groupId:'platform',keywords:['BuildRunner','TypeScript']}]},'PUT');

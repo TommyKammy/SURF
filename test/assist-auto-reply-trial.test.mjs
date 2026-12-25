@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client, settled } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { publishPolicy } from '../local/assist-regulations-fixture.mjs';
 
 async function setup(t) {
@@ -27,6 +28,7 @@ async function publishArticle(api, fields = {}) {
 }
 
 async function configure(api, provider, articles) {
+  if (provider !== 'local' && provider !== 'off') await approveAssist(api, provider, ['reply']);
   const { version } = await api('admin', 'assist/auto-reply');
   return api('admin', 'assist/auto-reply', { version, provider, articles }, 'PUT');
 }

@@ -1792,9 +1792,16 @@ export async function openTicketDialog({ title = '' } = {}) {
   form.addEventListener('input', () => view.saveTicketDraft(form));
   // Consent is per submission. Do not cache it in the ticket draft or
   // delay intake when provider availability cannot be read.
-  if (!intake) void api('assist/providers').then(({ providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply }) => {
+  if (!intake) void api('assist/providers').then(({ providers, policyProviders = providers, knowledgeProviders = providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply }) => {
     if (form.isConnected && dom.dialog.open && !form.hasAttribute('aria-busy')) {
-      form.querySelector('.form-error')?.insertAdjacentHTML('beforebegin', view.externalAssistConsent(providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply));
+      const options = {
+        policyProviders, knowledgeProviders,
+        routingProviders: autoProvider && autoProvider !== 'local' ? [autoProvider] : [],
+        replyProviders: autoReplyProvider && autoReplyProvider !== 'local' ? [autoReplyProvider] : [],
+        shadowReplyProviders: shadow?.reply && shadow.reply !== 'local' ? [shadow.reply] : [],
+        shadowRoutingProviders: shadow?.routing && shadow.routing !== 'local' ? [shadow.routing] : [],
+      };
+      form.querySelector('.form-error')?.insertAdjacentHTML('beforebegin', view.externalAssistConsent(providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply, options));
       const policy = form.querySelector('[data-policy-consent]');
       if (policy) form.elements.externalAssist.addEventListener('change', () => {
         policy.hidden = !form.elements.externalAssist.checked;

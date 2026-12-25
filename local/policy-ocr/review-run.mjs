@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
 import { defaultModels, efforts, endpoints, policyReviewRequest } from '../../src/assist-provider.ts';
 import { start } from '../runtime.mjs';
+import { approveAssist } from '../assist-approval.mjs';
 import { openCase } from '../assist-regulations-fixture.mjs';
 import { buildLines, seedBuildScan } from './assisted.mjs';
 import { cases, steps, summarize } from './review-suite.mjs';
@@ -54,6 +55,7 @@ export async function compareReviews(transport) {
   try {
     const scan=await seedBuildScan(app);
     const {api,request}=scan;
+    for(const provider of providers) await approveAssist(api, provider, ['policy']);
     const runs=providers.map(provider=>({provider,model:defaultModels[provider],effort:efforts[provider],results:[]}));
     const local=[];
     const {kind,title,description}=cases[0];

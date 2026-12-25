@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {combined,returnClause,extra,conflict,reservation} from '../local/policy-comparison-fixture.mjs';
 import { openCase,publishPolicy,publishSteps,quote,steps,inquiry } from '../local/assist-regulations-fixture.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { start } from '../local/runtime.mjs';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
@@ -40,6 +41,7 @@ test('staff reviews a local draft, rates it and sends only edited public text wi
     // Fake credentials advertise availability only. External requests are
     // explicitly cancelled in the confirmation dialog.
     app = await start({ assist: { enabled: true, openai: 'test-only' } });
+    await approveAssist((await client(app)).api, 'openai', ['draft']);
     ({ cdp, chrome } = await launchChrome(profile));
     const { origin } = app.url;
     async function evaluate(expression) {
@@ -139,6 +141,7 @@ test('staff checks policy citation and consent, then sends the local answer with
     // explicitly cancelled in the confirmation dialog.
     app = await start({ assist: { enabled: true, openai: 'test-only' } });
     const {api}=await client(app);
+    await approveAssist(api, 'openai', ['draft', 'policy']);
     const version=await publishPolicy(api,{external:true});
     await publishSteps(api);
     ({ cdp, chrome } = await launchChrome(profile));

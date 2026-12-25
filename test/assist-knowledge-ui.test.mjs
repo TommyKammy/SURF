@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { seedAssistKnowledge } from '../local/assist-knowledge-fixture.mjs';
 import { start } from '../local/runtime.mjs';
+import { client } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { draftPanel } from '../public/views/knowledge.js';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
@@ -38,6 +40,9 @@ test('staff preview only the selected evidence, recover a lost response and send
     // Fake credentials advertise availability. No provider call is made.
     app = await start({ assist: { enabled:true, openai:'test-only', 'opencode-go':'test-only' } });
     const { origin } = app.url;
+    const approval = await client(app);
+    await approveAssist(approval.api, 'openai', ['draft', 'knowledge']);
+    await approveAssist(approval.api, 'opencode-go', ['knowledge']);
     const { helpdeskId, reopenedId } = await seedAssistKnowledge(origin);
     ({ cdp, chrome } = await launchChrome(profile));
     async function read(expression) {

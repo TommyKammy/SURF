@@ -1,5 +1,6 @@
 import { checkReplies, currentArticle, sameSnapshot } from './policy-reply.js';
-import { assistPaused, AssistPausedError, isAssistPaused, metered, pausedConflict } from './assist-usage.js';
+import { assistPaused, AssistPausedError, blockedConflict, isAssistPaused, metered } from './assist-usage.js';
+import { approvedProviders, externalApproved, ExternalNotApprovedError } from './assist-external.js';
 import { assistProviders, keyFor, models, protectedReason, providers, withinBudget, type Ticket } from './assist-common.js';
 import { efforts, knowledgeDraft, type KnowledgeInput } from './assist-provider.js';
 import { restrictedText } from './assist-reply-policy.js';
@@ -83,14 +84,21 @@ async function candidate(ctx: Context, id: string, env: Env) {
   const article = content.article && check && !check.blocked.has(content.article.id)
     && check.articles[0]?.version===content.article.version ? content.article : null;
   const consent: string[] = JSON.parse(row.knowledge_consent);
-  const permittedProviders = assistProviders(env).filter(provider => consent.includes(provider));
+  const baseProviders = assistProviders(env).filter(provider => consent.includes(provider));
+  const permittedProviders = baseProviders.length
+    ? (await approvedProviders(ctx.db, env, 'knowledge')).filter(provider => baseProviders.includes(provider))
+    : [];
   const evidence = { version: row.version, replyId: row.reply_id, reason: row.reason, resolution, article,
-    providers: permittedProviders };
+    providers: baseProviders };
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([id, ctx.actor.id, evidence])));
   const preview = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2,'0')).join('');
-  // The preview identifies the content, so a stop must not change it.
-  const externalPaused = permittedProviders.length > 0 && await isAssistPaused(ctx.db);
-  return { row, stamp:check?.stamp, permittedProviders, view: { ...evidence, ...(externalPaused ? { providers: [], externalPaused } : {}), preview, draftId: row.draft_id, busy: !!row.busy, completed: !!row.completed } };
+  // The preview identifies the content, so a stop or approval change must not change it.
+  const externalPaused = baseProviders.length > 0 && await isAssistPaused(ctx.db);
+  const externalUnapproved = baseProviders.length > 0 && permittedProviders.length === 0;
+  return { row, stamp:check?.stamp, baseProviders, permittedProviders,
+    view: { ...evidence, providers: externalPaused ? [] : permittedProviders,
+      ...(externalPaused ? { externalPaused } : {}), ...(externalUnapproved ? { externalUnapproved: true } : {}),
+      preview, draftId: row.draft_id, busy: !!row.busy, completed: !!row.completed } };
 }
 
 export function reusableContent(row: KnowledgeSource) {
@@ -147,8 +155,9 @@ export async function knowledgeAssist(ctx: Context, id: string, env: Env) {
   const article = mode === 'improve' ? view.article : null;
   if (mode === 'improve' && !article) return conflict();
   if (external) {
-    if (!data.permittedProviders.includes(provider)) return forbidden();
+    if (!data.baseProviders.includes(provider)) return forbidden();
     if (view.externalPaused) throw new AssistPausedError();
+    if (!data.permittedProviders.includes(provider)) throw new ExternalNotApprovedError();
     if (await ctx.db.prepare('SELECT 1 WHERE NOT (' + withinBudget + ')').first()) {
       throw new HttpError(429, 'ASSIST_LIMIT', '外部AIの試験は24時間で20件までです。');
     }
@@ -172,7 +181,8 @@ export async function knowledgeAssist(ctx: Context, id: string, env: Env) {
   const effort = external ? efforts[provider] : null;
   const reservation = await commit(ctx, {
     action, target: draftId, input,
-    gate: eligible + ' AND q.busy=0 AND q.draft_id IS NULL' + (external ? ' AND NOT ' + assistPaused + ' AND ' + withinBudget : ''),
+    gate: eligible + ' AND q.busy=0 AND q.draft_id IS NULL' + (external ? ' AND NOT ' + assistPaused
+      + ' AND ' + externalApproved(provider, 'knowledge') + ' AND ' + withinBudget : ''),
     gateArgs: args,
     detail: `json_object('provider',?,'model',?,'effort',?,'mode',?,'reason',?,'baseVersion',?)`,
     detailArgs: [provider, model, effort, mode, row.reason, article?.version ?? 0],
@@ -185,7 +195,7 @@ export async function knowledgeAssist(ctx: Context, id: string, env: Env) {
       event, id, version, replyId, row.reason, mode, article?.id ?? null, article?.version ?? null,
       provider, model, effort, now, event),
     ],
-  }).catch(external ? pausedConflict(ctx.db) : undefined);
+  }).catch(external ? blockedConflict(ctx.db, provider, 'knowledge') : undefined);
   if (reservation.replay) return previous(ctx, id, reservation.targetId);
 
   const running = `event_id=(SELECT event_id FROM operations WHERE actor_id=? AND operation_id=?) AND state='running'`;
@@ -201,13 +211,13 @@ export async function knowledgeAssist(ctx: Context, id: string, env: Env) {
   }
   let proposal;
   try {
-    proposal = external ? await metered(ctx.db,draftId,'knowledge',provider,model,
+    proposal = external ? await metered(ctx.db,draftId,'knowledge','knowledge',provider,model,
       usage=>knowledgeDraft(provider, keyFor(env, provider)!, model, evidence, fetch, usage)) : extract(evidence);
     if (restricted(row, proposal.title + '\n' + proposal.body) || proposal.body.length > 10000
       || proposal.body === article?.body) throw Error();
   } catch (error) {
     await stop('failed');
-    if (error instanceof AssistPausedError) throw error;
+    if (error instanceof AssistPausedError || error instanceof ExternalNotApprovedError) throw error;
     throw new HttpError(502, 'ASSIST_PROVIDER_FAILED', '記事案を作成できませんでした。下書きは保存されていません。');
   }
   const now = new Date().toISOString();

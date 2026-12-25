@@ -5,6 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import {combined,returnClause,extra,conflict,reservation} from '../local/policy-comparison-fixture.mjs';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { inquiry, openCase, publishPolicy, publishSteps, quote, steps } from '../local/assist-regulations-fixture.mjs';
 
@@ -33,7 +34,10 @@ async function setup(t) {
   t.after(()=>app.mf.dispose());
   await app.db.prepare('CREATE TABLE policy_calls(model TEXT,payload TEXT)').run();
   const calls=async()=>(await app.db.prepare('SELECT * FROM policy_calls').all()).results;
-  return {...await client(app),db:app.db,calls};
+  const tools=await client(app);
+  await approveAssist(tools.api, 'openai', ['policy']);
+  await approveAssist(tools.api, 'opencode-go', ['policy']);
+  return {...tools,db:app.db,calls};
 }
 const reply=s=>({body:s.draft,assistId:s.id,visibility:'public',articleId:s.article?.id,articleVersion:s.article?.version});
 const consent={externalAssist:['openai','opencode-go'],policyAssist:true};

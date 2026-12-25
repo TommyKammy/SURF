@@ -1,5 +1,6 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { fixture } from './assist-fixture.mjs';
+import { approveAssist } from './assist-approval.mjs';
 
 export const incident = { title:fixture.title, description:fixture.description,
   kind:'incident', category:'other', impact:1, urgency:1 };
@@ -27,6 +28,7 @@ export async function client(app,extra=[]) {
 export async function configure(api,provider='local') {
   const {title,body}=fixture.articles[0];
   const {targetId:id}=await api('admin','articles',{title,body,category:'IT/開発',publication:'publish',visibility:'company'});
+  if (provider !== 'local') await approveAssist(api, provider, ['reply', 'routing']);
   await api('admin','assist/mode',{version:1,mode:'shadow'},'PUT');
   await api('admin','assist/auto-reply',{version:1,provider,articles:[{id,version:1,keyword:'TypeScript'}]},'PUT');
   await api('admin','assist/escalation',{version:1,provider,followUp:true,routes:[{groupId:'platform',keywords:['BuildRunner']}]},'PUT');

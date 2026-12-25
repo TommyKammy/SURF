@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fixture } from '../local/assist-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { start } from '../local/runtime.mjs';
 
 let app;
@@ -51,6 +52,7 @@ before(async () => {
     cookies[persona] = response.headers.get('set-cookie').split(';')[0];
   }
   await configure(autoReply, { provider: 'local', articles });
+  await approveAssist(ok, 'openai', ['reply', 'routing'], { keyFirst: true });
 });
 after(async () => app?.mf.dispose());
 

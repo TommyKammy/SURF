@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { fixture } from '../local/assist-fixture.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import enOperations from '../public/locales/en-operations.js';
 import enTickets from '../public/locales/en-tickets.js';
 import { browser } from './company-helpers.mjs';
@@ -20,7 +21,7 @@ const effectPausedJa = 'AI は依頼者への返信・転送を行いません�
 const effectPausedEn = 'AI does not reply to or transfer tickets for requesters. All requests to external AI, including those started by staff, are also stopped.';
 const stopConfirmJa = '緊急停止します。自動の返信・振り分けと、担当者の操作を含む外部AIへの送信をすべて止めます。よろしいですか？';
 
-async function setup(t) {
+async function setup(t, purposes = []) {
   let outbound = 0;
   const app = await start({
     assist: { enabled: true, openai: 'test-only-key', 'opencode-go': 'test-only-key' },
@@ -31,6 +32,7 @@ async function setup(t) {
   const { targetId: articleId } = await ctx.api('admin', 'articles', {
     title: article.title, body: article.body, category: 'IT/開発', visibility: 'company', publication: 'publish',
   });
+  if (purposes.length) await approveAssist(ctx.api, 'openai', purposes);
   return { app, ctx, articleId, outbound: () => outbound };
 }
 
@@ -86,7 +88,7 @@ async function openKnowledge({ evaluate, until }, id) {
 const ticketHash = id => '#tickets?id=' + id;
 
 test('ticket assist shows the paused state in Japanese and English at 390px and keeps local drafts usable', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['draft']);
   const id = await createTicket(s, { externalAssist: ['openai'] });
   const ready = await waitAssist(s, id);
   assert.equal(ready.suggestion.article.id, s.articleId);
@@ -118,7 +120,7 @@ test('ticket assist shows the paused state in Japanese and English at 390px and 
 });
 
 test('ticket assist shows ASSIST_PAUSED when stopped after opening and reloads the panel', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['draft']);
   const id = await createTicket(s, { externalAssist: ['openai'] });
   await waitAssist(s, id);
   await browser(t, async ({ cdp, evaluate, until }) => {
@@ -137,7 +139,7 @@ test('ticket assist shows ASSIST_PAUSED when stopped after opening and reloads t
 });
 
 test('knowledge drafting shows the paused state in Japanese and English at 390px and keeps local creation available', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['knowledge']);
   const jaId = await resolvedKnowledgeTicket(s);
   const enId = await resolvedKnowledgeTicket(s);
   await setMode(s, 'paused');
@@ -169,7 +171,7 @@ test('knowledge drafting shows the paused state in Japanese and English at 390px
 });
 
 test('knowledge drafting shows ASSIST_PAUSED after opening and returns to local input', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['knowledge']);
   const id = await resolvedKnowledgeTicket(s);
   await browser(t, async ({ cdp, evaluate, until }) => {
     await uiLogin({ cdp, evaluate, until }, s.app.url.origin, 'agent');
