@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { site } from './company-helpers.mjs';
+import { navigation, site } from './company-helpers.mjs';
 import { TIMEOUT, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 import { agoLabel, agoNote, agoTime, personAvatar } from '../public/views/people.js';
 import * as ui from '../public/ui.js';
@@ -252,7 +252,8 @@ function browserHelpers(cdp) {
       hasChips: Boolean(main.querySelector('.condition-chips')),
     };
   })()`);
-  return { evaluate, until, setViewport, login, click, press, setInput, setSelect, measureToolbar };
+  const { go, rerender } = navigation({ evaluate, until: (expression) => until(expression, 'navigation') });
+  return { evaluate, until, go, rerender, setViewport, login, click, press, setInput, setSelect, measureToolbar };
 }
 
 function sameRow(first, second, tolerance = 12) {
@@ -375,7 +376,7 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
         };
       })();`,
     });
-    const { evaluate, until, setViewport, login, click, press, setInput, setSelect, measureToolbar } = browserHelpers(cdp);
+    const { evaluate, until, go, rerender, setViewport, login, click, press, setInput, setSelect, measureToolbar } = browserHelpers(cdp);
     await cdp.send('Page.navigate', { url: origin });
     await until(`document.readyState === 'complete'`, 'origin');
     await setViewport(1440, 900);
@@ -552,7 +553,7 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
     await click('#filters .condition-toggle');
     await until(`!!document.querySelector('#ticket-conditions:popover-open')`, 'condition popover open');
     assert.equal(await setSelect('#ticket-conditions select[name="status"]', 'open'), 'open');
-    await click('#ticket-conditions .condition-actions .button.primary');
+    await rerender(() => click('#ticket-conditions .condition-actions .button.primary'));
     await until(`location.hash.includes('status=open') && !document.querySelector('#main').hasAttribute('aria-busy')
       && !!document.querySelector('#main .condition-chips')`, 'status condition applied');
     const chipsApplied = await evaluate(`(() => {
@@ -579,7 +580,7 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
     assert.equal(chipsApplied.toggleCount, '1');
 
     await setInput('#filters input[name="q"]', 'Alpha');
-    await click('#filters .search-submit');
+    await rerender(() => click('#filters .search-submit'));
     await until(`(() => { const p = new URLSearchParams(location.hash.split('?')[1] ?? '');
       return p.get('q') === 'Alpha' && p.get('status') === 'open' && !document.querySelector('#main').hasAttribute('aria-busy')
         && document.querySelectorAll('#main [data-ticket-list] [data-row-id]').length === 1; })()`, 'click search keeps condition');
@@ -593,7 +594,7 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
     assert.match(searched.chips, /ステータス: 未対応/);
 
     await setInput('#filters input[name="q"]', 'Gamma');
-    await press('Enter', { code: 'Enter', vk: 13 });
+    await rerender(() => press('Enter', { code: 'Enter', vk: 13 }));
     await until(`(() => { const p = new URLSearchParams(location.hash.split('?')[1] ?? '');
       return p.get('q') === 'Gamma' && p.get('status') === 'open' && !document.querySelector('#main').hasAttribute('aria-busy')
         && !!document.querySelector('#main [data-row-id="${OLD_ID}"]'); })()`, 'Enter search keeps condition');
@@ -617,7 +618,7 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
     await sleep(120);
     assert.equal(await evaluate(`location.hash`), hashBeforeComposition);
 
-    await click('#main .condition-chip');
+    await rerender(() => click('#main .condition-chip'));
     await until(`location.hash === '#tickets?queue=all&q=Gamma' || (() => { const p = new URLSearchParams(location.hash.split('?')[1] ?? ''); return p.get('q') === 'Gamma' && !p.has('status'); })()`, 'remove one chip');
     await until(`!document.querySelector('#main .condition-chips') && !document.querySelector('#main').hasAttribute('aria-busy')`, 'chips removed');
     const afterChip = await evaluate(`(() => { const p = new URLSearchParams(location.hash.split('?')[1] ?? ''); return { q: p.get('q'), status: p.get('status'), recent: Boolean(document.querySelector('#main [data-row-id="${RECENT_ID}"]')) }; })()`);
@@ -628,9 +629,9 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
     await click('#filters .condition-toggle');
     await until(`!!document.querySelector('#ticket-conditions:popover-open')`, 'condition popover again');
     await setSelect('#ticket-conditions select[name="status"]', 'open');
-    await click('#ticket-conditions .condition-actions .button.primary');
+    await rerender(() => click('#ticket-conditions .condition-actions .button.primary'));
     await until(`location.hash.includes('status=open') && !!document.querySelector('#main .condition-chips')`, 'condition renewed');
-    await click('#main .condition-reset');
+    await rerender(() => click('#main .condition-reset'));
     await until(`!document.querySelector('#main .condition-chips') && !document.querySelector('#main').hasAttribute('aria-busy')`, 'clear all conditions');
     const resetState = await evaluate(`(() => {
       const p = new URLSearchParams(location.hash.split('?')[1] ?? '');
@@ -644,7 +645,7 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
 
     // Open the recent ticket detail: avatar beside the assigned name in the
     // action row, conventional times plus the quiet relative parenthesis.
-    await evaluate(`location.hash = '#tickets'`);
+    await go('#tickets');
     await until(`location.hash === '#tickets' && !document.querySelector('#main').hasAttribute('aria-busy')
       && !!document.querySelector('#main [data-row-id="${RECENT_ID}"] [data-open]')`, 'clean list for detail');
     await click(`#main [data-row-id="${RECENT_ID}"] [data-open]`);
@@ -837,9 +838,9 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
     await until(`document.querySelector('#item-detail').hidden`, 'close old detail');
 
     // Opening the list/detail repeatedly does not create another timer.
-    await evaluate(`location.hash = '#home'`);
+    await go('#home');
     await until(`location.hash === '#home' && !document.querySelector('#main').hasAttribute('aria-busy')`, 'home');
-    await evaluate(`location.hash = '#tickets'`);
+    await go('#tickets');
     await until(`location.hash === '#tickets' && !document.querySelector('#main').hasAttribute('aria-busy')
       && !!document.querySelector('#main [data-row-id="${RECENT_ID}"]')`, 'list again');
     await click(`#main [data-row-id="${RECENT_ID}"] [data-open]`);
@@ -947,9 +948,9 @@ test('ticket list polish: avatars, relative times, one-row search/conditions and
       && !document.querySelector('#main').hasAttribute('aria-busy')
       && !!document.querySelector('#main .ticket-list-bar #filters')`, 'admin list');
     await evaluate(`import('/ui.js').then((module) => module.loadLanguage('en'))`);
-    await evaluate(`location.hash = '#home'`);
+    await go('#home');
     await until(`location.hash === '#home' && !document.querySelector('#main').hasAttribute('aria-busy')`, 'english home');
-    await evaluate(`location.hash = '#tickets'`);
+    await go('#tickets');
     await until(`location.hash === '#tickets' && !document.querySelector('#main').hasAttribute('aria-busy')
       && !!document.querySelector('#main .ticket-list-bar #filters')
       && document.querySelector('#filters .condition-toggle')?.innerText.includes('Conditions')`, 'english tickets');

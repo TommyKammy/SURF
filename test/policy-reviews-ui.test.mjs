@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import {seedReviews} from '../local/policy-review-fixture.mjs';
 import { start } from '../local/runtime.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { navigation } from './company-helpers.mjs';
 
 test('assign policy review, open it from inbox and return advice in both languages', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -31,6 +32,7 @@ test('assign policy review, open it from inbox and return advice in both languag
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
+    const { go, rerender } = navigation({ evaluate: read, until: wait });
     const fits=async()=>{
       for (const width of [1440,1024,768,640,375,320]) {
         await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:840,deviceScaleFactor:1,mobile:false});
@@ -43,35 +45,35 @@ test('assign policy review, open it from inbox and return advice in both languag
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
     await wait(`!!document.querySelector('#nav a[href="#knowledge"]')`);
-    await read(`location.hash='#policies'`);
+    await go('#policies');
     const tab='a[href="#policies?view=reviews"]';
     await wait(`document.querySelector('${tab}')?.innerText.includes('(3)')`);
-    await click(tab);
+    await rerender(() => click(tab));
     await wait(`document.querySelectorAll('.review-list li').length===3`);
     await fits();
-    await click('a[href="#policies?view=reviews&focus='+expired+'"]');
+    await rerender(() => click('a[href="#policies?view=reviews&focus='+expired+'"]'));
     await wait(`document.querySelector('.policy-impact')?.innerText.includes('TravelDesk')`);
     await fits();
-    await read(`location.hash='#policies?view=reviews&focus=${soon}'`);
+    await go(`#policies?view=reviews&focus=${soon}`);
     await wait(`document.querySelector('.policy-impact')?.innerText.includes('IT-023')`);
-    await read(`(() => {const f=document.querySelector('#review-request');f.elements.assignee.value='agent';
-      f.elements.note.value='運用状況を確認';f.requestSubmit()})()`);
+    await rerender(() => read(`(() => {const f=document.querySelector('#review-request');f.elements.assignee.value='agent';
+      f.elements.note.value='運用状況を確認';f.requestSubmit()})()`));
     await wait(`document.querySelector('.policy-impact')?.innerText.includes('見直し履歴')`);
     await read(`import('/core.js').then(({api})=>api('local/login',{method:'POST',payload:{persona:'agent'}}))`);
     await cdp.send('Page.navigate',{url:origin+'/?review=1#inbox'});
     await wait(`!!document.querySelector('[data-row-id="policy:${soon}"]')`);
-    await click('[data-row-id="policy:'+soon+'"]');
+    await rerender(() => click('[data-row-id="policy:'+soon+'"]'));
     await wait(`!!document.querySelector('a[href="#policies?view=reviews&focus=${soon}"]')`);
-    await click('a[href="#policies?view=reviews&focus='+soon+'"]');
+    await rerender(() => click('a[href="#policies?view=reviews&focus='+soon+'"]'));
     await wait(`!!document.querySelector('#review-result')`);
     assert.equal(await read(`!!document.querySelector('#review-result option[value=retain]')`),false);
     await fits();
     await read(`import('/ui.js').then(ui=>ui.loadLanguage('en'))`);
-    await read(`document.documentElement.dataset.theme='dark';location.hash+='&page=1'`);
+    await rerender(() => read(`document.documentElement.dataset.theme='dark';location.hash+='&page=1'`));
     await wait(`document.querySelector('#review-result')?.innerText.includes('Review result')`);
     await fits();
-    await read(`(() => {const f=document.querySelector('#review-result');f.elements.action.value='revise';
-      f.elements.note.value='Review complete.';f.requestSubmit()})()`);
+    await rerender(() => read(`(() => {const f=document.querySelector('#review-result');f.elements.action.value='revise';
+      f.elements.note.value='Review complete.';f.requestSubmit()})()`));
     await wait(`document.querySelector('.policy-impact')?.innerText.includes('Revision proposed') && !document.querySelector('#review-result')`);
     assert.equal((await api('admin','policies/reviews?focus='+soon)).history[0].note,'Review complete.');
   } finally {

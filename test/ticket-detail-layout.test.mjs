@@ -5,7 +5,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { site } from './company-helpers.mjs';
+import { navigation, site } from './company-helpers.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const INCIDENT_ID = 'c0000000-0000-4000-8000-000000000006';
@@ -40,7 +40,8 @@ function helpers(cdp) {
     await evaluate(`fetch('/api/v1/local/login', { method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ persona: ${JSON.stringify(persona)} }) }).then((response) => response.status)`);
   };
-  return { evaluate, until, setViewport, login };
+  const { go } = navigation({ evaluate, until: (expression) => until(expression, 'navigation') });
+  return { evaluate, until, setViewport, login, go };
 }
 
 test('ticket detail keeps a fixed heading, reordered dense sections and fits every width', {
@@ -65,7 +66,7 @@ test('ticket detail keeps a fixed heading, reordered dense sections and fits eve
   try {
     ({ chrome, cdp } = await launchChrome(profile));
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    const { evaluate, until, setViewport, login } = helpers(cdp);
+    const { evaluate, until, setViewport, login, go } = helpers(cdp);
     await cdp.send('Page.navigate', { url: origin });
     await until(`document.readyState === 'complete'`, 'origin');
     await setViewport(1440, 900);
@@ -328,7 +329,7 @@ test('ticket detail keeps a fixed heading, reordered dense sections and fits eve
 
     // Long titles use two lines with the full title in the title attribute
     // on desktop and one ellipsised line on phones.
-    await evaluate(`location.hash = '#tickets?id=${longId}'`);
+    await go(`#tickets?id=${longId}`);
     await until(`!document.querySelector('#item-detail').hidden &&
       document.querySelector('#item-detail .detail-head h2')?.title === ${JSON.stringify(longTitle)}`, 'long title detail');
     await until(`document.querySelector('#quick-manage-ticket')?.dataset.assignmentReady === 'true'`, 'long quick form');
@@ -376,7 +377,7 @@ test('ticket detail keeps a fixed heading, reordered dense sections and fits eve
     // English uses the shared heading and translated status controls.
     await setViewport(1440, 900);
     await evaluate(`import('/ui.js').then((ui) => ui.loadLanguage('en'))`);
-    await evaluate(`location.hash = '#tickets'`);
+    await go('#tickets');
     await until(`location.hash === '#tickets' && !document.querySelector('#main').hasAttribute('aria-busy') &&
       !!document.querySelector('#main [data-row-id="${INCIDENT_ID}"] [data-open]')`, 'English list');
     await evaluate(`document.querySelector('#main [data-row-id="${INCIDENT_ID}"] [data-open]').click()`);
@@ -408,7 +409,7 @@ test('ticket detail keeps a fixed heading, reordered dense sections and fits eve
 
     // Full-screen ticket view keeps the action bar at the top of the body,
     // the same order, the existing cards and no sideways overflow.
-    await evaluate(`location.hash = '#ticket/${INCIDENT_ID}'`);
+    await go(`#ticket/${INCIDENT_ID}`);
     await until(`location.hash === '#ticket/${INCIDENT_ID}' && !document.querySelector('#main').hasAttribute('aria-busy') &&
       !!document.querySelector('#main [data-ticket-detail] [data-ticket-conversation]') &&
       !!document.querySelector('#main [data-ticket-extras] [data-sla-ticket]')`, 'full screen detail');
@@ -526,7 +527,7 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
   try {
     ({ chrome, cdp } = await launchChrome(profile));
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    const { evaluate, until, setViewport } = helpers(cdp);
+    const { evaluate, until, setViewport, go } = helpers(cdp);
     await cdp.send('Page.navigate', { url: origin });
     await until(`document.readyState === 'complete'`, 'origin');
     await setViewport(1440, 900);
@@ -789,10 +790,10 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     // English new messages, dialog copy and error actions.
     await open(ids.resolved);
     await evaluate(`import('/ui.js').then((ui) => ui.loadLanguage('en'))`);
-    await evaluate(`location.hash = '#tickets'`);
+    await go('#tickets');
     await until(`location.hash === '#tickets' && !document.querySelector('#main').hasAttribute('aria-busy') &&
       !!document.querySelector('#main [data-row-id="${ids.resolved}"] [data-open]')`, 'English list');
-    await evaluate(`location.hash = '#tickets?id=${ids.resolved}'`);
+    await go(`#tickets?id=${ids.resolved}`);
     await until(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail .detail-head h2')?.innerText === ${JSON.stringify(titles[ids.resolved])} &&
       document.documentElement.lang === 'en' && !!document.querySelector('#item-detail [data-ticket-status-group]')`, 'English resolved detail');
     assert.deepEqual(await statusValues(), allStates);
@@ -810,7 +811,7 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     await click('#dialog [data-action="close-ticket-cancel"]');
     await until(`!document.querySelector('#dialog').open`, 'English close cancel');
 
-    await evaluate(`location.hash = '#tickets?id=${ids.conflict}'`);
+    await go(`#tickets?id=${ids.conflict}`);
     await until(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail .detail-head h2')?.innerText === ${JSON.stringify(titles[ids.conflict])} &&
       document.documentElement.lang === 'en' && document.querySelector('#quick-manage-ticket')?.dataset.assignmentReady === 'true'`, 'English conflict detail');
     await s.db.prepare('UPDATE tickets SET version = version + 1 WHERE id = ?').bind(ids.conflict).run();
@@ -823,7 +824,7 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     assert.equal(englishConflict.button, 'Reload');
     assert.match(englishConflict.text, /content|conflict/i);
 
-    await evaluate(`location.hash = '#tickets?id=${ids.view}'`);
+    await go(`#tickets?id=${ids.view}`);
     await until(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail .detail-head h2')?.innerText === ${JSON.stringify(titles[ids.view])} &&
       document.documentElement.lang === 'en' && document.querySelector('#quick-manage-ticket')?.dataset.assignmentReady === 'true'`, 'English dirty detail');
     await setQuickValue('impact', '1');
@@ -832,7 +833,7 @@ test('ticket status buttons, close confirmation, errors and drafts work for each
     assert.match(await evaluate(`document.querySelector('#item-detail [data-ticket-action-error]').innerText`), /Update attributes first/);
     await setQuickValue('impact', '2');
 
-    await evaluate(`location.hash = '#tickets?id=${incident.id}'`);
+    await go(`#tickets?id=${incident.id}`);
     await until(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail .detail-head h2')?.innerText === 'インシデント状態の試験' &&
       document.documentElement.lang === 'en' && document.querySelector('#quick-manage-ticket')?.dataset.assignmentReady === 'true'`, 'English incident detail');
     await click('#item-detail [data-action="resolve-ticket"]');

@@ -2,7 +2,7 @@
 // responsive behaviour, verified in real Chrome.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { site } from './company-helpers.mjs';
+import { navigation, site } from './company-helpers.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('the detail panel floats, switches rows, guards unsaved input and keeps its scroll', {
@@ -61,6 +61,7 @@ test('the detail panel floats, switches rows, guards unsaved input and keeps its
       }
       throw new Error(`${label} timed out: ${last?.message ?? ''}\n${await describePage(evaluate)}`);
     };
+    const { go, rerender } = navigation({ evaluate, until: (expression) => until(expression, 'navigation') });
     const press = async (key, { code, vk, modifiers = 0, text } = {}) => {
       const keyCode = vk ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
       await cdp.send('Input.dispatchKeyEvent', {
@@ -344,7 +345,7 @@ test('the detail panel floats, switches rows, guards unsaved input and keeps its
     await evaluate(`location.hash = '#absences?id=new'`);
     await until(`${settled} && !!document.querySelector('#absence-form')`, 'absence form save');
     await typeInto('#absence-form [name="reason"]', '保存する理由');
-    await clickJs('#absence-form .form-actions button');
+    await rerender(() => clickJs('#absence-form .form-actions button'));
     await until(`location.hash.startsWith('#absences?id=') && !location.hash.endsWith('id=new') && ${settled}`, 'absence created');
     assert.equal(await evaluate(`document.querySelector('#dialog').open`), false, 'successful save shows no confirm');
 
@@ -528,7 +529,7 @@ test('the detail panel floats, switches rows, guards unsaved input and keeps its
 
     // Reduced motion disables the animation.
     await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-    await evaluate(`location.hash = '#tickets'`);
+    await go('#tickets');
     await until(`${settled} && !!document.querySelector('#main [data-row-id]')`, 'tickets reduced');
     await clickJs(`#main [data-row-id="${rows[0]}"] [data-open]`);
     await until(`!document.querySelector('#item-detail').hidden`, 'reduced detail');

@@ -125,35 +125,35 @@ test('mail must be current, rejection needs a reason and never makes a work tick
 
 test('Chrome submits for a beneficiary, shows only the approver mail and records a decision', {skip:!chromeAvailable},async t=>{
   const s=await setup(t,{approvers:['manager']});
-  for(const persona of ['agent','manager']) await browser(t,async({cdp,evaluate,until})=>{
+  for(const persona of ['agent','manager']) await browser(t,async({cdp,evaluate,until,go,rerender})=>{
     const login=`[data-action="login"][data-id="${persona}"]`;
     await cdp.send('Page.navigate',{url:s.origin});
     await until(`!!document.querySelector('${login}')`);
     await evaluate(`document.querySelector('${login}').click()`);
     if(persona==='agent'){
       await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket]')");
-      await evaluate("location.hash='#catalog/trial-zoom'");
+      await go('#catalog/trial-zoom');
       await until("!!document.querySelector('#catalog-beneficiary')");
-      await evaluate(`(()=>{
+      await rerender(() => evaluate(`(()=>{
         const f=document.querySelector('#catalog-submit');
         for(const [key,value] of Object.entries(${JSON.stringify(zoom.answers)})) f.elements[key].value=value;
         f.elements.onBehalfOf.value='requester';
         f.elements.onBehalfOf.dispatchEvent(new Event('change',{bubbles:true}));
         if (!f.elements.subject.readOnly || f.elements.subject.value==='Sample') throw new Error('subject not linked');
         f.requestSubmit();
-      })()`);
+      })()`));
       await until("location.hash==='#catalog'");
       const id=await s.db.prepare("SELECT id FROM catalog_requests WHERE item_id='trial-zoom'").first('id');
       assert.ok((await s.read(id)).submitted_by);
       await s.deliver(id);
     } else {
       await until(`!!document.querySelector('a[href*="?mail="]')`);
-      await evaluate(`document.querySelector('a[href*="?mail="]').click()`);
+      await rerender(() => evaluate(`document.querySelector('a[href*="?mail="]').click()`));
       await until("!!document.querySelector('#catalog-decision')");
       assert.ok(await evaluate("document.body.innerText.includes('代理提出者')"));
       assert.deepEqual(await evaluate("[...document.querySelector('#approval-decision').options].map(o=>o.value)"),['','approve','reject']);
-      await evaluate(`document.querySelector('#approval-decision').value='approve';
-        document.querySelector('#catalog-decision').requestSubmit()`);
+      await rerender(() => evaluate(`document.querySelector('#approval-decision').value='approve';
+        document.querySelector('#catalog-decision').requestSubmit()`));
       await until("location.hash==='#requests?mode=approval'");
       assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_mail_decisions').first('n'),1);
     }
@@ -348,7 +348,7 @@ test('Chrome desk assigns the dedicated alternate for Copilot and only the new a
   const s=await setup(t,pilotApprovals);
   await s.db.prepare("UPDATE users SET manager_id=NULL WHERE id='requester'").run();
   const id=await s.submit({...zoom,itemId:'trial-copilot'});
-  for(const persona of ['agent','alternate-manager']) await browser(t,async({cdp,evaluate,until})=>{
+  for(const persona of ['agent','alternate-manager']) await browser(t,async({cdp,evaluate,until,go,rerender})=>{
     const click=selector=>evaluate(`document.querySelector('${selector}').click()`);
     const login=`[data-action="login"][data-id="${persona}"]`;
     await cdp.send('Page.navigate',{url:s.origin});
@@ -356,15 +356,15 @@ test('Chrome desk assigns the dedicated alternate for Copilot and only the new a
     await click(login);
     if(persona==='agent'){
       await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket]')");
-      await evaluate("location.hash='#requests?mode=routing'");
+      await go('#requests?mode=routing');
     }
     await until(`!!document.querySelector('[data-open="${id}"]')`);
-    await click('[data-open="'+id+'"]');
+    await rerender(() => click('[data-open="'+id+'"]'));
     if(persona==='agent'){
       await until("!!document.querySelector('#catalog-route')");
       assert.deepEqual(await evaluate("[...document.querySelectorAll('#route-approver option')].map(x=>x.value).filter(Boolean)"),['alternate-manager']);
       await evaluate("document.querySelector('#route-approver').value='alternate-manager';document.querySelector('#route-reason').value='Independent'");
-      await click('#catalog-route button');
+      await rerender(() => click('#catalog-route button'));
       await until("location.hash==='#requests?mode=routing'");
     } else {
       await until("!!document.querySelector('#catalog-decision')");
@@ -467,17 +467,16 @@ test('Chrome checks draft corrections, approval and the released work ticket by 
   const s=await drafts(t);
   const id=await s.create();
   let rid,ticket;
-  for (const persona of ['requester','manager','agent']) await browser(t,async({cdp,evaluate,until})=>{
+  for (const persona of ['requester','manager','agent']) await browser(t,async({cdp,evaluate,until,go,rerender,signIn})=>{
     await cdp.send('Page.navigate',{url:s.origin});
     const click=async selector=>{
       await until(`!!document.querySelector('${selector}')`);
       await evaluate(`document.querySelector('${selector}').click()`);
     };
-    await click(`[data-action="login"][data-id="${persona}"]`);
-    await until("!!location.hash && !document.querySelector('[data-action=login]')");
+    await signIn(persona);
     if (persona==='requester') {
       await cdp.send('Emulation.setDeviceMetricsOverride',{width:375,height:850,deviceScaleFactor:1,mobile:false});
-      await evaluate("location.hash='#catalog'");
+      await go('#catalog');
       await click('[data-action=request-drafts]');
       await click('[data-draft]');
       await until("!!document.querySelector('#personal-draft [name=device]')");
@@ -494,12 +493,12 @@ test('Chrome checks draft corrections, approval and the released work ticket by 
       assert.equal(await evaluate("document.querySelector('#personal-draft del').textContent"),'model-A');
       assert.ok(await evaluate("document.querySelector('dialog[open]').scrollWidth<=document.querySelector('dialog[open]').clientWidth+1"));
       assert.equal((await s.read(id)).status,'draft');
-      await click('[data-submit-draft]');
+      await rerender(() => click('[data-submit-draft]'));
       await until("location.hash.startsWith('#request/') && document.body.innerText.includes('model-B')");
       rid=(await s.read(id)).requestId;
       assert.ok(rid);
     } else if (persona==='manager') {
-      await evaluate(`location.hash='#request/${rid}'`);
+      await go(`#request/${rid}`);
       await until("!!document.querySelector('#catalog-decision')");
       assert.ok(await evaluate("document.body.innerText.includes('model-B') && !document.body.innerText.includes('model-A')"));
       await evaluate("document.querySelector('#approval-decision').value='approve';document.querySelector('#catalog-decision').requestSubmit()");
@@ -507,7 +506,7 @@ test('Chrome checks draft corrections, approval and the released work ticket by 
       ticket=await s.db.prepare('SELECT ticket_id FROM catalog_requests WHERE id=?').bind(rid).first('ticket_id');
       assert.ok(ticket);
     } else {
-      await evaluate(`location.hash='#tickets?id=${ticket}'`);
+      await go(`#tickets?id=${ticket}`);
       await until("document.body.innerText.includes('model-B')");
       assert.equal(await evaluate("document.body.innerText.includes('model-A') || !!document.querySelector('[data-action=request-drafts]')"),false);
     }

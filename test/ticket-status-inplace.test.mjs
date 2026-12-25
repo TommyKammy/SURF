@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { site } from './company-helpers.mjs';
+import { navigation, site } from './company-helpers.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const FLOW_ID = 'e6d00000-0000-4000-8000-000000000001';
@@ -48,16 +48,19 @@ function helpers(cdp) {
       body: JSON.stringify({ persona: ${JSON.stringify(persona)} }) }).then((response) => response.status)`);
   };
   const click = (selector) => evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
-  return { evaluate, until, setViewport, login, click };
+  const { go } = navigation({ evaluate, until: (expression) => until(expression, 'navigation') });
+  return { evaluate, until, setViewport, login, click, go };
 }
 
 async function insertTicket(s, id, overrides = {}) {
   const now = new Date().toISOString();
+  // One clock read for both times: a ticket resolved before it was created makes the list fail.
+  const resolvedAt = overrides.status === 'resolved' ? now : null;
   const row = {
     id, requester_id: 'requester', title: `状態更新の試験 ${id.slice(-2)}`,
     description: '状態変更をその場で反映する試験用チケットです。', category: 'other',
     impact: 2, urgency: 2, status: 'open', group_id: 'helpdesk', assignee_id: 'agent',
-    tags: '', created_at: now, updated_at: now, resolved_at: null, kind: 'incident',
+    tags: '', created_at: now, updated_at: now, resolved_at: resolvedAt, kind: 'incident',
     ...overrides,
   };
   await s.db.prepare(`INSERT INTO tickets
@@ -361,7 +364,9 @@ test('a ticket status change updates the panel in place and keeps drafts, scroll
     assert.deepEqual(reopened.nextStatusOptions, ['', 'pending', 'resolved']);
     assert.ok(Math.abs(reopened.scrollTop - 300) <= 1, `reopen scrollTop ${reopened.scrollTop}`);
 
-    const frames = await evaluate(`(() => {
+    const frames = await evaluate(`(async () => {
+      // Under load no frame may have been painted yet, which would leave nothing to compare.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       window.__monitoring = false;
       return window.__frames.slice();
     })()`);
@@ -682,7 +687,7 @@ test('the list updates its row, filtered membership, scroll and view counts with
   try {
     ({ chrome, cdp } = await launchChrome(profile));
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    const { evaluate, until, setViewport, login, click } = helpers(cdp);
+    const { evaluate, until, setViewport, login, click, go } = helpers(cdp);
     await cdp.send('Page.navigate', { url: origin });
     await until(`document.readyState === 'complete'`, 'origin');
     await setViewport(1440, 900);
@@ -756,7 +761,7 @@ test('the list updates its row, filtered membership, scroll and view counts with
 
     // A status-filtered list drops a row that no longer matches, revalidating
     // quietly without a loading message and keeping the scroll position.
-    await evaluate(`location.hash = '#tickets?status=open'`);
+    await go('#tickets?status=open');
     await until(`location.hash === '#tickets?status=open' &&
       !document.querySelector('#main').hasAttribute('aria-busy') &&
       !!document.querySelector('#main [data-ticket-list] [data-row-id="${OTHER_ID}"] [data-open]')`, 'filtered list');
@@ -1006,10 +1011,10 @@ test('full screen, incident state, 390px width and requester confirm/reopen stay
   const origin = s.origin;
   await insertTicket(s, FLOW_ID, { title: '全画面の状態更新' });
   await insertTicket(s, RESOLVED_ID, {
-    title: '依頼者が確認して再開する', status: 'resolved', resolved_at: new Date().toISOString(),
+    title: '依頼者が確認して再開する', status: 'resolved',
   });
   await insertTicket(s, RESOLVED_FULL_ID, {
-    title: '全画面で依頼者が再開する', status: 'resolved', resolved_at: new Date().toISOString(),
+    title: '全画面で依頼者が再開する', status: 'resolved',
   });
   const requesterCookie = await s.login('requester');
   const incidentResponse = await s.call('tickets', requesterCookie, {
@@ -1024,7 +1029,7 @@ test('full screen, incident state, 390px width and requester confirm/reopen stay
   try {
     ({ chrome, cdp } = await launchChrome(profile));
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
-    const { evaluate, until, setViewport, login, click } = helpers(cdp);
+    const { evaluate, until, setViewport, login, click, go } = helpers(cdp);
     await cdp.send('Page.navigate', { url: origin });
     await until(`document.readyState === 'complete'`, 'origin');
     await setViewport(1440, 900);
@@ -1067,7 +1072,9 @@ test('full screen, incident state, 390px width and requester confirm/reopen stay
     await until(`document.querySelector('#main [data-ticket-status="pending"][aria-current="true"]') &&
       !document.querySelector('#main .ticket-actionbar').hasAttribute('data-busy') &&
       document.querySelector('#toast').textContent.includes('チケットを更新しました')`, 'full screen pending');
-    const full = await evaluate(`(() => {
+    const full = await evaluate(`(async () => {
+      // Under load no frame may have been painted yet, which would leave nothing to compare.
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       window.__fullMonitoring = false;
       const main = document.querySelector('#main');
       const frames = window.__fullFrames.slice();
@@ -1097,7 +1104,7 @@ test('full screen, incident state, 390px width and requester confirm/reopen stay
       `full scroll frames ${full.minScroll}..${full.maxScroll}`);
 
     // Incident state buttons stay in place and update the quick form choices.
-    await evaluate(`location.hash = '#tickets?id=${incidentId}'`);
+    await go(`#tickets?id=${incidentId}`);
     await until(`!document.querySelector('#item-detail').hidden &&
       document.querySelector('#item-detail .detail-head h2')?.innerText === 'インシデント状態のその場更新' &&
       document.querySelector('#quick-manage-ticket')?.dataset.assignmentReady === 'true'`, 'incident ready');
@@ -1129,7 +1136,7 @@ test('full screen, incident state, 390px width and requester confirm/reopen stay
 
     // 390px phone width keeps the moved status area, composer and scroll.
     await setViewport(390, 844);
-    await evaluate(`location.hash = '#tickets?id=${FLOW_ID}'`);
+    await go(`#tickets?id=${FLOW_ID}`);
     await until(`!document.querySelector('#item-detail').hidden &&
       document.querySelector('#item-detail .detail-head h2')?.innerText === '全画面の状態更新' &&
       document.querySelector('#item-detail .detail-status')?.parentElement?.classList.contains('detail-body') &&

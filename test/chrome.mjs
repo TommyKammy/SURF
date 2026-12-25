@@ -1,9 +1,10 @@
 // Headless Chrome for browser tests: launch with a throwaway profile, talk to
 // the page over the DevTools protocol, and stop it again.
 import { spawn } from 'node:child_process';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, rm, stat } from 'node:fs/promises';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
+import { installStaleScreen, instrumentStaleScreen, takeStaleFailure } from './stale-screen.mjs';
 
 export const CHROME_BIN = process.env.SURF_CHROME_BIN ?? '/usr/bin/google-chrome';
 export const TIMEOUT = 20_000;
@@ -66,6 +67,10 @@ class CDP {
   }
 
   send(method, params = {}, sessionId) {
+    return this.raw(method, params, sessionId);
+  }
+
+  raw(method, params = {}, sessionId) {
     if (this.closed) return Promise.reject(new Error(`CDP ${method}: not connected`));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
@@ -282,6 +287,7 @@ const DESCRIBE_EXPRESSION = String.raw`(() => {
 })()`;
 
 export async function installTrace(cdp, sessionId) {
+  await installStaleScreen(cdp, sessionId);
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: TRACE_SOURCE }, sessionId);
   try {
     await cdp.send('Runtime.evaluate', { expression: TRACE_SOURCE }, sessionId);
@@ -313,6 +319,8 @@ export async function describePage(evaluate) {
 
 const detached = process.platform !== 'win32';
 const cleanupHandlers = new WeakMap();
+const cdpForChrome = new WeakMap();
+const profileForChrome = new WeakMap();
 
 function killGroup(pid, signal) {
   if (!pid) return;
@@ -354,6 +362,7 @@ export async function launchChrome(profile) {
   const chrome = spawn(CHROME_BIN, args, { stdio: ['ignore', 'ignore', 'pipe'], detached });
   const onParentExit = () => killGroup(chrome.pid, 'SIGKILL');
   cleanupHandlers.set(chrome, onParentExit);
+  profileForChrome.set(chrome, profile);
   process.once('exit', onParentExit);
   chrome.once('exit', () => {
     const handler = cleanupHandlers.get(chrome);
@@ -398,6 +407,8 @@ export async function launchChrome(profile) {
     const page = targets.find((target) => target.type === 'page');
     if (!page?.webSocketDebuggerUrl) throw new Error('Chrome page target not found');
     cdp = new CDP(page.webSocketDebuggerUrl);
+    instrumentStaleScreen(cdp);
+    cdpForChrome.set(chrome, cdp);
     await cdp.open();
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
@@ -440,6 +451,19 @@ export async function stopChrome(chrome) {
   if (handler) {
     process.off('exit', handler);
     cleanupHandlers.delete(chrome);
+  }
+  const profile = profileForChrome.get(chrome);
+  if (profile) {
+    profileForChrome.delete(chrome);
+    // Dying helpers can still add cache files under load, so a single rm() may
+    // fail with ENOTEMPTY. The caller's own rm() still reports a real problem.
+    await rm(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 }).catch(() => {});
+  }
+  const cdp = cdpForChrome.get(chrome);
+  if (cdp) {
+    cdpForChrome.delete(chrome);
+    const failure = takeStaleFailure(cdp);
+    if (failure) throw failure;
   }
 }
 

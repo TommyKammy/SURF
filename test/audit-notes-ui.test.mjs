@@ -107,7 +107,7 @@ test('audit notes render escaped business reasons in English, dark mode and 390p
   });
   const assetEvent = await latestEvent(s, 'asset.lifecycle.return', historyAsset.targetId);
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, go, rerender }) => {
     const click = async (selector) => {
       await until(`!!document.querySelector(${JSON.stringify(selector)})`);
       await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -121,7 +121,7 @@ test('audit notes render escaped business reasons in English, dark mode and 390p
     await evaluate("document.documentElement.dataset.theme='dark'; import('/ui.js').then(ui=>ui.loadLanguage('en'))");
 
     const requestRoute = `#request/${requestId}`;
-    await evaluate(`location.hash=${JSON.stringify(requestRoute)}`);
+    await go(requestRoute);
     await until(`!!document.querySelector('.approval-history') && document.querySelector('#main')?.innerText.includes('承認コメント確認用') && document.querySelector('#main')?.innerText.includes('取消理由確認用')`);
     const requestText = await evaluate("document.querySelector('#main').innerText");
     assert.ok(requestText.includes('改行後の確認 <b>承認</b>'));
@@ -130,21 +130,21 @@ test('audit notes render escaped business reasons in English, dark mode and 390p
     assert.equal(await evaluate("!!document.querySelector('.approval-history b, .approval-history i')"), false);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 390'), true);
 
-    await evaluate(`location.hash=${JSON.stringify(`#changes?id=${changeId}`)}`);
+    await go(`#changes?id=${changeId}`);
     await until("document.querySelector('.change-detail')?.innerText.includes('変更取消理由')");
     const changeMarkup = await evaluate("document.querySelector('.change-detail').innerHTML");
     assert.ok(changeMarkup.includes('&lt;b&gt;変更&lt;/b&gt;'));
     assert.equal(await evaluate("!!document.querySelector('.change-detail b')"), false);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 390'), true);
 
-    await evaluate(`location.hash=${JSON.stringify(`#assets?id=${historyAsset.targetId}`)}`);
+    await go(`#assets?id=${historyAsset.targetId}`);
     await until("document.querySelector('#item-detail .approval-history')?.innerText.includes('資産履歴の理由')");
     const assetMarkup = await evaluate("document.querySelector('#item-detail .approval-history').innerHTML");
     assert.ok(assetMarkup.includes('&lt;b&gt;資産&lt;/b&gt;'));
     assert.equal(await evaluate("!!document.querySelector('#item-detail .approval-history b')"), false);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 390'), true);
 
-    await evaluate(`location.hash=${JSON.stringify(`#audit?id=${changeEvent}`)}`);
+    await go(`#audit?id=${changeEvent}`);
     await until("!!document.querySelector('[data-reason-recorded]')");
     const auditNotice = await evaluate("document.querySelector('[data-reason-recorded]').innerText");
     assert.match(auditNotice, /The reason is saved in the related business record\./);
@@ -155,14 +155,14 @@ test('audit notes render escaped business reasons in English, dark mode and 390p
     assert.equal(auditBody.includes('変更取消理由'), false);
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 390'), true);
     assert.notEqual(await evaluate('getComputedStyle(document.body).backgroundColor'), 'rgb(255, 255, 255)');
-    await click('[data-reason-recorded] a');
+    await rerender(() => click('[data-reason-recorded] a'));
     await until("location.hash.startsWith('#changes?id=') && document.querySelector('.change-detail')?.innerText.includes('変更取消理由')");
 
-    await evaluate(`location.hash=${JSON.stringify(`#audit?id=${cancelEvent}`)}`);
+    await go(`#audit?id=${cancelEvent}`);
     await until("!!document.querySelector('[data-reason-recorded]')");
     assert.equal(await evaluate("document.querySelectorAll('[data-reason-recorded] a').length"), 1);
 
-    await evaluate(`location.hash=${JSON.stringify(`#audit?id=${assetEvent}`)}`);
+    await go(`#audit?id=${assetEvent}`);
     await until("!!document.querySelector('[data-reason-recorded]')");
     assert.equal(await evaluate("document.querySelector('[data-reason-recorded] a')?.getAttribute('href')"),
       `#assets?id=${historyAsset.targetId}`);

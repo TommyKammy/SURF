@@ -82,9 +82,9 @@ test('Chrome: AI Operations tabs, nested navigation, old URLs and back history',
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
 }, async (t) => {
   const s = await standardSite(t);
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go, rerender }) => {
     await loginUi(evaluate, until, s.origin, 'admin');
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]')");
     let state = await evaluate(navState());
     assert.deepEqual(state.primary.map((x) => [x.href, x.text]), [
@@ -95,7 +95,7 @@ test('Chrome: AI Operations tabs, nested navigation, old URLs and back history',
     assert.equal(state.secondary, null);
     assert.equal(state.sidebar, 'page');
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=reply\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=reply\"]').click()"));
     await until("location.hash==='#assist?view=reply' && !!document.querySelector('#auto-reply[open] #auto-reply-policy')");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['自動返信']);
@@ -104,14 +104,14 @@ test('Chrome: AI Operations tabs, nested navigation, old URLs and back history',
     assert.equal(await evaluate("!!document.querySelector('#escalation')"), false);
     assert.equal(await evaluate("!!document.querySelector('[data-assist-reply-policies] a[href=\"#policies\"]')"), true);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=transfer\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=transfer\"]').click()"));
     await until("location.hash==='#assist?view=transfer' && !!document.querySelector('#escalation[open] #escalation-policy')");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['自動転送']);
     assert.equal(state.secondary, null);
     assert.equal(await evaluate("!!document.querySelector('#auto-reply')"), false);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=shadow\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=shadow\"]').click()"));
     await until("location.hash==='#assist?view=shadow' && document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['確認と改善']);
@@ -122,25 +122,25 @@ test('Chrome: AI Operations tabs, nested navigation, old URLs and back history',
     assert.deepEqual(state.secondaryCurrent, ['観測結果']);
     assert.equal(state.sidebar, 'page');
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=improvement\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=improvement\"]').click()"));
     await until("location.hash==='#assist?view=improvement' && document.querySelector('#main h1')?.textContent.includes('AI と担当者の違い')");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['確認と改善']);
     assert.deepEqual(state.secondaryCurrent, ['AI と担当者の違い']);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=monitor&scope=normal\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=monitor&scope=normal\"]').click()"));
     await until("location.hash==='#assist?view=monitor&scope=normal' && document.querySelector('#main h1')?.textContent==='全対象の自動返信'");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['確認と改善']);
     assert.deepEqual(state.secondaryCurrent, ['返信の確認']);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=gaps\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=gaps\"]').click()"));
     await until("location.hash==='#assist?view=gaps' && !!document.querySelector('.gap-filters')");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['確認と改善']);
     assert.deepEqual(state.secondaryCurrent, ['ナレッジ改善']);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=report\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=report\"]').click()"));
     await until("location.hash==='#assist?view=report' && document.querySelector('#main h1')?.textContent==='効果レポート'");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['実績']);
@@ -149,13 +149,13 @@ test('Chrome: AI Operations tabs, nested navigation, old URLs and back history',
     ]);
     assert.deepEqual(state.secondaryCurrent, ['効果レポート']);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=monitor\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=monitor\"]').click()"));
     await until("location.hash==='#assist?view=monitor' && document.querySelector('#main h1')?.textContent==='運用品質'");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['実績']);
     assert.deepEqual(state.secondaryCurrent, ['運用品質']);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=quality\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"secondary\"] a[href=\"#assist?view=quality\"]').click()"));
     await until("location.hash==='#assist?view=quality' && document.querySelector('#main h1')?.textContent==='品質評価'");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['実績']);
@@ -181,11 +181,12 @@ test('Chrome: AI Operations tabs, nested navigation, old URLs and back history',
     ];
     for (const [from, to] of redirects) {
       await evaluate(`location.hash=${JSON.stringify(from)}`);
-      await until(`location.hash===${JSON.stringify(to)} && !document.querySelector('#main').hasAttribute('aria-busy')`);
+      await until(`location.hash===${JSON.stringify(to)} && !document.querySelector('#main').hasAttribute('aria-busy')
+        && !document.querySelector('#main .loading')`);
     }
     assert.equal(await evaluate('window.__saw404'), false);
 
-    await evaluate("location.hash='#assist?view=report'");
+    await go('#assist?view=report');
     await until("location.hash==='#assist?view=report' && document.querySelector('#main h1')?.textContent==='効果レポート'");
     await evaluate("location.hash='#reports?view=shadow&result=different&page=2&reason=gap'");
     await until("location.hash==='#assist?view=shadow&result=different&page=2&reason=gap' && document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')");
@@ -199,12 +200,12 @@ test('Chrome: AI Operations permissions for agents, company intake and auditors'
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
 }, async (t) => {
   const s = await standardSite(t);
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go, rerender }) => {
     const requests = [];
     cdp.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
     await cdp.send('Network.enable');
     await loginUi(evaluate, until, s.origin, 'agent');
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]')");
     let state = await evaluate(navState());
     assert.deepEqual(state.primary.map((x) => [x.href, x.text]), [
@@ -216,13 +217,13 @@ test('Chrome: AI Operations permissions for agents, company intake and auditors'
     const adminApi = /\/api\/v1\/(assist\/(mode|auto-reply|escalation)|reports\/(shadow|improvement|monitor|quality|assist-quality))/;
     assert.deepEqual(requests.filter((url) => adminApi.test(url)), []);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=gaps\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=gaps\"]').click()"));
     await until("location.hash==='#assist?view=gaps' && !!document.querySelector('.gap-filters')");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['ナレッジ改善']);
     assert.equal(state.secondary, null);
 
-    await evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=report\"]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-assist-tabs=\"primary\"] a[href=\"#assist?view=report\"]').click()"));
     await until("location.hash==='#assist?view=report' && document.querySelector('#main h1')?.textContent==='効果レポート'");
     state = await evaluate(navState());
     assert.deepEqual(state.primaryCurrent, ['効果レポート']);
@@ -230,7 +231,7 @@ test('Chrome: AI Operations permissions for agents, company intake and auditors'
     assert.deepEqual(requests.filter((url) => adminApi.test(url)), []);
 
     for (const view of ['reply', 'transfer', 'shadow', 'improvement', 'monitor', 'quality']) {
-      await evaluate(`location.hash='#assist?view=${view}'`);
+      await go(`#assist?view=${view}`);
       await until(`location.hash==='#assist?view=${view}' && !document.querySelector('#main').hasAttribute('aria-busy') && document.querySelector('#main h1')?.textContent==='権限がありません。'`);
       assert.equal(await evaluate("!!document.querySelector('#assist-hub-mode,#shadow-mode,#auto-reply,#escalation,.monitor-stats,.quality-matrix')"), false);
     }
@@ -242,7 +243,7 @@ test('Chrome: AI Operations permissions for agents, company intake and auditors'
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-automation]')");
     state = await evaluate(navState());
     assert.deepEqual(state.primary.map((x) => [x.href, x.text]), [
@@ -252,7 +253,7 @@ test('Chrome: AI Operations permissions for agents, company intake and auditors'
     const companyRequests = [];
     cdp.on('Network.requestWillBeSent', ({ request }) => companyRequests.push(request.url));
     for (const view of ['reply', 'transfer', 'shadow', 'improvement', 'monitor', 'quality']) {
-      await evaluate(`location.hash='#assist?view=${view}'`);
+      await go(`#assist?view=${view}`);
       await until(`location.hash==='#assist?view=${view}' && !!document.querySelector('[data-ai-company-notice]')`);
       assert.equal(await evaluate("document.querySelectorAll('#main .tabs a').length"), 3);
       assert.equal(await evaluate("!!document.querySelector('#assist-hub-mode,#shadow-mode,#auto-reply,#escalation,.monitor-stats,.quality-matrix')"), false);
@@ -268,7 +269,7 @@ test('Chrome: AI Operations permissions for agents, company intake and auditors'
     assert.deepEqual(state.primary.map((x) => [x.href, x.text]), [
       ['#assist', 'ホーム'], ['#assist?view=gaps', 'ナレッジ改善'], ['#assist?view=report', '効果レポート'],
     ]);
-    await evaluate("location.hash='#assist?view=shadow'");
+    await go('#assist?view=shadow');
     await until("location.hash==='#assist?view=shadow' && !!document.querySelector('[data-ai-company-notice]')");
     assert.equal(await evaluate("!!document.querySelector('#shadow-mode')"), false);
 
@@ -288,10 +289,10 @@ test('Chrome: AI Operations permissions for agents, company intake and auditors'
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#reports\"]')");
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && document.querySelector('#main h1')?.textContent==='権限がありません。'");
     assert.equal(await evaluate("!!document.querySelector('[data-assist-tabs]')"), false);
-    await evaluate("location.hash='#reports?view=assist&source=policy'");
+    await go('#reports?view=assist&source=policy');
     await until("location.hash==='#reports?view=assist&source=policy' && !!document.querySelector('.reports-tabs') && document.querySelector('#main h1')?.textContent==='効果レポート'");
     assert.equal(await evaluate("!!document.querySelector('.reports-tabs a[href=\"#reports?view=assist\"][aria-current=\"page\"]')"), true);
     assert.equal(await evaluate("!!document.querySelector('#nav a[href=\"#assist\"]')"), false);
@@ -306,9 +307,9 @@ test('Chrome: AI Operations home stages, unset state, mode confirmations and eme
   const articleId = await publishArticle(s, admin, { title: 'StageTestAlpha 手順', body: '再起動して確認します。' });
   const policyId = await publishPolicy(s, admin, agent, 'UX5-001', '撮影器具規程',
     '第11条（返納場所）\nビデオカメラの返納場所は映像室とする。', { reply: true });
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginUi(evaluate, until, s.origin, 'admin');
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-automation]')");
     const stageState = () => evaluate(`(() => ({
       stages: [...document.querySelectorAll('[data-assist-hub-stages] li')].map((li) => li.textContent.trim()),
@@ -505,10 +506,10 @@ test('Chrome: first-enable safety, mode failures and limited warnings', {
   const s = await standardSite(t);
   const admin = await s.login('admin');
   const articleId = await publishArticle(s, admin, { title: 'SafetyTestAlpha 手順', body: '再起動して確認します。' });
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, rerender }) => {
     await loginUi(evaluate, until, s.origin, 'admin');
     const openTransfer = async (tag) => {
-      await evaluate(`location.hash='#assist?view=transfer&r=${tag}'`);
+      await rerender(() => evaluate(`location.hash='#assist?view=transfer&r=${tag}'`));
       await until("location.hash.startsWith('#assist?view=transfer') && !!document.querySelector('#escalation[open] #escalation-policy')");
     };
     const setProvider = (value) => evaluate(`(() => {
@@ -585,6 +586,7 @@ test('Chrome: first-enable safety, mode failures and limited warnings', {
     assert.equal((await ok(await s.call('assist/mode', admin))).mode, 'normal');
 
     // A 409 on the mode switch prevents the settings PUT.
+    await evaluate('window.confirm = () => true');
     await openTransfer('conflict');
     await evaluate(`(() => {
       window.__calls = [];
@@ -766,12 +768,12 @@ test('Chrome: shared state for policy-only shadow, limited mismatch and no polic
   }));
   await ok(await s.call('assist/mode', admin, { version: 1, mode: 'shadow' }, 'PUT'));
   assert.deepEqual((await ok(await s.call('assist/mode', admin))).ready, { reply: false, routing: false, policy: true });
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go }) => {
     const requests = [];
     cdp.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
     await cdp.send('Network.enable');
     await loginUi(evaluate, until, s.origin, 'admin');
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && document.querySelector('[data-assist-hub-mode]')?.textContent==='観測のみ'");
     const home = await evaluate(`({
       mode: document.querySelector('[data-assist-hub-mode]').textContent,
@@ -788,7 +790,7 @@ test('Chrome: shared state for policy-only shadow, limited mismatch and no polic
     await evaluate("document.querySelector('[data-action=\"assist-hub-refresh\"]').click()");
     await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='観測のみ' && !document.querySelector('#main').hasAttribute('aria-busy')");
     assert.equal(requests.filter((url) => url.includes('/api/v1/policies')).length, 0);
-    await evaluate("location.hash='#assist?view=shadow'");
+    await go('#assist?view=shadow');
     await until("location.hash==='#assist?view=shadow' && document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')");
     assert.equal(await evaluate("document.querySelector('[data-assist-shadow-mode]').textContent"), '観測のみ');
     assert.match(await evaluate("document.querySelector('.shadow-settings').innerText"), /規程による自動返信は観測対象外/);
@@ -806,7 +808,7 @@ test('Chrome: shared state for policy-only shadow, limited mismatch and no polic
       now,
     ).run();
     assert.deepEqual((await ok(await s.call('assist/mode', admin))).ready, { reply: true, routing: false, policy: true });
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && document.querySelector('[data-assist-hub-mode]')?.textContent==='動作なし'");
     const mismatch = await evaluate(`({
       mode: document.querySelector('[data-assist-hub-mode]').textContent,
@@ -825,7 +827,7 @@ test('Chrome: shared state for policy-only shadow, limited mismatch and no polic
     assert.match(mismatch.note, /観測のみに切り替え/);
     assert.match(mismatch.note, /再承認/);
     assert.equal(requests.filter((url) => url.includes('/api/v1/policies')).length, 0);
-    await evaluate("location.hash='#assist?view=shadow'");
+    await go('#assist?view=shadow');
     await until("location.hash==='#assist?view=shadow' && document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')");
     assert.equal(await evaluate("document.querySelector('[data-assist-shadow-mode]').textContent"), '動作なし');
     assert.match(await evaluate("document.querySelector('.shadow-settings').innerText"), /限定運用の承認範囲に一致しないため動作していません/);
@@ -845,11 +847,11 @@ test('Chrome: unavailable saved provider to local first enable uses one confirma
     new Date().toISOString(),
   ).run();
   assert.equal((await ok(await s.call('assist/mode', admin))).ready.reply, false);
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginUi(evaluate, until, s.origin, 'admin');
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && document.querySelector('[data-assist-hub-mode]')?.textContent==='未設定'");
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until("location.hash==='#assist?view=reply' && !!document.querySelector('#auto-reply[open] #auto-reply-policy')");
     await evaluate(`(() => {
       window.__calls = [];
@@ -886,11 +888,11 @@ test('Chrome: requester old AI report URLs stay in reports', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
 }, async (t) => {
   const s = await standardSite(t);
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginUi(evaluate, until, s.origin, 'requester');
     for (const view of ['shadow', 'improvement', 'monitor', 'quality', 'assist']) {
       const hash = `#reports?view=${view}`;
-      await evaluate(`location.hash=${JSON.stringify(hash)}`);
+      await go(hash);
       await until(`location.hash===${JSON.stringify(hash)} && !!document.querySelector('#report-filters')`);
       assert.equal(await evaluate("!!document.querySelector('[data-assist-tabs],.shadow-cases,.improvement-reasons,.monitor-stats,.quality-matrix,.assist-articles')"), false);
     }
@@ -901,9 +903,9 @@ test('Chrome: unsaved leave guard, English labels and 390px layout', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
 }, async (t) => {
   const s = await standardSite(t);
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go }) => {
     await loginUi(evaluate, until, s.origin, 'admin');
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until("location.hash==='#assist?view=reply' && !!document.querySelector('#auto-reply[open] #auto-reply-policy')");
     await evaluate(`(() => {
       const f = document.querySelector('#auto-reply-policy');
@@ -916,7 +918,7 @@ test('Chrome: unsaved leave guard, English labels and 390px layout', {
     await evaluate("location.hash='#home'");
     await until("location.hash==='#assist?view=reply' && window.question?.includes('破棄')");
     await evaluate("window.confirm = () => true");
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await until("location.hash==='#home' && !!document.querySelector('#main [data-action=\"new-ticket\"]')");
 
     await evaluate("import('/ui.js').then(ui => ui.loadLanguage('en'))");
@@ -933,7 +935,7 @@ test('Chrome: unsaved leave guard, English labels and 390px layout', {
       ['#assist?view=quality', 'Quality evaluation'],
     ];
     for (const [hash, heading] of views) {
-      await evaluate(`location.hash=${JSON.stringify(hash)}`);
+      await go(hash);
       await until(`location.hash===${JSON.stringify(hash)} && !document.querySelector('#main').hasAttribute('aria-busy') && document.querySelector('#main h1')?.textContent.includes(${JSON.stringify(heading)})`);
       const leftover = await evaluate(`(() => {
         const clone = document.querySelector('#main').cloneNode(true);

@@ -7,6 +7,7 @@ import { seedImprovement } from '../local/assist-improvement-fixture.mjs';
 import { incident, settled } from '../local/assist-shadow-fixture.mjs';
 import { start } from '../local/runtime.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { navigation } from './company-helpers.mjs';
 
 test('review drills into gaps and confirms a limited scope before enabling live intake', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -32,22 +33,23 @@ test('review drills into gaps and confirms a limited scope before enabling live 
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
+    const { go, rerender } = navigation({ evaluate: read, until: wait });
     const report='#assist?view=improvement';
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
     await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
-    await click('#nav a[href="#assist"]');
+    await rerender(() => click('#nav a[href="#assist"]'));
     await wait(`!!document.querySelector('.tabs a[href="#assist?view=shadow"]')`);
-    await click('.tabs a[href="#assist?view=shadow"]');
+    await rerender(() => click('.tabs a[href="#assist?view=shadow"]'));
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
-    await click(`.tabs a[href="${report}"]`);
+    await rerender(() => click(`.tabs a[href="${report}"]`));
     const proposals=`document.querySelectorAll('.improvement-approve form').length`;
     await wait(`${proposals}===3`);
-    await click('.improvement-reasons a[href*="reason=gap"]');
+    await rerender(() => click('.improvement-reasons a[href*="reason=gap"]'));
     await wait(`document.querySelectorAll('.shadow-cases tbody tr').length===2`);
     assert.match(await read("document.querySelector('.shadow-cases').innerText"),/ナレッジ不足/);
-    await click(`.tabs a[href="${report}"]`);
+    await rerender(() => click(`.tabs a[href="${report}"]`));
     await wait(`${proposals}===3`);
     await read(`window.confirm=()=>false`);
     await click('.improvement-approve button');
@@ -74,18 +76,18 @@ test('review drills into gaps and confirms a limited scope before enabling live 
     await cdp.send('Page.navigate', { url:origin + '/?requester=1#reports?view=improvement' });
     await wait(`location.search==='?requester=1' && !!document.querySelector('#report-filters')`);
     assert.equal(await read(`!!document.querySelector('.improvement-reasons,.tabs a[href="#reports?view=improvement"]')`), false);
-    await read("location.hash='#home'");
+    await go('#home');
     await wait(`!!document.querySelector('#main [data-action="new-ticket"]')`);
     await click('#main [data-action="new-ticket"]');
     await wait(`!!document.querySelector('#create-ticket input[name="limitedVersion"]')`);
     assert.equal(await read(`document.querySelectorAll('#create-ticket input:checked').length`),0);
     assert.match(await read("document.querySelector('#create-ticket').innerText"),/limited to|承認した範囲/);
     await click('#create-ticket [name="autoReply"]');
-    await read(`(() => {
+    await rerender(() => read(`(() => {
       const f=document.querySelector('#create-ticket');
       for(const [name,value] of Object.entries(${JSON.stringify(incident)})) f.elements[name].value=value;
       f.requestSubmit();
-    })()`);
+    })()`));
     await wait(`location.hash.startsWith('#ticket/')`);
     const id=await read('location.hash.slice(8)');
     assert.equal((await settled(app.db,id)).reply,'approved');

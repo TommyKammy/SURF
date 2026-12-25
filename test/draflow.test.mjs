@@ -124,7 +124,7 @@ test('the committed parent chain stops A to B to A and revoked publishers cannot
 test('Chrome: role-specific editor, isolated trial, publication and history under the shell CSP',
   {skip:!chromeAvailable},async t=>{
   const s = await setup(t);
-  for (const persona of ['admin','agent','requester']) await browser(t,async({cdp,evaluate,until})=>{
+  for (const persona of ['admin','agent','requester']) await browser(t,async({cdp,evaluate,until,go,rerender})=>{
     const click = async selector => {
       await until(`!!document.querySelector('${selector}')?.offsetWidth`);
       await evaluate(`document.querySelector('${selector}').click()`);
@@ -132,14 +132,14 @@ test('Chrome: role-specific editor, isolated trial, publication and history unde
     await cdp.send('Page.navigate',{url:s.origin});
     await click('[data-action=login][data-id='+persona+']');
     await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket],.help-heading')");
-    await evaluate(`window.violations=[]; document.addEventListener('securitypolicyviolation',e=>window.violations.push(e.violatedDirective));
-      location.hash='#automation${persona==='admin' ? '' : '?view=draflow'}'`);
+    await evaluate(`window.violations=[]; document.addEventListener('securitypolicyviolation',e=>window.violations.push(e.violatedDirective));`);
+    await go(`#automation${persona==='admin' ? '' : '?view=draflow'}`);
     if (persona!=='admin') {
       await until("!!document.querySelector('#main h1')");
       assert.equal(await evaluate("!!document.querySelector('#draflow, #df-editor, a[href*=draflow]')"),false);
       return;
     }
-    await click('a[href*=draflow]');
+    await rerender(() => click('a[href*=draflow]'));
     const root = "document.querySelector('draflow-automation-editor')?.shadowRoot";
     const button = async label => {
       const element = `Array.from(${root}?.querySelectorAll('button')??[]).find(b=>b.innerText==='${label}')`;
@@ -162,7 +162,7 @@ test('Chrome: role-specific editor, isolated trial, publication and history unde
     await until(root+`?.textContent.includes('試行完了')`);
     assert.equal(await s.sql('SELECT count(*) n FROM surf_df_drafts').first('n'),0);
     await button('閉じる');
-    await button('下書きを保存');
+    await rerender(() => button('下書きを保存'));
     await until("location.hash.includes('&id=') && !!document.querySelector('#df-version')");
     await evaluate("window.confirm=()=>true");
     await button('公開する');
@@ -352,13 +352,13 @@ test('Chrome: requester and staff see the publisher and automated notice in both
   const {id}=await s.ticket();
   await s.scan();
   const publisher=await s.sql("SELECT name FROM users WHERE id='admin'").first('name');
-  for(const persona of ['requester','agent']) await browser(t,async({cdp,evaluate,until})=>{
+  for(const persona of ['requester','agent']) await browser(t,async({cdp,evaluate,until,go})=>{
     await cdp.send('Page.navigate',{url:s.origin});
     const login='[data-action=login][data-id='+persona+']';
     await until(`!!document.querySelector('${login}')`);
     await evaluate(`document.querySelector('${login}').click()`);
     await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket]')");
-    await evaluate(`location.hash='#tickets?id=${id}'`);
+    await go(`#tickets?id=${id}`);
     await until("!!document.querySelector('[data-auto-reply]')");
     assert.equal(await evaluate("document.querySelector('[data-auto-reply]').innerText"),'自動案内');
     const history=await evaluate("document.querySelector('[data-conversation-history]').innerText");

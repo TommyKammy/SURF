@@ -8,6 +8,7 @@ import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { autoReplyEditor, replyExcluded, replyIssue, replyModeCopy, trialResultHTML } from '../public/views/auto-reply.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { navigation } from './company-helpers.mjs';
 
 const title = 'TypeScript の初回ビルドで TS2307 が出る場合';
 const body = 'プロジェクトのルートで npm ci を実行します。';
@@ -160,11 +161,12 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     const addRow = id => evaluate(`${form}.querySelector('[data-candidate][data-id="${id}"] [data-add]').click()`);
     const save = () => evaluate(`${form}.requestSubmit()`);
     const saved = () => wait(`!${host}.hasAttribute('data-dirty')`);
+    const { go } = navigation({ evaluate, until: wait });
     await cdp.send('Page.navigate', { url:app.url.origin });
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await evaluate(`document.querySelector('[data-action="login"][data-id="admin"]').click()`);
     await wait("!!document.querySelector('#nav a')");
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await wait(`!!${form}`);
     assert.equal(await evaluate(`${candidates}.querySelector('details.reply-unavailable')?.open`), false);
     await evaluate(`${candidates}.querySelector('details.reply-unavailable summary').click()`);
@@ -224,7 +226,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
       'UPDATE articles SET current_version=2,published_version=2 WHERE id=?').bind(approval.id)]);
     await evaluate("import('/ui.js').then(ui => ui.loadLanguage('en'))");
     await cdp.send('Emulation.setDeviceMetricsOverride', { width:375, height:860, deviceScaleFactor:1, mobile:false });
-    await evaluate("location.hash='#assist?view=reply&mobile=1'");
+    await go('#assist?view=reply&mobile=1');
     await wait(`!!${form}?.querySelector('.reply-stale')`);
     assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-keyword-chip]').dataset.keywordChip`), approval.keyword);
     assert.equal(await evaluate(`${form}.querySelector('[data-article] [data-remove-keyword]')`), null);

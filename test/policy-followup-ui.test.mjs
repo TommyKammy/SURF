@@ -8,6 +8,7 @@ import { open } from '../local/policy-auto-fixture.mjs';
 import { seed } from '../local/policy-followup-fixture.mjs';
 import { start } from '../local/runtime.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { navigation } from './company-helpers.mjs';
 
 test('policy decisions, independent routing permission and revision report work on desktop and mobile', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -34,6 +35,7 @@ test('policy decisions, independent routing permission and revision report work 
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
+    const { go, rerender } = navigation({ evaluate: read, until: wait });
     async function login(persona,hash,n) {
       const status=await read(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({persona:'${persona}'})}).then(r=>r.status)`);
@@ -66,7 +68,7 @@ test('policy decisions, independent routing permission and revision report work 
     assert.equal((await api('requester','tickets/'+a.id)).ticket.group_id,'platform');
     await read("document.querySelector('#reply textarea').value=''");
     await read("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await read("location.hash='#ticket/"+b.id+"'");
+    await go('#ticket/'+b.id);
     await wait("document.querySelector('#assist-question')?.innerText.includes('Did the policy answer')");
     await layout('.assist-followup,.assist-followup button');
     await click('[data-outcome=resolved]');
@@ -80,12 +82,12 @@ test('policy decisions, independent routing permission and revision report work 
     assert.match(await read("document.querySelector('.assist-policies').innerText"),/66.7%/);
     await layout('#assist-report-filters,.assist-policies');
     await read("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await read("document.querySelector('#assist-report-filters').requestSubmit()");
+    await rerender(() => read("document.querySelector('#assist-report-filters').requestSubmit()"));
     await wait("document.querySelector('.assist-policies')?.innerText.includes('Policy performance')");
     await layout('#assist-report-filters,.assist-policies');
-    await click('#assist-report-filters [name=last30]');
+    await rerender(() => click('#assist-report-filters [name=last30]'));
     await wait("location.hash==='#assist?view=report&source=policy' && !!document.querySelector('.assist-policies')");
-    await read("location.hash='#assist?view=transfer'");
+    await go('#assist?view=transfer');
     await wait("!!document.querySelector('#escalation-policy [name=policyFollowUp]')");
     await read("document.querySelector('#escalation').open=true;window.confirm=()=>true");
     await layout('#escalation-policy');
@@ -106,7 +108,7 @@ test('policy decisions, independent routing permission and revision report work 
     assert.equal(await read("!!document.querySelector('[data-outcome=resolved]')"),false);
     await layout('.assist-followup,.assist-followup button');
     await read("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await read("location.hash='#tickets?id="+stale.id+"'");
+    await go('#tickets?id='+stale.id);
     await wait("document.querySelector('#assist-question')?.innerText.includes('needs review')");
     await layout('.assist-followup,.assist-followup button');
     await click('[data-outcome=unresolved]');

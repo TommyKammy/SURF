@@ -49,9 +49,36 @@ function untilTimeout(value) {
 }
 let loadSeq = 0;
 
+export function navigation({ evaluate, until }) {
+  // The URL changes before the screen does, so wait for a render that started
+  // after the action.
+  async function rerender(action) {
+    const before = await evaluate(`({
+      starts: window.__surfTrace?.renderStarts ?? 0,
+      ends: window.__surfTrace?.renderEnds ?? 0,
+    })`);
+    await action();
+    await until(`(window.__surfTrace?.renderStarts ?? 0) > ${before.starts}
+      && (window.__surfTrace?.renderEnds ?? 0) > ${before.ends}
+      && !document.querySelector('#main')?.hasAttribute('aria-busy')`);
+  }
+  async function go(hash) {
+    if (typeof hash !== 'string' || !hash.startsWith('#')) {
+      throw new Error(`go() expects a hash starting with #: ${String(hash)}`);
+    }
+    if (await evaluate('location.hash') === hash) {
+      throw new Error(`go(${hash}): already at ${hash}; hashchange will not fire`);
+    }
+    await rerender(() => evaluate(`location.hash = ${JSON.stringify(hash)}`));
+    await until(`location.hash === ${JSON.stringify(hash)}`);
+  }
+  return { rerender, go };
+}
+
 export async function browser(t, run) {
   const profile = await temporary(t);
   const {cdp,chrome} = await launchChrome(profile);
+  let originalFailure = null;
   try {
     const evaluate = async expression => {
       const result = await cdp.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
@@ -76,28 +103,7 @@ export async function browser(t, run) {
       }
       assert.fail(condition+' / '+legacy+'\n'+await describePage(evaluate));
     }
-    // The URL changes before the screen does, so wait for a render that started
-    // after the action.
-    async function rerender(action) {
-      const before = await evaluate(`({
-        starts: window.__surfTrace?.renderStarts ?? 0,
-        ends: window.__surfTrace?.renderEnds ?? 0,
-      })`);
-      await action();
-      await until(`(window.__surfTrace?.renderStarts ?? 0) > ${before.starts}
-        && (window.__surfTrace?.renderEnds ?? 0) > ${before.ends}
-        && !document.querySelector('#main')?.hasAttribute('aria-busy')`);
-    }
-    async function go(hash) {
-      if (typeof hash !== 'string' || !hash.startsWith('#')) {
-        throw new Error(`go() expects a hash starting with #: ${String(hash)}`);
-      }
-      if (await evaluate('location.hash') === hash) {
-        throw new Error(`go(${hash}): already at ${hash}; hashchange will not fire`);
-      }
-      await rerender(() => evaluate(`location.hash = ${JSON.stringify(hash)}`));
-      await until(`location.hash === ${JSON.stringify(hash)}`);
-    }
+    const { rerender, go } = navigation({ evaluate, until });
     async function load(url) {
       const current = await evaluate('location.href');
       const target = new URL(url, current);
@@ -165,8 +171,28 @@ export async function browser(t, run) {
       }
     }
     await run({cdp,evaluate,until,go,load,signIn,checkRows,painted,rerender});
+  } catch (error) {
+    originalFailure = error;
   } finally {
-    cdp.close();
-    await stopChrome(chrome);
+    const cleanupFailures = [];
+    try {
+      cdp.close();
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+    try {
+      await stopChrome(chrome);
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+    const failures = [originalFailure, ...cleanupFailures]
+      .filter((error, index, list) => error && list.indexOf(error) === index)
+      .filter((error, index, list) => index === 0 || error.message !== list[0].message);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      const combined = new Error(failures.map((error) => error.message ?? String(error)).join('\n'));
+      combined.cause = failures[0];
+      throw combined;
+    }
   }
 }

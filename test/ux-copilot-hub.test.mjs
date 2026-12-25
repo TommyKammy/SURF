@@ -411,12 +411,12 @@ test('Chrome: company intake staff copilot inserts a cited article reply without
   assert.equal(row.assignee_id, null);
   assert.equal(row.priority, 2);
 
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"agent\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"agent\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#reports\"]')");
-    await evaluate("location.hash='#ticket/" + ticket.id + "'");
+    await go('#ticket/' + ticket.id);
     await until("!!document.querySelector('[data-ticket-copilot]:not([hidden]) .copilot-card')");
     const cardText = await evaluate("document.querySelector('[data-ticket-copilot]').innerText");
     assert.match(cardText, /コパイロット支援/);
@@ -457,12 +457,12 @@ test('Chrome: reports shows three tabs and AI Operations hub works in standard m
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
 }, async (t) => {
   const s = await standardSite(t);
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, rerender }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#reports\"]')");
-    await evaluate("document.querySelector('#nav a[href=\"#reports\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#nav a[href=\"#reports\"]').click()"));
     await until("document.querySelector('#main h1')?.textContent==='運用・レポート' && !!document.querySelector('.reports-tabs')");
     await sleep(1100);
     const tabs = await evaluate(`[...document.querySelectorAll('.tabs a')].map(a => ({
@@ -480,7 +480,7 @@ test('Chrome: reports shows three tabs and AI Operations hub works in standard m
     assert.match(hubLink.text, /AI 運用/);
     assert.equal(hubLink.href, '#assist');
 
-    await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()"));
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]') && !!document.querySelector('[data-assist-hub-automation]')");
     assert.match(await evaluate("document.querySelector('#main h1').textContent"), /AI 運用/);
     const hubText = await evaluate("document.querySelector('#main').innerText");
@@ -507,17 +507,17 @@ test('Chrome: reports shows three tabs and AI Operations hub works in standard m
     await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='未設定'");
     assert.equal(await evaluate("fetch('/api/v1/assist/mode').then(r=>r.json()).then(d=>d.mode)"), 'normal');
 
-    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=shadow\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=shadow\"]').click()"));
     await until("location.hash==='#assist?view=shadow' && document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')");
-    await evaluate("document.querySelector('#main .tabs a[href=\"#assist\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#main .tabs a[href=\"#assist\"]').click()"));
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]')");
-    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=report\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=report\"]').click()"));
     await until("location.hash==='#assist?view=report' && !!document.querySelector('#main .tabs a[href=\"#assist?view=monitor\"]')");
-    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=monitor\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=monitor\"]').click()"));
     await until("location.hash==='#assist?view=monitor' && document.querySelector('#main h1')?.textContent==='運用品質'");
-    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=shadow\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=shadow\"]').click()"));
     await until("location.hash==='#assist?view=shadow' && !!document.querySelector('#main .tabs a[href=\"#assist?view=gaps\"]')");
-    await evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=gaps\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#main .tabs a[href=\"#assist?view=gaps\"]').click()"));
     await until("location.hash==='#assist?view=gaps' && !!document.querySelector('.gap-filters') && document.querySelector('#main h1')?.textContent==='ナレッジ改善'");
 
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -536,7 +536,7 @@ test('Chrome: company intake AI Operations hub shows copilot active and automati
   const modePut = await s.call('assist/mode', admin, { version: 1, mode: 'shadow' }, 'PUT');
   assert.equal(modePut.status, 409);
   assert.equal((await modePut.json()).code, 'CONFLICT');
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go, rerender }) => {
     const requests = [];
     cdp.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
     await cdp.send('Network.enable');
@@ -544,7 +544,7 @@ test('Chrome: company intake AI Operations hub shows copilot active and automati
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
-    await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()"));
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]') && !!document.querySelector('[data-assist-hub-automation]')");
     const text = await evaluate("document.querySelector('#main').innerText");
     assert.match(text, /担当者コパイロット/);
@@ -560,7 +560,7 @@ test('Chrome: company intake AI Operations hub shows copilot active and automati
     await sleep(150);
     assert.deepEqual(requests.filter((url) => /\/api\/v1\/(assist\/mode|reports\/monitor)/.test(url)), []);
 
-    await evaluate("location.hash='#assist?view=shadow'");
+    await go('#assist?view=shadow');
     await until("location.hash==='#assist?view=shadow' && !!document.querySelector('[data-ai-company-notice]')");
     assert.equal(await evaluate("!!document.querySelector('#shadow-mode')"), false);
     assert.equal(await evaluate("document.querySelectorAll('#main .tabs a').length"), 3);
@@ -723,12 +723,12 @@ test('Chrome: reply insertion refuses pinned, private, oversized and overflowing
   const ticket = await insertStandardTicket(s, {
     title: 'SafeInsertX の起動エラー', description: '朝から起動できず、エラーが表示されます。', category: 'software',
   });
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"agent\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"agent\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#reports\"]')");
-    await evaluate("location.hash='#ticket/" + ticket + "'");
+    await go('#ticket/' + ticket);
     await until("!!document.querySelector('[data-ticket-copilot]:not([hidden]) .copilot-card')");
     const clickArticle = async (title) => evaluate(`(() => {
       const item=[...document.querySelectorAll('.copilot-item')].find(el=>el.innerText.includes(${JSON.stringify(title)}));
@@ -784,12 +784,12 @@ test('Chrome: out-of-list copilot citation persists across lazy load and ticket 
   const ticket = await insertStandardTicket(s, {
     title: 'CitePersistX の同期エラー', description: 'エラーが出ます。', category: 'network',
   });
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"agent\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"agent\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#reports\"]')");
-    await evaluate("location.hash='#ticket/" + ticket + "'");
+    await go('#ticket/' + ticket);
     await until("!!document.querySelector('[data-ticket-copilot]:not([hidden]) .copilot-card')");
     await evaluate(`(() => {
       const item=[...document.querySelectorAll('.copilot-item')].find(el=>el.innerText.includes('CitePersistX の確認手順'));
@@ -820,9 +820,9 @@ test('Chrome: out-of-list copilot citation persists across lazy load and ticket 
     assert.equal(afterLoad.value, articleId + ':1');
     assert.match(afterLoad.text, /CitePersistX の確認手順/);
 
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await until("location.hash==='#home' && !document.querySelector('#main').hasAttribute('aria-busy')");
-    await evaluate("location.hash='#ticket/" + ticket + "'");
+    await go('#ticket/' + ticket);
     await until("!!document.querySelector('#reply textarea[name=\"body\"]') && document.querySelector('#main h1')?.textContent.includes('CitePersistX')");
     const restored = await evaluate(`(() => { const f=document.querySelector('#reply'); const s=f.querySelector('[name="citation"]');
       return { body:f.elements.body.value, citation:s.value, text:s.selectedOptions[0]?.textContent ?? '' }; })()`);
@@ -843,7 +843,7 @@ test('Chrome: active auditor hides copilot and #assist and AI operations reports
   const grant = await s.call('governance/auditors', admin, { userId: 'admin', reason: 'コパイロット監査UI試験' });
   assert.ok(grant.status === 200 || grant.status === 201, String(grant.status));
   assert.equal((await s.call('tickets/' + ticket + '/copilot', admin)).status, 403);
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go }) => {
     const requests = [];
     cdp.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
     await cdp.send('Network.enable');
@@ -851,21 +851,21 @@ test('Chrome: active auditor hides copilot and #assist and AI operations reports
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#reports\"]')");
-    await evaluate("location.hash='#ticket/" + ticket + "'");
+    await go('#ticket/' + ticket);
     await until("!!document.querySelector('#reply')");
     await sleep(200);
     assert.equal(await evaluate("!!document.querySelector('[data-ticket-copilot],.ticket-copilot')"), false);
     assert.deepEqual(requests.filter((url) => /\/copilot/.test(url)), []);
 
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && document.querySelector('#main h1')?.textContent==='権限がありません。'");
     assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-copilot],.assist-hub-card')"), false);
 
-    await evaluate("location.hash='#reports'");
+    await go('#reports');
     await until("location.hash==='#reports' && !!document.querySelector('.reports-tabs')");
     assert.equal(await evaluate("!!document.querySelector('a.ai-hub-link')"), false);
 
-    await evaluate("location.hash='#reports?view=shadow'");
+    await go('#reports?view=shadow');
     await until("location.hash==='#reports?view=shadow' && !!document.querySelector('.reports-tabs')");
     await sleep(150);
     assert.equal(await evaluate("!!document.querySelector('#shadow-mode')"), false);
@@ -879,14 +879,14 @@ test('Chrome: #assist?tab=gaps preview and refresh actions work end-to-end', {
 }, async (t) => {
   const s = await standardSite(t);
   await seedGaps(s);
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, rerender }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"agent\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"agent\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
-    await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()"));
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-copilot]')");
-    await evaluate("location.hash='#assist?tab=gaps'");
+    await rerender(() => evaluate("location.hash='#assist?tab=gaps'"));
     await until("location.hash==='#assist?view=gaps' && document.querySelectorAll('.gap-cases tbody tr').length===3");
     await evaluate("document.querySelector('.gap-cases [data-action=\"gap-preview\"]').click()");
     await until("!!document.querySelector('#dialog[open] #knowledge-assist')");
@@ -928,12 +928,12 @@ test('Chrome: ?cite does not overwrite Copilot citation or explicit clear after 
   });
   const citeA = articleA + ':1';
   const citeB = articleB + ':1';
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"agent\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"agent\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#reports\"]')");
-    await evaluate("location.hash='#tickets?id=" + ticket1 + "&cite=" + citeA + "'");
+    await go('#tickets?id=' + ticket1 + '&cite=' + citeA);
     await until("document.querySelector('#item-detail #reply [name=\"citation\"]')?.value===" + JSON.stringify(citeA)
       + " && !!document.querySelector('#item-detail [data-ticket-copilot] .copilot-card')");
     await evaluate(`(() => {
@@ -948,9 +948,9 @@ test('Chrome: ?cite does not overwrite Copilot citation or explicit clear after 
     assert.equal(inserted.citation, citeB);
     assert.equal(inserted.touched, '1');
 
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await until("location.hash==='#home' && !document.querySelector('#main').hasAttribute('aria-busy')");
-    await evaluate("location.hash='#tickets?id=" + ticket1 + "&cite=" + citeA + "'");
+    await go('#tickets?id=' + ticket1 + '&cite=' + citeA);
     await until("document.querySelector('#item-detail #reply [name=\"citation\"]')?.value===" + JSON.stringify(citeB));
     await evaluate("document.querySelector('#item-detail #reply [name=\"citation\"]').dispatchEvent(new Event('focus'))");
     await sleep(150);
@@ -967,9 +967,9 @@ test('Chrome: ?cite does not overwrite Copilot citation or explicit clear after 
     })()`);
     await sleep(100);
     assert.equal(await evaluate("document.querySelector('#item-detail #reply [name=\"citation\"]').value"), '');
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await until("location.hash==='#home' && !document.querySelector('#main').hasAttribute('aria-busy')");
-    await evaluate("location.hash='#tickets?id=" + ticket2 + "&cite=" + citeA + "'");
+    await go('#tickets?id=' + ticket2 + '&cite=' + citeA);
     await until("!!document.querySelector('#item-detail #reply [name=\"citation\"]')");
     await evaluate("document.querySelector('#item-detail #reply [name=\"citation\"]').dispatchEvent(new Event('focus'))");
     await sleep(150);
@@ -982,14 +982,14 @@ test('Chrome: auditor status granted mid-session blocks #assist and refreshes na
 }, async (t) => {
   const s = await standardSite(t);
   const admin = await s.login('admin');
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"agent\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"agent\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
     const grant = await s.call('governance/auditors', admin, { userId: 'agent', reason: 'セッション中監査付与' });
     assert.ok(grant.status === 200 || grant.status === 201, String(grant.status));
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("location.hash==='#assist' && document.querySelector('#main h1')?.textContent==='権限がありません。'");
     assert.equal(await evaluate("!!document.querySelector('[data-assist-hub-copilot],.assist-hub-card')"), false);
     await until("!document.querySelector('#nav a[href=\"#assist\"]')");
@@ -1027,12 +1027,12 @@ test('Chrome: AI Operations hub shows effective inactive status then updates aft
 }, async (t) => {
   const s = await standardSite(t);
   const admin = await s.login('admin');
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, rerender }) => {
     await evaluate("location.href='" + s.origin + "'");
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
-    await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()"));
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-automation]')");
     const card = () => evaluate("document.querySelector('[data-assist-hub-automation]').innerText");
     const initial = await card();
@@ -1094,7 +1094,7 @@ test('Chrome: AI Operations hub reflects limited-scope mismatch, policy grants, 
     now,
   ).run();
 
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, rerender }) => {
     const status = () => evaluate("document.querySelector('[data-assist-hub-status]')?.dataset.assistHubStatus ?? ''");
     const refresh = async (expected) => {
       await evaluate("document.querySelector('[data-action=\"assist-hub-refresh\"]').click()");
@@ -1104,7 +1104,7 @@ test('Chrome: AI Operations hub reflects limited-scope mismatch, policy grants, 
     await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
     await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
     await until("!!document.querySelector('#nav a[href=\"#assist\"]')");
-    await evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()");
+    await rerender(() => evaluate("document.querySelector('#nav a[href=\"#assist\"]').click()"));
     await until("location.hash==='#assist' && !!document.querySelector('[data-assist-hub-automation]')");
 
     assert.equal(await status(), 'inactive');

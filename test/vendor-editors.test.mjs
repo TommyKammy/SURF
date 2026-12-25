@@ -4,7 +4,7 @@ import {browser,ok,site} from './company-helpers.mjs';
 import {chromeAvailable} from './chrome.mjs';
 
 async function visit(t,s,role,hash,run) {
-  await browser(t,async({cdp,evaluate,until})=>{
+  await browser(t,async({cdp,evaluate,until,go,rerender,signIn})=>{
     const el=selector=>`document.querySelector(${JSON.stringify(selector)})`;
     const click=async selector=>{
       const node=el(selector);
@@ -12,10 +12,9 @@ async function visit(t,s,role,hash,run) {
       await evaluate(node+'.click()');
     };
     await cdp.send('Page.navigate',{url:s.origin});
-    await click('[data-action=login][data-id='+role+']');
-    await until("location.hash==='#home'");
-    await evaluate('location.hash='+JSON.stringify(hash));
-    await run({cdp,evaluate,until,click,el});
+    await signIn(role);
+    await go(hash);
+    await run({cdp,evaluate,until,go,rerender,click,el});
   });
 }
 
