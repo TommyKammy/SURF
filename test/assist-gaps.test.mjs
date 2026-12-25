@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { seedGaps } from '../local/assist-gaps-fixture.mjs';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 
 const report='reports/gaps';
 const source=id=>'tickets/'+id+'/assist/knowledge';
@@ -129,6 +130,8 @@ test('both external draft options use only one explicitly consented public resol
     }});
   t.after(()=>app.mf.dispose());
   const {create,resolve,api,request}=await seedGaps(app);
+  await approveAssist(api, 'openai', ['knowledge']);
+  await approveAssist(api, 'opencode-go', ['knowledge']);
   for(const [provider,code] of [['openai','PD801'],['opencode-go','PD802']]) {
     await create(code+' 同じ症状の別チケット');
     const id=await create(code+' 作業用の共有端末',{knowledgeAssist:[provider]});

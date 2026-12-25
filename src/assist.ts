@@ -6,7 +6,8 @@ import { livePolicy, matchPolicy, policyAdvice, type PolicyCitation, type Policy
 import { localAdvice } from './assist-local.js';
 import { applicationNames } from './incident-intake.js';
 import { softwareTargets } from '../public/intake-guidance.js';
-import { assistPaused, AssistPausedError, isAssistPaused, metered, pausedConflict } from './assist-usage.js';
+import { assistPaused, AssistPausedError, blockedConflict, isAssistPaused, metered } from './assist-usage.js';
+import { approvedProviders, externalApproved, ExternalNotApprovedError, isExternalApproved, type ExternalPurpose } from './assist-external.js';
 import { answered, replyAfterCreate } from './assist-auto-reply.js';
 import { acceptHandoff, handoff, routeIntake, type IntakeJob } from './assist-escalation.js';
 import { assistProviders, caution, eligible, keyFor, latest, models, providers, withinBudget,
@@ -219,7 +220,7 @@ async function runAssist(db: Db, ticket: Ticket | (IntakeJob & {direct:number}),
       const base=localAdvice(ticket,articles,groups[0]?.id ?? null);
       advice=policyAdvice(policy,base,articles);
       if (provider!=='local' && 'id' in policy) {
-        const decision=await metered(db,runId,'draft',provider,models[provider],
+        const decision=await metered(db,runId,'draft','policy',provider,models[provider],
           usage=>reviewPolicy(provider,manual!.key!,models[provider],{
             title:ticket.title,description:ticket.description,clause:{id:'P1',text:policy.quote},
             article:advice.articleId ? base.draft : null,
@@ -229,7 +230,7 @@ async function runAssist(db: Db, ticket: Ticket | (IntakeJob & {direct:number}),
     } else {
       advice=provider === 'local'
         ? localAdvice(ticket, articles, groups[0]?.id ?? null)
-        : await metered(db,runId,'draft',provider,models[provider],
+        : await metered(db,runId,'draft','draft',provider,models[provider],
           usage=>providerAdvice(provider, manual!.key!, models[provider], input, fetch, usage));
     }
     const cited = articles.find(a => a.id === advice.articleId);
@@ -251,7 +252,7 @@ async function runAssist(db: Db, ticket: Ticket | (IntakeJob & {direct:number}),
     else return { decision:advice.action, articles, policy, publication, sourceConflict, policyBound:!!policy || !!question };
   } catch (error) {
     await complete('failed');
-    if (error instanceof AssistPausedError) throw error;
+    if (error instanceof AssistPausedError || error instanceof ExternalNotApprovedError) throw error;
   }
 }
 
@@ -332,9 +333,12 @@ async function read(ctx: Context, id: string, env: Env) {
   }
   const bundle=evidence && 'sources' in evidence ? evidence : null;
   const externalBlocked=evidence && (!policy?.external || !run.policy_consent || status!=='ready' || run.decision!=='answer');
-  const permittedProviders = caution(ticket) || externalBlocked || run.source_blocked || (!run.usable && run.evidence!=='[]') ? [] : assistProviders(env).filter(p => consent.includes(p));
-  const externalPaused = permittedProviders.length > 0 && await isAssistPaused(ctx.db);
-  const availableProviders = externalPaused ? [] : permittedProviders;
+  const baseProviders = caution(ticket) || externalBlocked || run.source_blocked || (!run.usable && run.evidence!=='[]') ? [] : assistProviders(env).filter(p => consent.includes(p));
+  const approvalPurpose: ExternalPurpose = policy ? 'policy' : 'draft';
+  const approved = baseProviders.length ? (await approvedProviders(ctx.db, env, approvalPurpose)).filter(p => baseProviders.includes(p)) : [];
+  const externalPaused = baseProviders.length > 0 && await isAssistPaused(ctx.db);
+  const availableProviders = externalPaused ? [] : approved;
+  const externalUnapproved = baseProviders.length > 0 && approved.length === 0;
   const suggestion = status === 'ready' ? {
     ...(policy ? {policy} : {}), ...(bundle ? {policies:bundle.sources} : {}), id: run.id, action: run.decision, draft: run.draft, reason: run.reason,
     article: run.article_id ? { id: run.article_id, version: run.article_version, title: run.article } : null,
@@ -347,7 +351,7 @@ async function read(ctx: Context, id: string, env: Env) {
   } : null;
   const routingNote = [run.routing,run.posting].some(state => state === 'running' || state === 'pending')
     ? (Date.parse(run.created_at) < Date.now()-60000 ? 'failed' : 'pending') : run.routing;
-  return { ticket, run, permittedProviders, response: { status, routingNote, ...(externalPaused?{externalPaused:true}:{}), ...(run.source_blocked || run.replyOutcome==='policy_impact'?{replyPaused:true}:{}), provider: run.provider, model: run.model, effort: run.effort, availableProviders, suggestion } };
+  return { ticket, run, baseProviders, response: { status, routingNote, ...(externalPaused?{externalPaused:true}:{}), ...(externalUnapproved?{externalUnapproved:true}:{}), ...(run.source_blocked || run.replyOutcome==='policy_impact'?{replyPaused:true}:{}), provider: run.provider, model: run.model, effort: run.effort, availableProviders, suggestion } };
 }
 
 const ineligible = { status: 'ineligible', provider: 'local', model: models.local, availableProviders: [], suggestion: null };
@@ -395,12 +399,14 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
     return current();
   }
   if (!data || data.response.status === 'pending' || data.response.routingNote === 'transferred' || data.response.routingNote === 'pending') return conflict();
-  const { run, ticket, response, permittedProviders } = data;
+  const { run, ticket, response, baseProviders } = data;
   const external = provider !== 'local';
   const model = ticket.assignee_id && !external ? staffModel : models[provider];
-  if (external && !permittedProviders.includes(provider)) return forbidden();
-  if (external && response.externalPaused) throw new AssistPausedError();
   const policy=external ? response.suggestion?.policy : undefined;
+  const approvalPurpose: ExternalPurpose = policy ? 'policy' : 'draft';
+  if (external && !baseProviders.includes(provider)) return forbidden();
+  if (external && response.externalPaused) throw new AssistPausedError();
+  if (external && !await isExternalApproved(ctx.db, provider, approvalPurpose)) throw new ExternalNotApprovedError();
   if (policyRunId!==(policy ? run.id : null)) return conflict();
   if (!external && response.status === 'ready') return invalid('現在の提案を確認してください。');
   const effort = external ? efforts[provider] : null;
@@ -414,13 +420,13 @@ export async function assistRoute(ctx: Context, id: string, env: Env, path: stri
     gate: `SELECT 1 FROM tickets t JOIN ticket_assist_runs s ON s.ticket_id=t.id JOIN users u ON `
       + activeActor + ` WHERE t.id=? AND t.version=? AND s.id=? AND ` + latest + ` AND ` + staffTicket +
       ` AND ${canUse(ctx)} AND ` + eligible + (policy ? ` AND s.state='ready' AND s.policy_consent=1 AND ${usable}` : '') + (external ? ` AND EXISTS(SELECT 1 FROM json_each(s.consent) WHERE value=?)
-        AND NOT ${assistPaused} AND ` + withinBudget : ''),
+        AND NOT ${assistPaused} AND ${externalApproved(provider, approvalPurpose)} AND ` + withinBudget : ''),
     gateArgs: [ctx.actor.id, id, ticket.version, run.id, ...(external ? [provider] : [])],
     detail: "json_object('provider',?,'model',?,'effort',?)", detailArgs: [provider, model, effort],
     write: (event, now) => [statement(ctx, `INSERT INTO ticket_assist_runs(id,ticket_id,ticket_version,provider,model,effort,consent,policy_consent,policy_ref,created_at)
       SELECT ?,?,?,?,?,?,?,?,?,? WHERE ` + committed, event, id, ticket.version, provider, model, effort,
       run.consent, run.policy_consent, policy ? run.policy_ref : null, now, event)],
-  }).catch(external ? pausedConflict(ctx.db) : undefined);
+  }).catch(external ? blockedConflict(ctx.db, provider, approvalPurpose) : undefined);
   if (!result.replay) {
     const receipt = await statement(ctx, 'SELECT event_id FROM operations WHERE actor_id=? AND operation_id=?',
       ctx.actor.id, result.operationId).first<{event_id:string}>();

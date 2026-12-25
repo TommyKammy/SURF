@@ -1,4 +1,5 @@
 import { inScope, assistProviders, keywordIn, normalizeReplySelections, providers, type Provider, type ReplySelection } from './assist-common.js';
+import { approvedProviders } from './assist-external.js';
 import { restrictedText } from './assist-restricted.js';
 export { restrictedText } from './assist-restricted.js';
 import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
@@ -239,7 +240,8 @@ function compareExcluded(a: { id: string; created_at: string }, b: { id: string;
 
 export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
   if (ctx.actor.role !== 'admin') return forbidden();
-  const available = assistProviders(env);
+  const available = await approvedProviders(ctx.db, env, 'reply');
+  const unapproved = (await assistProviders(env)).filter(provider => !available.includes(provider));
   const read = async () => {
     const q = field(url.searchParams.get('q') ?? '', '検索語', 100, 0);
     const focusArticle = field(url.searchParams.get('article') ?? '', '記事', 80, 0);
@@ -306,7 +308,8 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
       && !articles.some(item => item.id === focusArticle)
       && !evaluated.some(a => a.id === focusArticle)
       && !excludedAll.some(a => a.id === focusArticle);
-    return json({ ...current, articles, providers:available, candidates:evaluated, suspended,
+    return json({ ...current, articles, providers:available, ...(unapproved.length ? { unapproved } : {}),
+      candidates:evaluated, suspended,
       focusArticle: focusArticle || null, focusMissing, operatingMode, replyEffective,
       excluded: excludedAll.slice(0, 10).map(({ id, version, title, reasons, issues, fixable }) =>
         ({ id, version, title, reasons, issues, fixable })),

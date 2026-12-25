@@ -44,6 +44,7 @@ try {
     await post('local/logout', {});
   }
   await post('local/login', { persona:'requester' });
+  if (!followup) console.log('外部AIを使うには、高橋 蓮でサインインし「AI 運用」→「外部AI」で承認してください。');
   console.log('SURF 開発サポート試験（合成データ専用・停止時に消去・起動時の外部送信なし）');
   if (followup) {
     const sample = { ...ticket, category:'other', impact:1, urgency:1, autoReply:'local' };

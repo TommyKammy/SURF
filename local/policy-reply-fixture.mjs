@@ -1,6 +1,7 @@
 import {client,settled} from './assist-shadow-fixture.mjs';
 import {publishPolicy} from './assist-regulations-fixture.mjs';
 import {routerFAQ,revised} from './policy-impact-fixture.mjs';
+import {approveAssist} from './assist-approval.mjs';
 
 export const settings='assist/auto-reply';
 export const travel={...routerFAQ,title:'TravelDesk Guide モバイル機器の手引き'};
@@ -12,6 +13,7 @@ export async function setupReplySafety(app,provider='local'){
   const {targetId:id}=await api('admin','articles',travel);
   const {targetId:other}=await api('admin','articles',{...travel,title:'PaperDesk PD405',body:'アプリで印刷先を選択してください。'});
   const articles=[{id,version:1,keyword:'TravelDesk'},{id:other,version:1,keyword:'PaperDesk'}];
+  if(provider!=='local') await approveAssist(api,provider,['reply']);
   await api('admin',settings,{version:1,provider,articles},'PUT');
   const change=(fields={},text=revised)=>publishPolicy(api,{previousId:policy,edition:'2.2',...fields},text);
   const open=async(fields={})=>{

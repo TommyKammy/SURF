@@ -89,7 +89,7 @@ test('Chrome: AI Operations tabs, nested navigation, old URLs and back history',
     let state = await evaluate(navState());
     assert.deepEqual(state.primary.map((x) => [x.href, x.text]), [
       ['#assist', 'ホーム'], ['#assist?view=reply', '自動返信'], ['#assist?view=transfer', '自動転送'],
-      ['#assist?view=shadow', '確認と改善'], ['#assist?view=report', '実績'],
+      ['#assist?view=external', '外部AI'], ['#assist?view=shadow', '確認と改善'], ['#assist?view=report', '実績'],
     ]);
     assert.deepEqual(state.primaryCurrent, ['ホーム']);
     assert.equal(state.secondary, null);

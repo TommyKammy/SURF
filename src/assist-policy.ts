@@ -2,6 +2,7 @@ import { hasPolicyGrant } from './policy-auto-reply.js';
 import { catalogue } from './assist-regulations.js';
 import { eligible } from './policy-access.js';
 import { inScope, assistProviders, providers, type Group, type Provider } from './assist-common.js';
+import { approvedProviders } from './assist-external.js';
 import { type AssistProvider } from './assist-provider.js';
 import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
 import { choice, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
@@ -14,7 +15,11 @@ export const staffed = `g.id<>'helpdesk' AND g.active=1 AND EXISTS (
   WHERE m.group_id=g.id)`;
 
 export async function providerSettings(ctx: Context, env: Env) {
-  const available = assistProviders(env);
+  const [draft, policy, knowledge, reply, routing] = await Promise.all([
+    approvedProviders(ctx.db, env, 'draft'), approvedProviders(ctx.db, env, 'policy'),
+    approvedProviders(ctx.db, env, 'knowledge'), approvedProviders(ctx.db, env, 'reply'),
+    approvedProviders(ctx.db, env, 'routing'),
+  ]);
   const current = await ctx.db.prepare(`SELECT
     CASE WHEN m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
       WHERE json_extract(x.value,'$.action')='transfer' AND json_extract(x.value,'$.policy')=g.version)
@@ -28,14 +33,20 @@ export async function providerSettings(ctx: Context, env: Env) {
     JOIN assist_routing_policies g ON g.version=(SELECT max(version) FROM assist_routing_policies)
     ORDER BY m.version DESC LIMIT 1`)
     .first<{mode:string; version:number; dialogue:number; routing: Policy['provider']; reply: Policy['provider']}>();
-  const enabled = (p?: Policy['provider']) => p === 'local' || (p && p !== 'off' && available.includes(p)) ? p : null;
-  if (current?.mode==='shadow') return json({ providers:available, autoProvider:null, autoReplyProvider:null,
-    shadow:{ version:current.version, reply:enabled(current.reply), routing:enabled(current.routing) } });
-  if (current?.mode==='paused') return json({ providers:available, autoProvider:null, autoReplyProvider:null });
+  const enabled = (p: Policy['provider'] | undefined, approved: readonly Provider[]) =>
+    p === 'local' || (p && p !== 'off' && approved.includes(p)) ? p : null;
+  if (current?.mode==='shadow') return json({ providers:draft, policyProviders:policy, knowledgeProviders:knowledge,
+    autoProvider:null, autoReplyProvider:null,
+    shadow:{ version:current.version, reply:enabled(current.reply, reply), routing:enabled(current.routing, routing) } });
+  if (current?.mode==='paused') return json({ providers:draft, policyProviders:policy, knowledgeProviders:knowledge,
+    autoProvider:null, autoReplyProvider:null });
   const policyQuestion=current?.mode==='normal' && ctx.actor.role==='requester' && await ctx.db.prepare(
     `SELECT ${hasPolicyGrant} AS direct FROM users u WHERE u.id=? AND ${eligible('u')} AND (${catalogue}) IS NOT NULL`)
     .bind(ctx.actor.id).first<{direct:number}>();
-  return json({ providers: available, ...(policyQuestion?{policyQuestion:true,...(policyQuestion.direct?{policyAutoReply:true}:{})}:{}), ...(current?.mode==='limited'?{limitedVersion:current.version,...(current.dialogue?{dialogue:true}:{})}:{}), autoProvider:enabled(current?.routing), autoReplyProvider:enabled(current?.reply) });
+  return json({ providers: draft, policyProviders: policy, knowledgeProviders: knowledge,
+    ...(policyQuestion?{policyQuestion:true,...(policyQuestion.direct?{policyAutoReply:true}:{})}:{}),
+    ...(current?.mode==='limited'?{limitedVersion:current.version,...(current.dialogue?{dialogue:true}:{})}:{}),
+    autoProvider:enabled(current?.routing, routing), autoReplyProvider:enabled(current?.reply, reply) });
 }
 
 function parseRoutes(raw: unknown) {
@@ -66,14 +77,17 @@ function parseRoutes(raw: unknown) {
 
 export async function escalationSettings(ctx: Context, env: Env) {
   if (ctx.actor.role !== 'admin') return forbidden();
-  const available = assistProviders(env);
+  const available = await approvedProviders(ctx.db, env, 'routing');
+  const unapproved = (await assistProviders(env)).filter(provider => !available.includes(provider));
   const read = async () => {
     const [policy, groups] = await Promise.all([
       ctx.db.prepare('SELECT version,provider,routes,follow_up,policy_follow_up FROM assist_routing_policies ORDER BY version DESC LIMIT 1').first<Policy>(),
       rows<Group>(ctx.db.prepare(`SELECT g.id,g.name FROM support_groups g WHERE ` + staffed + ` ORDER BY g.name,g.id`)),
     ]);
     if (!policy) return missing();
-    return json({ version:policy.version, provider:policy.provider, followUp:Boolean(policy.follow_up), policyFollowUp:Boolean(policy.policy_follow_up), routes: JSON.parse(policy.routes), groups, providers: available });
+    return json({ version:policy.version, provider:policy.provider, followUp:Boolean(policy.follow_up),
+      policyFollowUp:Boolean(policy.policy_follow_up), routes: JSON.parse(policy.routes), groups,
+      providers: available, ...(unapproved.length ? { unapproved } : {}) });
   };
   if (ctx.request.method === 'GET') return read();
   if (ctx.request.method !== 'PUT') return missing();

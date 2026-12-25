@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client, seedAssistShadow } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { browser, ok } from './company-helpers.mjs';
 
 async function addArticle(app, { id, title, body, visibility = 'company', category = 'IT', department = null }) {
@@ -199,6 +200,7 @@ test('Chrome: trial result ignores late responses, shows external/mode notes and
   t.after(() => app.mf.dispose());
   await addArticle(app, { id: 'trial-a', title: 'TypeScript TS2307 Guide', body: '手順を実行します。' });
   const { api } = await client(app);
+  await approveAssist(api, 'openai', ['reply']);
   const current = await api('admin', 'assist/auto-reply');
   await api('admin', 'assist/auto-reply', {
     version: current.version, provider: 'openai',

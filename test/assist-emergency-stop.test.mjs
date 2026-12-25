@@ -9,6 +9,7 @@ import { fixture } from '../local/assist-fixture.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { openCase, publishPolicy, publishSteps, steps } from '../local/assist-regulations-fixture.mjs';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [article] = fixture.articles;
@@ -50,7 +51,7 @@ function modelReply(record) {
   });
 }
 
-async function setup(t) {
+async function setup(t, purposes = []) {
   const sent = [];
   let responder = modelReply;
   const app = await start({
@@ -67,6 +68,7 @@ async function setup(t) {
   const { targetId: articleId } = await ctx.api('admin', 'articles', {
     title: article.title, body: article.body, category: 'IT/開発', visibility: 'company', publication: 'publish',
   });
+  if (purposes.length) await approveAssist(ctx.api, 'openai', purposes);
   return { app, ...ctx, sent, articleId, setResponder(next) { responder = next; } };
 }
 
@@ -148,7 +150,7 @@ function knowledgeInput(candidate, provider = 'openai') {
 }
 
 test('manual reply stops external sends, preserves local work, quota and replay', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['draft']);
   const id = await createTicket(s, { externalAssist: ['openai'] });
   const path = 'tickets/' + id;
   const initial = await waitAssist(s, id);
@@ -219,7 +221,7 @@ test('manual reply stops external sends, preserves local work, quota and replay'
 });
 
 test('manual policy review stops external sends and keeps its approval state', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['policy']);
   await publishPolicy(s.api, { external: true });
   await publishSteps(s.api);
   const consent = { externalAssist: ['openai', 'opencode-go'], policyAssist: true };
@@ -257,7 +259,7 @@ test('manual policy review stops external sends and keeps its approval state', a
 });
 
 test('automatic reply stops for new tickets and when stopped at the claim or send', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['reply']);
   const { version } = await s.api('admin', 'assist/auto-reply');
   await s.api('admin', 'assist/auto-reply', {
     version, provider: 'openai', articles: [{ id: s.articleId, version: 1, keyword: 'TypeScript' }],
@@ -312,7 +314,7 @@ test('automatic reply stops for new tickets and when stopped at the claim or sen
 });
 
 test('automatic routing stops for new tickets and when stopped at the claim or send', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['routing']);
   const { version } = await s.api('admin', 'assist/escalation');
   await s.api('admin', 'assist/escalation', {
     version, provider: 'openai', followUp: false,
@@ -366,7 +368,7 @@ test('automatic routing stops for new tickets and when stopped at the claim or s
 });
 
 test('article draft stops external sends without changing the preview and keeps local drafts', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['knowledge']);
   const firstId = await createTicket(s, { knowledgeAssist: ['openai'] });
   const firstPath = 'tickets/' + firstId;
   const { candidate: firstCandidate } = await resolveKnowledge(s, firstId);
@@ -435,7 +437,7 @@ test('article draft stops external sends without changing the preview and keeps 
 });
 
 test('stopping succeeds while a provider response is pending and later sends are zero', async (t) => {
-  const s = await setup(t);
+  const s = await setup(t, ['draft']);
   const id = await createTicket(s, { externalAssist: ['openai'] });
   const path = 'tickets/' + id;
   await waitAssist(s, id);

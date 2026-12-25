@@ -7,6 +7,7 @@ import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { chatMessage, postChatEvent } from '../local/chat-signature.mjs';
 
 let app;
@@ -63,6 +64,8 @@ before(async () => {
     assert.equal(response.status, 200);
     cookies[persona] = response.headers.get('set-cookie').split(';')[0];
   }
+  await approveAssist(ok, 'openai', ['routing', 'draft']);
+  await approveAssist(ok, 'opencode-go', ['routing']);
 });
 after(async () => app?.mf.dispose());
 

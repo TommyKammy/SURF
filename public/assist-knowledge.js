@@ -20,6 +20,7 @@ function previewForm(candidate) {
       <label>${e(t('作成方法'))}<select name="provider">${options(methods, 'local')}</select></label>
     </div>
     <p class="muted" role="status" data-knowledge-paused${candidate.externalPaused ? '' : ' hidden'}>${e(t('緊急停止中のため、外部AIは使えません。'))}</p>
+    <p class="muted" role="status" data-knowledge-unapproved${candidate.externalUnapproved ? '' : ' hidden'}>${e(t('管理者が承認していないため、外部AIは使えません。'))}</p>
     <div class="assist-preview" tabindex="0">
       <strong>${e(t('担当者の公開返信'))}</strong><p class="assist-text">${e(resolution)}</p>
     </div>
@@ -41,6 +42,7 @@ function previewForm(candidate) {
 function failure(err) {
   if (err.code === 'AUDITOR_READ_ONLY') return t('監査者は参照のみ実行できます。');
   if (err.code === 'ASSIST_PAUSED') return t('緊急停止中のため、外部AIは使えません。');
+  if (err.code === 'ASSIST_NOT_APPROVED') return t('管理者が承認していないため、外部AIは使えません。');
   if (err.code === 'ASSIST_LIMIT') return t('外部AIの利用上限に達しました。閉じてローカル抽出をお試しください。');
   if (err.code === 'ASSIST_PROVIDER_FAILED') return t('記事案を作成できませんでした。下書きは保存されていません。');
   return t(err.status === 409 ? '内容が変わった可能性があります。閉じて最新の状態を確認してください。'
@@ -93,10 +95,10 @@ export function preview(button, candidate, path, active, lost, reload) {
       if ([403, 404].includes(err.status) && err.code !== 'AUDITOR_READ_ONLY') return lost();
       if (!form.isConnected || !dom.dialog.open) return reload();
       error.textContent = failure(err);
-      if (err.code === 'ASSIST_PAUSED') {
+      if (err.code === 'ASSIST_PAUSED' || err.code === 'ASSIST_NOT_APPROVED') {
         form.removeAttribute('aria-busy');
         error.hidden = false;
-        const paused = form.querySelector('[data-knowledge-paused]');
+        const paused = form.querySelector(err.code === 'ASSIST_PAUSED' ? '[data-knowledge-paused]' : '[data-knowledge-unapproved]');
         if (paused) paused.hidden = false;
         mode.disabled = false;
         provider.disabled = false;

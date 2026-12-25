@@ -207,4 +207,9 @@ export default {
   '規程による自動一次返信': 'Policy-based automatic first reply',
   '停止': 'Off',
   '運用モードは「{mode}」ですが、設定された自動一次返信・自動転送は承認された範囲または利用可能な方式に一致しないため実行されません。限定運用の承認範囲と方式を確認してください。': 'The operation mode is "{mode}", but the configured automatic first replies and automatic transfers are outside the approved scope or unavailable provider, so nothing runs automatically. Review the limited-mode scope and method.',
+  // External AI approval
+  '外部AI': 'External AI',
+  '外部AIの承認': 'External AI approval',
+  '外部AIの承認の取消': 'External AI approval revoked',
+
 };

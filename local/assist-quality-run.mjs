@@ -1,6 +1,7 @@
 import { setTimeout as wait } from 'node:timers/promises';
 import { scenarios, dialogueScores } from './assist-dialog-suite.mjs';
 import { start } from './runtime.mjs';
+import { approveAssist } from './assist-approval.mjs';
 import { models, efforts, articles, routes, suite, classify, summarize, usageOf } from './assist-quality-suite.mjs';
 
 // Isolated Worker. Only a fixed synthetic case can cross this boundary.
@@ -59,6 +60,10 @@ export async function evaluate(provider, transport, mode='intake') {
       ]),
     ]);
     await post('local/login',{persona:'admin'});
+    if (external) {
+      const adminApi = (_who, path, body, method) => post(path, body, method ?? 'GET');
+      await approveAssist(adminApi, provider, paired ? ['reply'] : ['reply', 'routing']);
+    }
     await post('assist/escalation',{version:1,provider:paired?'local':provider,routes},'PUT');
     await post('assist/auto-reply',{version:1,provider,articles:articles.map(({id,version,keyword})=>({id,version,keyword}))},'PUT');
     await post('local/login',{persona:'requester'});

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
+import { client } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { autoReplyEditor, replyExcluded, replyIssue, replyModeCopy, trialResultHTML } from '../public/views/auto-reply.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
@@ -112,6 +114,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
   try {
     // An isolated database with synthetic articles. No ticket or model call.
     app = await start({ assist:{ enabled:true, openai:'test-only' } });
+    await approveAssist((await client(app)).api, 'openai', ['reply']);
     const article = id => app.db.prepare('INSERT INTO articles(id,current_version,published_version) VALUES (?,1,1)').bind(id);
     const version = (id, n, name, excerpt) => app.db.prepare(`INSERT INTO article_versions
       (article_id,version,title,category,body,visibility,author_id,created_at)

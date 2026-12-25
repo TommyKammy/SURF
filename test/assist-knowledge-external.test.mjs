@@ -6,6 +6,7 @@ import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { start } from '../local/runtime.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 
 let app;
 const cookies = {};
@@ -56,6 +57,8 @@ before(async () => {
     assert.ok(login.ok);
     cookies[persona] = login.headers.get('set-cookie').split(';')[0];
   }
+  await approveAssist(ok, 'openai', ['knowledge', 'draft'], { keyFirst: true });
+  await approveAssist(ok, 'opencode-go', ['knowledge'], { keyFirst: true });
 });
 after(async () => app?.mf.dispose());
 

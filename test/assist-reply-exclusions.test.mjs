@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { publishPolicy, inquiry as policyInquiry } from '../local/assist-regulations-fixture.mjs';
 import { autoReplyTemplate } from '../public/views/knowledge.js';
 import { replyCopyFor } from '../public/views/auto-reply.js';
@@ -197,6 +198,7 @@ test('trial with no articles returns up to three suggestions without writes, ext
   assert.equal(policyText.reason, 'policy_review');
 
   // An external provider is only annotated; the no-articles path still calls nothing.
+  await approveAssist(api, 'openai', ['reply']);
   const currentPolicy = await api('admin', 'assist/auto-reply');
   await api('admin', 'assist/auto-reply', {
     version: currentPolicy.version, provider: 'openai',

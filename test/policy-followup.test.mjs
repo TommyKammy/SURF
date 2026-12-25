@@ -4,6 +4,7 @@ import {start} from '../local/runtime.mjs';
 import {client} from '../local/assist-shadow-fixture.mjs';
 import {open,publish,camera,toggle} from '../local/policy-auto-fixture.mjs';
 import {prepare,seed,answer,input,routes,configure} from '../local/policy-followup-fixture.mjs';
+import {approveAssist} from '../local/assist-approval.mjs';
 
 const report='reports/assist?source=policy';
 const endpoint=row=>row.path+'/assist/outcome';
@@ -13,6 +14,7 @@ async function setup(t) {
     outboundService:()=>{calls++;return new Response(null,{status:403});}});
   t.after(async()=>{await app.mf.dispose();assert.equal(calls,0);});
   const {api,request}=await client(app,['platform-agent']);
+  await approveAssist(api,'openai',['routing']);
   const one=(sql,id)=>app.db.prepare(sql).bind(id).first();
   assert.equal((await api('admin','assist/escalation')).policyFollowUp,false);
   return {api,request,one,db:app.db};

@@ -76,6 +76,7 @@ const copy = {
     duplicateOwn: '「{keyword}」はこの記事ですでに選択されています。',
     keywordSeparator: '、',
     missing: '選択した判定方法は利用できません。別の方法に変更するか、自動返信を停止してください。',
+    unapproved: '{provider}は、この目的ではまだ承認されていません。', unapprovedLink: '外部AI',
     discard: '自動返信の未保存の変更を破棄しますか？',
     confirm: '表示された版の抜粋を承認し、今後の起票時に依頼者への自動返信を有効にしますか？',
     approve: '表示された版の抜粋を承認して保存しますか？ 自動返信は停止したままです。',
@@ -239,6 +240,7 @@ const copy = {
     duplicateOwn: '“{keyword}” is already selected for this article.',
     keywordSeparator: ', ',
     missing: 'This method is unavailable. Change it or turn off automatic replies.',
+    unapproved: '{provider} is not approved for this purpose yet.', unapprovedLink: 'External AI',
     discard: 'Discard unsaved automatic reply settings?',
     confirm: 'Approve the excerpts for these versions and enable automatic replies to requesters on new tickets?',
     approve: 'Approve and save the excerpts for these versions? Automatic replies will stay off.',
@@ -644,6 +646,11 @@ export function autoReplyEditor(data) {
   const categories = ['account','device','network','software','other'];
   const kinds = [['incident', c.trialKindIncident], ['request', c.trialKindRequest]];
   const methodVisible = articles.length > 0 || data.provider !== 'off' || (data.articles?.length ?? 0) > 0;
+  const unapproved = (Array.isArray(data.unapproved) ? data.unapproved : []).map(id =>
+    `<span data-unapproved="${e(id)}">${e(c.unapproved.replace('{provider}', c[id] ?? id))}</span>`).join(' ');
+  const unapprovedNote = unapproved
+    ? `<p class="copilot-caution" role="note" data-unapproved-note>${unapproved} <a href="#assist?view=external">${e(c.unapprovedLink)}</a></p>`
+    : '';
   const emptyState = replyEmptyState(candidates, articles, '');
   const showGuides = emptyState === '';
   return `<form class="form-stack padded" id="auto-reply-policy">
@@ -696,7 +703,8 @@ export function autoReplyEditor(data) {
         <p class="muted">${e(c.handoff)}</p>
         <div class="escalation-mode"><label>${e(c.mode)}<select name="provider" aria-describedby="reply-method-hint">${options.join('')}</select></label>
           <p class="muted" id="reply-method-hint" data-method-note></p>
-          <p class="muted" data-save-effect></p></div>
+          <p class="muted" data-save-effect></p>
+          ${unapprovedNote}</div>
         <p class="form-error" data-policy-error role="alert" hidden></p>
         <div class="form-actions">
           <button type="button" class="button secondary" data-reload hidden>${c.retry}</button>

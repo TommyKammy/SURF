@@ -29,6 +29,7 @@ const copy = {
     invalid: '転送先とキーワードを確認してください。グループとキーワードは重複できません。',
     invalidTerm: '各キーワードは文字か数字を含む2〜48文字で入力してください。',
     missing: '判定方法または転送先が利用できません。設定を見直すか、自動転送を停止してください。',
+    unapproved: '{provider}は、この目的ではまだ承認されていません。', unapprovedLink: '外部AI',
     conflict: '他の操作で設定が変更されました。入力は保持しています。内容を控えてから再読み込みしてください。',
     unknown: '反映状況が不明です。同じ内容でもう一度保存するか、再読み込みで現在の設定を確認してください。',
     check: '要確認',
@@ -78,6 +79,7 @@ const copy = {
     invalid: 'Check destinations and keywords. Each group and keyword must be unique.',
     invalidTerm: 'Use 2–48 characters per keyword, including at least one letter or number.',
     missing: 'This method or group is unavailable. Change the settings or turn off automatic transfer.',
+    unapproved: '{provider} is not approved for this purpose yet.', unapprovedLink: 'External AI',
     conflict: 'Settings have changed. Your edits are still here. Copy them before reloading.',
     unknown: 'Save status unknown. Retry with the same settings or reload to check the current policy.',
     check: 'Check settings',
@@ -133,10 +135,15 @@ export function escalationEditor(data) {
   if (!methods.includes(data.provider)) {
     options.push(`<option value="${e(data.provider)}" selected>${e(c[data.provider])} (${c.unavailable})</option>`);
   }
+  const unapproved = (Array.isArray(data.unapproved) ? data.unapproved : []).map(id =>
+    `<span data-unapproved="${e(id)}">${e(c.unapproved.replace('{provider}', c[id] ?? id))}</span>`).join(' ');
+  const unapprovedNote = unapproved
+    ? `<p class="copilot-caution" role="note" data-unapproved-note>${unapproved} <a href="#assist?view=external">${e(c.unapprovedLink)}</a></p>`
+    : '';
   return `<form class="form-stack padded" id="escalation-policy">
     <p>${c.scope}</p>
     <div class="escalation-mode"><label>${c.mode}<select name="provider" aria-describedby="method-hint">${options.join('')}</select></label>
-      <p class="muted" id="method-hint"></p></div>
+      <p class="muted" id="method-hint"></p>${unapprovedNote}</div>
     <div class="assist-consent">
       <label class="check"><input type="checkbox" name="followUp" aria-describedby="follow-up-hint"${data.followUp === true ? ' checked' : ''}><span>${c.followUp}</span></label>
       <label class="check"><input type="checkbox" name="policyFollowUp" aria-describedby="follow-up-hint"${data.policyFollowUp===true?' checked':''}><span>${c.policyFollowUp}</span></label>

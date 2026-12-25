@@ -1,6 +1,6 @@
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { rates } from '../../src/assist-usage.ts';
+import { rates } from '../../src/assist-rates.ts';
 import { assistConfig } from '../assist-config.mjs';
 import { sendTrial } from '../assist-transport.mjs';
 import { compareReviews } from './review-run.mjs';

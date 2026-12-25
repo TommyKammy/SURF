@@ -148,7 +148,8 @@ function panel(data, done) {
         <small class="muted">${e(t('外部AIで再検討'))}</small>
         ${external.map((id) => `<button type="button" data-assist-provider="${id}" class="button secondary">${providers[id]}</button>`).join('')}
       </div>` : ''}
-    ${data.externalPaused ? `<p class="muted" role="status" data-assist-paused>${e(t('緊急停止中のため、外部AIは使えません。'))}</p>` : ''}`;
+    ${data.externalPaused ? `<p class="muted" role="status" data-assist-paused>${e(t('緊急停止中のため、外部AIは使えません。'))}</p>` : ''}
+    ${data.externalUnapproved ? `<p class="muted" role="status" data-assist-unapproved>${e(t('管理者が承認していないため、外部AIは使えません。'))}</p>` : ''}`;
 }
 
 function insertDraft(form, suggestion) {
@@ -228,7 +229,8 @@ export function mountAssist(host, ticketId, signal, isCurrent, ticketChanged) {
       } else {
         show({ status: 'unavailable', handoff: host.hasAttribute('data-ticket-handoff') }, 0);
       }
-      if (payload) notify(t(error.message));
+      if (payload) notify(t(error.code === 'ASSIST_NOT_APPROVED'
+        ? '管理者が承認していないため、外部AIは使えません。' : error.message));
     } finally {
       busy = false;
       host.removeAttribute('aria-busy');
