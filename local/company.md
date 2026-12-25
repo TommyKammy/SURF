@@ -449,28 +449,40 @@ JS
 
 ## 停止後の監査退避と復旧演習
 
-書込みプロセスを停止する。会社IDを指定し、テスト用の独立した32バイト鍵を小文字16進数で `SURF_VAULT_KEY` に安全に注入しておく。鍵はコマンドライン、成果物、リポジトリに残さない。鍵紛失時は復元できない。以下は同じシェルで実行する例。
+書込みプロセスを停止する。会社IDを指定し、テスト用の独立した32バイト鍵を小文字16進数で `SURF_VAULT_KEY` に安全に注入しておく。鍵はコマンドライン、成果物、リポジトリに残さない。鍵紛失時は復元できない。以下は同じシェルで実行する例。権限の控えは監査退避に含まれる。控えは権限の取消を反映した停止データから取り、監査退避はバックアップとは別に保管する。控えを作った後に取り消した権限は反映されない。
 
 ```sh
 export SURF_COMPANY_ID=alpha
 mkdir -m 700 .local/alpha-drill
+# 復元には、バックアップより後に作った監査退避が必要
+node local/company-vault.mjs backup .local/companies/alpha/data .local/alpha-drill/backup.enc
 node local/company-vault.mjs audit .local/companies/alpha/data .local/alpha-drill/audit.enc
 node local/company-vault.mjs verify-audit .local/alpha-drill/audit.enc
 # 別の鍵 SURF_RECEIPT_KEY も事前に注入している場合
 mkdir -m 700 .local/alpha-copy
 node local/company-vault.mjs preserve-audit .local/alpha-drill/audit.enc .local/alpha-copy .local/alpha-drill/receipt.json
 SURF_AUDIT_HOLD=1 node local/company-vault.mjs verify-copy .local/alpha-copy .local/alpha-drill/receipt.json .local/alpha-drill/check.json
-node local/company-vault.mjs backup .local/companies/alpha/data .local/alpha-drill/backup.enc
 node local/company-vault.mjs restore .local/alpha-drill/backup.enc .local/alpha-drill/recovered
-unset SURF_VAULT_KEY SURF_RECEIPT_KEY
+unset SURF_RECEIPT_KEY
 ```
 
 - 出力は新規ファイル・新規復元先のみ。既存のスナップショット検査を使い、会社ID・用途・形式版をAES-256-GCMの追加認証データとする。復元用ファイル一式は64 MiBまで。処理中の一時ディレクトリ、通常の保存先、復元先には平文が存在する。暗号化されるのは出力する退避ファイル。
-- `audit` は申請者、操作、決裁・代理、作業結果、配送、監査閲覧、API利用、拒否の識別情報（実行者、`action`、`operation`、`target_id`、`reason_code`）を抽出する。拒否の記録にもURLやクエリ文字列、本文の値、存在しない利用者などのIDは入れない。申請回答、チケット本文、秘密情報は抽出しない。`verify-audit` は復号・認証後に件数と保存判定を表示する。保存判定は退避日を起点とし、保留・期限内・方針未確定・見直し対象を区別する。削除は行わない。
-- `restore` は復旧結果の `summary` と `reportPath` を出力する。照合に失敗した復元先は起動しない。成功後の再試験には `SURF_PERSIST=.local/alpha-drill/recovered/data` を使う。停止時のセッションや署名付きURLは再利用できない。`snapshotAgeAtStartMs` は復元開始時のスナップショット経過時間。業務上の損失時間は停止前の確定記録を別途照合する。
+- `audit` は申請者、操作、決裁・代理、作業結果、配送、監査閲覧、API利用、拒否の識別情報（実行者、`action`、`operation`、`target_id`、`reason_code`）と権限の控えを抽出する。控えには氏名・メール・件名・本文・理由・秘密の値・セッションを入れない。拒否の記録にもURLやクエリ文字列、本文の値、存在しない利用者などのIDは入れない。申請回答、チケット本文、秘密情報は抽出しない。`verify-audit` は復号・認証後に件数、保存判定、控えの作成時刻を表示する。保存判定は退避日を起点とし、保留・期限内・方針未確定・見直し対象を区別する。削除は行わない。
+- `restore` は復旧結果の `summary` と `reportPath` を出力する。復元先は控えを適用するまで起動できず、会社の `run` もNULLのまま。控えを含まない監査退避は読めるが、再開には使えない。照合に失敗した復元先は起動しない。成功後の再試験には `SURF_PERSIST=.local/alpha-drill/recovered/data` を使う。停止時のセッションや署名付きURLは再利用できない。`snapshotAgeAtStartMs` は復元開始時のスナップショット経過時間。業務上の損失時間は停止前の確定記録を別途照合する。
+- 再開の前に、監査退避の控えで適用内容を確認し、適用する。`plan-access` はデータを変えない。件数と対象のID、控えの作成時刻から今までの空白の期間、計画のSHA-256を確認し、空白の期間に取り消した権限がないか管理者が確かめる。計画のSHA-256を `--confirm` に指定して適用する。計画が変わっている場合は拒否されるため、`plan-access` を実行し直す。控えは復号した監査退避から直接使い、平文の控えは残さない。
+
+```sh
+export SURF_COMPANY_ID=alpha
+node local/company-vault.mjs plan-access .local/alpha-drill/audit.enc .local/alpha-drill/recovered/data admin
+node local/company-vault.mjs apply-access .local/alpha-drill/audit.enc .local/alpha-drill/recovered/data admin <計画のSHA-256>
+SURF_PERSIST="$PWD/.local/alpha-drill/recovered/data" SURF_PORT=8796 SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_ENVIRONMENT=development node local/start.mjs
+unset SURF_VAULT_KEY
+```
+
+- 適用は、控えの利用者・グループ・所属・承認の担当・委任取消・監査権限の取消・外部AIの承認・代理対応の取消・レポート配信先の停止・規程と記事の公開状態・SCIMと照会再承認・外部下書きの破棄・削除されたデータを復元先に反映する。ログイン情報はすべて削除する。自動返信と自動転送の設定が控えと異なる時はAIを停止した状態にする。控えにだけある利用者は作らず、その利用者が上長や承認の担当なら空欄にして、一覧に表示する。控えのないデータは起動できない。控えがない時は再開せず、POに相談する。控えの後の取消、配送や外部作業の待ち行列は反映しない。再開の前に別に確認する。
 - `preserve-audit` は復号認証済みの監査退避ファイルをハッシュ名で別ディレクトリへコピーする。内容を再読込し、独立した鍵（小文字16進数64文字）のHMAC-SHA256で会社・ハッシュ・時刻・スナップショットを結び付けた受領記録を作る。コピーと受領記録は別に保管する。`verify-copy` は両者を検証し、最後の出力先を指定すると照合結果も認証付きで新規保存する。保留は検証ごとに明示する。ファイル権限だけでは管理者による改変や削除を防げない。外部保管サービスや法的保留の運用は含まない。
 - ビルド後に `SURF_ENVIRONMENT=development node --test test/company.test.mjs test/tickets-cache.test.mjs` で試験する。Chromeの場所は `SURF_CHROME_BIN` で指定できる。
-- 通常構成は `SURF_ENVIRONMENT=development node local/benchmark.mjs`、会社別は `SURF_ENVIRONMENT=development node local/benchmark.mjs --company` で測定する。負荷の干渉を避けるため順番に実施する。`SURF_ENVIRONMENT=development node local/company-drill.mjs` は合成チケット1万件・記事1千件・添付8件で復旧を検証し、退避後に追加した1件の欠落も照合する。専用の一時ディレクトリは終了時に削除される。
+- 通常構成は `SURF_ENVIRONMENT=development node local/benchmark.mjs`、会社別は `SURF_ENVIRONMENT=development node local/benchmark.mjs --company` で測定する。負荷の干渉を避けるため順番に実施する。`SURF_ENVIRONMENT=development node local/company-drill.mjs` は合成チケット1万件・記事1千件・添付8件で復旧を検証する。退避後の利用者の無効化とデータの削除、保留中の起動拒否、監査退避の控えの適用、再開後のログイン拒否とデータの反映も確認する。専用の一時ディレクトリは終了時に削除される。
 
 ## 申請下書き
 

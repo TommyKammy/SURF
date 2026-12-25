@@ -1,14 +1,17 @@
 import { ocrAsset } from './policy-ocr/assets.mjs';
 import { localEmbeddings } from './policy-embeddings.mjs';
 import { randomBytes } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, readFile, realpath } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { indexClauses } from '../src/policy-clauses.ts';
 import { developmentSettings } from '../src/environment.ts';
 import { splitSqlStatements } from './sql-statements.mjs';
 import { checkCompany, companyOptions, upgradeCompany } from './company.mjs';
+import {
+  BACKUP_FORMAT, BACKUP_MANIFEST_FILE, RESTORE_PENDING_FILE, RESTORE_PENDING_TABLE, pathExists,
+} from './backup-common.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -74,6 +77,25 @@ export async function start({
   if (blocked.length) {
     throw new Error(`本番環境では開発用の設定を使えません（${blocked.join('、')}）。開発で使う場合は SURF_ENVIRONMENT=development を指定し、npm run dev などの開発用コマンドを使用してください。環境の宣言は docs/environments.md にあります。`);
   }
+  const persistPath = persist ? resolve(String(persist)) : null;
+  if (persistPath) {
+    if (await pathExists(join(persistPath, RESTORE_PENDING_FILE))) {
+      throw new Error(`復元したデータは権限の控えを適用するまで起動できません。先に node local/restore-access.mjs plan --data ${persistPath} --ledger <控え> --actor <管理者ID> を実行し、表示された SHA-256 を --confirm に付けて node local/restore-access.mjs apply --data ${persistPath} --ledger <控え> --actor <管理者ID> --confirm <SHA-256> を実行してください。`);
+    }
+    const backupRoot = dirname(await pathExists(persistPath) ? await realpath(persistPath) : persistPath);
+    const backupManifest = join(backupRoot, BACKUP_MANIFEST_FILE);
+    if (await pathExists(backupManifest)) {
+      let format = null;
+      try {
+        format = JSON.parse(await readFile(backupManifest, 'utf8'))?.format ?? null;
+      } catch {
+        format = null;
+      }
+      if (format === BACKUP_FORMAT) {
+        throw new Error(`バックアップの data/ は直接起動できません。node local/restore.mjs --backup ${backupRoot} --target <新しい復元先> で復元してください。`);
+      }
+    }
+  }
   const native=embeddings===true && process.platform==='darwin' ? localEmbeddings() : null;
   const vectorService=native?.service ?? (typeof embeddings==='function' ? embeddings : undefined);
   const mf = new Miniflare({ ...convertV4MiniflareOptions({
@@ -101,6 +123,11 @@ export async function start({
   }), telemetry: { enabled: false }, enableDevRegistry: false });
   try {
     const db = await mf.getD1Database('DB');
+    if (persistPath && await db.prepare(
+      `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
+    ).bind(RESTORE_PENDING_TABLE).first()) {
+      throw new Error(`復元したデータは権限の控えを適用するまで起動できません。先に node local/restore-access.mjs plan --data ${persistPath} --ledger <控え> --actor <管理者ID> を実行し、表示された SHA-256 を --confirm に付けて node local/restore-access.mjs apply --data ${persistPath} --ledger <控え> --actor <管理者ID> --confirm <SHA-256> を実行してください。`);
+    }
     await checkCompany(db, await mf.getR2Bucket('ATTACHMENTS'), company, {initialize:true});
     await db.prepare('CREATE TABLE IF NOT EXISTS local_migrations (version TEXT PRIMARY KEY NOT NULL)').run();
     const migrationRoot = migrationsDir instanceof URL ? fileURLToPath(migrationsDir) : migrationsDir;

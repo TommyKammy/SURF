@@ -9,6 +9,9 @@ import { restoreBackup } from './restore.mjs';
 import { safeJoin, scanTree, sha256Hex } from './backup-common.mjs';
 import { withPersistence, reportIsVerified } from './backup-snapshot.mjs';
 import { companyOptions, checkCompany } from './company.mjs';
+import {
+  applyAccessApply, buildAccessLedger, planAccessApply,
+} from './restore-access.mjs';
 
 const limit = 64 * 1024 * 1024;
 const options = { flag:'wx', mode:0o600 };
@@ -70,12 +73,17 @@ export function disposition(archive, now = Date.now(), hold = false) {
   return archive.policy.legal_status === 'confirmed' ? 'review' : 'pending-policy';
 }
 
-async function inspect(root, directory, company, audit = false) {
+async function inspect(root, directory, company, audit = false, createdAt = Date.now()) {
   const copy = join(root,'inspection');
   await cp(join(directory,'data'),copy,{recursive:true});
   return withPersistence(copy,{},async ({db,r2}) => {
     await checkCompany(db,r2,{id:company});
-    if (audit) return auditRecords(db);
+    if (audit) {
+      return {
+        ...await auditRecords(db),
+        accessLedger: await buildAccessLedger(db, { company, now: createdAt }),
+      };
+    }
   });
 }
 
@@ -87,7 +95,7 @@ export async function seal({company, kind, key, source, output}) {
   return temporary(async root => {
     const destination = join(root,'snapshot');
     const { manifestSha256 } = await createBackup({source,destination,now:createdAt});
-    const data = await inspect(root,destination,company,kind === 'audit');
+    const data = await inspect(root,destination,company,kind === 'audit',createdAt);
     const archive = {createdAt,manifestSha256,...data};
     if (kind === 'backup') {
       archive.files = [];
@@ -198,6 +206,22 @@ export async function verifyAuditCopy(config) {
   return assessment;
 }
 
+export async function planAuditAccess({company, key, input, data, actor, now = Date.now()}) {
+  const archive = await unseal({company, kind:'audit', key, input});
+  if (!archive.accessLedger) {
+    throw new Error('この監査退避には権限の控えがありません。');
+  }
+  return planAccessApply({data, ledger: archive.accessLedger, actor, company, now});
+}
+
+export async function applyAuditAccess({company, key, input, data, actor, confirm, now = Date.now()}) {
+  const archive = await unseal({company, kind:'audit', key, input});
+  if (!archive.accessLedger) {
+    throw new Error('この監査退避には権限の控えがありません。');
+  }
+  return applyAccessApply({data, ledger: archive.accessLedger, actor, confirm, company, now});
+}
+
 export async function recover({company, key, input, target}) {
   const started = Date.now();
   const archive = await unseal({company,kind:'backup',key,input});
@@ -224,15 +248,20 @@ export async function recover({company, key, input, target}) {
 }
 
 if (import.meta.main) {
-  const [command,input,output,third] = process.argv.slice(2);
+  const [command,input,output,third,fourth] = process.argv.slice(2);
   const config = {company:process.env.SURF_COMPANY_ID,key:process.env.SURF_VAULT_KEY,receiptKey:process.env.SURF_RECEIPT_KEY};
   if (command === 'preserve-audit') console.log(await preserveAudit({...config,input,directory:output,receipt:third}));
   else if (command === 'verify-copy') console.log(await verifyAuditCopy({...config,directory:input,receipt:output,
     output:third,hold:process.env.SURF_AUDIT_HOLD==='1'}));
   else if (command === 'restore') console.log(await recover({...config,input,target:output}));
+  else if (command === 'plan-access') console.log(JSON.stringify(await planAuditAccess({...config,input,
+    data:output,actor:third}),null,2));
+  else if (command === 'apply-access') console.log(JSON.stringify(await applyAuditAccess({...config,input,
+    data:output,actor:third,confirm:fourth}),null,2));
   else if (command === 'verify-audit') {
     const archive = await unseal({...config,kind:'audit',input});
-    console.log({createdAt:archive.createdAt,policy:archive.policy,disposition:disposition(archive),
+    console.log({createdAt:archive.createdAt,ledgerCreatedAt:archive.accessLedger?.created_at??null,
+      policy:archive.policy,disposition:disposition(archive),
       counts:Object.fromEntries(Object.entries(archive.records).map(([k,v])=>[k,v.length]))});
   } else console.log(await seal({...config,kind:command,source:input,output}));
 }

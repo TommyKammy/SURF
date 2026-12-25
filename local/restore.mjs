@@ -13,9 +13,9 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BACKUP_DATA_DIR, BACKUP_MANIFEST_FILE, BackupError, RESTORE_FORMAT,
-  RESTORE_FORMAT_VERSION, RESTORE_REPORT_FILE, RESTORE_STATE_FILE, copyExpectedFiles,
-  ensureHomePath, isDirectory, pathExists, readJson, sha256Hex, verifyExpectedFiles,
-  writeJsonAtomic,
+  RESTORE_FORMAT_VERSION, RESTORE_PENDING_TABLE, RESTORE_REPORT_FILE, RESTORE_STATE_FILE,
+  copyExpectedFiles, ensureHomePath, isDirectory, pathExists, readJson, sha256Hex,
+  verifyExpectedFiles, writeJsonAtomic, writeRestorePendingMarker,
 } from './backup-common.mjs';
 import {
   DEFAULT_D1_NAME, DEFAULT_R2_BUCKET, buildRestoreReport,
@@ -64,6 +64,22 @@ async function ensureReportSchema(db, migrationsDir = migrationRoot) {
 function storedReport(report) {
   const { report_json: _ignored, ...rest } = report;
   return rest;
+}
+
+export async function markRestorePending(db, { backupId, backupCreatedAt, manifestSha256 }) {
+  await db.prepare(`CREATE TABLE IF NOT EXISTS ${RESTORE_PENDING_TABLE} (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    backup_id TEXT NOT NULL,
+    backup_created_at TEXT NOT NULL,
+    manifest_sha256 TEXT NOT NULL
+  )`).run();
+  await db.prepare(`INSERT INTO ${RESTORE_PENDING_TABLE}
+    (singleton,backup_id,backup_created_at,manifest_sha256) VALUES (1,?,?,?)
+    ON CONFLICT(singleton) DO UPDATE SET
+      backup_id=excluded.backup_id,
+      backup_created_at=excluded.backup_created_at,
+      manifest_sha256=excluded.manifest_sha256`)
+    .bind(backupId, backupCreatedAt, manifestSha256).run();
 }
 
 export async function insertRestoreReport(db, report) {
@@ -210,6 +226,13 @@ export async function restoreBackup({
 
   const dataTarget = join(targetRoot, BACKUP_DATA_DIR);
   const dataSource = join(backupRoot, BACKUP_DATA_DIR);
+  const pendingDetails = {
+    backup_id: manifest.backup_id,
+    backup_created_at: manifest.created_at,
+    manifest_sha256: manifestSha256,
+  };
+  await mkdir(dataTarget, { recursive: true });
+  await writeRestorePendingMarker(dataTarget, pendingDetails);
 
   if (state.phase === 'copy') {
     log('D1/R2 を新しいディレクトリへコピーします');
@@ -282,6 +305,11 @@ export async function restoreBackup({
         await writeJsonAtomic(reportPath, report);
       }
       await insertRestoreReport(db, report);
+      await markRestorePending(db, {
+        backupId: manifest.backup_id,
+        backupCreatedAt: manifest.created_at,
+        manifestSha256,
+      });
       const stored = await db.prepare(
         'SELECT id,status,generated_at FROM restore_reports WHERE id = ?')
         .bind(report.id).first();

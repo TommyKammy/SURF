@@ -17,6 +17,9 @@ export const BACKUP_STATE_FILE = 'backup-state.json';
 export const BACKUP_DATA_DIR = 'data';
 export const RESTORE_STATE_FILE = 'restore-state.json';
 export const RESTORE_REPORT_FILE = 'restore-report.json';
+export const RESTORE_PENDING_FILE = 'surf-restore-pending.json';
+export const RESTORE_PENDING_FORMAT = 'surf-local-restore-pending';
+export const RESTORE_PENDING_TABLE = 'surf_restore_pending';
 export const TEMP_SUFFIX = '.surf-part';
 
 export class BackupError extends Error {
@@ -110,6 +113,53 @@ export async function writeJsonAtomic(path, value) {
 
 export function normalizeRelative(path) {
   return String(path).split(sep).join('/');
+}
+
+export function isRestorePendingPath(path) {
+  return normalizeRelative(path) === RESTORE_PENDING_FILE;
+}
+
+export function restorePendingMarkerPath(dataDir) {
+  return join(dataDir, RESTORE_PENDING_FILE);
+}
+
+export function restorePendingDetails({ backupId, backupCreatedAt, manifestSha256 }) {
+  return {
+    format: RESTORE_PENDING_FORMAT,
+    backup_id: backupId,
+    backup_created_at: backupCreatedAt,
+    manifest_sha256: manifestSha256,
+  };
+}
+
+export async function writeRestorePendingMarker(dataDir, details) {
+  const normalized = restorePendingDetails({
+    backupId: details.backup_id,
+    backupCreatedAt: details.backup_created_at,
+    manifestSha256: details.manifest_sha256,
+  });
+  await writeJsonAtomic(restorePendingMarkerPath(dataDir), normalized);
+  return normalized;
+}
+
+export async function readRestorePendingMarker(dataDir) {
+  const path = restorePendingMarkerPath(dataDir);
+  if (!await pathExists(path)) return null;
+  let value;
+  try {
+    value = await readJson(path);
+  } catch (error) {
+    throw new BackupError('RESTORE_PENDING_INVALID', '保留の印ファイルを読み取れません。', {
+      cause: error instanceof Error ? error.message : String(error),
+    });
+  }
+  if (!value || typeof value !== 'object' || value.format !== RESTORE_PENDING_FORMAT ||
+      typeof value.backup_id !== 'string' || !value.backup_id ||
+      typeof value.backup_created_at !== 'string' || !value.backup_created_at ||
+      typeof value.manifest_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.manifest_sha256)) {
+    throw new BackupError('RESTORE_PENDING_INVALID', '保留の印ファイルの形式が不正です。');
+  }
+  return value;
 }
 
 export function safeRelative(path) {
@@ -211,8 +261,11 @@ async function cleanupTemporaryFiles(root, expected) {
 }
 
 export async function verifyExpectedFiles(root, files, { label = 'データ' } = {}) {
-  const expected = new Map(files.map((file) => [safeRelative(file.path), file]));
-  const actual = await scanTree(root, { requireRoot: false });
+  const expected = new Map(files
+    .map((file) => [safeRelative(file.path), file])
+    .filter(([path]) => !isRestorePendingPath(path)));
+  const actual = (await scanTree(root, { requireRoot: false }))
+    .filter((file) => !isRestorePendingPath(file.path));
   const errors = [];
   const actualMap = new Map(actual.map((file) => [file.path, file]));
   for (const [path, file] of expected) {
@@ -245,7 +298,9 @@ export async function verifyExpectedFiles(root, files, { label = 'データ' } =
 export async function copyExpectedFiles({
   sourceRoot, targetRoot, files, state, stateFile, label = 'コピー', onFile,
 }) {
-  const expected = files.map((file) => ({ ...file, path: safeRelative(file.path) }));
+  const expected = files
+    .map((file) => ({ ...file, path: safeRelative(file.path) }))
+    .filter((file) => !isRestorePendingPath(file.path));
   const expectedMap = new Map(expected.map((file) => [file.path, file]));
   await mkdir(targetRoot, { recursive: true });
   for (const entry of await readdir(targetRoot, { withFileTypes: true })) {
@@ -257,6 +312,7 @@ export async function copyExpectedFiles({
   state.files ??= {};
   const existing = await scanTree(targetRoot, { requireRoot: false });
   for (const file of existing) {
+    if (isRestorePendingPath(file.path)) continue;
     if (file.path.endsWith(TEMP_SUFFIX)) {
       const base = file.path.slice(0, -TEMP_SUFFIX.length);
       if (expectedMap.has(base)) {

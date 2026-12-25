@@ -557,16 +557,20 @@ export async function withPersistence(dataDir, options, callback) {
   }
 }
 
-export async function inspectDataDirectory(dataDir, options = {}) {
+export async function withDataCopy(dataDir, options, callback) {
   const work = await mkdtemp(join(tmpdir(), 'surf-inspect-'));
   const copy = join(work, 'data');
   try {
     await cp(dataDir, copy, { recursive: true });
-    return await withPersistence(copy, options, async ({ db, r2 }) =>
-      snapshotPersistence(db, r2));
+    return await withPersistence(copy, options, callback);
   } finally {
     await rm(work, { recursive: true, force: true });
   }
+}
+
+export async function inspectDataDirectory(dataDir, options = {}) {
+  return withDataCopy(dataDir, options, async ({ db, r2 }) =>
+    snapshotPersistence(db, r2));
 }
 
 function equalJson(a, b) {
@@ -597,7 +601,7 @@ function attachmentInventoryDigest(attachments = {}) {
   });
 }
 
-function check(id, label, ok, details = undefined, severity = 'error') {
+function check(id, label, ok, details = undefined, severity = 'fail') {
   return { id, label, status: ok ? 'pass' : severity, ...(details === undefined ? {} : { details }) };
 }
 
