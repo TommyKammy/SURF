@@ -5,6 +5,7 @@ import {
   activeActor, commit, committed, manageAsset, rows, statement, visibleAsset, visibleAssetAs,
   visibleTicket, visibleTicketAs, type Context, type Value,
 } from './store.js';
+import { noteReadSql } from './audit-notes.js';
 import { ticketParticipant } from './company.js';
 import {expiryInbox} from './asset-expiry.js';
 import {lifecycleDetail} from './asset-lifecycle.js';
@@ -80,6 +81,7 @@ interface CombinedHistoryRow {
   change_number: number | null;
   change_title: string | null;
   change_action: string | null;
+  note?: string | null;
 }
 
 interface TicketRow {
@@ -291,6 +293,7 @@ function historyItem(entry: CombinedHistoryRow) {
       },
     };
   }
+  const detail = parseJson(entry.native_detail ?? '{}');
   return {
     id: entry.id,
     kind: entry.kind,
@@ -299,7 +302,7 @@ function historyItem(entry: CombinedHistoryRow) {
     to_status: entry.to_status,
     from_user: entry.from_user,
     to_user: entry.to_user,
-    detail: parseJson(entry.native_detail ?? '{}'),
+    detail: entry.note ? { ...detail, reason: entry.note } : detail,
     occurred_at: entry.occurred_at,
   };
 }
@@ -314,11 +317,14 @@ WITH native_history AS (
     from_user.name AS from_user,to_user.name AS to_user,h.detail AS native_detail,
     h.occurred_at,NULL AS peer_id,NULL AS peer_name,NULL AS peer_tag,
     NULL AS relation_type,NULL AS direction,NULL AS change_id,NULL AS change_number,
-    NULL AS change_title,NULL AS change_action
+    NULL AS change_title,NULL AS change_action,
+    CASE WHEN ${manageAsset} THEN ${noteReadSql('o', 'n', 'reason')} END AS note
   FROM asset_history h JOIN assets a ON a.id = h.asset_id JOIN users u ON ${activeActor}
   LEFT JOIN users actor ON actor.id = h.actor_id
   LEFT JOIN users from_user ON from_user.id = h.from_user_id
   LEFT JOIN users to_user ON to_user.id = h.to_user_id
+  LEFT JOIN operations o ON o.event_id = h.event_id
+  LEFT JOIN operation_notes n ON n.event_id = h.event_id
   WHERE a.id = ? AND ${visibleAsset}
     AND (h.kind NOT IN ('ticket_link','ticket_unlink') OR EXISTS (
       SELECT 1 FROM tickets ticket
@@ -334,7 +340,8 @@ relation_out AS (
     NULL AS to_user,NULL AS native_detail,o.occurred_at,
     peer.id AS peer_id,peer.name AS peer_name,peer.asset_tag AS peer_tag,
     json_extract(o.detail,'$.type') AS relation_type,'outgoing' AS direction,
-    NULL AS change_id,NULL AS change_number,NULL AS change_title,NULL AS change_action
+    NULL AS change_id,NULL AS change_number,NULL AS change_title,NULL AS change_action,
+    NULL AS note
   FROM operations o JOIN users u ON ${activeActor}
   JOIN users actor ON actor.id = o.actor_id
   JOIN assets root ON root.id = ? AND ${visibleAssetAs('root')}
@@ -350,7 +357,8 @@ relation_in AS (
     NULL AS to_user,NULL AS native_detail,o.occurred_at,
     peer.id AS peer_id,peer.name AS peer_name,peer.asset_tag AS peer_tag,
     json_extract(o.detail,'$.type') AS relation_type,'incoming' AS direction,
-    NULL AS change_id,NULL AS change_number,NULL AS change_title,NULL AS change_action
+    NULL AS change_id,NULL AS change_number,NULL AS change_title,NULL AS change_action,
+    NULL AS note
   FROM operations o JOIN users u ON ${activeActor}
   JOIN users actor ON actor.id = o.actor_id
   JOIN assets root ON root.id = ? AND ${visibleAssetAs('root')}
@@ -364,7 +372,8 @@ change_history AS (
     NULL AS from_status,NULL AS to_status,NULL AS from_user,NULL AS to_user,
     NULL AS native_detail,o.occurred_at,
     NULL AS peer_id,NULL AS peer_name,NULL AS peer_tag,NULL AS relation_type,NULL AS direction,
-    c.id AS change_id,c.number AS change_number,c.title AS change_title,o.action AS change_action
+    c.id AS change_id,c.number AS change_number,c.title AS change_title,o.action AS change_action,
+    NULL AS note
   FROM ci_change_activity activity
   JOIN operations o ON o.event_id = activity.event_id
   JOIN changes c ON c.id = o.target_id

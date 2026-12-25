@@ -28,6 +28,7 @@ import {
   activeActor, commit, committed, replayed, rows, statement, staffTicket, visibleTicket,
   type Context, type Value,
 } from './store.js';
+import { reasonRecorded } from './audit-notes.js';
 
 export const notificationKinds = [
   'public_reply', 'status_change', 'approval_request', 'support_proposal', 'work_result', 'sla_alert',
@@ -2057,8 +2058,8 @@ export async function supportProposalAction(
     input: [id, version, decision, reason],
     gate, gateArgs: [ctx.actor.id, id, version],
     detail: `json_object('ticketId',?,'proposalId',?,'fromState',?,'state',?,
-      'reason',?,'decision',?,'resultChecksum',?,'external',0)`,
-    detailArgs: [current.ticket_id, id, current.state, state, reason, decision, checksum],
+      'decision',?,'resultChecksum',?,'external',0${reasonRecorded(reason)})`,
+    detailArgs: [current.ticket_id, id, current.state, state, decision, checksum],
     write: (event, now) => {
       const statements: D1PreparedStatement[] = [];
       if (action === 'adopt') {
@@ -2237,8 +2238,8 @@ export async function workJobCreate(ctx: Context, ticketId: string) {
       gate: `SELECT 1 FROM tickets t JOIN users u ON ${activeActor}
         WHERE t.id = ? AND ${staffTicket}`,
       gateArgs: [ctx.actor.id, ticketId],
-      detail: "json_object('ticketId',?,'kind',?,'summary',?, 'external',0)",
-      detailArgs: [ticketId, kind, summary],
+      detail: `json_object('ticketId',?,'kind',?,'external',0${reasonRecorded(summary)})`,
+      detailArgs: [ticketId, kind],
       write: (event, now) => [statement(ctx, `INSERT INTO delivery_work_jobs
         (id,ticket_id,kind,summary,payload,request_hash,state,created_by,next_attempt_at,
          result_event_id,created_at,updated_at)
@@ -2279,8 +2280,8 @@ export async function workJobApprove(ctx: Context, id: string) {
       AND j.state = 'pending_approval' AND ${staffTicket}
       AND j.created_by != u.id AND t.requester_id != u.id`,
     gateArgs: [ctx.actor.id, id, version],
-    detail: "json_object('ticketId',?,'jobId',?,'decision',?,'reason',?)",
-    detailArgs: [current.ticket_id, id, decision, reason],
+    detail: `json_object('ticketId',?,'jobId',?,'decision',?${reasonRecorded(reason)})`,
+    detailArgs: [current.ticket_id, id, decision],
     write: (event, now) => [
       statement(ctx, `UPDATE delivery_work_jobs SET state = ?,approved_by = ?,approved_at = ?,
         approval_reason = ?,next_attempt_at = ?,version = version + 1,updated_at = ?

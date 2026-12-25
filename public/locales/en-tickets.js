@@ -224,6 +224,11 @@ export default {
   // Workflow / reports / misc
   'チケットから記事を作成': 'Create an article from a ticket',
   '修正した内容で再申請しました。': 'The request was resubmitted.',
+  '申請の取消': 'Request cancelled',
+  '再申請': 'Resubmitted',
+  '手動対応': 'Manual handling',
+  '照合': 'Reconcile',
+  '実行': 'Run',
   '申請を取り消しました。': 'Request cancelled.',
   'チケットを更新しました。': 'Ticket updated.',
   '変更は保存しました。最新の内容を読み込めませんでした。': 'Your change was saved, but the latest details could not be loaded.',

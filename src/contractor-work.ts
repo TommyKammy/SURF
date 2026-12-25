@@ -1,6 +1,7 @@
 import { choice, conflict, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
-import { activeActor, commit, committed, replayed, staffTicket, statement, type Context } from './store.js';
+import { activeActor, commit, committed, replayed, rows, staffTicket, statement, type Context } from './store.js';
 import { ticketParticipant, type Company } from './company.js';
+import { noteReadSql, noteWrite, reasonRecorded } from './audit-notes.js';
 import {
   executeOktaContractor,
   simulateContractor,
@@ -63,6 +64,17 @@ function latestTicketSql(okta: boolean) {
     WHERE prior_job.external_id=j.external_id
       AND (prior_job.status IN ('verified','check')
         OR (prior_job.status='ready' AND prior_job.result='retry'))),0))`;
+}
+
+export async function contractWorkRecords(ctx:Context,ticketId:string) {
+  return rows<{event_id:string;mode:string|null;result:string|null;occurred_at:string;
+    actor_id:string;actor:string;reason:string|null}>(statement(ctx,`SELECT o.event_id,
+      json_extract(o.detail,'$.mode') AS mode,json_extract(o.detail,'$.result') AS result,
+      o.occurred_at,o.actor_id,actor.name AS actor,${noteReadSql('o','n','reason')} AS reason
+    FROM operations o JOIN users actor ON actor.id=o.actor_id
+    LEFT JOIN operation_notes n ON n.event_id=o.event_id
+    WHERE o.target_id=? AND o.action='contract.work'
+    ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 100`,ticketId));
 }
 
 export async function contractJob(ctx:Context,id:string) {
@@ -195,8 +207,8 @@ export async function runContract(ctx:Context,id:string) {
           ${okta?'AND EXISTS (SELECT 1 FROM surf_contract_locks l WHERE l.external_id=j.external_id AND l.token=? AND l.expires_at > ?)':''}`,
       gateArgs:[ctx.actor.id,id,version,job.provider_version,expectedLastTicket,expectedStatus,expectedResult,
         ...(okta&&lockToken?[lockToken,Date.now()]:[])],
-      detail:"json_object('requestId',?,'mode',?,'fault',?,'result',?,'reason',?)",
-      detailArgs:[job.request_id,mode,fault,step.result,reason],
+      detail:`json_object('requestId',?,'mode',?,'fault',?,'result',?${reasonRecorded(reason)})`,
+      detailArgs:[job.request_id,mode,fault,step.result],
       write:(event,at)=>{
         const writes:D1PreparedStatement[]=[];
         if (okta) {
@@ -234,6 +246,7 @@ export async function runContract(ctx:Context,id:string) {
           writes.push(statement(ctx,`DELETE FROM surf_contract_locks WHERE external_id=? AND token=?`,
             job.external_id,lockToken));
         }
+        writes.push(...noteWrite(ctx,event,at,reason));
         return writes;
       },
     });

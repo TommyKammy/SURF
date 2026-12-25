@@ -827,11 +827,18 @@ function contractWork(ticket) {
   const result={pending:'実行待ち',confirmed:'照合済み',matched:'既に反映済み',manual_match:'手動対応を照合済み',
     unreachable:'接続失敗',group_pending:'グループ未付与',unknown:'応答なし',retry:'照合済み・未反映',
     disabled:'無効なIDです。再発行には別のIDが必要です。',missing:'対象IDが見つかりません。',superseded:'後続の作業を確認してください。'};
+  const modeLabels={execute:'実行',reconcile:'照合',manual:'手動対応'};
   const verify=job.status!=='ready';
+  const records=Array.isArray(job.records)?job.records:[];
   return `<section class="card padded" data-contract-job data-ticket-section="contract">
     <h2>${e(t(okta?'委託者ID作業（Okta）':'委託者ID作業（模擬）'))}</h2>
     <p>${e(t(job.kind==='issue'?'発行・グループ付与':'無効化'))} · ${e(job.target)}</p>
     <strong>${e(t(result[job.result]))}</strong>
+    ${records.length?`<ol class="approval-history" data-contract-records>${records.map(record=>`<li>
+      <strong>${e(t(modeLabels[record.mode]??record.mode??''))}${record.result?` · ${e(t(result[record.result]??record.result))}`:''}</strong>
+      <small>${e(record.actor)} · ${time(record.occurred_at)}</small>
+      ${record.reason?`<p>${e(record.reason)}</p>`:''}
+    </li>`).join('')}</ol>`:''}
     ${job.status==='verified'?'':`<form id="contract-work" class="form-stack" data-version="${e(job.version)}">
       ${verify?'<input type="hidden" name="mode" value="reconcile">':`
         ${field('処理',select('mode',job.result==='retry'?{execute:'再実行',manual:'手動対応'}:{execute:'実行'},'execute'))}

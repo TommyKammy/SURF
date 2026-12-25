@@ -2,6 +2,7 @@ import { commitSubmission, type SubmissionContext } from './draft-submission.js'
 import { notSubmitter } from './request-access.js';
 import { conflict, field, forbidden, integer, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
+import { noteWrite, reasonRecorded } from './audit-notes.js';
 import { ticketParticipant } from './company.js';
 import { resolveWorkflowRoute, type ApprovalWorkflow, type Directory } from './catalog-publication.js';
 
@@ -125,12 +126,13 @@ export async function cancelHeld(ctx:Context,id:string) {
     action:'catalog.cancel',target:id,input,
     gate:"SELECT 1 FROM surf_manager_queue WHERE id=? AND requester_id=? AND version=? AND state='routing'",
     gateArgs:[id,ctx.actor.id,version],
-    detail:"json_object('from','routing','state','cancelled','reason',?)",detailArgs:[reason],
+    detail:`json_object('from','routing','state','cancelled'${reasonRecorded(reason)})`,
     write:(event,at)=>[
       statement(ctx,`UPDATE surf_manager_queue SET state='cancelled',updated_at=?,finish_event=?,version=version+1
         WHERE id=? AND ${committed}`,at,event,id,event),
       statement(ctx,`UPDATE catalog_requests SET workflow_state='cancelled',state='cancelled',updated_at=?,version=version+1
         WHERE id=? AND workflow_state='routing' AND ${committed}`,at,id,event),
+      ...noteWrite(ctx,event,at,reason),
     ],
   }));
 }

@@ -37,9 +37,12 @@ function href(value) {
 }
 
 function auditPanel(event) {
-  let detail = event.detail;
-  try { detail = JSON.stringify(JSON.parse(event.detail), null, 2); } catch { /* show raw */ }
+  let parsed = null;
+  try { parsed = JSON.parse(event.detail); } catch { /* show raw */ }
+  const detail = parsed !== null && typeof parsed === 'object'
+    ? JSON.stringify(parsed, null, 2) : event.detail;
   const target = href(event.target_link);
+  const recorded = parsed !== null && typeof parsed === 'object' && parsed.reasonRecorded === true;
   const english = document.documentElement.lang === 'en';
   const fields = [
     [english ? 'Actor ID' : '実行者ID', event.actor_id],
@@ -47,10 +50,14 @@ function auditPanel(event) {
     [english ? 'Delegated by' : '委任元ID', event.delegated_from],
     [english ? 'Decision' : '決裁結果', event.decision],
   ].filter(([,value]) => value).map(([key,value]) => `<dt>${key}</dt><dd>${e(value)}</dd>`).join('');
+  const notice = recorded
+    ? `<div class="impact-box" role="note" data-reason-recorded>${e(t('理由は対象の業務記録に保存されています。'))}${target
+      ? ` <a href="${e(target)}">${e(t('対象の業務記録'))}</a>` : ''}</div>`
+    : '';
   return `<dl>${fields}<dt>${e(t('対象ID'))}</dt><dd>${target
     ? `<a href="${e(target)}">${e(event.target_id)}</a>` : e(event.target_id)}</dd>
     <dt>${e(t('相関ID'))}</dt><dd>${e(event.correlation_id)}</dd>
-    <dt>${e(t('ポリシー版'))}</dt><dd>${e(event.policy_revision)}</dd></dl><pre>${e(detail)}</pre>`;
+    <dt>${e(t('ポリシー版'))}</dt><dd>${e(event.policy_revision)}</dd></dl>${notice}<pre>${e(detail)}</pre>`;
 }
 
 export async function render() {

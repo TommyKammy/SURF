@@ -414,6 +414,7 @@ export function changePanel(change, context = {}, user = {}) {
       <dt>実施担当</dt><dd>${esc(change.owner?.name ?? '')}</dd>
       <dt>指名承認者</dt><dd>${esc(change.approver?.name ?? '')}</dd>
       <dt>事後レビュー担当</dt><dd>${esc(change.reviewer?.name ?? '')}</dd>
+      ${change.cancelReason ? `<dt>取消理由</dt><dd class="body-text">${esc(change.cancelReason)}</dd>` : ''}
       <dt>対象資産</dt><dd>${assets}</dd>
       <dt>起点チケット</dt><dd>${ticket}</dd>
     </dl>`)}

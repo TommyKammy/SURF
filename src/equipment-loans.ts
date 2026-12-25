@@ -2,6 +2,7 @@ import {ticketParticipant} from './company.js';
 import type {FulfillmentPlan} from './fulfillment.js';
 import {choice,conflict,field,forbidden,integer,invalid,json,jsonInput,missing} from './http.js';
 import {activeActor,commit,committed,replayed,rows,staffTicket,statement,visibleTicket,type Context} from './store.js';
+import {noteWrite,reasonRecorded} from './audit-notes.js';
 
 const kinds=['pc','mobile','peripheral'] as const;
 const singles=new Map([['trial-laptop','pc'],['trial-mobile','mobile'],['trial-peripheral','peripheral']]);
@@ -127,11 +128,11 @@ export async function moveEquipment(ctx:Context,id:string) {
            ${mode==='withdraw' ? "a.status='in_use' AND a.assigned_user_id=t.requester_id" :
              "a.status='in_stock' AND a.assigned_user_id IS NULL"}`}`,
     gateArgs:[ctx.actor.id,id,kind,version,line.state,line.method,line.status,line.requester_id,asset.id,asset.version],
-    detail:`json_object('assetId',?,'kind',?,'from',?,'to',?,'reason',?,
+    detail:`json_object('assetId',?,'kind',?,'from',?,'to',?,
       'previousLocation',(SELECT location FROM assets WHERE id=?),'location',?,
       'previousDepartment',(SELECT department FROM surf_equipment WHERE asset_id=?),
-      'assignedDepartment',(SELECT department FROM users WHERE id=?))`,
-    detailArgs:[asset.id,kind,line.state,to,reason,asset.id,location,asset.id,assignee],
+      'assignedDepartment',(SELECT department FROM users WHERE id=?)${reasonRecorded(reason ?? '')})`,
+    detailArgs:[asset.id,kind,line.state,to,asset.id,location,asset.id,assignee],
     write:(event,at)=>[
       statement(ctx,`UPDATE surf_loans SET state=?,asset_id=?,version=version+1,last_event=?,updated_at=?
         WHERE parent=? AND kind=? AND ${committed}`,to,released?null:asset.id,event,at,id,kind,event),
@@ -143,6 +144,7 @@ export async function moveEquipment(ctx:Context,id:string) {
         from_user_id,to_user_id,detail,occurred_at) SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ${committed}`,
         crypto.randomUUID(),asset.id,assignee || mode==='withdraw'?'assigned':'updated',ctx.actor.id,event,
         asset.status,status,asset.assigned_user_id,assignee,JSON.stringify({movement:mode}),at,event),
+      ...noteWrite(ctx,event,at,reason ?? ''),
     ],
   });
   return json(result);

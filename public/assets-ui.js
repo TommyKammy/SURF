@@ -1146,8 +1146,9 @@ function historyItem(entry, context) {
   const label = entry.kind === 'change'
     ? (changeActionLabel(detail.action) || l('historyChange'))
     : l(historyKey[entry.kind] ?? entry.kind);
+  const reason = typeof detail.reason === 'string' && detail.reason ? `<p>${e(detail.reason)}</p>` : '';
   return `<li><strong>${e(label)}</strong>
-    <small>${e(entry.actor ?? '')} · ${time(entry.occurred_at)}</small>${body}</li>`;
+    <small>${e(entry.actor ?? '')} · ${time(entry.occurred_at)}</small>${body}${reason}</li>`;
 }
 
 function historyTime(entry) {
