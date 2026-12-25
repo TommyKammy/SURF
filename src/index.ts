@@ -54,6 +54,7 @@ import { restoreReportRoute } from './restore-report.js';
 import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
+import { developmentSettings } from './environment.js';
 
 const staticFile = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|css|svg|png|ico|webmanifest|json|woff2?)$/;
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -277,6 +278,9 @@ export default {
     const host = request.headers.get('host');
     if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(url.host) ||
       (host !== null && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host))) return new Response(null, { status: 421 });
+    if (developmentSettings(env).length > 0) {
+      return harden(json({ code: 'ENVIRONMENT_NOT_ALLOWED', message: 'この環境では起動できない設定です。' }, 503));
+    }
     if (url.pathname.startsWith('/policy-ocr/')) {
       if (!env.POLICY_OCR_ASSETS || !['GET','HEAD'].includes(request.method)) return harden(new Response(null, {status:404}));
       // Never forward cookies, request bodies or query strings to the local file service.

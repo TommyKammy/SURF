@@ -35,9 +35,9 @@ Node.js 24、OpenSSL または LibreSSL が必要。リポジトリ直下で実�
 
 ```sh
 npm run build
-node --test test/summary-transfer.test.mjs test/company.test.mjs
+SURF_ENVIRONMENT=development node --test test/summary-transfer.test.mjs test/company.test.mjs
 # 独立した受信環境を使う場合のみ。ローカル Docker と取得済みの node:24-alpine が必要
-node --test test/summary-transfer-docker.mjs
+SURF_ENVIRONMENT=development node --test test/summary-transfer-docker.mjs
 ```
 
 [結合試験](../test/summary-transfer.test.mjs) は同じテストプロセス内で合成会社・利用先、証明書、各種拒否と失敗を検証する。独立ケースの間で試験用履歴の時刻を動かす。[隔離試験](../test/summary-transfer-docker.mjs) はホスト側に一時 SURF と単発ジョブ、Linux コンテナ側に専用受信処理を置き、実時間で停止・復帰を測る。ホスト側に公開する試験ポートは 127.0.0.1 のみ。受信側の一時ファイルは tmpfs に置き、リポジトリや A の鍵をマウントしない。試験 CA を端末に登録しない。試験後にコンテナと一時ディレクトリを破棄する。

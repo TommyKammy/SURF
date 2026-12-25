@@ -67,7 +67,7 @@ mkdir -p .local
 D="$(mktemp -d "$PWD/.local/lookup.XXXXXXXX")"
 echo "$D"
 node local/case-client.mjs alpha pilot-01 watch group helpdesk incident.read,request.read 2027-01-15T00:00:00Z 30 "$D/client.key" requester > "$D/clients.json"
-SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_INTAKE=1 SURF_PERSIST="$D/data" SURF_PORT=8811 node local/start.mjs
+SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_INTAKE=1 SURF_PERSIST="$D/data" SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 生成した設定の `grant.mode` は `delegated`、`viewerId` は `requester`。本設定は本人ごとに異なるクライアントIDと鍵を使用する。`group` でも本人の案件閲覧権限を毎回検証する。連携元が確定した案件だけに絞る場合は `linked` にする。未割当、混在区分、代理、移管先が権限外の案件などは[個票の対象条件](../docs/external-api.md)も適用される。
@@ -107,7 +107,7 @@ mv "$HOME/Downloads/surf-pilot-01.json" "$D/viewer.json"
 }
 ```
 
-`tools/list` に上記の4件だけが出ることを確認し、閲覧できる案件IDで単件照会、または引数なしの `list_incidents` / `list_service_requests` で一覧照会を試す。Incidentは本人が作成し窓口が受付済みのもの、申請は本人が提出したものを使う。外部参照は[起票候補の確定](incident-proposals.md)または[本人による提出](request-drafts.md)で登録される。自動試験は `npm run build && node --test test/case-mcp.test.mjs`。専用プロセスを自動で起動し、一時的な会社DBで両経路を比較する。
+`tools/list` に上記の4件だけが出ることを確認し、閲覧できる案件IDで単件照会、または引数なしの `list_incidents` / `list_service_requests` で一覧照会を試す。Incidentは本人が作成し窓口が受付済みのもの、申請は本人が提出したものを使う。外部参照は[起票候補の確定](incident-proposals.md)または[本人による提出](request-drafts.md)で登録される。自動試験は `npm run build && SURF_ENVIRONMENT=development node --test test/case-mcp.test.mjs`。専用プロセスを自動で起動し、一時的な会社DBで両経路を比較する。
 
 ## 障害対応と停止
 

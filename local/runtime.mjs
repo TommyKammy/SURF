@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { indexClauses } from '../src/policy-clauses.ts';
+import { developmentSettings } from '../src/environment.ts';
 import { splitSqlStatements } from './sql-statements.mjs';
 import { checkCompany, companyOptions, upgradeCompany } from './company.mjs';
 
@@ -36,10 +37,15 @@ async function apply(db, file, version) {
 
 export async function start({
   company: companyInput,
+  environment = process.env.SURF_ENVIRONMENT,
   port = 0, persist = false, embeddings = false, modules, modulesRoot, assist, outboundService, qualityReport, monitorDemo=false, dialogComparison,
   migrationsDir = new URL('../migrations/', import.meta.url),
   chatSigningSecret = process.env.SURF_CHAT_SIGNING_SECRET,
 } = {}) {
+  let normalizedEnvironment;
+  if (environment === undefined || environment === '') normalizedEnvironment = 'production';
+  else if (environment === 'development' || environment === 'production') normalizedEnvironment = environment;
+  else throw new Error('Invalid SURF_ENVIRONMENT');
   const company = companyInput === undefined ? undefined : companyOptions(companyInput);
   const workerModules = modules ?? [{ type: 'ESModule', path: root + 'dist/index.js' }];
   const workerModulesRoot = modulesRoot ?? (modules === undefined ? root + 'dist' : root);
@@ -52,6 +58,22 @@ export async function start({
   // attachment key it is random for each process unless it is given, so only
   // a local sender started with the same SURF_CHAT_SIGNING_SECRET can sign.
   const chatSecret = chatSigningSecret || randomBytes(32).toString('hex');
+  const bindings = {
+    ...(monitorDemo && outboundService ? { SURF_MONITOR_DEMO:'1' } : {}),
+    ...(monitorDemo && outboundService && dialogComparison ? { SURF_DIALOG_COMPARISON:JSON.stringify(dialogComparison) } : {}),
+    ...(qualityReport ? { SURF_QUALITY_REPORT: JSON.stringify(qualityReport) } : {}),
+    ...(company ? { SURF_COMPANY: JSON.stringify({...company,caseCursorSecret:randomBytes(32).toString('hex')}) } : persist ? { SURF_UNSCOPED_PERSISTENCE:'1' } : {}),
+    ATTACHMENT_SIGNING_KEY: company ? randomBytes(32).toString('hex') : attachmentSigningKey,
+    CHAT_SIGNING_SECRET: company ? randomBytes(32).toString('hex') : chatSecret,
+    ...(assist?.enabled ? {
+      OPENAI_API_KEY: assist.openai || '', OPENCODE_GO_API_KEY: assist['opencode-go'] || '',
+    } : {}),
+    SURF_ENVIRONMENT: normalizedEnvironment,
+  };
+  const blocked = developmentSettings(bindings);
+  if (blocked.length) {
+    throw new Error(`本番環境では開発用の設定を使えません（${blocked.join('、')}）。開発で使う場合は SURF_ENVIRONMENT=development を指定し、npm run dev などの開発用コマンドを使用してください。環境の宣言は docs/environments.md にあります。`);
+  }
   const native=embeddings===true && process.platform==='darwin' ? localEmbeddings() : null;
   const vectorService=native?.service ?? (typeof embeddings==='function' ? embeddings : undefined);
   const mf = new Miniflare({ ...convertV4MiniflareOptions({
@@ -68,17 +90,7 @@ export async function start({
     // Without a persistence path Miniflare keeps this bucket for the lifetime
     // of the process. With one, D1 and R2 are stored side by side.
     r2Buckets: { ATTACHMENTS: 'surf-attachments-local' },
-    bindings: {
-      ...(monitorDemo && outboundService ? { SURF_MONITOR_DEMO:'1' } : {}),
-      ...(monitorDemo && outboundService && dialogComparison ? { SURF_DIALOG_COMPARISON:JSON.stringify(dialogComparison) } : {}),
-      ...(qualityReport ? { SURF_QUALITY_REPORT: JSON.stringify(qualityReport) } : {}),
-      ...(company ? { SURF_COMPANY: JSON.stringify({...company,caseCursorSecret:randomBytes(32).toString('hex')}) } : persist ? { SURF_UNSCOPED_PERSISTENCE:'1' } : {}),
-      ATTACHMENT_SIGNING_KEY: company ? randomBytes(32).toString('hex') : attachmentSigningKey,
-      CHAT_SIGNING_SECRET: company ? randomBytes(32).toString('hex') : chatSecret,
-      ...(assist?.enabled ? {
-        OPENAI_API_KEY: assist.openai || '', OPENCODE_GO_API_KEY: assist['opencode-go'] || '',
-      } : {}),
-    },
+    bindings,
     resourcePersistencePath: persist || undefined,
     assets: {
       directory: root + 'public',

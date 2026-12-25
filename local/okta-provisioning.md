@@ -27,7 +27,7 @@ SURF_OKTA_PROVISIONING='{
   "activateOnCreate":true,
   "timeoutMs":5000
 }' \
-node local/start.mjs
+SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 実テナントのトークンや利用者情報はコマンドライン・リポジトリ・チャットに残さない。検証には合成テナントまたはローカルのスタブだけを使う。

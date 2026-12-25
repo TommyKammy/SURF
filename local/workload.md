@@ -38,7 +38,7 @@
 
 ```sh
 node local/workload.mjs local/workload-example.json
-node --test test/workload.test.mjs
+SURF_ENVIRONMENT=development node --test test/workload.test.mjs
 ```
 
 |出力|意味|
@@ -63,7 +63,7 @@ Phase 4.7-8 から、`provisional` が `true` の間は100件換算の3項目と
 ```sh
 npm run build
 SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  node --test --test-reporter=tap test/workload-baseline.mjs
+  SURF_ENVIRONMENT=development node --test --test-reporter=tap test/workload-baseline.mjs
 ```
 
 各 `SURF_WORKLOAD` 行に役割別の操作列、回答案の引受前後の有無、担当者が返信・質問の編集で追加した文字数、画面待ちのミリ秒、終了状態を出す。ログイン、案件選択、記事の事前準備は除く。引用元と手順を既知とするので検索・読解の作業は含まれない。担当者が応対する前の未回答・有人希望では、その時点までの操作だけが分かる。観測時点で未解決の案件を0工数で完了した扱いにしない。
@@ -106,14 +106,14 @@ SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
 ```sh
 npm run build
 SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  node --test --test-reporter=tap test/proposal-queue.test.mjs
+  SURF_ENVIRONMENT=development node --test --test-reporter=tap test/proposal-queue.test.mjs
 ```
 
 `SURF_PROPOSAL` の `queue` は候補を開いてグループが現れるまで、`review` は保存して最終確認が出るまで、`create` は代理起票して詳細に受付時の分類が出るまでのミリ秒。ブラウザの操作と約5ミリ秒間隔の表示確認を含む。選択の保持を確かめるために代理起票の確認画面から一度修正へ戻り、再度保存してから確定する。2件目の判断や通知の模擬配送は計測外。実運用では別途、本人確認、案件の照合、起票後の連絡に要した時間、誤った紐付けと重複起票の件数を確認する。
 
 ### 回答準備・再送・引き継ぎの回帰確認
 
-[業務経路の回帰試験](../test/helpdesk-workload.test.mjs)は一時DBで実行する。Chrome実行環境を設定し、ビルド後に `node --test test/helpdesk-workload.test.mjs` を実行して、スキップがないことを確認する。
+[業務経路の回帰試験](../test/helpdesk-workload.test.mjs)は一時DBで実行する。Chrome実行環境を設定し、ビルド後に `SURF_ENVIRONMENT=development node --test test/helpdesk-workload.test.mjs` を実行して、スキップがないことを確認する。
 
 - 専用受付では類似した製品名を区別し、以前の回答案の失効、再作成、担当交代を照合する。
 - Teams模擬受付では送信直前と書き込み直後の通信失敗を再現する。再読み込みを挟んだ再試行は1件に保ち、確認後の新しい送信、宛先や本文の変更を区別する。

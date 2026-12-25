@@ -15,7 +15,8 @@ mkdir -p .local
 D="$(mktemp -d .local/proposal-trial.XXXXXXXX)"
 node local/case-client.mjs alpha watch-job watch linked helpdesk proposal.create,proposal.read,incident.read 2027-01-15T00:00:00Z 30 "$D/watch.key" > "$D/clients.json"
 SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_INTAKE=1 SURF_PROPOSAL_INTAKE=open \
-  SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_PERSIST="$D/data" SURF_PORT=8811 node local/start.mjs
+  SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_PERSIST="$D/data" SURF_PORT=8811 \
+  SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 - `demo` は合成アカウントで確認画面を試すための構成。利用者の画面に入れない `locked` でも、有効な会社設定があれば機械用の受付・照合は動作する。人の確認経路を用意する前に実運用の受付を開けない。

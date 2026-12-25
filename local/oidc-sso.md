@@ -22,7 +22,7 @@ SURF_OIDC='{
   "requireVerifiedEmail":true,
   "clockSkewSeconds":60
 }' \
-node local/start.mjs
+SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 実テナントのシークレットや利用者情報はコマンドライン・リポジトリ・チャットに残さない。検証には `mock-idp` の合成テナントだけを使う。

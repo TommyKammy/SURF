@@ -277,7 +277,7 @@ async function main() {
           `--test-reporter-destination=${tapFile}`,
           ...selected,
         ],
-        { cwd: repoRoot, stdio: 'inherit', env: process.env },
+        { cwd: repoRoot, stdio: 'inherit', env: { ...process.env, SURF_ENVIRONMENT: 'development' } },
       );
       child.once('error', rejectExit);
       child.once('exit', (code, signal) => {

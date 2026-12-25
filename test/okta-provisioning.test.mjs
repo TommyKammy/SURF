@@ -574,6 +574,7 @@ test('start.mjs rejects SURF_OKTA_PROVISIONING without SURF_COMPANY_ID', async t
   const dir = await temporary(t);
   const env = {
     ...process.env,
+    SURF_ENVIRONMENT: 'development',
     SURF_PORT: '0',
     SURF_PERSIST: dir,
     SURF_OKTA_PROVISIONING: JSON.stringify({
@@ -1101,6 +1102,7 @@ test('start.mjs keeps invalid JSON secret values out of stdout and stderr', asyn
   const secret = 'SECRET-OKTA-TOKEN-FRAGMENT-0123456789';
   const env = {
     ...process.env,
+    SURF_ENVIRONMENT: 'development',
     SURF_COMPANY_ID: 'alpha',
     SURF_COMPANY_MODE: 'demo',
     SURF_PORT: '0',

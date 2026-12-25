@@ -10,7 +10,7 @@ Node.js 24 と合成データを使う。以下の自動試験は一時的な会
 
 ```sh
 npm run build
-node --test test/request-drafts.test.mjs test/catalog.test.mjs test/phase3-approval.test.mjs
+SURF_ENVIRONMENT=development node --test test/request-drafts.test.mjs test/catalog.test.mjs test/phase3-approval.test.mjs
 ```
 
 手動で試す場合は、使い捨て環境で専用キーを発行する。有効期限は未来の UTC を指定する。秘密値はファイルから読み、URL やコマンドラインに書かない。
@@ -22,7 +22,7 @@ D="$(mktemp -d .local/draft-trial.XXXXXXXX)"
 echo "$D"
 node local/case-client.mjs alpha monitor watch linked helpdesk catalog.read,draft.create,draft.read,request.read 2027-01-15T00:00:00Z 30 "$D/monitor.key" > "$D/clients.json"
 export SURF_REQUEST_DRAFTS='[{"client":"monitor","itemId":"trial-laptop","mode":"open","fields":["device","start","delivery"],"recipients":[{"ref":"r-001","userId":"requester","department":"総務"}]}]'
-SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_PERSIST="$D/data" SURF_PORT=8811 node local/start.mjs
+SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_PERSIST="$D/data" SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
 別端末でリポジトリのルートを開き、`D` に先ほど表示されたパスを設定する。次の例のローカル管理者ログインは、合成品目の初回公開に限る。連携サービスには管理者権限を付けない。

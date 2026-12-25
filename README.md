@@ -32,6 +32,8 @@ npm run dev
 
 初回起動時のみ合成データを投入します。変更は `.local/data/` に保存されます。通常の停止は Ctrl+C です。ポートを変更する場合は `SURF_PORT=8795 npm run dev` で起動できます。リッスン先は常に `127.0.0.1` です。検証用アカウントにはパスワードがないため、入力は合成データに限ります。
 
+どの環境で、どのデータを使ってよいかは[環境の宣言](docs/environments.md)で決めています。環境の種類は `SURF_ENVIRONMENT` で指定します。値は `development` と `production` の2つで、指定がなければ `production` とみなします。`production` では、パスワードのない検証用アカウントなど開発用の設定が1つでも有効なら起動しません。`npm run dev` などのコマンドは `development` を指定済みです。`node` で直接起動するときは、先頭に `SURF_ENVIRONMENT=development` を付けます。
+
 画面ファイルを更新したら、起動中のサーバーを停止して `npm run dev` で再起動します。Miniflareが静的アセットのETagを更新し、ブラウザの通常の再読み込みで新しい画面を取得できます。
 
 SLA期限スキャン・模擬配送・承認済み作業の自動処理は、既定で60秒（60000ms）間隔です。間隔を明示する場合は `SURF_OPERATIONS_INTERVAL_MS=10000 npm run dev` を使います。配送ランナーを直接起動する場合は `node local/delivery-runner.mjs --interval 10000` で同じように上書きできます。
@@ -657,7 +659,7 @@ npm run assist:ocr-quality
 
 **処理範囲**　原本は4 MiB、本文は UTF-8 で400 KB、自動抽出は30ページまで。文字がない、文字化けの代替記号がある、画像を含み空白を除いて32文字未満、または縦横600ピクセル以上の画像を含み160文字未満のページを OCR の候補とします。描画は260 dpi、最大1,000万画素、各辺8,192ピクセル以内です。長い文字層とスキャンの混在では画像の内容を見落とす場合があります。抽出できない場合は、読み取り権限のある原本と確認済みの本文ファイルを使ってください。
 
-**配信と検証**　PDF の選択時だけ PDF.js を読み込み、OCR が必要なときだけワーカーと学習データを同一オリジンから取得します。OCR のために文書を外部サービスや AI に送る処理はありません。WebAssembly は専用ワーカー2本で許可しています。ブラウザ統合テストは Chrome の実行ファイルと OCR 用の依存を準備して `npm run build` 後に `node --test test/policy-ocr-ui.test.mjs` で実行できます。
+**配信と検証**　PDF の選択時だけ PDF.js を読み込み、OCR が必要なときだけワーカーと学習データを同一オリジンから取得します。OCR のために文書を外部サービスや AI に送る処理はありません。WebAssembly は専用ワーカー2本で許可しています。ブラウザ統合テストは Chrome の実行ファイルと OCR 用の依存を準備して `npm run build` 後に `SURF_ENVIRONMENT=development node --test test/policy-ocr-ui.test.mjs` で実行できます。
 
 ### Phase 27 PDF 原本と本文をページ単位で照合する
 
@@ -779,7 +781,7 @@ Web で依頼者が起票時に「規程の検索に必要な確認質問を受�
 - **自動返信**　記事の検索から投稿までの間に公開記事や規程の状態が変わった場合、その回の記事の自動投稿を保留します。外部 AI の判定中に無関係な記事が公開された場合も保留します。
 - **返信後**　確認画面の表示時と確定時に、元の問い合わせに対する記事・規程の一致を再検査します。失効や競合があれば「担当者に依頼」だけを表示し、ヘルプデスクで受け付けます。自己解決、初回応答 SLA の免除、自動転送は行いません。返信後に無関係な記事を追加しても、根拠が有効なら自己解決できます。
 
-回帰テストは `npm run build` の後、`node --test test/assist-source-safety.test.mjs test/assist-auto-reply.test.mjs test/assist-followup-ui.test.mjs test/policy-followup-ui.test.mjs` で実行できます。画面テストには Chrome を使用します。
+回帰テストは `npm run build` の後、`SURF_ENVIRONMENT=development node --test test/assist-source-safety.test.mjs test/assist-auto-reply.test.mjs test/assist-followup-ui.test.mjs test/policy-followup-ui.test.mjs` で実行できます。画面テストには Chrome を使用します。
 
 ### Phase 36 有人対応の通知と過去の SLA 集計
 

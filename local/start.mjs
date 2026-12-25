@@ -74,7 +74,13 @@ const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
 // The coding subscription is reserved for the isolated development trial.
 const { enabled, openai } = company ? { enabled:false } : assistConfig();
 const { mf, url } = await start({ port, persist, company, embeddings:!company && process.env.SURF_POLICY_EMBEDDINGS!=='0',
-  qualityReport: company ? undefined : await loadQualityReport(), assist: { enabled, openai } });
+  qualityReport: company ? undefined : await loadQualityReport(), assist: { enabled, openai } })
+  .catch((error) => {
+    // A refused environment is an expected outcome: show the reason, not a stack.
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+const development = process.env.SURF_ENVIRONMENT === 'development';
 let child = null;
 let restartTimer = null;
 let stopping = false;
@@ -130,7 +136,7 @@ async function shutdown() {
   process.exit(0);
 }
 
-console.log(`SURF ITSM  |  ${url.origin}  |  ローカルデモ${company ? ' / ' + company.id + ' / ' + company.mode : ''}`);
+console.log(`SURF ITSM  |  ${url.origin}  |  ${development ? 'ローカルデモ' : '本番'}${company ? ' / ' + company.id + ' / ' + company.mode : ''}  |  ${development ? 'development' : 'production'}`);
 const runnerStopped = normalizedCompany?.mode === 'locked'
   ? '会社別の locked モードにより停止中'
   : normalizedCompany?.oidc?.disableLocalLogin
