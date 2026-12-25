@@ -18,6 +18,7 @@ import { build } from 'esbuild';
 import { compareSnapshots, withPersistence } from '../local/backup-snapshot.mjs';
 import { createBackup, verifyBackup } from '../local/backup.mjs';
 import { restoreBackup } from '../local/restore.mjs';
+import { applyAccessApply, exportAccessLedger, planAccessApply } from '../local/restore-access.mjs';
 import { splitSqlStatements } from '../local/sql-statements.mjs';
 import { pathExists, sha256Hex } from '../local/backup-common.mjs';
 
@@ -547,6 +548,8 @@ test('a pre-migration D1 generation backs up, restores, and starts with the new 
   const created = await createBackup({
     source: legacySource, destination: legacyBackup, label: 'legacy schema',
   });
+  const legacyLedger = join(base, 'legacy-access-ledger.json');
+  await exportAccessLedger({ source: legacySource, out: legacyLedger });
   const logical = created.manifest.logical;
   assert.equal(logical.database.quick_check.ok, true);
   assert.equal(logical.attachments.present, false);
@@ -571,6 +574,13 @@ test('a pre-migration D1 generation backs up, restores, and starts with the new 
     .filter((name) => name.startsWith('_cf_') || name.startsWith('sqlite_')), []);
 
   const restored = await restoreBackup({ backup: legacyBackup, target: legacyTarget });
+  const legacyPlan = await planAccessApply({
+    data: restored.data, ledger: legacyLedger, actor: 'admin',
+  });
+  const legacyApplied = await applyAccessApply({
+    data: restored.data, ledger: legacyLedger, actor: 'admin', confirm: legacyPlan.plan_sha256,
+  });
+  assert.equal(legacyApplied.ok, true);
   assert.equal(restored.report.status, 'verified');
   assert.equal(restored.report.summary.failed, 0);
   assert.equal(restored.report.summary.schema_applied, true);

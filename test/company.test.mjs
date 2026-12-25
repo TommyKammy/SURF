@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { seal, unseal, recover, disposition, preserveAudit, verifyAuditCopy } from '../local/company-vault.mjs';
+import { applyAccessApply, exportAccessLedger, planAccessApply } from '../local/restore-access.mjs';
 import { join } from 'node:path';
 import { build } from 'esbuild';
 import { issueCaseClient } from '../local/case-client.mjs';
@@ -350,6 +351,8 @@ test('offline audit and recovery authenticate company, purpose and bytes, and re
   await assert.rejects(preserveAudit(evidence),/mismatch/);
   await assert.rejects(recover({...config,input:audit,target}),/authenticate/);
   await seal({...config,source,kind:'backup',output:input});
+  const ledger = join(root,'access-ledger.json');
+  await exportAccessLedger({source,out:ledger,company:'alpha'});
   const bytes = await readFile(input);
   assert.equal(bytes.includes(s.title),false);
   await assert.rejects(recover({...config,company:'bravo',input,target}),/authenticate/);
@@ -362,6 +365,9 @@ test('offline audit and recovery authenticate company, purpose and bytes, and re
   t.diagnostic(JSON.stringify({ms:result.elapsedMs,age:result.snapshotAgeAtStartMs,...result.summary}));
   assert.equal(result.summary.failed,0);
   assert.equal(result.summary.warnings,0);
+  const accessPlan = await planAccessApply({data:result.data,ledger,actor:'admin',company:'alpha'});
+  const accessApplied = await applyAccessApply({data:result.data,ledger,actor:'admin',company:'alpha',confirm:accessPlan.plan_sha256});
+  assert.equal(accessApplied.ok,true);
   const restored = await site(t,'alpha',{},result.data);
   assert.equal((await restored.call('me',s.admin)).status,401);
   const cookie = await restored.login('requester');
@@ -479,7 +485,10 @@ test('case audit data and the restored installation preserve scope without stori
   assert.ok(!JSON.stringify(records).includes(key));
   assert.doesNotMatch(JSON.stringify(records),/sample-hidden|vault-private-sample/);
   await seal({...config,source,kind:'backup',output:dir+'/backup.enc'});
+  await exportAccessLedger({source,out:dir+'/access-ledger.json',company:'alpha'});
   const {data}=await recover({...config,input:dir+'/backup.enc',target});
+  const accessPlan=await planAccessApply({data,ledger:dir+'/access-ledger.json',actor:'admin',company:'alpha'});
+  assert.equal((await applyAccessApply({data,ledger:dir+'/access-ledger.json',actor:'admin',company:'alpha',confirm:accessPlan.plan_sha256})).ok,true);
   const app=await site(t,'alpha',{mode:'locked'},data);
   assert.equal((await fetch(app.origin+'/api/v1/external/incidents',{headers:{authorization:'Bearer '+key}})).status,404);
   await app.close();

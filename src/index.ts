@@ -314,7 +314,7 @@ export default {
       }
       // The loopback listener can become reachable before launcher checks finish.
       if (!company && env.SURF_UNSCOPED_PERSISTENCE &&
-          await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_company'").first()) {
+          await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('surf_company','surf_restore_pending')").first()) {
         return harden(json({code:'COMPANY_NOT_READY'},503));
       }
       if (scimPath.test(url.pathname)) {

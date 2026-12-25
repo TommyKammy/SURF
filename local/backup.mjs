@@ -13,12 +13,12 @@ import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   BACKUP_DATA_DIR, BACKUP_FORMAT, BACKUP_FORMAT_VERSION, BACKUP_MANIFEST_FILE,
-  BACKUP_STATE_FILE, BackupError, copyExpectedFiles, digestJson, ensureHomePath, filesDigest,
-  isDirectory, pathExists, readJson, readJsonWithHash, safeRelative, scanTree,
-  verifyExpectedFiles, writeJsonAtomic,
+  BACKUP_STATE_FILE, BackupError, RESTORE_PENDING_FILE, RESTORE_PENDING_TABLE,
+  copyExpectedFiles, digestJson, ensureHomePath, filesDigest, isDirectory, pathExists,
+  readJson, readJsonWithHash, safeRelative, scanTree, verifyExpectedFiles, writeJsonAtomic,
 } from './backup-common.mjs';
 import {
-  DEFAULT_D1_NAME, DEFAULT_R2_BUCKET, compareSnapshots, inspectDataDirectory,
+  DEFAULT_D1_NAME, DEFAULT_R2_BUCKET, compareSnapshots, inspectDataDirectory, withDataCopy,
 } from './backup-snapshot.mjs';
 
 function inside(parent, child) {
@@ -86,6 +86,18 @@ export async function createBackup({
   if (!await isDirectory(sourceRoot)) {
     throw new BackupError('SOURCE_MISSING', `バックアップ元が見つかりません: ${sourceRoot}`);
   }
+  if (await pathExists(join(sourceRoot, RESTORE_PENDING_FILE))) {
+    throw new BackupError('SOURCE_PENDING',
+      '保留中のデータからはバックアップも権限の控えも作れません。');
+  }
+  await withDataCopy(sourceRoot, { d1Name, r2Bucket }, async ({ db }) => {
+    if (await db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+    ).bind(RESTORE_PENDING_TABLE).first()) {
+      throw new BackupError('SOURCE_PENDING',
+        '保留中のデータからはバックアップも権限の控えも作れません。');
+    }
+  });
 
   const sourceFiles = await scanTree(sourceRoot);
   const sourceTreeSha256 = filesDigest(sourceFiles);

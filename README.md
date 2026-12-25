@@ -1063,11 +1063,52 @@ npm run chat:drill
 ```sh
 node local/backup.mjs create --source .local/data --out .local/backups/before-update
 node local/backup.mjs verify --backup .local/backups/before-update
+```
+
+復元には、バックアップの後の取消と削除を記録した「権限の控え」も必要です。控えには、利用者や権限の状態と、残っているデータのIDが入ります。氏名、メール、件名、本文、理由、セッションは入りません。
+
+- 復元の直前に、それまで使っていたデータから作ります。サーバーを停止してから実行します。
+- 元のデータが壊れると作れないため、権限を取り消した後や定期的にも作り、バックアップとは別の場所に保管します。
+- 復元には、最も新しい控えを使います。控えを作った後の取消と削除は反映できません。
+
+```sh
+node local/restore-access.mjs export --source .local/data --out .local/ledgers/before-restore.json
 node local/restore.mjs --backup .local/backups/before-update --target .local/restored-before-update
+```
+
+復元したデータは、控えを適用するまで起動できません。まず `plan` で適用する内容を確認します。データは変わりません。
+
+```sh
+node local/restore-access.mjs plan --data .local/restored-before-update/data --ledger .local/ledgers/before-restore.json --actor admin
+```
+
+管理者は、次の項目を確認します。
+
+- `target_ids`: 変更または削除する対象のID。
+- `blank_period`: 控えを作ってから今までの期間。この間の取消と削除は反映されないため、別の記録で確かめます。
+- `only_in_ledger_users`: バックアップの後に追加した利用者。作り直さないため、必要なら再開した後に登録します。
+- `unresolved_references`: 復元先にいない上長や承認の担当。空欄にするため、再開した後に設定します。
+- `policy_versions_only_in_ledger`: バックアップの後に登録した規程の版。復元先では前の版が有効になるため、再開した後に確認します。
+
+表示された計画のSHA-256を `--confirm` に指定して適用します。計画が変わっている場合は拒否されます。その時は `plan` を実行し直します。
+
+```sh
+node local/restore-access.mjs apply --data .local/restored-before-update/data --ledger .local/ledgers/before-restore.json --actor admin --confirm <planのSHA-256>
 SURF_PERSIST="$PWD/.local/restored-before-update/data" SURF_PORT=8795 npm run dev
 ```
 
-復元したコピーは [localhost:8795](http://127.0.0.1:8795/) で開けます。管理者が「権限棚卸し」で復元結果を開くと、D1の件数・履歴、添付のハッシュ、閲覧権限の照合結果を確認できます。
+適用すると、次のようになります。
+
+- 利用者、グループ、所属、上長、承認の担当を控えの状態に合わせます。
+- 委任、代理対応、監査の権限、外部AIの承認、レポートの配信先、AI検索の利用の取消を反映します。
+- 控えにない公開中の記事と、公開範囲が変わった記事は公開を止めます。取り下げた規程も止めます。
+- 自動返信と自動転送の設定が控えと異なる時は、AIを停止した状態にします。管理者が設定を確かめてから再開します。
+- 削除したデータを、復元先からも削除します。
+- すべてのログインを無効にします。
+
+控えがない時は再開せず、POに相談してください。通知の配送、外部システムへの作業、定期チケット、自動化ルールは控えの対象外です。再開する前に別に確認してください。バックアップの `data/` を手でコピーして使わず、必ず `restore.mjs` で復元してください。
+
+復元したコピーは [localhost:8795](http://127.0.0.1:8795/) で開けます。管理者が「権限棚卸し」で復元結果を開くと、D1の件数・履歴、添付のハッシュ、閲覧権限の照合結果を確認できます。会社別の手順は [local/company.md](local/company.md) にあります。
 
 ## 検証
 
