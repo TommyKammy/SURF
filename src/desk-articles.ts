@@ -4,6 +4,7 @@ import { categories } from './domain.js';
 import { choice, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
 import { decodePageCursor, encodePageCursor } from './page-cursor.js';
 import { activeActor, commit, committed, replayed, staffTicket, statement, visibleArticle, visibleTicket, type Context, type Value } from './store.js';
+import { reasonRecorded } from './audit-notes.js';
 
 const statuses = ['draft','in_review','changes_requested','approved'] as const;
 const visible = ['company','department','staff'] as const;
@@ -654,8 +655,7 @@ export async function draftReview(ctx: Context, id: string) {
       gate: `SELECT 1 FROM article_drafts d JOIN users u ON ${activeActor}
         WHERE d.id = ? AND d.reviewer_id = u.id AND d.version = ? AND d.status = 'in_review'`,
       gateArgs: [ctx.actor.id, id, version],
-      detail: "json_object('status','changes_requested','note',?)",
-      detailArgs: [note],
+      detail: `json_object('status','changes_requested'${reasonRecorded(note)})`,
       write: (event, now) => [
         statement(ctx, `UPDATE article_drafts SET status = 'changes_requested',review_note = ?,
           reviewed_at = ?,version = version + 1,updated_at = ? WHERE id = ? AND ${committed}`,

@@ -16,6 +16,7 @@ import {
   activeActor, commit, committed, manageAsset, replayed, rows, statement, visibleAsset,
   visibleAssetAs, visibleTicket, type Context, type Value,
 } from './store.js';
+import { noteReadSql, noteWrite, reasonRecorded, redactAudit } from './audit-notes.js';
 
 export const changeStates = [
   'draft', 'review', 'approved', 'rejected', 'scheduled', 'in_progress',
@@ -756,7 +757,7 @@ async function receiptResponse(
 async function changeDetailData(ctx: Context, row: ChangeRow) {
   const snapshot = parseJson(row.snapshot, null) as Snapshot | null;
   const approval = await currentApproval(ctx, row);
-  const [approvals, revisions, results, backouts, reviews, audit] = await Promise.all([
+  const [approvals, revisions, results, backouts, reviews, audit, cancelled] = await Promise.all([
     rows<ApprovalRow>(statement(ctx, `SELECT ap.id,ap.change_id,ap.revision,ap.snapshot_hash,
       ap.approver_id,approver.name AS approver_name,ap.requested_by,ap.expires_at,ap.created_at,
       d.id AS decision_id,d.decision,d.reason,d.actor_id,d.decided_at,
@@ -790,6 +791,11 @@ async function changeDetailData(ctx: Context, row: ChangeRow) {
         FROM operations o JOIN users actor ON actor.id = o.actor_id
         WHERE o.target_id = ? AND o.action LIKE 'change.%'
         ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 200`, row.id)),
+    statement(ctx, `SELECT ${noteReadSql('o', 'n', 'reason')} AS reason
+      FROM operations o LEFT JOIN operation_notes n ON n.event_id = o.event_id
+      WHERE o.target_id = ? AND o.action = 'change.cancel'
+      ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 1`, row.id)
+      .first<{ reason: string | null }>(),
   ]);
   // Parse every revision exactly once and reuse it for redaction and audit
   // counts. The revision query is bounded to the latest 50 plans.
@@ -822,6 +828,7 @@ async function changeDetailData(ctx: Context, row: ChangeRow) {
   return {
     change: {
       ...summary(row, ctx.actor),
+      cancelReason: row.state === 'cancelled' ? cancelled?.reason ?? null : null,
       snapshot: safeSnapshot,
       availableActions: actions,
       canReview: row.reviewer_id === ctx.actor.id && (ctx.actor.role === 'agent'
@@ -866,7 +873,7 @@ async function changeDetailData(ctx: Context, row: ChangeRow) {
     backouts,
     review: reviews,
     audit: audit.map((entry) => {
-      const detail = parseJson(entry.detail, {}) as Record<string, unknown>;
+      const detail = redactAudit(entry.action, entry.detail);
       if (scopedAudit && detail.assetCount !== undefined) {
         const revision = revisionSnapshots.get(Number(detail.revision));
         if (revision) {
@@ -1091,9 +1098,9 @@ export async function changeCreate(ctx: Context) {
     gate,
     gateArgs: [ctx.actor.id, fields.ticketId, ...manage.args, ...target.args, ...people.args],
     detail: `json_object('changeId',?,'state','draft','revision',1,'snapshotHash',?,
-      'ticketId',?,'assetCount',?,'owner',?,'approver',?,'reviewer',?,'reason',?)`,
+      'ticketId',?,'assetCount',?,'owner',?,'approver',?,'reviewer',?${reasonRecorded(reason)})`,
     detailArgs: [id, built.hash, fields.ticketId, fields.assetIds.length, fields.ownerId,
-      fields.approverId, fields.reviewerId, reason],
+      fields.approverId, fields.reviewerId],
     write: (event, now) => [
       statement(ctx, `INSERT INTO changes
         (id,ticket_id,owner_id,approver_id,reviewer_id,created_by,created_event_id,state,
@@ -1203,8 +1210,8 @@ export async function changeEdit(ctx: Context, id: string) {
     gateArgs: [ctx.actor.id, id, version, ...manage.args, ...(oldManage?.args ?? []),
       fields.ticketId, ...target.args, ...people.args],
     detail: `json_object('changeId',?,'fromState',?,'state','draft','revision',?,
-      'snapshotHash',?,'ticketId',?,'assetCount',?,'reason',?)`,
-    detailArgs: [id, row.state, revision, built.hash, fields.ticketId, fields.assetIds.length, reason],
+      'snapshotHash',?,'ticketId',?,'assetCount',?${reasonRecorded(reason)})`,
+    detailArgs: [id, row.state, revision, built.hash, fields.ticketId, fields.assetIds.length],
     write: (event, now) => [
       statement(ctx, `UPDATE changes SET title = ?,purpose = ?,impact = ?,risk = ?,
         implementation_plan = ?,test_plan = ?,backout_plan = ?,planned_start = ?,planned_end = ?,
@@ -1353,9 +1360,9 @@ export async function changeDecision(ctx: Context, id: string) {
     gateArgs: [ctx.actor.id, approvalId, id, version, ctx.actor.id, new Date().toISOString(),
       snapshotHash, ...(decision === 'approve' ? target.args : [])],
     detail: `json_object('changeId',?,'decisionId',?,'approvalId',?,'revision',?,
-      'snapshotHash',?,'decision',?,'state',?,'reason',?)`,
+      'snapshotHash',?,'decision',?,'state',?${reasonRecorded(reason)})`,
     detailArgs: [id, decisionId, approvalId, row.revision, snapshotHash, decision,
-      decision === 'approve' ? 'approved' : 'rejected', reason],
+      decision === 'approve' ? 'approved' : 'rejected'],
     write: (event, now) => [
       statement(ctx, `INSERT INTO change_decisions
         (id,approval_id,change_id,revision,decision,reason,actor_id,event_id,decided_at)
@@ -1584,8 +1591,8 @@ export async function changeBackout(ctx: Context, id: string) {
     input,
     gate,
     gateArgs: [ctx.actor.id, id, version],
-    detail: `json_object('changeId',?,'backoutId',?,'revision',?,'status',?,'summary',?)`,
-    detailArgs: [id, backoutId, row.revision, status, summary],
+    detail: `json_object('changeId',?,'backoutId',?,'revision',?,'status',?${reasonRecorded(summary)})`,
+    detailArgs: [id, backoutId, row.revision, status],
     write: (event, now) => [
       statement(ctx, `INSERT INTO change_backouts
         (id,change_id,result_id,status,summary,actor_id,event_id,occurred_at)
@@ -1669,10 +1676,13 @@ export async function changeCancel(ctx: Context, id: string) {
     input,
     gate,
     gateArgs: [ctx.actor.id, id, version],
-    detail: `json_object('changeId',?,'fromState',?,'state','cancelled','reason',?)`,
-    detailArgs: [id, row.state, reason],
-    write: (event, now) => [statement(ctx, `UPDATE changes SET state = 'cancelled',updated_at = ?,
-      version = version + 1 WHERE id = ? AND ${committed}`, now, id, event)],
+    detail: `json_object('changeId',?,'fromState',?,'state','cancelled'${reasonRecorded(reason)})`,
+    detailArgs: [id, row.state],
+    write: (event, now) => [
+      statement(ctx, `UPDATE changes SET state = 'cancelled',updated_at = ?,
+        version = version + 1 WHERE id = ? AND ${committed}`, now, id, event),
+      ...noteWrite(ctx, event, now, reason),
+    ],
   });
   return receiptResponse(ctx, result, { state: 'cancelled' });
 }

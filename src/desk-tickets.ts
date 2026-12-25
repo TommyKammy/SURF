@@ -1,6 +1,7 @@
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, staffTicket, staffTicketAs, statement,
   visibleTicket, type Context } from './store.js';
+import { reasonRecorded } from './audit-notes.js';
 import { assignedIntake, assistAfterAssignment, claimedIntake } from './assist.js';
 import { viewTicket } from './tickets.js';
 import { completionGate } from './incident-closure.js';
@@ -237,7 +238,7 @@ async function mergeReplayResult(
       sourceNumber,
       targetId,
       targetNumber,
-      reason: typeof detail.reason === 'string' ? detail.reason : merge?.reason ?? reason,
+      reason: merge?.reason ?? '',
     },
     source: source ?? {
       ticket: {
@@ -397,12 +398,12 @@ export async function mergeConfirm(ctx: Context, id: string) {
       ...(ctx.company ? linkConflictArgs(id,targetId) : [])],
     detail: `json_object('sourceId',?,'targetId',?,'sourceNumber',?,'targetNumber',?,
       'replies',?,'publicReplies',?,'privateReplies',?,'citedReplies',?,
-      'labels',?,'attachments',?,'privateAttachments',?,'assets',?,'reason',?)`,
+      'labels',?,'attachments',?,'privateAttachments',?,'assets',?${reasonRecorded(reason)})`,
     detailArgs: [
       id, targetId, source.number, target.number,
       counts?.total ?? 0, counts?.public_count ?? 0, counts?.private_count ?? 0,
       counts?.cited_count ?? 0, labels.results.length,
-      counts?.attachments ?? 0, counts?.private_attachments ?? 0, counts?.assets ?? 0, reason,
+      counts?.attachments ?? 0, counts?.private_attachments ?? 0, counts?.assets ?? 0,
     ],
     write: (event, now) => [
       statement(ctx, `INSERT INTO ticket_merges

@@ -49,6 +49,7 @@ import {
   type Value,
 } from './store.js';
 import { insertTicket } from './tickets.js';
+import { noteReadSql, noteWrite, reasonRecorded } from './audit-notes.js';
 import { fulfillmentDetail, fulfillmentPlan, fulfillmentStatements } from './fulfillment.js';
 
 // ---------------------------------------------------------------------------
@@ -587,6 +588,7 @@ export async function heldRequestRead(ctx:Context,id:string) {
   const own=entry.requester_id===ctx.actor.id;
   // The desk needs routing metadata, not the form contents.
   const answers=own ? routeAnswers(entry.answers_json) : {};
+  const history=await operationHistory(ctx,id);
   return json({request:{
     id,title:entry.title,item_id:entry.item_id,revision:entry.catalog_revision,
     state:entry.state,version:entry.version,content_version:entry.content_version,
@@ -594,7 +596,7 @@ export async function heldRequestRead(ctx:Context,id:string) {
     fields:own?definition.fields.filter(f=>fieldIsVisible(f,answers)):[],answers,
     held:true,can_route:!!entry.can_route,alternates:choices.map(({id,name})=>({id,name})),
     can_decide:false,can_cancel:own && entry.state==='routing',ticket:null,
-  },history:[]});
+  },history});
 }
 
 export async function assignManager(ctx:Context,id:string) {
@@ -658,10 +660,10 @@ async function startApproval(ctx:SubmissionContext,row:RevisionRow,definition:Pa
       ...(manual ? [manual.approver,id,manual.entry.version] : [])],
     detail: `json_object('item',?,'requesterId',?,'catalogRevision',?,'contentVersion',?,
       'workflowRevision',?,'workflowDigest',?,'contentDigest',?,'routeDigest',?,
-      'steps',?,'state',?,'compatibilityOwner',?${manual?",'from','routing','approverId',?,'reason',?":''})`,
+      'steps',?,'state',?,'compatibilityOwner',?${manual?`,'from','routing','approverId',?${reasonRecorded(manual.reason)}`:''})`,
     detailArgs: [item, requester, revision, contentVersion, definition.workflow.revision, definition.workflowDigest,
       row.content_digest, routeDigest, snapshot.steps.length, initial, compatibility.owner,
-      ...(manual ? [manual.approver,manual.reason] : [])],
+      ...(manual ? [manual.approver] : [])],
     write: (event, at) => [
       // No step is active while the compatibility IDs change, so the
       // legacy handover triggers cannot manufacture a second assignment.
@@ -683,6 +685,7 @@ async function startApproval(ctx:SubmissionContext,row:RevisionRow,definition:Pa
       id, contentVersion, JSON.stringify(answers), resume ? at : manual?.entry.created_at ?? at, event),
       ...(manual ? [statement(ctx,`UPDATE surf_manager_queue SET state='routed',updated_at=?,finish_event=?,
         approver_id=?,answers_json=NULL WHERE id=? AND ${committed}`,at,event,manual.approver,id,event)] : []),
+      ...(manual ? noteWrite(ctx,event,at,manual.reason) : []),
     ],
   });
   return json(result, manual || result.replay ? 200 : 201);
@@ -789,6 +792,46 @@ function historyItem(row: Awaited<ReturnType<typeof historyRows>>[number]) {
   };
 }
 
+async function operationHistory(ctx: Context, id: string) {
+  const records = await rows<{
+    event_id: string; action: string; occurred_at: string; actor_id: string; actor: string;
+    content_version: number | null; reason: string | null;
+  }>(statement(ctx, `SELECT o.event_id,o.action,o.occurred_at,o.actor_id,actor.name AS actor,
+      json_extract(o.detail,'$.contentVersion') AS content_version,
+      ${noteReadSql('o', 'n', 'reason')} AS reason
+    FROM operations o
+    JOIN users actor ON actor.id = o.actor_id
+    LEFT JOIN operation_notes n ON n.event_id = o.event_id
+    WHERE o.target_id = ? AND o.action IN ('catalog.cancel','catalog.resubmit')
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = ? AND u.active = 1)
+    ORDER BY o.occurred_at DESC,o.event_id DESC LIMIT 100`, id, ctx.actor.id));
+  return records.flatMap((row) => {
+    const reason = typeof row.reason === 'string' ? row.reason.trim() : '';
+    if (!reason) return [];
+    if (row.action === 'catalog.resubmit' && reason === 'manager_unavailable') return [];
+    return [{
+      event_id: row.event_id,
+      action: row.action,
+      step: null,
+      step_index: null,
+      step_key: null,
+      step_title: row.action === 'catalog.cancel' ? '申請の取消' : '再申請',
+      step_kind: null,
+      content_version: row.content_version,
+      decision: null,
+      reason,
+      decided_at: row.occurred_at,
+      actor: row.actor,
+      actor_id: row.actor_id,
+      approver_id: null,
+      delegated_from: null,
+      delegated_from_name: null,
+      delegated: false,
+      authority: '',
+    }];
+  });
+}
+
 async function checkMail(ctx:Context,id:string,mail:unknown) {
   if (!ctx.company || typeof mail!=='string' || !uuid.test(mail) ||
       !await statement(ctx,`SELECT 1 FROM surf_current_approval_mail
@@ -819,6 +862,7 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
   const route = await verifiedRoute(row);
   const definition = await parseDefinition(row);
   const history = await historyRows(ctx, id);
+  const operationNotes = await operationHistory(ctx, id);
   const effective = await effectiveApprover(ctx, row, route);
   const delegated = effective && effective.approver_id !== ctx.actor.id &&
     ['agent', 'admin'].includes(ctx.actor.role)
@@ -855,8 +899,9 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
     ['manager', 'owner', 'returned'].includes(row.state);
   const canResubmit = row.requester_id === ctx.actor.id && row.state === 'returned';
   const assignment=ctx.company ? await statement(ctx,`SELECT a.name AS approver,o.occurred_at AS at,
-      u.name AS operator,json_extract(o.detail,'$.reason') AS reason
+      u.name AS operator,${noteReadSql('o', 'n', 'reason')} AS reason
     FROM surf_manager_queue q JOIN operations o ON o.event_id=q.finish_event
+    LEFT JOIN operation_notes n ON n.event_id=o.event_id
     JOIN users a ON a.id=q.approver_id JOIN users u ON u.id=o.actor_id
     WHERE q.id=? AND q.state='routed'`,id).first<{approver:string;at:string;operator:string;reason:string}>() : null;
   return json({
@@ -907,7 +952,9 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
         ? { id: row.visible_ticket_id, number: row.visible_ticket_number }
         : null,
     },
-    history: history.map(historyItem),
+    // Newest submission first; its cancellation follows its decisions.
+    history: [...history.map(historyItem), ...operationNotes]
+      .sort((a, b) => Number(b.content_version ?? 0) - Number(a.content_version ?? 0)),
   });
 }
 
@@ -1088,11 +1135,11 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
     gate, gateArgs,
     detail: `json_object('item',?,'catalogRevision',?,'contentVersion',?,'from',?,'state',?,
       'workflowState',?,'step',?,'stepIndex',?,'stepKey',?,'approverId',?,'actorId',?,
-      'delegatedFrom',?, 'authority',?,'decision',?,'reason',?,'workflowRevision',?,
+      'delegatedFrom',?, 'authority',?,'decision',?${reasonRecorded(reason)},'workflowRevision',?,
       'workflowDigest',?, 'routeDigest',?,'contentDigest',?,'transition',?,'workTicketId',?,'fulfillment',json(?))`,
     detailArgs: [row.item_id, row.catalog_revision, contentVersion, row.state, plan.to,
       plan.to, step?.title ?? null, row.step_index, step?.key ?? null, step?.approver_id ?? null,
-      ctx.actor.id, actor?.delegated_from ?? null, actor?.authority ?? null, detailDecision, reason,
+      ctx.actor.id, actor?.delegated_from ?? null, actor?.authority ?? null, detailDecision,
       definition.workflow.revision, definition.workflowDigest, nextRouteDigest, row.content_digest,
       plan.evidence.transition ?? null, ticketId, fulfillmentDetail(tasks)],
     write: (event, at) => {
@@ -1151,6 +1198,7 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
           SELECT ?,?,? WHERE ${committed}`,
           ticketId,binding.provider,binding.binding,event));
       }
+      if (action !== 'decision') writes.push(...noteWrite(ctx,event,at,reason));
       return writes;
     },
   });
@@ -1311,8 +1359,8 @@ export async function approvalDelegationCreate(ctx: Context) {
       AND NOT EXISTS (SELECT 1 FROM catalog_approval_delegations x
         WHERE x.delegator_id = a.id AND x.state = 'active' AND x.starts_at < ? AND x.ends_at > ?)`,
     gateArgs: [delegateId, ctx.actor.id, endsAt, startsAt],
-    detail: `json_object('delegatorId',?,'delegateId',?,'startsAt',?,'endsAt',?,'reason',?)`,
-    detailArgs: [ctx.actor.id, delegateId, startsAt, endsAt, reason],
+    detail: `json_object('delegatorId',?,'delegateId',?,'startsAt',?,'endsAt',?${reasonRecorded(reason)})`,
+    detailArgs: [ctx.actor.id, delegateId, startsAt, endsAt],
     write: (event, at) => [statement(ctx, `INSERT INTO catalog_approval_delegations
       (id,delegator_id,delegate_id,starts_at,ends_at,reason,state,version,created_at,updated_at,event_id)
       SELECT ?,?,?,?,?,?,'active',1,?,?,? WHERE ${committed}`,
@@ -1347,8 +1395,8 @@ export async function approvalDelegationCancel(ctx: Context, id: string) {
       WHERE d.id = ? AND d.state = 'active' AND (d.delegator_id = a.id OR a.role = 'admin')
       ${version === null ? '' : 'AND d.version = ?'}`,
     gateArgs: version === null ? [ctx.actor.id, id] : [ctx.actor.id, id, version],
-    detail: `json_object('delegatorId',?,'delegateId',?,'from','active','state','cancelled','reason',?)`,
-    detailArgs: [current.delegator_id, delegate?.delegate_id ?? null, reason],
+    detail: `json_object('delegatorId',?,'delegateId',?,'from','active','state','cancelled'${reasonRecorded(reason)})`,
+    detailArgs: [current.delegator_id, delegate?.delegate_id ?? null],
     write: (event, at) => [statement(ctx, `UPDATE catalog_approval_delegations SET state = 'cancelled',
       version = version + 1,updated_at = ?,cancelled_at = ?,cancel_reason = ?,cancel_event_id = ?
       WHERE id = ? AND ${committed}`, at, at, reason, event, id, event)],

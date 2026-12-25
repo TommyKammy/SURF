@@ -228,8 +228,10 @@ function requestBody(request, history) {
       ${runtime ? routeFlow(request) : ''}
       <h2>${e(t('承認履歴'))}</h2>
       ${history.length ? `<ol class="approval-history">${history.map((entry) => `<li>
-        <strong>${e(entry.step_title ?? t(step[entry.step]))} · ${e(t(outcome[entry.decision]))}</strong>
-        <small>${e(entry.actor)}${entry.delegated_from_name ? `（${e(entry.delegated_from_name)} · ${e(t('代理元'))}）` : ''} · v${e(entry.content_version)} · ${time(entry.decided_at)}</small>
+        <strong>${e(entry.action === 'catalog.cancel' ? t('申請の取消')
+          : entry.action === 'catalog.resubmit' ? t('再申請')
+            : (entry.step_title ?? t(step[entry.step])))}${entry.decision ? ` · ${e(t(outcome[entry.decision]))}` : ''}</strong>
+        <small>${e(entry.actor)}${entry.delegated_from_name ? `（${e(entry.delegated_from_name)} · ${e(t('代理元'))}）` : ''}${entry.content_version ? ` · v${e(entry.content_version)}` : ''} · ${time(entry.decided_at)}</small>
         ${entry.reason ? `<p>${e(entry.reason)}</p>` : ''}
       </li>`).join('')}</ol>` : `<p class="muted">${e(t('承認の記録はまだありません。'))}</p>`}
       ${ticket ? `<a class="button secondary" href="#ticket/${e(ticket.id)}">${e(t('作業チケット'))} ${e(number(ticket.number,'request'))}</a>` : ''}

@@ -226,7 +226,9 @@ test('routes approval delegations through the protected normal worker', async ()
   assert.equal(delegatedAudit.authority, 'delegate');
   assert.equal(delegatedAudit.delegatedFrom, 'service-owner');
   assert.equal(delegatedAudit.actorId, 'agent');
-  assert.equal(delegatedAudit.reason, '代理で確認しました');
+  // The reason stays in the approval step above; the audit only says that one was given.
+  assert.equal(delegatedAudit.reasonRecorded, true);
+  assert.ok(!JSON.stringify(delegatedAudit).includes('代理で確認しました'));
 
   // The named approver may still decide directly while the delegation is active.
   const directRequest = await submit('本人承認');

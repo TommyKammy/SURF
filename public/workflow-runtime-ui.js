@@ -158,9 +158,11 @@ export function renderRequestRoute(request) {
 export function renderHistory(history = []) {
   if (!history.length) return '<p class="muted">承認の記録はまだありません。</p>';
   return `<ol class="approval-history">${history.map((entry) => `<li>
-    <strong>${escape(entry.step_title ?? (entry.step === 'manager' ? '上長' : 'システム責任者'))} · ${escape(labels[entry.decision] ?? entry.decision)}</strong>
+    <strong>${escape(entry.action === 'catalog.cancel' ? t('申請の取消')
+      : entry.action === 'catalog.resubmit' ? t('再申請')
+        : (entry.step_title ?? (entry.step === 'manager' ? '上長' : 'システム責任者')))}${entry.decision ? ` · ${escape(labels[entry.decision] ?? entry.decision)}` : ''}</strong>
     <small>${escape(entry.actor)}${entry.delegated_from_name ? `（${escape(entry.delegated_from_name)} の代理）` : ''}
-      · v${escape(entry.content_version)} · ${escape(entry.decided_at)}</small>
+      ${entry.content_version ? `· v${escape(entry.content_version)} ` : ''}· ${escape(entry.decided_at)}</small>
     ${entry.reason ? `<p>${escape(entry.reason)}</p>` : ''}
   </li>`).join('')}</ol>`;
 }

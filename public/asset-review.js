@@ -77,7 +77,7 @@ function transfers(data) {
       ${m.state==='pending'?form('decide',{id:m.id},`<label>判断<select name="mode">
         ${p.active && p.department && p.location?'<option value="apply">台帳に反映</option>':''}
         <option value="dismiss">反映を見送る</option></select></label>
-        <label>確認した根拠<input name="reason" required maxlength="400"></label>`,'判断を記録'):e(m.reason||'')}</section>`;
+        <label>確認した根拠<input name="reason" required maxlength="400"></label>`,'判断を記録'):m.reason?`<p class="body-text">${e(m.reason)}</p>`:''}</section>`;
   }).join(''):empty('該当する異動はありません。'));
 }
 function devices(data){

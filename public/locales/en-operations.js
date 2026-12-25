@@ -56,6 +56,8 @@ export default {
   '申請取り消し': 'Request cancelled',
   '確定した操作の直近100件を参照できます。': 'The latest 100 committed operations.',
   '記録された操作がありません。': 'No operations recorded.',
+  '理由は対象の業務記録に保存されています。': 'The reason is saved in the related business record.',
+  '対象の業務記録': 'Related business record',
 
   // Stage 2/3 normal screens
   '集計期間': 'Reporting period',

@@ -3,6 +3,7 @@ import {contractAuditorClear} from './asset-contracts.js';
 import {ticketParticipant} from './company.js';
 import {choice,field,forbidden,integer,invalid,json,jsonInput,missing} from './http.js';
 import {activeActor,commit,committed,replayed,rows,statement,type Context} from './store.js';
+import {noteWrite,reasonRecorded} from './audit-notes.js';
 
 export const ownerAccess=`${activeActor} AND ${contractAuditorClear} AND ${ticketParticipant(true,'u.id')}`;
 export const adminAccess=`${ownerAccess} AND u.role='admin'`;
@@ -68,10 +69,11 @@ export async function checkItem(ctx:Context) {
     gate:`SELECT 1 FROM surf_count_review r JOIN users u ON ${own?ownerAccess:adminAccess}
       WHERE r.campaign=? AND r.asset=? AND r.revision=? AND r.closed IS NULL AND ${check}`,
     gateArgs:[ctx.actor.id,campaign,asset,revision,...(own?[]:[version])],
-    detail:`(SELECT json_object('campaign',campaign,'revision',revision,'from',status,'note',?,
-      'priorNote',note,'previous',json(expected),'current',json(snapshot))
-      FROM surf_count_review WHERE campaign=? AND asset=?)`,detailArgs:[note,campaign,asset],
-    write:event=>[statement(ctx,`UPDATE surf_count_items SET status=${status},expected=snapshot,needs_refresh=0,
+    detail:`(SELECT json_object('campaign',campaign,'revision',revision,'from',status,
+      'previous',json(expected),'current',json(snapshot)${reasonRecorded(note)})
+      FROM surf_count_review WHERE campaign=? AND asset=?)`,detailArgs:[campaign,asset],
+    // The item keeps only its latest note; every check keeps its own copy.
+    write:(event,now)=>[...noteWrite(ctx,event,now,note),statement(ctx,`UPDATE surf_count_items SET status=${status},expected=snapshot,needs_refresh=0,
         revision=revision+1,last_event=?,note=? FROM surf_count_live v
       WHERE campaign=? AND asset=? AND v.id=asset AND ${committed}`,event,note,campaign,asset,event)],
   }));

@@ -1,5 +1,6 @@
 import { reportCsv, type ReportLine } from './report-csv.js';
 import { choice, invalid, json, forbidden } from './http.js';
+import { redactAudit } from './audit-notes.js';
 import {
   auditorGrantFor, auditorLogWindow, auditTargetLink, recordAuditRead,
 } from './governance.js';
@@ -576,6 +577,7 @@ export async function auditLog(ctx: Context) {
   return json({
     events: events.map((event) => ({
       ...event,
+      detail: JSON.stringify(redactAudit(String(event.action), event.detail)),
       audit_link: `#audit?id=${encodeURIComponent(String(event.event_id))}`,
       target_link: auditTargetLink(String(event.action), String(event.target_id)),
     })),

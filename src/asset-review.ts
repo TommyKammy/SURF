@@ -3,6 +3,7 @@ import {contractAuditorClear} from './asset-contracts.js';
 import {ticketParticipant} from './company.js';
 import {choice,conflict,field,forbidden,integer,invalid,json,jsonInput,missing} from './http.js';
 import {commit,committed,replayed,rows,statement,type Context} from './store.js';
+import {noteReadSql,noteWrite,reasonRecorded} from './audit-notes.js';
 
 async function propose(ctx:Context) {
   const body=await jsonInput(ctx.request,['tag','holder','group','location']);
@@ -58,7 +59,7 @@ async function decide(ctx:Context) {
             AND (l.state<>'received' OR person.id IS NOT a.assigned_user_id OR g.id<>a.group_id)))`:''}`,
     gateArgs:[ctx.actor.id,id,asset,proposed,before_values,...(apply?[p.holder,p.department,p.holderVersion,p.group,
       before.version,before.holder,before.department]:[])],
-    detail:"json_object('move',?,'reason',?,'before',json(?),'proposal',json(?))",detailArgs:[id,reason,before_values,proposed],
+    detail:`json_object('move',?,'before',json(?),'proposal',json(?)${reasonRecorded(reason)})`,detailArgs:[id,before_values,proposed],
     write:(event,now)=>[
       statement(ctx,`UPDATE surf_moves SET state=?,decision=?,resolved=? WHERE id=? AND ${committed}`,
         apply?'applied':'dismissed',event,now,id,event),
@@ -70,6 +71,7 @@ async function decide(ctx:Context) {
           SELECT ?,?,'updated',?,?,?,?,?,? WHERE ${committed}`,crypto.randomUUID(),asset,ctx.actor.id,event,
           before.holder,p.holder,JSON.stringify({movement:'transfer'}),now,event),
       ]:[]),
+      ...noteWrite(ctx,event,now,reason),
     ],
   }));
 }
@@ -100,8 +102,9 @@ async function dashboard(ctx:Context,url:URL) {
     ORDER BY r.asset_tag`:section==='intune'?`SELECT r.* FROM surf_intune_results r JOIN users u ON ${adminAccess}
       ORDER BY (r.state='matched'),r.tag,r.observation`:
     `SELECT m.id,m.asset,m.source,m.before_values,m.proposed,m.state,m.created,m.resolved,
-      json_extract(o.detail,'$.reason') AS reason FROM surf_moves m JOIN users u ON ${adminAccess}
-      LEFT JOIN operations o ON o.event_id=m.decision WHERE m.state${section==='history'?'<>' : '='}'pending' ORDER BY m.id DESC`;
+      ${noteReadSql('o', 'n', 'reason')} AS reason FROM surf_moves m JOIN users u ON ${adminAccess}
+      LEFT JOIN operations o ON o.event_id=m.decision
+      LEFT JOIN operation_notes n ON n.event_id=m.decision WHERE m.state${section==='history'?'<>' : '='}'pending' ORDER BY m.id DESC`;
   const list=await rows(statement(ctx,query+' LIMIT 31 OFFSET ?',ctx.actor.id,
     ...(section==='inventory'?[key,filter,filter,filter]:[]),page*30));
   return json({campaign,archive,totals,pending,latest,results,section,page,filter,items:list.slice(0,30),more:list.length>30,

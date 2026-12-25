@@ -19,6 +19,7 @@ import {
 import {
   commit, committed, replayed, rows, statement, type Context, type Value,
 } from './store.js';
+import { reasonRecorded } from './audit-notes.js';
 import {
   createBusinessCalendar, createSlaPolicies, evaluateSla, SlaConfigError,
   type BusinessCalendar, type SlaPolicyTable,
@@ -225,6 +226,8 @@ export function auditTargetLink(action: string, targetId: string) {
   if (action.startsWith('department.')) return `#departments?id=${encoded}`;
   if (action.startsWith('change.')) return `#changes?id=${encoded}`;
   if (action.startsWith('governance.')) return `#governance?id=${encoded}`;
+  if (action.startsWith('asset.lifecycle.') || action === 'inventory.apply') return `#assets?id=${encoded}`;
+  if (action === 'contract.work') return `#tickets?id=${encoded}`;
   return null;
 }
 
@@ -491,8 +494,8 @@ async function grantAuditor(ctx: Context) {
     gate: `SELECT 1 FROM users viewer JOIN users target ON target.id = ? AND target.active = 1
       WHERE viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1`,
     gateArgs: [userId, ctx.actor.id],
-    detail: `json_object('grantId',?,'userId',?,'expiresAt',?,'logFrom',?,'logTo',?,'reason',?)`,
-    detailArgs: [id, userId, expiresAt, logFrom, logTo, reason],
+    detail: `json_object('grantId',?,'userId',?,'expiresAt',?,'logFrom',?,'logTo',?${reasonRecorded(reason)})`,
+    detailArgs: [id, userId, expiresAt, logFrom, logTo],
     write: (event, at) => [statement(ctx, `INSERT INTO governance_auditor_grants
       (id,user_id,granted_by,granted_at,expires_at,log_from,log_to,reason,event_id,created_at)
       SELECT ?,?,?,?,?,?,?,?,?,? WHERE ${committed}`,
@@ -551,8 +554,8 @@ async function revokeAuditor(ctx: Context, userId: string) {
       WHERE viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
       AND NOT EXISTS (SELECT 1 FROM governance_auditor_revocations r WHERE r.grant_id = g.id)`,
     gateArgs: [grantId, userId, ctx.actor.id],
-    detail: `json_object('grantId',?,'userId',?,'reason',?)`,
-    detailArgs: [grantId, userId, reason],
+    detail: `json_object('grantId',?,'userId',?${reasonRecorded(reason)})`,
+    detailArgs: [grantId, userId],
     write: (event, at) => [statement(ctx, `INSERT INTO governance_auditor_revocations
       (id,grant_id,user_id,revoked_by,revoked_at,reason,event_id,created_at)
       SELECT ?,?,?,?,?,?,?,? WHERE ${committed}`,
@@ -843,8 +846,8 @@ async function reviewSnapshot(ctx: Context, id: string) {
       WHERE r.id = ? AND viewer.role = 'admin' AND viewer.active = 1
       AND r.status IN ('draft','in_review')`,
     gateArgs: [ctx.actor.id, id],
-    detail: `json_object('reviewId',?,'added',?,'reason',?)`,
-    detailArgs: [id, added.length, reason],
+    detail: `json_object('reviewId',?,'added',?${reasonRecorded(reason)})`,
+    detailArgs: [id, added.length],
     write: (event, at) => {
       const writes: D1PreparedStatement[] = [];
       for (const entry of prepared) {
@@ -915,8 +918,8 @@ async function reviewDecision(ctx: Context, id: string) {
       AND r.status IN ('draft','in_review') AND s.user_id != viewer.id
       AND NOT EXISTS (SELECT 1 FROM governance_review_decisions d WHERE d.subject_id = s.id)`,
     gateArgs: [subjectId, ctx.actor.id, id],
-    detail: `json_object('reviewId',?,'subjectId',?,'decision',?,'reason',?)`,
-    detailArgs: [id, subjectId, decision, reason],
+    detail: `json_object('reviewId',?,'subjectId',?,'decision',?${reasonRecorded(reason)})`,
+    detailArgs: [id, subjectId, decision],
     write: (event, at) => [
       statement(ctx, `INSERT INTO governance_review_decisions
         (id,review_id,subject_id,reviewer_id,decision,reason,event_id,decided_at)
@@ -1056,8 +1059,8 @@ async function reviewCancel(ctx: Context, id: string) {
       WHERE r.id = ? AND viewer.active = 1 AND r.status IN ('draft','in_review')
       AND (viewer.role = 'admin' OR r.supervisor_id = viewer.id)`,
     gateArgs: [ctx.actor.id, id],
-    detail: `json_object('reviewId',?,'reason',?)`,
-    detailArgs: [id, reason],
+    detail: `json_object('reviewId',?${reasonRecorded(reason)})`,
+    detailArgs: [id],
     write: (event, at) => [
       statement(ctx, `UPDATE governance_reviews SET status = 'cancelled',version = version + 1,
         updated_at = ? WHERE id = ? AND ${committed}`, at, id, event),

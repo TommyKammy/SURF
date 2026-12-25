@@ -3,6 +3,7 @@ import {sha256Hex,type AttachmentEnv} from './attachments.js';
 import {ticketParticipant} from './company.js';
 import {choice,conflict,field,forbidden,HttpError,integer,invalid,json,jsonInput,missing} from './http.js';
 import {activeActor,commit,committed,manageAsset,replayed,rows,staffTicket,statement,type Context} from './store.js';
+import {noteWrite,reasonRecorded} from './audit-notes.js';
 
 type Device={
   id:string; asset_tag:string; status:string; kind:string; group_id:string; version:number;
@@ -126,9 +127,9 @@ export async function moveDevice(ctx:Context,id:string,env:AttachmentEnv) {
         AND (f.id,f.sha256,f.object_key) IN ((?,?,?),(?,?,?)))` : ''}`,
     gateArgs:[ctx.actor.id,id,version,d.status,d.assigned_user_id,d.related,d.loan,
       ...(spare?[spare.id,spare.version]:[]),...(proofs.length?[ctx.actor.id,id,...proofs.flatMap(f=>[f.id,f.sha256,f.object_key])]:[])],
-    detail:`json_object('assetId',?,'otherAssetId',?,'reason',?,'location',?,'holder',?,
-      'certificatesVerified',?)`,
-    detailArgs:[target,other,reason,location,d.assigned_user_id,mode==='retire'?1:null],
+    detail:`json_object('assetId',?,'otherAssetId',?,'location',?,'holder',?,
+      'certificatesVerified',?${reasonRecorded(reason)})`,
+    detailArgs:[target,other,location,d.assigned_user_id,mode==='retire'?1:null],
     write:(event,now)=>[
       ...(spare?[statement(ctx,`INSERT INTO surf_substitutes(issued,original,spare,holder)
         SELECT ?,?,?,? WHERE ${committed}`,event,id,spare.id,assignee,event),
@@ -146,6 +147,7 @@ export async function moveDevice(ctx:Context,id:string,env:AttachmentEnv) {
         from_user_id,to_user_id,detail,occurred_at) SELECT ?,?,'status',?,?,?,?,?,?,?,? WHERE ${committed}`,
         crypto.randomUUID(),target,ctx.actor.id,event,spare?'in_stock':d.status,status,spare?null:d.assigned_user_id,
         assignee,JSON.stringify({movement:mode}),now,event),
+      ...noteWrite(ctx,event,now,reason),
     ],
   });
   return json(result);
