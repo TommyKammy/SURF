@@ -1,4 +1,4 @@
-import { metered } from './assist-usage.js';
+import { assistPaused, metered } from './assist-usage.js';
 import { absentAt, nowSql } from './absences.js';
 import { inScope, caution, keptOutcome, keyFor, keywordIn, models, protectedReason, unattended, withinBudget, type Db, type Provider, type Ticket } from './assist-common.js';
 import { efforts, providerAdvice } from './assist-provider.js';
@@ -73,7 +73,7 @@ export async function routeIntake(db: Db, ticket: IntakeJob, env: Env,
       const claim = await db.prepare(`UPDATE assist_routing_jobs AS job SET state='running',started_at=?,model=?,effort=?,evidence=?
         WHERE job.run_id=? AND job.state='pending' AND EXISTS (
           SELECT 1 FROM assist_routing_jobs j ` + ticketJoin + ` WHERE j.ticket_id=job.ticket_id AND `
-          + movable + ` AND ` + guard + ') AND ' + withinBudget)
+          + movable + ` AND ` + guard + ') AND NOT ' + assistPaused + ' AND ' + withinBudget)
         .bind(started, models[provider], efforts[provider], evidence, ticket.run, target, ...guardArgs).run();
       if (!claim.meta.changes) return await finish('guard_or_limit');
       const teams = await db.prepare(`SELECT g.id,g.name FROM assist_routing_jobs j ` + ticketJoin +

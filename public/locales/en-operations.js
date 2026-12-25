@@ -156,7 +156,7 @@ export default {
   '設定': 'Settings',
   '緊急停止': 'Emergency stop',
   '緊急停止しました。': 'Emergency stop applied.',
-  '緊急停止します。よろしいですか？': 'Emergency stop. Continue?',
+  '緊急停止します。自動の返信・振り分けと、担当者の操作を含む外部AIへの送信をすべて止めます。よろしいですか？': 'Emergency stop. This stops automatic replies and routing, as well as all requests to external AI, including operations started by staff. Continue?',
   '他の操作でモードが変更されました。最新の状態を確認してください。': 'The mode changed in another operation. Check the latest state.',
   '限定運用は自動停止中です。原因を確認して再承認してください。': 'Limited automation is stopped automatically. Review the cause and approve again.',
   '自動一次返信・自動転送のどちらも停止中のため、AI は依頼者への返信・転送を行いません。有効にするには自動返信・自動転送の設定を行ってください。': 'Automatic first replies and automatic transfers are both off, so AI does not reply to or transfer tickets for requesters. Configure automatic replies and transfers to enable them.',

@@ -13,6 +13,7 @@ import { recordOutcome } from './assist-followup.js';
 import { autoReplySettings } from './assist-reply-policy.js';
 import { autoReplyTrial } from './assist-auto-reply-trial.js';
 import { assistProviders } from './assist-common.js';
+import { AssistPausedError } from './assist-usage.js';
 import { escalationSettings, providerSettings } from './assist-policy.js';
 import { assistRoute } from './assist.js';
 import { copilotRoute } from './copilot.js';
@@ -373,7 +374,9 @@ export default {
       }
       return harden(response);
     } catch (err) {
-      const error = err instanceof HttpError ? err : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
+      const error = err instanceof HttpError ? err
+        : err instanceof AssistPausedError ? new HttpError(err.status, err.code, err.message)
+        : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
       if ([401,403,404,409,429,500].includes(error.status)) {
         const action = url.pathname.split('/')[3];
         try {

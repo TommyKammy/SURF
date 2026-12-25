@@ -78,6 +78,7 @@ export default {
   '記事案の作成を確認できませんでした。閉じて作成状況を確認してください。': 'Could not confirm draft creation. Close this dialog to check its status.',
   '記事案を作成済み': 'Article draft already created',
   '外部AIの利用上限に達しました。閉じてローカル抽出をお試しください。': 'External AI usage limit reached. Close this dialog and try local extraction.',
+  '緊急停止中のため、外部AIは使えません。': 'External AI is unavailable during the emergency stop.',
   '記事案を作成できませんでした。下書きは保存されていません。': 'Could not create the article draft. No draft was saved.',
   '監査者は参照のみ実行できます。': 'Auditors have read-only access.',
   '作成した記事案を開く': 'Open article draft',
