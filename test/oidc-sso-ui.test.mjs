@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash, createSign, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
-import { chromeAvailable, sleep } from './chrome.mjs';
+import { chromeAvailable, describePage, installTrace, sleep } from './chrome.mjs';
 import { browser, site } from './company-helpers.mjs';
 
 const keyPair = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -127,7 +127,7 @@ function page(evaluate) {
       } catch { /* execution context replaced during navigation or render */ }
       await sleep(50);
     }
-    assert.fail(expression + ' / ' + await evaluate('location.href + document.body.innerText.slice(0,300)').catch(() => 'unavailable'));
+    assert.fail(expression + ' / ' + await evaluate('location.href + document.body.innerText.slice(0,300)').catch(() => 'unavailable') + '\n' + await describePage(evaluate));
   }
   return { evaluate, wait };
 }
@@ -382,8 +382,21 @@ test('Chrome two tabs refetch a stale OIDC me response after consuming the sync 
         if (url.endsWith('/api/v1/me') && window.__meCallsA++ === 0) {
           const response = originalFetch(input, init);
           response.then(() => { window.__meGotResponseA = true; }, () => {});
-          return new Promise(resolve => {
-            window.__releaseMeA = () => response.then(resolve);
+          return new Promise((resolve, reject) => {
+            let settled = false;
+            const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+            const finish = (fn) => (value) => {
+              if (settled) return;
+              settled = true;
+              signal?.removeEventListener?.('abort', onAbort);
+              fn(value);
+            };
+            const ok = finish(resolve), fail = finish(reject);
+            const onAbort = () => fail(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+            if (signal?.aborted) onAbort();
+            else signal?.addEventListener?.('abort', onAbort, { once: true });
+            response.then(undefined, fail);
+            window.__releaseMeA = () => { response.then(ok, fail); };
           });
         }
         return originalFetch(input, init);
@@ -398,6 +411,7 @@ test('Chrome two tabs refetch a stale OIDC me response after consuming the sync 
     const sessionB = attached.sessionId;
     await cdp.send('Page.enable', {}, sessionB);
     await cdp.send('Runtime.enable', {}, sessionB);
+    await installTrace(cdp, sessionB);
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
       source: `(() => {
         const originalFetch = window.fetch.bind(window);
@@ -407,8 +421,21 @@ test('Chrome two tabs refetch a stale OIDC me response after consuming the sync 
           const url = typeof input === 'string' ? input : input.url;
           if (url.endsWith('/api/v1/me') && window.__meCallsB++ === 0) {
             const response = originalFetch(input, init);
-            return new Promise(resolve => {
-              window.__releaseMeB = () => response.then(resolve);
+            return new Promise((resolve, reject) => {
+              let settled = false;
+              const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+              const finish = (fn) => (value) => {
+                if (settled) return;
+                settled = true;
+                signal?.removeEventListener?.('abort', onAbort);
+                fn(value);
+              };
+              const ok = finish(resolve), fail = finish(reject);
+              const onAbort = () => fail(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+              if (signal?.aborted) onAbort();
+              else signal?.addEventListener?.('abort', onAbort, { once: true });
+              response.then(undefined, fail);
+              window.__releaseMeB = () => { response.then(ok, fail); };
             });
           }
           return originalFetch(input, init);

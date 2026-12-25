@@ -270,6 +270,7 @@ async function main() {
         process.execPath,
         [
           '--test',
+          '--test-force-exit',
           `--test-concurrency=${concurrency}`,
           '--test-reporter=spec',
           '--test-reporter-destination=stdout',

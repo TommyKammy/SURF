@@ -7,7 +7,7 @@ import { client } from '../local/assist-shadow-fixture.mjs';
 import { open } from '../local/policy-auto-fixture.mjs';
 import { seed } from '../local/policy-followup-fixture.mjs';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('policy decisions, independent routing permission and revision report work on desktop and mobile', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -31,7 +31,7 @@ test('policy decisions, independent routing permission and revision report work 
         if (await read(expression).catch(() => false)) return;
         await sleep(50);
       }
-      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
+      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
     async function login(persona,hash,n) {

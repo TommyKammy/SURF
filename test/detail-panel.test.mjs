@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { site } from './company-helpers.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('the detail panel floats, switches rows, guards unsaved input and keeps its scroll', {
   timeout: 300_000,
@@ -59,7 +59,7 @@ test('the detail panel floats, switches rows, guards unsaved input and keeps its
         }
         await sleep(25);
       }
-      throw new Error(`${label} timed out: ${last?.message ?? ''}`);
+      throw new Error(`${label} timed out: ${last?.message ?? ''}\n${await describePage(evaluate)}`);
     };
     const press = async (key, { code, vk, modifiers = 0, text } = {}) => {
       const keyCode = vk ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
@@ -602,7 +602,7 @@ test('catalog designer outside click goes through requestClose without bypassing
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(25);
       }
-      throw new Error(`${label} timed out`);
+      throw new Error(`${label} timed out\n${await describePage(evaluate)}`);
     };
     const clickBlank = async () => {
       const point = await evaluate(`(() => {
@@ -697,7 +697,7 @@ test('when the detail panel module cannot load, closing still asks confirm and k
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(25);
       }
-      throw new Error(`${label} timed out`);
+      throw new Error(`${label} timed out\n${await describePage(evaluate)}`);
     };
     await cdp.send('Network.setBlockedURLs', { urls: ['*detail-panel.js*'] });
     await cdp.send('Page.navigate', { url: s.origin });
@@ -772,7 +772,7 @@ test('rich editor unreflected edits warn, while list search inputs do not', {
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(25);
       }
-      throw new Error(`${label} timed out`);
+      throw new Error(`${label} timed out\n${await describePage(evaluate)}`);
     };
     const clickBlank = async () => {
       const point = await evaluate(`(() => {

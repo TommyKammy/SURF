@@ -550,7 +550,7 @@ test('Chrome: inline quick properties, requester form order, hidden source, inbo
     groupId: 'helpdesk', assigneeId: null, tags: '',
   }, 'PATCH')).status, 403);
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, load, rerender }) => {
     const click = async (selector) => {
       await until(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); return !!el && !el.disabled && el.getClientRects().length > 0; })()`);
       await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -567,8 +567,7 @@ test('Chrome: inline quick properties, requester form order, hidden source, inbo
     const open = async (persona, hash) => {
       await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({persona:${JSON.stringify(persona)}})}).then(r=>r.status)`);
-      await cdp.send('Page.navigate', { url: `${s.origin}/?as=${persona}#${hash}` });
-      await until(`location.search==='?as=${persona}' && !!document.querySelector('#nav a')`);
+      await load(`${s.origin}/?as=${persona}#${hash}`);
     };
     const waitTicket = async (id, check) => {
       const deadline = Date.now() + TIMEOUT;
@@ -580,8 +579,7 @@ test('Chrome: inline quick properties, requester form order, hidden source, inbo
       assert.fail('ticket state did not change');
     };
 
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+    await load(s.origin);
 
     // Admin: inline quick property editing on the ticket detail pane.
     await open('admin', `tickets?id=${ticketId}`);
@@ -725,7 +723,7 @@ test('Chrome: inline quick properties, requester form order, hidden source, inbo
     assert.match(inbox.href, /^#(ticket|request|changes)/);
     await click('.approval-list .inbox-row button[data-open]');
     await until(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail').innerText.includes('対象を開く')`);
-    await click('.approval-list .inbox-row a.inbox-open-link');
+    await rerender(() => click('.approval-list .inbox-row a.inbox-open-link'));
     await until(`location.hash === ${JSON.stringify(inbox.href)}`);
   });
 });
@@ -742,13 +740,11 @@ test('Chrome: delayed assignment-options populates the same quick form without l
   }));
   const ticketId = created.ticket.id;
   const versionBefore = (await ok(await s.call('tickets/' + ticketId, admin))).ticket.version;
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, go, load }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'admin'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url: `${s.origin}/?as=admin#home` });
-    await until(`location.search==='?as=admin' && !!document.querySelector('#nav a')`);
+    await load(`${s.origin}/?as=admin#home`);
     await evaluate(`(() => {
       window.__assignmentRequests = 0;
       window.__assignmentGate = new Promise((resolve) => { window.__releaseAssignment = resolve; });
@@ -762,7 +758,7 @@ test('Chrome: delayed assignment-options populates the same quick form without l
         return real(url, init);
       };
     })()`);
-    await evaluate(`location.hash = '#tickets?id=${ticketId}'`);
+    await go(`#tickets?id=${ticketId}`);
     await until(`!!document.querySelector('#quick-manage-ticket') && window.__assignmentRequests === 1`);
     const pending = await evaluate(`(() => {
       const form = document.querySelector('#quick-manage-ticket');
@@ -848,14 +844,11 @@ test('Chrome: page-2 bulk refresh keeps displayed pages and prunes invisible fai
   const numberA = await s.db.prepare('SELECT number FROM tickets WHERE id = ?').bind(pageA).first('number');
   const refA = 'INC-' + String(numberA).padStart(4, '0');
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('#main [data-action="ticket-load-more"]')`);
     await evaluate(`document.querySelector('#main [data-action="ticket-load-more"]').click()`);
@@ -869,8 +862,7 @@ test('Chrome: page-2 bulk refresh keeps displayed pages and prunes invisible fai
     // (409) and pageA disappears from the refreshed due list.
     await s.db.prepare(`UPDATE tickets SET status = 'resolved', resolved_at = ?, updated_at = ? WHERE id = ?`)
       .bind(now, now, pageA).run();
-    await evaluate(`document.querySelector('[data-bulk-check="${pageA}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([pageA, pageB]);
     await evaluate(`document.querySelector('[data-action="bulk-accept"]').click()`);
     await until(`document.querySelector('[data-bulk-result]')?.innerText.includes(${JSON.stringify(refA)}) &&
       document.querySelector('[data-bulk-result]')?.innerText.includes('1 件成功') &&
@@ -894,7 +886,7 @@ test('Chrome: page-2 bulk refresh keeps displayed pages and prunes invisible fai
         return real(url, init);
       };
     })()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([pageB]);
     await evaluate(`document.querySelector('[data-action="bulk-accept"]').click()`);
     await until(`document.querySelector('[data-bulk-result]')?.innerText.includes('0 件成功') &&
       document.querySelector('[data-bulk-result]')?.innerText.includes('1 件失敗')`);
@@ -918,18 +910,11 @@ test('Chrome: stale bulk selections are pruned on list re-render and before exec
   const tD = await makeTicket('選択そのD');
   const now = new Date().toISOString();
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    const select = async (id) => {
-      await until(`!!document.querySelector('[data-bulk-check="${id}"]')`);
-      await evaluate(`document.querySelector('[data-bulk-check="${id}"]').click()`);
-    };
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-bulk-check="${tA}"]') &&
       !!document.querySelector('[data-bulk-check="${tB}"]') &&
       !!document.querySelector('[data-bulk-check="${tC}"]') &&
@@ -946,8 +931,7 @@ test('Chrome: stale bulk selections are pruned on list re-render and before exec
         return real(url, init);
       };
     })()`);
-    await select(tA);
-    await select(tB);
+    await checkRows([tA, tB]);
     await evaluate(`document.querySelector('#main [data-ticket-list] [data-row-id="${tA}"]')?.remove()`);
     await evaluate(`document.querySelector('#main [data-action="bulk-accept"]').click()`);
     await until(`document.querySelector('[data-bulk-result]')?.innerText.includes('1 件を更新しました')`);
@@ -961,8 +945,7 @@ test('Chrome: stale bulk selections are pruned on list re-render and before exec
     // A checked row that disappears on a background list revalidation is
     // pruned while another selected visible row stays selected; bulk controls
     // are refused while the list refresh is in flight.
-    await select(tC);
-    await select(tD);
+    await checkRows([tC, tD]);
     await s.db.prepare(`UPDATE tickets SET status = 'resolved', resolved_at = ?, updated_at = ? WHERE id = ?`)
       .bind(now, now, tD).run();
     await evaluate(`(() => {
@@ -1024,12 +1007,11 @@ test('Chrome: aborting during post-bulk list reload skips view counts, detail re
   }))).ticket.id;
   const t1 = await makeTicket('中断その1');
   const t2 = await makeTicket('中断その2');
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, go, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url: `${s.origin}/?as=agent#home` });
+    await load(`${s.origin}/?as=agent#home`);
     await until(`location.search==='?as=agent' && !!document.querySelector('#nav a')`);
     await evaluate(`(() => {
       window.__bulkStarted = false;
@@ -1051,16 +1033,15 @@ test('Chrome: aborting during post-bulk list reload skips view counts, detail re
         return real(url, init);
       };
     })()`);
-    await evaluate(`location.hash = '#tickets?queue=group&due=any&groupId=helpdesk&id=${t1}'`);
+    await go(`#tickets?queue=group&due=any&groupId=helpdesk&id=${t1}`);
     await until(`!!document.querySelector('[data-bulk-check="${t1}"]') &&
       !!document.querySelector('[data-bulk-check="${t2}"]') &&
       !document.querySelector('#item-detail').hidden &&
       document.querySelector('#item-detail').innerText.includes('中断その1')`);
-    await evaluate(`document.querySelector('[data-bulk-check="${t1}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${t2}"]').click()`);
+    await checkRows([t1, t2]);
     await evaluate(`document.querySelector('[data-action="bulk-accept"]').click()`);
     await until(`window.__listGateUsed === true`);
-    await evaluate(`location.hash = '#settings'`);
+    await go('#settings');
     await until(`location.hash === '#settings' && !document.querySelector('#main').hasAttribute('aria-busy')`);
     await evaluate(`window.__releaseListGate()`);
     await sleep(500);
@@ -1082,12 +1063,11 @@ test('Chrome: a slower earlier view-count response cannot overwrite fresher post
   }))).ticket.id;
   const t1 = await makeTicket('件数その1');
   const t2 = await makeTicket('件数その2');
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, go, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url: `${s.origin}/?as=agent#home` });
+    await load(`${s.origin}/?as=agent#home`);
     await until(`location.search==='?as=agent' && !!document.querySelector('#nav a')`);
     await evaluate(`(() => {
       window.__viewsDelayed = false;
@@ -1106,11 +1086,10 @@ test('Chrome: a slower earlier view-count response cannot overwrite fresher post
         return real(url, init);
       };
     })()`);
-    await evaluate(`location.hash = '#tickets?queue=group&due=any&groupId=helpdesk'`);
+    await go('#tickets?queue=group&due=any&groupId=helpdesk');
     await until(`window.__viewsDelayed === true && !!document.querySelector('[data-bulk-check="${t1}"]') &&
       !!document.querySelector('[data-bulk-check="${t2}"]')`);
-    await evaluate(`document.querySelector('[data-bulk-check="${t1}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${t2}"]').click()`);
+    await checkRows([t1, t2]);
     await evaluate(`document.querySelector('[data-action="bulk-accept"]').click()`);
     await until(`document.querySelector('[data-bulk-result]')?.innerText.includes('2 件を更新しました')`);
     await until(`document.querySelector('#main [data-view-count="mine"]').textContent.trim() !== ''`);
@@ -1158,7 +1137,7 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
   const incidentState = (id) => s.db.prepare('SELECT state FROM surf_incidents WHERE ticket_id=?')
     .bind(id).first('state');
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, go, load, checkRows }) => {
     const click = async (selector) => {
       await until(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); return !!el && !el.disabled && el.getClientRects().length > 0; })()`);
       await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
@@ -1171,20 +1150,10 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
         el.dispatchEvent(new Event('change', { bubbles: true }));
       })()`);
     };
-    const selectRows = async (ids) => {
-      for (const id of ids) {
-        await until(`!!document.querySelector('[data-bulk-check="${id}"]')`);
-        await evaluate(`document.querySelector('[data-bulk-check="${id}"]').click()`);
-      }
-    };
-
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('[data-bulk-check="${t1}"]') &&
       !!document.querySelector('[data-bulk-check="${t2}"]') &&
@@ -1195,7 +1164,7 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
     await until(`document.querySelector('#main [data-view-count="mine"]')?.textContent.trim() !== ''`);
 
     // Selecting a checkbox never opens the ticket row.
-    await evaluate(`document.querySelector('[data-bulk-check="${t1}"]').click()`);
+    await click(`[data-bulk-check="${t1}"]`);
     assert.equal(await evaluate(`location.hash.includes('id=')`), false);
     assert.equal(await evaluate(`document.querySelector('[data-bulk-bar]').hidden`), false);
     assert.match(await evaluate(`document.querySelector('[data-bulk-count]').innerText`), /1 件選択中/);
@@ -1226,7 +1195,7 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
         return real(url, init);
       };
     })()`);
-    await selectRows([t1, t2]);
+    await checkRows([t1, t2]);
     assert.match(await evaluate(`document.querySelector('[data-bulk-count]').innerText`), /2 件選択中/);
     await click('[data-action="bulk-accept"]');
     await until(`window.__bulkGateUsed === true`);
@@ -1269,7 +1238,7 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
     await until(`document.querySelector('#item-detail').hidden`);
 
     // Bulk status change (company intake incident state).
-    await selectRows([t1, t2]);
+    await checkRows([t1, t2]);
     await set('[data-bulk-bar] [data-bulk-status]', 'waiting_user');
     await click('[data-action="bulk-status-apply"]');
     await until(`document.querySelector('[data-bulk-result]')?.innerText.includes('2 件を更新しました')`);
@@ -1278,7 +1247,7 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
     assert.equal(await evaluate(`document.querySelector('[data-bulk-bar]').hidden`), true);
 
     // Bulk label add merges with labels already on the ticket.
-    await selectRows([t1, t2]);
+    await checkRows([t1, t2]);
     await set('[data-bulk-bar] [data-bulk-label]', addLabel.id);
     await click('[data-action="bulk-label-add"]');
     await until(`document.querySelector('[data-bulk-result]')?.innerText.includes('2 件を更新しました')`);
@@ -1289,7 +1258,7 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
     assert.equal(await evaluate(`document.querySelector('[data-bulk-bar]').hidden`), true);
 
     // Partial failure: assigned t2 resolves; unassigned t3 is refused (409).
-    await selectRows([t2, t3]);
+    await checkRows([t2, t3]);
     await set('[data-bulk-bar] [data-bulk-status]', 'resolved');
     await click('[data-action="bulk-status-apply"]');
     await until(`document.querySelector('[data-bulk-result]')?.innerText.includes('1 件成功') &&
@@ -1312,13 +1281,13 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
     await until(`location.hash.includes('id=') && !document.querySelector('#item-detail').hidden`);
 
     // A view/filter change clears the selection.
-    await cdp.send('Page.navigate', { url: `${s.origin}/?as=agent#tickets` });
+    await go('#tickets');
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       document.querySelector('[data-bulk-bar]').hidden`);
 
     // Navigating during item #1 aborts the captured signal and stops all
     // remaining items from being sent on the new route's signal.
-    await evaluate(`location.hash = '#tickets?queue=group&due=any&groupId=helpdesk'`);
+    await go('#tickets?queue=group&due=any&groupId=helpdesk');
     await until(`!!document.querySelector('[data-bulk-check="${t4}"]') &&
       !!document.querySelector('[data-bulk-check="${t5}"]')`);
     await evaluate(`(() => {
@@ -1335,10 +1304,10 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
         return real(url, init);
       };
     })()`);
-    await selectRows([t4, t5]);
+    await checkRows([t4, t5]);
     await click('[data-action="bulk-accept"]');
     await until(`window.__acceptCalls.length === 1`);
-    await evaluate(`location.hash = '#home'`);
+    await go('#home');
     await until(`location.hash === '#home' && !document.querySelector('#main').hasAttribute('aria-busy')`);
     await sleep(500);
     const abortedCalls = await evaluate(`window.__acceptCalls`);
@@ -1349,7 +1318,7 @@ test('Chrome: bulk accept, status change, label add and partial failure keep fai
 
     // Resolved ticket detail shows the resolution completion and omits an
     // active overdue first-response badge when no first response exists.
-    await cdp.send('Page.navigate', { url: `${s.origin}/?as=agent#ticket/${t2}` });
+    await go(`#ticket/${t2}`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-deadlines] .deadline-item')`);
     const detailDeadlines = await evaluate(`document.querySelector('[data-ticket-deadlines]').innerText`);
     assert.match(detailDeadlines, /解決/);
@@ -1378,22 +1347,18 @@ test('Chrome: bulk controls stay locked while a multi-page detail revalidation h
   await s.db.batch(statements);
   const pageB = ids[104];
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('#main [data-action="ticket-load-more"]')`);
     await evaluate(`document.querySelector('#main [data-action="ticket-load-more"]').click()`);
     await until(`!!document.querySelector('[data-bulk-check="${pageB}"]') &&
       document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]').length > 100`);
     const firstId = await evaluate(`document.querySelector('#main [data-ticket-list] [data-bulk-check]').dataset.bulkCheck`);
-    await evaluate(`document.querySelector('[data-bulk-check="${firstId}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([firstId, pageB]);
     await until(`document.querySelector('[data-bulk-count]').innerText.includes('2 件選択中')`);
     await evaluate(`(() => {
       window.__revalidationGateUsed = false;
@@ -1462,12 +1427,11 @@ test('Chrome: opening a row during post-bulk reload keeps the reload and drops s
   const t1 = await makeTicket('再読込その1');
   const t2 = await makeTicket('再読込その2');
   const now = new Date().toISOString();
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, go, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', { url: `${s.origin}/?as=agent#home` });
+    await load(`${s.origin}/?as=agent#home`);
     await until(`location.search==='?as=agent' && !!document.querySelector('#nav a')`);
     await evaluate(`(() => {
       window.__bulkStarted = false;
@@ -1492,7 +1456,7 @@ test('Chrome: opening a row during post-bulk reload keeps the reload and drops s
         return real(url, init);
       };
     })()`);
-    await evaluate(`location.hash = '#tickets?queue=group&due=any&groupId=helpdesk'`);
+    await go('#tickets?queue=group&due=any&groupId=helpdesk');
     await until(`!!document.querySelector('[data-bulk-check="${t1}"]') &&
       !!document.querySelector('[data-bulk-check="${t2}"]')`);
     await until(`document.querySelector('#main [data-view-count="mine"]')?.textContent.trim() !== ''`);
@@ -1504,8 +1468,7 @@ test('Chrome: opening a row during post-bulk reload keeps the reload and drops s
     // while t2 succeeds.
     await s.db.prepare(`UPDATE tickets SET status = 'resolved', resolved_at = ?, updated_at = ? WHERE id = ?`)
       .bind(now, now, t1).run();
-    await evaluate(`document.querySelector('[data-bulk-check="${t1}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${t2}"]').click()`);
+    await checkRows([t1, t2]);
     await evaluate(`document.querySelector('[data-action="bulk-accept"]').click()`);
     await until(`window.__listGateUsed === true`);
     const during = await evaluate(`(() => {
@@ -1568,22 +1531,18 @@ test('Chrome: closing the detail pane during expanded-page revalidation restores
   await s.db.batch(statements);
   const pageB = ids[104];
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('#main [data-action="ticket-load-more"]')`);
     await evaluate(`document.querySelector('#main [data-action="ticket-load-more"]').click()`);
     await until(`!!document.querySelector('[data-bulk-check="${pageB}"]') &&
       document.querySelectorAll('#main [data-ticket-list] [data-bulk-check]').length > 100`);
     const firstId = await evaluate(`document.querySelector('#main [data-ticket-list] [data-bulk-check]').dataset.bulkCheck`);
-    await evaluate(`document.querySelector('[data-bulk-check="${firstId}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([firstId, pageB]);
     await until(`document.querySelector('[data-bulk-count]').innerText.includes('2 件選択中')`);
     await evaluate(`(() => {
       window.__revalidationGateUsed = false;
@@ -1681,14 +1640,11 @@ test('Chrome: overlapping detail revalidations keep the newer list when the olde
   await s.db.batch(statements);
   const pageB = ids[104];
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('#main [data-action="ticket-load-more"]')`);
     await evaluate(`document.querySelector('#main [data-action="ticket-load-more"]').click()`);
@@ -1698,8 +1654,7 @@ test('Chrome: overlapping detail revalidations keep the newer list when the olde
       .map((box) => box.dataset.bulkCheck)`);
     const firstId = rowIds[0];
     const secondId = rowIds[1];
-    await evaluate(`document.querySelector('[data-bulk-check="${firstId}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([firstId, pageB]);
     await until(`document.querySelector('[data-bulk-count]').innerText.includes('2 件選択中')`);
     await evaluate(`(() => {
       window.__listRequests = 0;
@@ -1837,14 +1792,11 @@ test('Chrome: TTL-expired detail revalidation still supersedes an older pending 
   await s.db.batch(statements);
   const pageB = ids[104];
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('#main [data-action="ticket-load-more"]')`);
     await evaluate(`document.querySelector('#main [data-action="ticket-load-more"]').click()`);
@@ -1856,8 +1808,7 @@ test('Chrome: TTL-expired detail revalidation still supersedes an older pending 
     const secondId = rowIds[1];
     const secondTitle = await evaluate(
       `document.querySelector('#main [data-row-id="${secondId}"] .ticket-subject strong').innerText`);
-    await evaluate(`document.querySelector('[data-bulk-check="${firstId}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([firstId, pageB]);
     await until(`document.querySelector('[data-bulk-count]').innerText.includes('2 件選択中')`);
     await evaluate(`(() => {
       window.__listRequests = 0;
@@ -1964,14 +1915,11 @@ test('Chrome: older revalidation finishing first keeps aria-busy and lock until 
   await s.db.batch(statements);
   const pageB = ids[104];
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('#main [data-action="ticket-load-more"]')`);
     await evaluate(`document.querySelector('#main [data-action="ticket-load-more"]').click()`);
@@ -1981,8 +1929,7 @@ test('Chrome: older revalidation finishing first keeps aria-busy and lock until 
       .map((box) => box.dataset.bulkCheck)`);
     const firstId = rowIds[0];
     const secondId = rowIds[1];
-    await evaluate(`document.querySelector('[data-bulk-check="${firstId}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([firstId, pageB]);
     await until(`document.querySelector('[data-bulk-count]').innerText.includes('2 件選択中')`);
     await evaluate(`(() => {
       window.__listRequests = 0;
@@ -2115,14 +2062,11 @@ test('Chrome: superseded post-bulk refresh keeps failed page-2 selection until n
   await s.db.batch(statements);
   const pageB = ids[104];
 
-  await browser(t, async ({ cdp, evaluate, until }) => {
-    await cdp.send('Page.navigate', { url: s.origin });
-    await until(`!!document.querySelector('[data-action="login"]')`);
+  await browser(t, async ({ cdp, evaluate, until, load, checkRows }) => {
+    await load(s.origin);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
-    await cdp.send('Page.navigate', {
-      url: `${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`,
-    });
+    await load(`${s.origin}/?as=agent#tickets?queue=group&due=any&groupId=helpdesk`);
     await until(`location.search==='?as=agent' && !!document.querySelector('[data-ticket-list]') &&
       !!document.querySelector('#main [data-action="ticket-load-more"]')`);
     await evaluate(`document.querySelector('#main [data-action="ticket-load-more"]').click()`);
@@ -2134,8 +2078,7 @@ test('Chrome: superseded post-bulk refresh keeps failed page-2 selection until n
     const secondId = rowIds[1];
     const secondTitle = await evaluate(
       `document.querySelector('#main [data-row-id="${secondId}"] .ticket-subject strong').innerText`);
-    await evaluate(`document.querySelector('[data-bulk-check="${firstId}"]').click()`);
-    await evaluate(`document.querySelector('[data-bulk-check="${pageB}"]').click()`);
+    await checkRows([firstId, pageB]);
     await until(`document.querySelector('[data-bulk-count]').innerText.includes('2 件選択中')`);
     // Preassign page B so its bulk accept fails without removing it from the
     // active list: the failed page-2 row must stay selected through a refresh.

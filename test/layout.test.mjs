@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('every width keeps all menus reachable, no sideways scroll and focus on the row', {
   timeout: 300_000,
@@ -58,7 +58,7 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
       const state = await evaluate(`({ hash: location.hash, detail: !document.querySelector('#item-detail').hidden,
         active: document.activeElement?.tagName + '.' + document.activeElement?.className,
         row: document.activeElement?.closest('[data-row-id]')?.dataset.rowId ?? null })`).catch(() => null);
-      throw new Error(`${label} timed out: ${JSON.stringify(state)}`);
+      throw new Error(`${label} timed out: ${JSON.stringify(state)}\n${await describePage(evaluate)}`);
     }
 
     const settled = `!document.querySelector('#main').hasAttribute('aria-busy')`;

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { fixture } from '../local/assist-fixture.mjs';
 import { start } from '../local/runtime.mjs';
 import { assistConfirmation, ticketDeadlines, ticketPanel } from '../public/views/tickets.js';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('only the owner can choose a follow-up, while the recorded result is visible to staff', () => {
   const owner = { id: 'requester', role: 'requester' };
@@ -92,7 +92,7 @@ test('follow-up confirmation preserves drafts on cancel, replay, transfer and a 
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(40);
       }
-      assert.fail(`${expression} timed out. ${await evaluate('document.body.innerText.slice(0,900)')}`);
+      assert.fail(`${expression} timed out. ${await evaluate('document.body.innerText.slice(0,900)')}\n${await describePage(evaluate)}`);
     }
     await cdp.send('Page.navigate', { url: origin });
     await wait(`!!document.querySelector('[data-action="login"][data-id="requester"]')`);

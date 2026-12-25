@@ -9,7 +9,7 @@ import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { draftPanel } from '../public/views/knowledge.js';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('article drafting needs a managed terminal ticket and has its own optional intake consent', () => {
   const user = { id: 'agent', role: 'agent' };
@@ -56,7 +56,7 @@ test('staff preview only the selected evidence, recover a lost response and send
         if (await read(expression).catch(() => false)) return;
         await sleep(50);
       }
-      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,1300)'));
+      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,1300)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
     const entry = '[data-knowledge-assist]:not([hidden])';

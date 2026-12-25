@@ -8,7 +8,7 @@ import { examples } from '../local/policy-language-run.mjs';
 import { seedRag } from '../local/policy-rag-suite.mjs';
 import { openCase } from '../local/assist-regulations-fixture.mjs';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('policy clarification in Japanese and English keeps the reply draft and sends only the confirmed quote to staff', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -33,7 +33,7 @@ test('policy clarification in Japanese and English keeps the reply draft and sen
         if (await read(expression).catch(() => false)) return;
         await sleep(50);
       }
-      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
+      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
     await cdp.send('Page.navigate',{url:origin});

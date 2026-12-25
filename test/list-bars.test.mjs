@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { ok, site } from './company-helpers.mjs';
-import { TIMEOUT, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { TIMEOUT, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 function browserHelpers(cdp) {
   const evaluate = async (expression) => {
@@ -31,7 +31,7 @@ function browserHelpers(cdp) {
     const state = await evaluate(`({ hash: location.hash,
       busy: document.querySelector('#main')?.getAttribute('aria-busy') ?? null,
       text: document.querySelector('#main')?.innerText?.slice(0, 400) ?? '' })`).catch(() => null);
-    throw new Error(`${label} timed out${last ? `: ${last.message}` : ''} ${JSON.stringify(state)}`);
+    throw new Error(`${label} timed out${last ? `: ${last.message}` : ''} ${JSON.stringify(state)}\n${await describePage(evaluate)}`);
   };
   const setViewport = async (width, height = 900) => {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });

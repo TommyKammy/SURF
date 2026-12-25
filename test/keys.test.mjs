@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('the palette and J/K reach only what the person can open', {
   timeout: 180_000,
@@ -51,7 +51,7 @@ test('the palette and J/K reach only what the person can open', {
       const state = await evaluate(`({ hash: location.hash, dialog: document.querySelector('#dialog').open,
         options: [...document.querySelectorAll('#palette-list li')].map((item) => item.textContent.trim()),
         active: document.activeElement?.tagName + '#' + document.activeElement?.id })`).catch(() => null);
-      throw new Error(`${label} timed out: ${JSON.stringify(state)}`);
+      throw new Error(`${label} timed out: ${JSON.stringify(state)}\n${await describePage(evaluate)}`);
     }
 
     // A real key press: text keys type into a focused field.

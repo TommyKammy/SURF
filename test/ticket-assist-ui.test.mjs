@@ -9,7 +9,7 @@ import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { start } from '../local/runtime.mjs';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const ticket = {
   id: 'one', number: 1, kind: 'incident', title: 'VPN', status: 'open', priority: 4, category: 'network',
@@ -58,7 +58,7 @@ test('staff reviews a local draft, rates it and sends only edited public text wi
         await sleep(40);
       }
       const text = await evaluate('document.body.innerText.slice(0,900)');
-      assert.fail(`${expression} timed out. ${text}`);
+      assert.fail(`${expression} timed out. ${text}\n${await describePage(evaluate)}`);
     }
     await cdp.send('Page.navigate', { url: origin });
     await wait(`!!document.querySelector('[data-action="login"][data-id="requester"]')`);
@@ -160,7 +160,7 @@ test('staff checks policy citation and consent, then sends the local answer with
         await sleep(40);
       }
       const text = await evaluate('document.body.innerText.slice(0,900)');
-      assert.fail(`${expression} timed out. ${text}`);
+      assert.fail(`${expression} timed out. ${text}\n${await describePage(evaluate)}`);
     }
     await cdp.send('Page.navigate', { url: origin });
     await wait(`!!document.querySelector('[data-action="login"][data-id="requester"]')`);

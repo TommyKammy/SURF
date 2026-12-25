@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { site } from './company-helpers.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const INCIDENT_ID = 'c0000000-0000-4000-8000-000000000006';
 
@@ -30,7 +30,7 @@ function helpers(cdp) {
       } catch (error) { last = error; }
       await sleep(25);
     }
-    throw new Error(`${label} timed out: ${last?.message ?? ''}`);
+    throw new Error(`${label} timed out: ${last?.message ?? ''}\n${await describePage(evaluate)}`);
   };
   const setViewport = async (width, height = 900) => {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });

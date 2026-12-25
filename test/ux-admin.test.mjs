@@ -441,7 +441,7 @@ test('Chrome: catalog designer tabs, auto keys, approval pickers, canvas apply-s
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -467,13 +467,11 @@ test('Chrome: catalog designer tabs, auto keys, approval pickers, canvas apply-s
         })()`);
       };
 
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows');
       await clickVisible('[data-designer=new]');
-      await until("!!document.querySelector('.designer-editor')");
+      await painted("!!document.querySelector('.designer-editor')");
 
       const tabNames = await evaluate("[...document.querySelectorAll('[data-designer-tab]')].map((tab) => tab.dataset.designerTab).join(',')");
       assert.equal(tabNames, 'basics,fields,approval,tasks,review');
@@ -593,8 +591,8 @@ test('Chrome: catalog designer tabs, auto keys, approval pickers, canvas apply-s
       await ok(await s.call('catalog-designer/device-setup/publish', admin, {
         draftVersion: draft.item.draft.version, expectedRevision: 0,
       }));
-      await cdp.send('Page.navigate', { url: s.origin + '/#workflows?id=device-setup' });
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin + '/#workflows?id=device-setup');
+      await painted("!!document.querySelector('.designer-editor')");
       await clickVisible('[data-designer-tab="tasks"]');
       await until("!!document.querySelector('[data-designer-form=tasks]')");
 
@@ -628,7 +626,7 @@ test('Chrome: UX-2 task edits stay local across draft saves, publish, discard, r
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted, rerender }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -667,12 +665,10 @@ test('Chrome: UX-2 task edits stay local across draft saves, publish, discard, r
       await ok(await s.call('catalog-designer/task-regression/publish', admin, {
         draftVersion: seed.draft.version, expectedRevision: 0,
       }));
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=task-regression'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=task-regression');
+      await painted("!!document.querySelector('.designer-editor')");
       await clickVisible('[data-designer-tab="tasks"]');
       await until("document.querySelector('[data-designer-form=tasks]')?.dataset.revision === '0'");
       assert.equal(await beforeUnload(), false);
@@ -784,7 +780,7 @@ test('Chrome: UX-2 task edits stay local across draft saves, publish, discard, r
       await setField('[data-designer-panel="basics"] [data-prop="summary"]', '説明を変更します。');
       await evaluate("location.hash='#home'");
       await until("!!document.querySelector('[data-designer-choice=\"save\"]') && !!document.querySelector('[data-designer-tasks-discard-warning]')");
-      await evaluate("document.querySelector('[data-designer-choice=\"save\"]').click()");
+      await rerender(() => evaluate("document.querySelector('[data-designer-choice=\"save\"]').click()"));
       await until("location.hash === '#home'");
       const finalItem = await ok(await s.call('catalog-designer/task-regression', admin));
       assert.equal(finalItem.item.draft.summary, '説明を変更します。');
@@ -799,7 +795,7 @@ test('Chrome: UX-2 canvas apply-save locks during save and retries after an inli
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -818,13 +814,11 @@ test('Chrome: UX-2 canvas apply-save locks during save and retries after an inli
         await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
       };
       const detailVisible = () => evaluate("document.querySelector('#item-detail')?.hidden === false && document.querySelector('#item-detail .designer-editor')?.offsetWidth > 0");
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows');
       await clickVisible('[data-designer=new]');
-      await until("!!document.querySelector('.designer-editor')");
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'Canvas Retry');
       await setField('[data-designer-panel="basics"] [data-prop="summary"]', 'キャンバス保存の回帰確認です。');
       await clickVisible('.designer-editor > .designer-toolbar [data-designer="open-canvas"]');
@@ -881,7 +875,7 @@ test('Chrome: UX-2 auto item ID avoids reserved slugs and retries a create confl
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -895,13 +889,11 @@ test('Chrome: UX-2 auto item ID avoids reserved slugs and retries a create confl
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows');
       await clickVisible('[data-designer=new]');
-      await until("!!document.querySelector('.designer-editor')");
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'Options');
       await until("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"item_id\"]').value === 'service-options'");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'Collision');
@@ -970,7 +962,7 @@ test('Chrome: UX-2 validation errors switch tabs and focus visible controls acro
     await ok(await s.call('catalog-designer/hidden-approver/publish', admin, {
       draftVersion: managerSeed.draft.version, expectedRevision: 0,
     }));
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -984,12 +976,10 @@ test('Chrome: UX-2 validation errors switch tabs and focus visible controls acro
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=validation-item'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=validation-item');
+      await painted("!!document.querySelector('.designer-editor')");
 
       await clickVisible('[data-designer-tab="approval"]');
       await clickVisible('[data-designer=add-step]');
@@ -1014,9 +1004,8 @@ test('Chrome: UX-2 validation errors switch tabs and focus visible controls acro
       assert.ok(['approver_id', 'kind'].includes(saveFocus.prop));
 
       // Preview error by path selects the fields tab and focuses the label.
-      await cdp.send('Page.reload');
-      await until("document.readyState === 'complete'");
-      await until("!!document.querySelector('.designer-editor') && document.querySelectorAll('[data-designer-steps] [data-step-index]').length === 1");
+      await load(s.origin + '/#workflows?id=validation-item');
+      await painted("!!document.querySelector('.designer-editor') && document.querySelectorAll('[data-designer-steps] [data-step-index]').length === 1");
       await evaluate(`(() => {
         window.__realFetch = window.fetch;
         window.fetch = async (...args) => {
@@ -1043,8 +1032,8 @@ test('Chrome: UX-2 validation errors switch tabs and focus visible controls acro
       await evaluate("window.fetch = window.__realFetch; delete window.__realFetch;");
 
       // Publish error pointing to a hidden approver picker focuses the visible kind select.
-      await evaluate("location.hash='#workflows?id=hidden-approver'");
-      await until("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === '上長検証' && !!document.querySelector('.designer-editor')");
+      await go('#workflows?id=hidden-approver');
+      await painted("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === '上長検証' && !!document.querySelector('.designer-editor')");
       await evaluate(`(() => {
         window.__realFetch = window.fetch;
         window.fetch = async (...args) => {
@@ -1098,7 +1087,7 @@ test('Chrome: UX-2 preview and diff switch to the review tab and focus their sec
     await ok(await s.call('catalog-designer/review-switch/publish', admin, {
       draftVersion: seed.draft.version, expectedRevision: 0,
     }));
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1112,15 +1101,13 @@ test('Chrome: UX-2 preview and diff switch to the review tab and focus their sec
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=review-switch'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=review-switch');
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'レビュー切替 改');
       await evaluate("document.querySelector('[data-designer-form=editor] button[type=submit]').click()");
-      await until("document.querySelector('.designer-chip.draft')?.innerText.includes('下書き v1')");
+      await painted("document.querySelector('.designer-chip.draft')?.innerText.includes('下書き v1')");
 
       await clickVisible('[data-designer="diff"]');
       await until("document.querySelector('[data-designer-tab=\"review\"]').getAttribute('aria-selected') === 'true' && document.activeElement === document.querySelector('[data-designer-diff-section]')");
@@ -1138,7 +1125,7 @@ test('Chrome: UX-2 preview and diff switch to the review tab and focus their sec
 test('Chrome: company intake automation tabs, notice card, two Draflow rules, visual list and dirty guard',
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha', { intake: true });
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, rerender }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1147,11 +1134,9 @@ test('Chrome: company intake automation tabs, notice card, two Draflow rules, vi
       const requests = [];
       cdp.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
       await cdp.send('Network.enable');
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#automation'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#automation');
       await until("!!document.querySelector('[data-automation-tabs]') && document.querySelector('#main h1')?.innerText.includes('自動化ルール')");
 
       const tabs = await evaluate(`({
@@ -1188,21 +1173,21 @@ test('Chrome: company intake automation tabs, notice card, two Draflow rules, vi
       };
       await evaluate("window.confirm = () => true");
 
-      await shadowButton('下書きを保存');
+      await rerender(() => shadowButton('下書きを保存'));
       await until("location.hash.includes('&id=') && !location.hash.endsWith('=new') && !!document.querySelector('#df-select')");
       const rule1 = await evaluate("location.hash.split('&id=')[1]");
       await until("!!document.querySelector('#df-select') && document.querySelector('#df-select').value === " + JSON.stringify(rule1));
       await shadowButton('公開する');
       await until("document.querySelector('#df-version')?.innerText.includes('公開中 v1')");
 
-      await clickVisible('[data-draflow-list] [data-draflow-rule="new"]');
+      await rerender(() => clickVisible('[data-draflow-list] [data-draflow-rule="new"]'));
       await until("location.hash.endsWith('id=new') && !!document.querySelector('draflow-automation-editor')?.shadowRoot?.querySelector('textarea')");
       await evaluate(`(() => {
         const textarea = ${shadowRoot}.querySelector('textarea');
         textarea.value = '2つ目の案内';
         textarea.dispatchEvent(new Event('input', { bubbles: true }));
       })()`);
-      await shadowButton('下書きを保存');
+      await rerender(() => shadowButton('下書きを保存'));
       await until("location.hash.includes('&id=') && !location.hash.endsWith('=new')");
       const rule2 = await evaluate("location.hash.split('&id=')[1]");
       assert.notEqual(rule2, rule1);
@@ -1217,15 +1202,15 @@ test('Chrome: company intake automation tabs, notice card, two Draflow rules, vi
       assert.equal(rules.find((rule) => rule.id === rule2).current, 'true');
       assert.equal(rules.find((rule) => rule.id === rule2).active, true);
 
-      await clickVisible(`[data-draflow-list] [data-draflow-rule="${rule1}"]`);
+      await rerender(() => clickVisible(`[data-draflow-list] [data-draflow-rule="${rule1}"]`));
       await until(`location.hash.includes('id=${rule1}') && document.querySelector('#df-select')?.value === ${JSON.stringify(rule1)}`);
       assert.equal(await evaluate(`document.querySelector('[data-draflow-list] [data-draflow-rule="${rule1}"]').getAttribute('aria-current')`), 'true');
 
-      await evaluate(`(() => {
+      await rerender(() => evaluate(`(() => {
         const select = document.querySelector('#df-select');
         select.value = ${JSON.stringify(rule2)};
         select.dispatchEvent(new Event('change', { bubbles: true }));
-      })()`);
+      })()`));
       await until(`location.hash.includes('id=${rule2}') && document.querySelector('[data-draflow-list] [data-draflow-rule="${rule2}"]')?.getAttribute('aria-current') === 'true'`);
 
       await evaluate(`(() => {
@@ -1241,7 +1226,7 @@ test('Chrome: company intake automation tabs, notice card, two Draflow rules, vi
       await until(`location.hash.includes('id=${rule2}')`);
       assert.match(await evaluate("window.__confirmMessage"), /未保存の変更を破棄/);
       await evaluate("window.__confirmAnswer = true");
-      await clickVisible(`[data-draflow-list] [data-draflow-rule="${rule1}"]`);
+      await rerender(() => clickVisible(`[data-draflow-list] [data-draflow-rule="${rule1}"]`));
       await until(`location.hash.includes('id=${rule1}') && document.querySelector('#df-select')?.value === ${JSON.stringify(rule1)}`);
       assert.equal(await evaluate("document.querySelector('#draflow')?.hasAttribute('data-dirty')"), false);
     });
@@ -1251,7 +1236,7 @@ test('Chrome: UX-2 create retry after failed refresh does not create a duplicate
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1265,13 +1250,11 @@ test('Chrome: UX-2 create retry after failed refresh does not create a duplicate
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows');
       await clickVisible('[data-designer=new]');
-      await until("!!document.querySelector('.designer-editor')");
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'Create Retry');
       await setField('[data-designer-panel="basics"] [data-prop="summary"]', '作成後の再取得失敗の回帰確認です。');
       await evaluate(`(() => {
@@ -1320,7 +1303,7 @@ test('Chrome: UX-2 tasks schema options refresh after publishing catalog changes
         { key: 'oldDate', label: 'Old date', type: 'date', required: false },
       ],
     });
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1334,12 +1317,10 @@ test('Chrome: UX-2 tasks schema options refresh after publishing catalog changes
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=schema-tasks'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=schema-tasks');
+      await painted("!!document.querySelector('.designer-editor')");
       await clickVisible('[data-designer-tab="tasks"]');
       await until("document.querySelector('[data-designer-form=tasks]')?.dataset.revision === '0'");
       await clickVisible('[data-designer=add-task]');
@@ -1406,18 +1387,16 @@ test('Chrome: UX-2 tasks reload retries after a failed template load',
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
     await seedCatalogItem(s, admin, 'reload-tasks', { title: '再読込確認' });
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
         await evaluate(`${node}.click()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=reload-tasks'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=reload-tasks');
+      await painted("!!document.querySelector('.designer-editor')");
       await evaluate(`(() => {
         window.__realFetch = window.fetch;
         window.__templateGets = 0;
@@ -1454,18 +1433,16 @@ test('Chrome: UX-2 preview definition errors route to tabs and requester issues 
       title: '回答確認',
       fields: [{ key: 'note', label: 'Note', type: 'text', required: true, maxLength: 120 }],
     });
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
         await evaluate(`${node}.click()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=preview-empty-fields'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=preview-empty-fields');
+      await painted("!!document.querySelector('.designer-editor')");
       await clickVisible('[data-designer-tab="fields"]');
       await clickVisible('[data-designer-fields] [data-field-index] [data-designer="remove-field"]');
       await until("document.querySelectorAll('[data-designer-fields] [data-field-index]').length === 0");
@@ -1474,8 +1451,8 @@ test('Chrome: UX-2 preview definition errors route to tabs and requester issues 
       await until("document.querySelector('[data-designer-tab=\"fields\"]').getAttribute('aria-selected') === 'true' && document.activeElement === document.querySelector('[data-designer=\"add-field\"]') && document.querySelector('[data-designer-error]').textContent.includes('フォーム項目')");
       assert.notEqual(await evaluate("document.querySelector('[data-designer-tab=\"review\"]').getAttribute('aria-selected')"), 'true');
 
-      await evaluate("location.hash='#workflows?id=preview-empty-steps'");
-      await until("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === '空段階' && document.querySelectorAll('[data-designer-steps] [data-step-index]').length === 1");
+      await go('#workflows?id=preview-empty-steps');
+      await painted("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === '空段階' && document.querySelectorAll('[data-designer-steps] [data-step-index]').length === 1");
       await clickVisible('[data-designer-tab="approval"]');
       await clickVisible('[data-designer-steps] [data-step-index] [data-designer="remove-step"]');
       await until("document.querySelectorAll('[data-designer-steps] [data-step-index]').length === 0");
@@ -1484,8 +1461,8 @@ test('Chrome: UX-2 preview definition errors route to tabs and requester issues 
       await until("document.querySelector('[data-designer-tab=\"approval\"]').getAttribute('aria-selected') === 'true' && document.activeElement === document.querySelector('[data-designer=\"add-step\"]') && document.querySelector('[data-designer-error]').textContent.includes('承認段階')");
       assert.notEqual(await evaluate("document.querySelector('[data-designer-tab=\"review\"]').getAttribute('aria-selected')"), 'true');
 
-      await evaluate("location.hash='#workflows?id=preview-answers'");
-      await until("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === '回答確認'");
+      await go('#workflows?id=preview-answers');
+      await painted("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === '回答確認'");
       await clickVisible('[data-designer="preview"]');
       await until("document.querySelector('[data-designer-tab=\"review\"]').getAttribute('aria-selected') === 'true' && document.activeElement === document.querySelector('[data-designer-preview-section]')");
       assert.match(await evaluate("document.querySelector('[data-preview-result]').innerText"), /Note/);
@@ -1498,7 +1475,7 @@ test('Chrome: UX-2 review tab preview options follow edited field options',
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
     await seedCatalogItem(s, admin, 'preview-options', { title: '選択肢同期' });
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1512,12 +1489,10 @@ test('Chrome: UX-2 review tab preview options follow edited field options',
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=preview-options'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=preview-options');
+      await painted("!!document.querySelector('.designer-editor')");
       await clickVisible('[data-designer-tab="fields"]');
       await clickVisible('[data-designer=add-field]');
       await until("document.querySelectorAll('[data-designer-fields] [data-field-index]').length === 2");
@@ -1542,7 +1517,7 @@ test('Chrome: UX-2 stale diff response never overwrites another item',
     const admin = await s.login('admin');
     await seedCatalogItem(s, admin, 'diff-a', { title: 'diff-a' });
     await seedCatalogItem(s, admin, 'diff-b', { title: 'diff-b' });
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1556,12 +1531,10 @@ test('Chrome: UX-2 stale diff response never overwrites another item',
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows?id=diff-a'");
-      await until("!!document.querySelector('.designer-editor')");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=diff-a');
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'A draft');
       await clickVisible('[data-designer-form="editor"] button[type="submit"]');
       await until("document.querySelector('.designer-chip.draft')?.innerText.includes('下書き v1')");
@@ -1584,8 +1557,8 @@ test('Chrome: UX-2 stale diff response never overwrites another item',
       })()`);
       await clickVisible('[data-designer="diff"]');
       await until("window.__diffStarted === true");
-      await evaluate("location.hash='#workflows?id=diff-b'");
-      await until("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === 'diff-b' && document.querySelector('.designer-editor')?.dataset.itemId === 'diff-b'");
+      await go('#workflows?id=diff-b');
+      await painted("document.querySelector('[data-designer-panel=\"basics\"] [data-prop=\"title\"]')?.value === 'diff-b' && document.querySelector('.designer-editor')?.dataset.itemId === 'diff-b'");
       await evaluate("window.__releaseDiff()");
       await sleep(150);
       assert.doesNotMatch(await evaluate("document.querySelector('[data-designer-diff]').innerText"), /A ONLY/);
@@ -1598,7 +1571,7 @@ test('Chrome: UX-2 first publish on an unsaved new item resolves its item ID fir
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1615,13 +1588,11 @@ test('Chrome: UX-2 first publish on an unsaved new item resolves its item ID fir
       const requests = [];
       cdp.on('Network.requestWillBeSent', ({ request }) => requests.push(request.url));
       await cdp.send('Network.enable');
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows');
       await clickVisible('[data-designer=new]');
-      await until("!!document.querySelector('.designer-editor')");
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'Direct Publish');
       await setField('[data-designer-panel="basics"] [data-prop="summary"]', '未保存のまま初版公開する回帰確認です。');
       await clickVisible('[data-designer="publish"]');
@@ -1643,7 +1614,7 @@ test('Chrome: UX-2 slow create for A finishing after switching to B never overwr
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
     await seedCatalogItem(s, admin, 'item-b', { title: 'Item B' });
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1657,13 +1628,11 @@ test('Chrome: UX-2 slow create for A finishing after switching to B never overwr
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows');
       await clickVisible('[data-designer=new]');
-      await until("!!document.querySelector('.designer-editor')");
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'Item A');
       await setField('[data-designer-panel="basics"] [data-prop="summary"]', 'A の作成確認です。');
       await evaluate(`(() => {
@@ -1713,7 +1682,7 @@ test('Chrome: UX-2 concurrent save during in-flight create is serialized with no
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');
     const admin = await s.login('admin');
-    await browser(t, async ({ cdp, evaluate, until }) => {
+    await browser(t, async ({ cdp, evaluate, until, go, load, signIn, painted }) => {
       const clickVisible = async (selector) => {
         const node = `document.querySelector(${JSON.stringify(selector)})`;
         await until(`(() => { const el = ${node}; if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && !el.disabled; })()`);
@@ -1727,13 +1696,11 @@ test('Chrome: UX-2 concurrent save during in-flight create is serialized with no
           el.dispatchEvent(new Event('change', { bubbles: true }));
         })()`);
       };
-      await cdp.send('Page.navigate', { url: s.origin });
-      await until("!!document.querySelector('[data-action=login][data-id=admin]')");
-      await evaluate("document.querySelector('[data-action=login][data-id=admin]').click()");
-      await until("location.hash==='#home'");
-      await evaluate("location.hash='#workflows'");
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows');
       await clickVisible('[data-designer=new]');
-      await until("!!document.querySelector('.designer-editor')");
+      await painted("!!document.querySelector('.designer-editor')");
       await setField('[data-designer-panel="basics"] [data-prop="title"]', 'One Create');
       await setField('[data-designer-panel="basics"] [data-prop="summary"]', '直列化の回帰確認です。');
       await evaluate(`(() => {

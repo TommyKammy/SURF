@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 async function client(app) {
   const origin = app.url.origin;
@@ -115,7 +115,7 @@ test('desktop assignment, requester self-service and English mobile release', {
         if (await read(expression).catch(() => false)) return;
         await sleep(40);
       }
-      assert.fail(expression + ' timed out: ' + await read('document.body.innerText.slice(-550)'));
+      assert.fail(expression + ' timed out: ' + await read('document.body.innerText.slice(-550)') + '\n' + await describePage(read));
     }
     async function click(selector) {
       const target = `document.querySelector(${JSON.stringify(selector)})`;

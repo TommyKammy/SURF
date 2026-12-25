@@ -7,7 +7,7 @@ import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { autoReplyEditor, replyExcluded, replyIssue, replyModeCopy, trialResultHTML } from '../public/views/auto-reply.js';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 const title = 'TypeScript の初回ビルドで TS2307 が出る場合';
 const body = 'プロジェクトのルートで npm ci を実行します。';
@@ -145,7 +145,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(40);
       }
-      assert.fail(expression + ' timed out. ' + await evaluate('document.querySelector("#auto-reply")?.innerText'));
+      assert.fail(expression + ' timed out. ' + await evaluate('document.querySelector("#auto-reply")?.innerText') + '\n' + await describePage(evaluate));
     }
     const host = 'document.querySelector("#auto-reply")';
     const form = 'document.querySelector("#auto-reply-policy")';

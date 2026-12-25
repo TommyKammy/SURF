@@ -2,6 +2,7 @@
 // the page over the DevTools protocol, and stop it again.
 import { spawn } from 'node:child_process';
 import { readFile, stat } from 'node:fs/promises';
+import { loadavg } from 'node:os';
 import { join } from 'node:path';
 
 export const CHROME_BIN = process.env.SURF_CHROME_BIN ?? '/usr/bin/google-chrome';
@@ -101,6 +102,215 @@ class CDP {
   }
 }
 
+const TRACE_SOURCE = String.raw`(() => {
+  if (window.__surfTraceInstalled) return;
+  window.__surfTraceInstalled = true;
+  const trace = { entries: [], renderStarts: 0, renderEnds: 0 };
+  window.__surfTrace = trace;
+  const record = (kind, detail) => {
+    try {
+      trace.entries.unshift(Math.round(performance.now()) + 'ms ' + kind + (detail ? ' ' + detail : ''));
+      if (trace.entries.length > 120) trace.entries.length = 120;
+    } catch { /* tracing must not affect the app */ }
+  };
+  const safeHash = (value) => {
+    const raw = String(value == null ? '' : value);
+    const q = raw.indexOf('?');
+    if (q < 0) return raw || '#';
+    const keys = raw.slice(q + 1).split('&').map((part) => part.split('=')[0]).filter(Boolean);
+    return raw.slice(0, q) + '?keys=' + keys.join(',');
+  };
+  const safeUrl = (input) => {
+    const raw = typeof input === 'string' ? input : input && input.url;
+    if (!raw) return '';
+    try {
+      const url = new URL(raw, location.href);
+      const keys = [...new Set(url.searchParams.keys())];
+      return url.pathname + (keys.length ? '?keys=' + keys.join(',') : '');
+    } catch {
+      return String(raw).split('?')[0];
+    }
+  };
+  const safeLink = (value) => {
+    const raw = String(value);
+    return raw.startsWith('#') ? safeHash(raw) : safeUrl(raw);
+  };
+  const elementLabel = (node) => {
+    if (!node || node.nodeType !== 1) return String((node && node.nodeName) || '');
+    const parts = [];
+    for (const attr of node.attributes || []) {
+      const name = attr.name.toLowerCase();
+      const keep = name.startsWith('data-')
+        || ['type', 'name', 'role', 'href', 'for', 'aria-expanded', 'aria-selected', 'aria-current', 'aria-busy', 'aria-controls'].includes(name);
+      if (!keep) continue;
+      const value = name === 'href' ? safeLink(attr.value) : String(attr.value).slice(0, 120);
+      parts.push(name + '=' + JSON.stringify(value));
+    }
+    const disabled = Boolean(node.disabled) || node.hasAttribute('disabled');
+    parts.push('disabled=' + disabled);
+    return node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + ' [' + parts.join(' ') + ']';
+  };
+  const targetElement = (target) => {
+    if (!target || target.nodeType !== 1) return target;
+    return target.closest('button,a,input,select,textarea,summary,label,[data-action],[data-open],[role="button"]') || target;
+  };
+  const callerFrame = () => {
+    const stack = String(new Error().stack || '').split('\n');
+    for (const line of stack) {
+      if (line.includes('surf-trace.js')) continue;
+      const match = line.match(/([^/\\\s()]+\.m?js):(\d+):(\d+)/);
+      if (match) return match[1] + ':' + match[2];
+    }
+    return 'unknown';
+  };
+  document.addEventListener('click', (event) => {
+    record('click', elementLabel(targetElement(event.target)));
+  }, true);
+  document.addEventListener('submit', (event) => {
+    record('submit', elementLabel(event.target));
+  }, true);
+  window.addEventListener('hashchange', () => record('hashchange', safeHash(location.hash)));
+  try {
+    const nativeClick = HTMLElement.prototype.click;
+    HTMLElement.prototype.click = function () {
+      let disabled = false;
+      try {
+        disabled = Boolean(this.disabled) || (typeof this.matches === 'function' && this.matches(':disabled'));
+      } catch {
+        disabled = Boolean(this.disabled);
+      }
+      if (disabled) record('click-ignored', elementLabel(this));
+      return nativeClick.apply(this, arguments);
+    };
+  } catch { /* DOM prototypes are unavailable */ }
+  try {
+    const nativeSet = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+      const result = nativeSet.apply(this, arguments);
+      if (this.id === 'main' && String(name).toLowerCase() === 'aria-busy' && String(value) === 'true') {
+        trace.renderStarts += 1;
+        record('render-start', '#' + trace.renderStarts + ' ' + callerFrame());
+      }
+      return result;
+    };
+    const nativeRemove = Element.prototype.removeAttribute;
+    Element.prototype.removeAttribute = function (name) {
+      const had = this.id === 'main' && String(name).toLowerCase() === 'aria-busy' && this.hasAttribute('aria-busy');
+      const result = nativeRemove.apply(this, arguments);
+      if (had) {
+        trace.renderEnds += 1;
+        record('render-end', '#' + trace.renderEnds);
+      }
+      return result;
+    };
+  } catch { /* DOM prototypes are unavailable */ }
+  try {
+    const nativeFetch = window.fetch && window.fetch.bind(window);
+    if (nativeFetch) {
+      window.fetch = function (input, init) {
+        const method = String((init && init.method)
+          || (typeof Request !== 'undefined' && input instanceof Request ? input.method : 'GET')).toUpperCase();
+        const label = method + ' ' + safeUrl(input);
+        record('net-start', label);
+        let promise;
+        try {
+          promise = nativeFetch(input, init);
+        } catch (error) {
+          record('net-fail', ((error && error.name) || 'Error') + ' ' + label);
+          throw error;
+        }
+        return promise.then(
+          (response) => {
+            record('net-response', ((response && response.status != null) ? response.status : '?') + ' ' + label);
+            return response;
+          },
+          (error) => {
+            record('net-fail', ((error && error.name) || 'Error') + ' ' + label);
+            throw error;
+          },
+        );
+      };
+    }
+  } catch { /* fetch is unavailable */ }
+})();
+//# sourceURL=surf-trace.js`;
+
+const DESCRIBE_EXPRESSION = String.raw`(() => {
+  const safeHash = (value) => {
+    const raw = String(value == null ? '' : value);
+    const q = raw.indexOf('?');
+    if (q < 0) return raw || '#';
+    const keys = raw.slice(q + 1).split('&').map((part) => part.split('=')[0]).filter(Boolean);
+    return raw.slice(0, q) + '?keys=' + keys.join(',');
+  };
+  const safeLink = (value) => {
+    const raw = String(value);
+    if (raw.startsWith('#')) return safeHash(raw);
+    try {
+      const url = new URL(raw, location.href);
+      const keys = [...new Set(url.searchParams.keys())];
+      return url.pathname + (keys.length ? '?keys=' + keys.join(',') : '');
+    } catch {
+      return raw.split('?')[0];
+    }
+  };
+  const elementLabel = (node) => {
+    if (!node || node.nodeType !== 1) return String((node && node.nodeName) || '');
+    const parts = [];
+    for (const attr of node.attributes || []) {
+      const name = attr.name.toLowerCase();
+      const keep = name.startsWith('data-')
+        || ['type', 'name', 'role', 'href', 'for', 'aria-expanded', 'aria-selected', 'aria-current', 'aria-busy', 'aria-controls'].includes(name);
+      if (!keep) continue;
+      const value = name === 'href' ? safeLink(attr.value) : String(attr.value).slice(0, 120);
+      parts.push(name + '=' + JSON.stringify(value));
+    }
+    parts.push('disabled=' + (Boolean(node.disabled) || node.hasAttribute('disabled')));
+    return node.tagName.toLowerCase() + (node.id ? '#' + node.id : '') + ' [' + parts.join(' ') + ']';
+  };
+  const trace = window.__surfTrace || {};
+  const main = document.querySelector('#main');
+  return {
+    hash: safeHash(location.hash),
+    busy: main ? main.getAttribute('aria-busy') : null,
+    dialogs: [...document.querySelectorAll('dialog[open]')].map(elementLabel),
+    focus: elementLabel(document.activeElement),
+    renderStarts: trace.renderStarts ?? 0,
+    renderEnds: trace.renderEnds ?? 0,
+    trace: Array.isArray(trace.entries) ? trace.entries : [],
+  };
+})()`;
+
+export async function installTrace(cdp, sessionId) {
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: TRACE_SOURCE }, sessionId);
+  try {
+    await cdp.send('Runtime.evaluate', { expression: TRACE_SOURCE }, sessionId);
+  } catch {
+    // The new-document script still covers the next document.
+  }
+}
+
+export async function describePage(evaluate) {
+  try {
+    const data = await evaluate(DESCRIBE_EXPRESSION);
+    if (!data || typeof data !== 'object') {
+      return `page description unavailable: ${String(data)}`;
+    }
+    return [
+      `page hash=${data.hash}`,
+      `main[aria-busy]=${data.busy}`,
+      `renders=${data.renderStarts}/${data.renderEnds}`,
+      `dialogs=${JSON.stringify(data.dialogs)}`,
+      `focus=${JSON.stringify(data.focus)}`,
+      `trace=${JSON.stringify(data.trace)}`,
+    ].join(' ');
+  } catch (error) {
+    let message = 'unknown';
+    try { message = error?.message ?? String(error); } catch { /* keep fallback */ }
+    return `page description unavailable: ${message}`;
+  }
+}
+
 const detached = process.platform !== 'win32';
 const cleanupHandlers = new WeakMap();
 
@@ -157,40 +367,55 @@ export async function launchChrome(profile) {
     if (stderr.length < 16_384) stderr += chunk.toString();
   });
 
-  const portFile = join(profile, 'DevToolsActivePort');
-  const deadline = Date.now() + TIMEOUT;
-  let port = null;
-  while (Date.now() < deadline) {
-    if (chrome.exitCode !== null) {
-      throw new Error(`Chrome exited during startup (exit=${chrome.exitCode}): ${stderr.slice(-1000)}`);
-    }
-    try {
-      const value = Number((await readFile(portFile, 'utf8')).split('\n')[0]);
-      if (Number.isInteger(value) && value > 0) {
-        port = value;
-        break;
+  let cdp = null;
+  try {
+    const portFile = join(profile, 'DevToolsActivePort');
+    const deadline = Date.now() + TIMEOUT;
+    let port = null;
+    while (Date.now() < deadline) {
+      if (chrome.exitCode !== null) {
+        throw new Error(`Chrome exited during startup (exit=${chrome.exitCode}): ${stderr.slice(-1000)}`);
       }
-    } catch {
-      // DevToolsActivePort is written after the browser is ready.
+      try {
+        const value = Number((await readFile(portFile, 'utf8')).split('\n')[0]);
+        if (Number.isInteger(value) && value > 0) {
+          port = value;
+          break;
+        }
+      } catch {
+        // DevToolsActivePort is written after the browser is ready.
+      }
+      await sleep(50);
     }
-    await sleep(50);
-  }
-  if (port === null) throw new Error(`Chrome DevTools port unavailable: ${stderr.slice(-1000)}`);
+    if (port === null) {
+      const written = await readFile(portFile, 'utf8').catch((error) => error.code);
+      throw new Error(`Chrome DevTools port unavailable after ${TIMEOUT}ms: pid=${chrome.pid} exit=${chrome.exitCode} `
+        + `signal=${chrome.signalCode} portFile=${JSON.stringify(written)} load=${loadavg()[0].toFixed(1)} `
+        + `stderr=${JSON.stringify(stderr.slice(-1000))}`);
+    }
 
-  const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json());
-  const page = targets.find((target) => target.type === 'page');
-  if (!page?.webSocketDebuggerUrl) throw new Error('Chrome page target not found');
-  const cdp = new CDP(page.webSocketDebuggerUrl);
-  await cdp.open();
-  await cdp.send('Page.enable');
-  await cdp.send('Runtime.enable');
-  await cdp.send('Log.enable');
-  await cdp.send('Network.enable');
-  return { chrome, cdp };
+    const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json());
+    const page = targets.find((target) => target.type === 'page');
+    if (!page?.webSocketDebuggerUrl) throw new Error('Chrome page target not found');
+    cdp = new CDP(page.webSocketDebuggerUrl);
+    await cdp.open();
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Log.enable');
+    await cdp.send('Network.enable');
+    await installTrace(cdp);
+    return { chrome, cdp };
+  } catch (error) {
+    try { cdp?.close(); } catch { /* cleanup continues */ }
+    try { await stopChrome(chrome); } catch { /* keep the startup error */ }
+    throw error;
+  }
 }
 
 export async function stopChrome(chrome) {
   if (!chrome) return;
+  // Detached helpers can inherit stderr and keep the Node process alive.
+  try { chrome.stderr?.destroy(); } catch { /* cleanup continues */ }
   const pid = chrome.pid;
   if (chrome.exitCode === null && chrome.signalCode === null) {
     const exited = new Promise((resolve) => chrome.once('exit', resolve));

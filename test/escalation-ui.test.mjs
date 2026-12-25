@@ -7,7 +7,7 @@ import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { escalationEditor, policyIssue } from '../public/views/escalation.js';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('escalation settings validate destinations and keep retired routes visible when switching off', () => {
   const data = { groups: [{ id: 'a', name: '<a>' }, { id: 'b', name: 'B' }], providers: ['openai'] };
@@ -58,7 +58,7 @@ test('administrator confirms live routing, preserves edits on conflict and stops
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(40);
       }
-      assert.fail(expression + ' timed out. ' + await evaluate('document.body.innerText.slice(0,900)'));
+      assert.fail(expression + ' timed out. ' + await evaluate('document.body.innerText.slice(0,900)') + '\n' + await describePage(evaluate));
     }
     const query = 'document.querySelector("#escalation")';
     const read = () => evaluate(`fetch('/api/v1/assist/escalation').then(r => r.json())`);

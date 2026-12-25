@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 import {setupReplySafety,repair} from '../local/policy-reply-fixture.mjs';
 
@@ -31,7 +31,7 @@ test('admin sees policy hold in both languages and explicitly restores a reviewe
         if (await evaluate(expression).catch(() => false)) return;
         await sleep(40);
       }
-      assert.fail(expression + ' timed out. ' + await evaluate('document.querySelector("#auto-reply")?.innerText'));
+      assert.fail(expression + ' timed out. ' + await evaluate('document.querySelector("#auto-reply")?.innerText') + '\n' + await describePage(evaluate));
     }
     const host = 'document.querySelector("#auto-reply")';
     const form = 'document.querySelector("#auto-reply-policy")';

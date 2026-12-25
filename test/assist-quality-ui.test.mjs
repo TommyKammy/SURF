@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { qualityReport } from '../local/assist-quality-report.mjs';
 import { suite } from '../local/assist-quality-suite.mjs';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('AI evaluation filters the synthetic snapshot without starting a new evaluation', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -31,7 +31,7 @@ test('AI evaluation filters the synthetic snapshot without starting a new evalua
         if (await read(expression).catch(() => false)) return;
         await sleep(50);
       }
-      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
+      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
     const report='#assist?view=quality';

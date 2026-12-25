@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 // Final acceptance for the home intake path: open the normal ticket dialog from
 // home in both languages, prove draft/suggestion/submit are handled by the
@@ -61,7 +61,7 @@ test('home intake saves one ticket in Japanese and English', {
         dialog: Boolean(document.querySelector('#dialog')?.open),
         text: document.querySelector('#main')?.innerText?.slice(0, 300) ?? '',
       })`).catch(() => null);
-      throw new Error(`${label} timed out: ${JSON.stringify(snapshot)}${last ? ` / ${last.message}` : ''}`);
+      throw new Error(`${label} timed out: ${JSON.stringify(snapshot)}${last ? ` / ${last.message}` : ''}\n${await describePage(evaluate)}`);
     }
 
     async function click(selector) {

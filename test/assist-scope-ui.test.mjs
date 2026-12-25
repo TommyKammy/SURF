@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { seedImprovement } from '../local/assist-improvement-fixture.mjs';
 import { incident, settled } from '../local/assist-shadow-fixture.mjs';
 import { start } from '../local/runtime.mjs';
-import { CHROME_BIN, TIMEOUT, chromeAvailable, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('review drills into gaps and confirms a limited scope before enabling live intake', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -29,7 +29,7 @@ test('review drills into gaps and confirms a limited scope before enabling live 
         if (await read(expression).catch(() => false)) return;
         await sleep(50);
       }
-      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)'));
+      assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
     const report='#assist?view=improvement';

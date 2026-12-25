@@ -65,7 +65,12 @@ for (const edit of [false,true]) test('portal retry after lost response: '+(edit
         answerForm.requestSubmit();
       }`);
       await until("!!window.release && answerForm.getAttribute('aria-busy')==='true'");
-      await evaluate('answerForm.requestSubmit()');
+      await evaluate(`(async () => {
+        answerForm.requestSubmit();
+        await import('/views/portal-search.js');
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      })()`);
+      assert.equal(await evaluate('keys.length'),1);
       await evaluate('window.release()');
       await until("!answerForm.querySelector('.form-error').hidden && !answerForm.querySelector('button.primary').disabled");
       assert.equal(await evaluate('keys.length'),1);

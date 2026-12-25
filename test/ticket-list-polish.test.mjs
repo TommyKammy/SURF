@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { site } from './company-helpers.mjs';
-import { TIMEOUT, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { TIMEOUT, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 import { agoLabel, agoNote, agoTime, personAvatar } from '../public/views/people.js';
 import * as ui from '../public/ui.js';
 
@@ -191,7 +191,7 @@ function browserHelpers(cdp) {
       } catch (error) { last = error; }
       await sleep(25);
     }
-    throw new Error(`${label} timed out${last ? `: ${last.message}` : ''}`);
+    throw new Error(`${label} timed out${last ? `: ${last.message}` : ''}\n${await describePage(evaluate)}`);
   };
   const setViewport = async (width, height = 900) => {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
