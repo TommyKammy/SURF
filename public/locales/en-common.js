@@ -148,4 +148,14 @@ export default {
   '更新': 'update',
   '変更なし': 'unchanged',
   '不正': 'invalid',
+
+  // Request submission guidance
+  'このサービスの承認者が設定されていません。': 'The approver for this service is not set.',
+  'このサービスの承認者は、いま承認できない状態です。': 'The approver for this service cannot approve right now.',
+  'あなたの上長が登録されていません。': 'Your manager is not registered.',
+  'あなたの上長は、いま承認できない状態です。': 'Your manager cannot approve right now.',
+  'あなた自身が承認者になるため、申請できません。': 'You cannot submit because you would be the approver.',
+  '上長とサービスの承認者が同じ人のため、申請できません。': 'You cannot submit because your manager and the service approver are the same person.',
+  '申請した時から承認者が変わったため、このまま再申請できません。取り消してから、新しく申請してください。': 'The approver has changed since you submitted, so you cannot resubmit. Cancel this request and submit a new one.',
+  '管理者に連絡してください。': 'Contact your administrator.',
 };

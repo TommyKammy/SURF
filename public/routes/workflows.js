@@ -147,20 +147,35 @@ async function renderDesigner() {
   return undefined;
 }
 
+function legacyApproverIssue(item, people) {
+  if (item.runtime) return null;
+  if (!item.approver_id) return '承認者が未設定';
+  if (!Object.hasOwn(people, item.approver_id)) return '承認者の変更が必要';
+  return null;
+}
+
+function hasOwnerChoice(item, people) {
+  return item.approver_id != null && Object.hasOwn(people, item.approver_id);
+}
+
 async function renderLegacy() {
   disposeDesigner();
   const data = await api('workflows', { signal: state.signal });
   if (state.signal.aborted) return null;
   const id = state.params.get('id');
+  const people = Object.fromEntries(data.people.map((person) => [person.id, person.name]));
   const html = tabs(LEGACY, id) +
     `<p class="info-banner legacy-info" role="note">${e(t('簡易設定（上長 → 責任者・担当グループのみ変更）です。フォーム項目や多段承認を設定する場合は「フォーム・承認経路」タブをご利用ください。'))}</p>` +
     header(t('責任者・担当グループ'), t('上長 → システム責任者の順で承認し、指定グループへ作業チケットを発行します。')) +
     `<p class="muted">${e(t('責任者は進行中・差し戻し中の申請がある間は変更できません。担当グループの変更は新規申請から適用されます。'))}</p>
-    <section class="card padded list approval-list">${data.items.map((item) => `<button type="button" class="row operation-row${item.item_id === id ? ' active' : ''}" data-open="${e(item.item_id)}" data-row-id="${e(item.item_id)}">
-      <span class="normal" aria-hidden="true">◇</span><span class="operation-info"><strong>${e(item.title)}</strong><span class="operation-state">v${e(item.revision)}</span><small class="mono">${e(item.item_id)}</small></span></button>`).join('')}</section>`;
+    <section class="card padded list approval-list">${data.items.map((item) => {
+      const issue = legacyApproverIssue(item, people);
+      return `<button type="button" class="row operation-row${item.item_id === id ? ' active' : ''}" data-open="${e(item.item_id)}" data-row-id="${e(item.item_id)}">
+      <span class="normal" aria-hidden="true">◇</span><span class="operation-info"><strong>${e(item.title)}</strong><span class="operation-state${issue ? ' needs-attention' : ''}">${issue ? `${e(t(issue))} · ` : ''}v${e(item.revision)}</span><small class="mono">${e(item.item_id)}</small></span></button>`;
+    }).join('')}</section>`;
   if (id) {
     const item = data.items.find((entry) => entry.item_id === id);
-    if (item) showDetail({ label:t('責任者・担当グループ'), id:item.item_id, title:item.title, body:workflowPanel(item, data) });
+    if (item) showDetail({ label:t('責任者・担当グループ'), id:item.item_id, title:item.title, body:workflowPanel(item, data, people) });
   }
   return html;
 }
@@ -169,12 +184,14 @@ export async function render() {
   return mode() === LEGACY ? renderLegacy() : renderDesigner();
 }
 
-function workflowPanel(item, data) {
-  const people = Object.fromEntries(data.people.map((person) => [person.id, person.name]));
+function workflowPanel(item, data, people) {
   const groups = Object.fromEntries(data.groups.map((group) => [group.id, group.name]));
+  const ownerKnown = hasOwnerChoice(item, people);
+  const ownerOptions = options(people, item.approver_id,
+    ownerKnown ? undefined : t('承認者を選んでください'));
   return `<form class="workflow-config form-stack" data-item="${e(item.item_id)}" data-version="${e(item.revision)}">
     <p class="muted">${e(t('責任者は進行中・差し戻し中の申請がある間は変更できません。担当グループの変更は新規申請から適用されます。'))}</p>
-    <label>${e(t('システム責任者'))}<select name="owner">${options(people,item.approver_id)}</select></label>
+    <label>${e(t('システム責任者'))}<select name="owner"${ownerKnown ? '' : ' required'}>${ownerOptions}</select></label>
     <label>${e(t('担当グループ'))}<select name="group">${options(groups,item.fulfillment_group_id)}</select></label>
     ${errorSlot}<button class="button primary">${e(t('設定を新しい版として公開'))}</button></form>`;
 }

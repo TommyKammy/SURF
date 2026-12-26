@@ -2,6 +2,7 @@ import { api, notify, openDialog, showDetail, showDetailError, state, update } f
 import { submit } from '../submit.js';
 import { getLanguage, t } from '../ui.js';
 import * as view from '../views/catalog.js';
+import { requestFailed } from '../request-failure.js';
 import { refreshRuntimeForm, runtimeRequestPayload } from '../workflow-runtime-ui.js';
 
 let attachmentsUiPromise;
@@ -89,7 +90,7 @@ export function submitForm(form, values) {
   if (form.id === 'catalog-resubmit') {
     const answers = form.querySelector('[data-field-key]') ? runtimeRequestPayload(form).answers : values;
     submit(form,'requests/' + state.current.id + '/resubmit','POST',{ version:state.current.version, answers },
-      () => update(t('修正した内容で再申請しました。')));
+      () => update(t('修正した内容で再申請しました。')), requestFailed);
     return true;
   }
   if (form.id === 'catalog-decision') {

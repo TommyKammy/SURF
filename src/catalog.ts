@@ -58,6 +58,37 @@ interface ApprovalRow {
   actor: string;
 }
 
+// The legacy gate and the explanation share these conditions so a rejected
+// request never names a state the gate would have accepted.
+const routeGuidance = {
+  ownerMissing: 'このサービスの承認者が設定されていません。',
+  ownerUnavailable: 'このサービスの承認者は、いま承認できない状態です。',
+  managerMissing: 'あなたの上長が登録されていません。',
+  managerUnavailable: 'あなたの上長は、いま承認できない状態です。',
+  self: 'あなた自身が承認者になるため、申請できません。',
+  same: '上長とサービスの承認者が同じ人のため、申請できません。',
+  changed: '申請した時から承認者が変わったため、このまま再申請できません。取り消してから、新しく申請してください。',
+  contact: '管理者に連絡してください。',
+} as const;
+
+function routeFailureMessage(issues: string[]) {
+  if (issues.length === 0) return null;
+  if (issues.length === 1 && issues[0] === routeGuidance.changed) return issues[0];
+  return [...issues, routeGuidance.contact].join('\n');
+}
+
+// Runs only after commit() refused, so idempotent replays keep their receipt
+// and a real revision change stays the generic conflict.
+async function explainConflict(error: unknown, explain: () => Promise<string | null> | null): Promise<never> {
+  const message = error instanceof HttpError && error.code === 'CONFLICT' ? await explain() : null;
+  if (message) throw new HttpError(409, 'ROUTE_UNAVAILABLE', message);
+  throw error;
+}
+
+function unavailableApprover(active: number | null, role: string | null) {
+  return Number(active) !== 1 || !['agent', 'admin'].includes(role ?? '');
+}
+
 const managerAuthority = `(r.manager_id = u.id AND u.active = 1 AND u.role IN ('agent','admin'))`;
 const ownerAuthority = `EXISTS (SELECT 1 FROM catalog_owners o
   WHERE o.item_id = r.item_id AND o.approver_id = u.id AND u.id = r.owner_id)`;
@@ -213,6 +244,49 @@ async function legacyRequestRead(ctx: Context, id: string) {
   }, history });
 }
 
+async function createRouteIssues(ctx: Context, item: string, revision: number) {
+  const row = await statement(ctx, `SELECT i.current_revision,
+      o.item_id AS owner_item,o.approver_id,
+      approver.id AS approver_user_id,approver.active AS approver_active,approver.role AS approver_role,
+      requester.id AS requester_id,requester.manager_id,
+      manager.id AS manager_user_id,manager.active AS manager_active,manager.role AS manager_role
+    FROM catalog_items i
+    LEFT JOIN catalog_owners o ON o.item_id = i.item_id
+    LEFT JOIN users approver ON approver.id = o.approver_id
+    LEFT JOIN users requester ON requester.id = ?
+    LEFT JOIN users manager ON manager.id = requester.manager_id
+    WHERE i.item_id = ?`, ctx.actor.id, item).first<{
+    current_revision: number;
+    owner_item: string | null;
+    approver_id: string | null;
+    approver_user_id: string | null;
+    approver_active: number | null;
+    approver_role: string | null;
+    requester_id: string | null;
+    manager_id: string | null;
+    manager_user_id: string | null;
+    manager_active: number | null;
+    manager_role: string | null;
+  }>();
+  if (!row || row.current_revision !== revision || !row.requester_id) return null;
+  const issues: string[] = [];
+  if (!row.owner_item) issues.push(routeGuidance.ownerMissing);
+  else if (!row.approver_user_id || unavailableApprover(row.approver_active, row.approver_role)) {
+    issues.push(routeGuidance.ownerUnavailable);
+  }
+  if (!row.manager_id || !row.manager_user_id) issues.push(routeGuidance.managerMissing);
+  else if (unavailableApprover(row.manager_active, row.manager_role)) {
+    issues.push(routeGuidance.managerUnavailable);
+  }
+  if (row.manager_id === row.requester_id || row.approver_id === row.requester_id) {
+    issues.push(routeGuidance.self);
+  }
+  if (row.manager_id && row.approver_id && row.manager_id === row.approver_id) {
+    issues.push(routeGuidance.same);
+  }
+  return routeFailureMessage(issues);
+}
+
 export async function requestCreate(ctx: Context) {
   const input = await jsonInput(ctx.request, ['itemId','revision','answers','onBehalfOf']);
   const item = field(input.itemId, '申請種別', 40);
@@ -249,7 +323,7 @@ export async function requestCreate(ctx: Context) {
       id,item,revision,ctx.actor.id,state,now,now,item,ctx.actor.id,event),
       addSubmission(ctx, event, now, id, 1, answers),
     ],
-  });
+  }).catch((error) => explainConflict(error, () => createRouteIssues(ctx, item, revision)));
   return json(result, result.replay ? 200 : 201);
 }
 
@@ -262,6 +336,57 @@ const routeStillAssigned = `EXISTS (SELECT 1 FROM users approver
   WHERE approver.id = r.manager_id AND approver.active = 1 AND approver.role IN ('agent','admin'))
   AND EXISTS (SELECT 1 FROM catalog_owners o JOIN users approver ON approver.id = o.approver_id
   WHERE o.item_id = r.item_id AND o.approver_id = r.owner_id AND approver.active = 1 AND approver.role IN ('agent','admin'))`;
+
+async function resubmitRouteIssues(ctx: Context, id: string, snapshot: RequestRow) {
+  const row = await statement(ctx, `SELECT r.item_id,r.version,r.content_version,r.state,
+      r.requester_id,r.manager_id,r.owner_id,requester.manager_id AS current_manager_id,
+      o.item_id AS owner_item,o.approver_id,
+      approver.id AS approver_user_id,approver.active AS approver_active,approver.role AS approver_role,
+      manager.id AS manager_user_id,manager.active AS manager_active,manager.role AS manager_role
+    FROM catalog_requests r
+    LEFT JOIN users requester ON requester.id = r.requester_id
+    LEFT JOIN catalog_owners o ON o.item_id = r.item_id
+    LEFT JOIN users approver ON approver.id = o.approver_id
+    LEFT JOIN users manager ON manager.id = r.manager_id
+    WHERE r.id = ?`, id).first<{
+    item_id: string;
+    version: number;
+    content_version: number;
+    state: RequestState;
+    requester_id: string;
+    manager_id: string;
+    owner_id: string;
+    current_manager_id: string | null;
+    owner_item: string | null;
+    approver_id: string | null;
+    approver_user_id: string | null;
+    approver_active: number | null;
+    approver_role: string | null;
+    manager_user_id: string | null;
+    manager_active: number | null;
+    manager_role: string | null;
+  }>();
+  if (!row || row.version !== snapshot.version || row.content_version !== snapshot.content_version ||
+      row.state !== snapshot.state || row.requester_id !== ctx.actor.id) return null;
+  const issues: string[] = [];
+  let changed = false;
+  if (!row.owner_item) issues.push(routeGuidance.ownerMissing);
+  else {
+    if (!row.approver_user_id || unavailableApprover(row.approver_active, row.approver_role)) {
+      issues.push(routeGuidance.ownerUnavailable);
+    }
+    if (row.approver_id !== row.owner_id) changed = true;
+  }
+  if (!row.manager_id || !row.manager_user_id) issues.push(routeGuidance.managerMissing);
+  else if (unavailableApprover(row.manager_active, row.manager_role)) {
+    issues.push(routeGuidance.managerUnavailable);
+  }
+  // The legacy gate checks the requester's manager equality only in a
+  // company-scoped environment, so the explanation must not widen it.
+  if (ctx.company && row.current_manager_id !== row.manager_id) changed = true;
+  if (changed) issues.push(routeGuidance.changed);
+  return routeFailureMessage(issues);
+}
 
 export async function requestAction(ctx: Context, id: string, action: 'decision' | 'resubmit' | 'cancel') {
   const kind=await requestKind(ctx,id);
@@ -334,6 +459,7 @@ async function legacyRequestAction(ctx: Context, id: string, action: 'decision' 
       plan.to,contentVersion,ticketId,now,id,event));
       return statements;
     },
-  });
+  }).catch((error) => explainConflict(error, () =>
+    action === 'resubmit' && plan ? resubmitRouteIssues(ctx, id, row) : null));
   return json(result);
 }
