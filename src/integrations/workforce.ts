@@ -259,11 +259,22 @@ async function executeJob(ctx: Context, job: JobRow, now: string) {
     const group = await ctx.db.prepare('SELECT id FROM support_groups WHERE id = ? AND active = 1')
       .bind(groupId).first<{ id: string }>();
     if (!group) throw new ManualJobError('GROUP_NOT_FOUND');
-    await ctx.db.batch([
+    const results = await ctx.db.batch<{ role: string; active: number; authz_version: number }>([
+      ctx.db.prepare('SELECT role,active,authz_version FROM users WHERE id = ?').bind(ctx.actor.id),
       ctx.db.prepare(`INSERT INTO memberships(user_id,group_id) SELECT ?,? WHERE NOT EXISTS (
         SELECT 1 FROM memberships WHERE user_id = ? AND group_id = ?)`).bind(user.id, groupId, user.id, groupId),
       ctx.db.prepare(`UPDATE support_groups SET version = version + 1 WHERE id = ?`).bind(groupId),
+      ctx.db.prepare('SELECT role,active,authz_version FROM users WHERE id = ?').bind(ctx.actor.id),
     ]);
+    const before = results[0]?.results?.[0];
+    const after = results[3]?.results?.[0];
+    // The before row catches a permission change between commit() and this
+    // batch, so only this transaction's own bump is carried to the actor.
+    if (before && after
+      && Number(before.authz_version) === Number(ctx.actor.authz_version)
+      && Number(after.active) === 1 && after.role === ctx.actor.role) {
+      ctx.actor.authz_version = Number(after.authz_version);
+    }
     return { action: job.kind, userId: user.id, groupId };
   }
   throw new ManualJobError('JOB_KIND_NOT_SUPPORTED');
@@ -302,10 +313,20 @@ export async function processIntegrationJobs(ctx: Context) {
   let retried = 0;
   let failed = 0;
   let manual = 0;
+  const operatorPrincipal = `local_sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
+      AND u.active = 1 AND u.role = 'admin' AND u.authz_version = ?`;
   for (const job of queue) {
     const claim = await ctx.db.prepare(`UPDATE integration_jobs SET state = 'running',updated_at = ?
-      WHERE id = ? AND state IN ('queued','retry')`).bind(now, job.id).run();
-    if (claim.meta.changes !== 1) continue;
+      WHERE id = ? AND state IN ('queued','retry')
+        AND EXISTS (SELECT 1 FROM ${operatorPrincipal})`)
+      .bind(now, job.id, ctx.session, ctx.actor.id, ctx.actor.authz_version).run();
+    if (claim.meta.changes !== 1) {
+      const active = await ctx.db.prepare(`SELECT 1 FROM ${operatorPrincipal}`)
+        .bind(ctx.session, ctx.actor.id, ctx.actor.authz_version).first();
+      if (!active) break;
+      continue;
+    }
     const attempt = job.attempts + 1;
     try {
       const output = await executeJob(ctx, job, now);

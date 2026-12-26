@@ -16,14 +16,20 @@ export async function buildRaceWorker(t) {
       contents: `
         import worker from './index.ts';
 
-        function wrapStatement(statement, sql) {
+        function wrapStatement(statement, sql, afterRun) {
           return {
             inner: statement,
             sql,
-            bind(...args) { return wrapStatement(statement.bind(...args), sql); },
+            bind(...args) { return wrapStatement(statement.bind(...args), sql, afterRun); },
             first(...args) { return statement.first(...args); },
             all(...args) { return statement.all(...args); },
-            run(...args) { return statement.run(...args); },
+            run(...args) {
+              if (!afterRun) return statement.run(...args);
+              return statement.run(...args).then(async (result) => {
+                await afterRun(result);
+                return result;
+              });
+            },
             raw(...args) { return statement.raw(...args); },
           };
         }
@@ -34,16 +40,47 @@ export async function buildRaceWorker(t) {
           return statements.some((entry) => typeof entry?.sql === 'string'
             && entry.sql.trimStart().startsWith('INSERT INTO operations'));
         }
+        function isGroupAssignBatch(statements) {
+          return statements.some((entry) => typeof entry?.sql === 'string'
+            && entry.sql.includes('INSERT INTO memberships'));
+        }
+        function isClaimSql(sql) {
+          return typeof sql === 'string' && sql.includes("UPDATE integration_jobs SET state = 'running'");
+        }
+        async function bumpUserVersion(session, userId) {
+          await session.prepare('UPDATE users SET authz_version = authz_version + 1 WHERE id = ?')
+            .bind(userId).run();
+        }
         export default {
           fetch(request, env, execution) {
             const bumpUser = request.headers.get('x-surf-test-after-save') ?? '';
+            const bumpAfterClaim = request.headers.get('x-surf-test-after-claim') ?? '';
+            const bumpAfterGroupAssign = request.headers.get('x-surf-test-after-group-assign') ?? '';
+            const deletedSession = request.headers.get('x-surf-test-delete-session') ?? '';
+            let claimBumped = false;
             const wrapSession = (session) => ({
-              prepare(sql) { return wrapStatement(session.prepare(sql), sql); },
+              prepare(sql) {
+                const afterRun = bumpAfterClaim && isClaimSql(sql)
+                  ? async (result) => {
+                    if (!claimBumped && result?.meta?.changes === 1) {
+                      claimBumped = true;
+                      await bumpUserVersion(session, bumpAfterClaim);
+                    }
+                  }
+                  : undefined;
+                return wrapStatement(session.prepare(sql), sql, afterRun);
+              },
               async batch(statements) {
                 const results = await session.batch(statements.map(unwrap));
-                if (bumpUser && isCommitBatch(statements)) {
-                  await session.prepare('UPDATE users SET authz_version = authz_version + 1 WHERE id = ?')
-                    .bind(bumpUser).run();
+                if (isCommitBatch(statements)) {
+                  if (bumpUser) await bumpUserVersion(session, bumpUser);
+                  if (deletedSession) {
+                    await session.prepare('DELETE FROM local_sessions WHERE token = ?')
+                      .bind(deletedSession).run();
+                  }
+                }
+                if (bumpAfterGroupAssign && isGroupAssignBatch(statements)) {
+                  await bumpUserVersion(session, bumpAfterGroupAssign);
                 }
                 return results;
               },
