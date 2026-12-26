@@ -19,6 +19,26 @@ async function isApplied(db, version) {
   return !!(await db.prepare('SELECT version FROM local_migrations WHERE version = ?').bind(version).first());
 }
 
+// Refuse a persistence written by the other environment before any write.
+async function checkStorageEnvironment(db, environment) {
+  const hasLedger = await db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='local_migrations'",
+  ).first();
+  if (!hasLedger) return;
+  if (environment === 'production') {
+    const seed = await db.prepare(`SELECT version FROM local_migrations
+      WHERE version IN ('local-seed-v1','local-catalog-seed-v1','local-fulfillment-seed-v1','local-license-seed-v1')
+      LIMIT 1`).first();
+    if (seed) {
+      throw new Error('開発用の架空のデータが入った保存先は、本番環境で起動できません。本番では新しい保存先を指定してください。開発で使う場合は SURF_ENVIRONMENT=development を指定してください。');
+    }
+  } else if (environment === 'development') {
+    if (await db.prepare("SELECT 1 FROM local_migrations WHERE version = 'local-production-v1'").first()) {
+      throw new Error('本番環境で作った保存先は、開発環境で起動できません。架空の利用者が混ざるためです。SURF_ENVIRONMENT=production を指定するか、開発用の別の保存先を指定してください。');
+    }
+  }
+}
+
 // The ledger row is the last statement in the same D1 batch as the migration,
 // so either the whole migration and its ledger row commit or neither does.
 export async function applyMigration(db, version, sql, source = version) {
@@ -128,19 +148,25 @@ export async function start({
     ).bind(RESTORE_PENDING_TABLE).first()) {
       throw new Error(`復元したデータは権限の控えを適用するまで起動できません。先に node local/restore-access.mjs plan --data ${persistPath} --ledger <控え> --actor <管理者ID> を実行し、表示された SHA-256 を --confirm に付けて node local/restore-access.mjs apply --data ${persistPath} --ledger <控え> --actor <管理者ID> --confirm <SHA-256> を実行してください。`);
     }
+    await checkStorageEnvironment(db, normalizedEnvironment);
     await checkCompany(db, await mf.getR2Bucket('ATTACHMENTS'), company, {initialize:true});
     await db.prepare('CREATE TABLE IF NOT EXISTS local_migrations (version TEXT PRIMARY KEY NOT NULL)').run();
+    if (normalizedEnvironment === 'production') {
+      await db.prepare("INSERT OR IGNORE INTO local_migrations(version) VALUES ('local-production-v1')").run();
+    }
     const migrationRoot = migrationsDir instanceof URL ? fileURLToPath(migrationsDir) : migrationsDir;
     for (const file of (await readdir(migrationRoot)).sort()) {
       if (/^\d+_.+\.sql$/.test(file)) await apply(db, join(migrationRoot, file), file);
     }
     if (await isApplied(db,'0054_policy_clauses.sql')) await backfillPolicyClauses(db);
-    await apply(db, new URL('./seed.sql', import.meta.url), 'local-seed-v1');
-    await apply(db, new URL('./catalog-seed.sql', import.meta.url), 'local-catalog-seed-v1');
-    await apply(db, new URL('./fulfillment-seed.sql', import.meta.url), 'local-fulfillment-seed-v1');
-    // Startup tests may apply only some migrations; the ledger seed needs its tables.
-    if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saas_license_assignments'").first()) {
-      await apply(db, new URL('./license-seed.sql', import.meta.url), 'local-license-seed-v1');
+    if (normalizedEnvironment === 'development') {
+      await apply(db, new URL('./seed.sql', import.meta.url), 'local-seed-v1');
+      await apply(db, new URL('./catalog-seed.sql', import.meta.url), 'local-catalog-seed-v1');
+      await apply(db, new URL('./fulfillment-seed.sql', import.meta.url), 'local-fulfillment-seed-v1');
+      // Startup tests may apply only some migrations; the ledger seed needs its tables.
+      if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'saas_license_assignments'").first()) {
+        await apply(db, new URL('./license-seed.sql', import.meta.url), 'local-license-seed-v1');
+      }
     }
     if (company) {
       await upgradeCompany(db);
