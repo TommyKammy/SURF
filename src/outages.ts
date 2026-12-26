@@ -296,8 +296,8 @@ export async function outageCreate(ctx: Context) {
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND ${staff} AND ${groupManageable}
       AND (? IS NULL OR ${linkGate()})`,
     gateArgs: [ctx.actor.id, input.groupId, source, source],
-    detail: "json_object('title',?,'group',?,'published',?,'sourceTicketId',?)",
-    detailArgs: [input.title, input.groupId, input.published ? 1 : 0, source],
+    detail: "json_object('group',?,'published',?,'sourceTicketId',?)",
+    detailArgs: [input.groupId, input.published ? 1 : 0, source],
     write: (event, now) => [
       statement(ctx, `INSERT INTO outages (id,title,symptoms,workaround,status,published,group_id,category,
           source_ticket_id,started_at,created_by,created_at,updated_at)

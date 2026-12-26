@@ -96,8 +96,8 @@ export async function labelCreate(ctx: Context) {
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role IN ('agent','admin')
       AND NOT EXISTS (SELECT 1 FROM ticket_labels l WHERE lower(l.name) = lower(?))`,
     gateArgs: [ctx.actor.id, name],
-    detail: "json_object('name',?,'color',?)",
-    detailArgs: [name, color],
+    detail: "json_object('color',?)",
+    detailArgs: [color],
     write: (event, now) => [
       statement(ctx, `INSERT OR IGNORE INTO ticket_labels(id,name,color,created_by,created_at)
         SELECT ?,?,?,?,? WHERE ${committed}`, id, name, color, ctx.actor.id, now, event),
@@ -166,14 +166,14 @@ export async function ticketLabelsUpdate(ctx: Context, id: string) {
         // transaction. A concurrent identical request inserts 0 links and
         // fails the gate, leaving no duplicate audit row behind.
         detail: `json_object('added',
-          COALESCE((SELECT json_group_array(name) FROM (
-            SELECT l.name AS name FROM ticket_labels l
+          json(coalesce((SELECT json_group_array(id) FROM (
+            SELECT l.id AS id FROM ticket_labels l
             WHERE l.id IN (SELECT value FROM json_each(?))
               AND NOT EXISTS (SELECT 1 FROM ticket_label_links tl
                 WHERE tl.ticket_id = ? AND tl.label_id = l.id)
-            ORDER BY l.name,l.id
-          )), '[]'),
-          'removed','[]','created','[]')`,
+            ORDER BY l.id
+          )), '[]')),
+          'removed',json('[]'),'created',json('[]'))`,
         detailArgs: [addJson, id],
         write: (event, now) => addIds.map((labelId) => statement(ctx,
           `INSERT OR IGNORE INTO ticket_label_links
@@ -237,9 +237,9 @@ export async function ticketLabelsUpdate(ctx: Context, id: string) {
     WHERE tl.ticket_id = ? ORDER BY l.name,l.id`, id));
   const currentIds = new Set(currentLabels.map((label) => label.id));
   const finalSet = new Set(finalIds);
-  const added = final.filter((label) => !currentIds.has(label.id)).map((label) => label.name);
-  const removed = currentLabels.filter((label) => !finalSet.has(label.id)).map((label) => label.name);
-  const created = creates.map((label) => label.name);
+  const added = final.filter((label) => !currentIds.has(label.id)).map((label) => label.id);
+  const removed = currentLabels.filter((label) => !finalSet.has(label.id)).map((label) => label.id);
+  const created = creates.map((label) => label.id);
 
   const result = await commit(ctx, {
     action: 'ticket.labels',
@@ -249,7 +249,7 @@ export async function ticketLabelsUpdate(ctx: Context, id: string) {
       WHERE t.id = ? AND t.version = ? AND t.merged_into_id IS NULL
       AND ${staffTicket}`,
     gateArgs: [ctx.actor.id, id, version],
-    detail: "json_object('added',?,'removed',?,'created',?)",
+    detail: "json_object('added',json(?),'removed',json(?),'created',json(?))",
     detailArgs: [JSON.stringify(added), JSON.stringify(removed), JSON.stringify(created)],
     write: (event, now) => {
       const writes = creates.map((label) => statement(ctx, `INSERT OR IGNORE INTO ticket_labels

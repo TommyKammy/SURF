@@ -556,9 +556,9 @@ export async function attachmentUpload(
       action: 'attachment.upload', target: id,
       input,
       gate, gateArgs,
-      detail: `json_object('targetType',?,'targetId',?,'filename',?,'contentType',?,
+      detail: `json_object('targetType',?,'targetId',?,'contentType',?,
         'byteSize',?,'sha256',?,'visibility',?,'stagingKey',?)`,
-      detailArgs: [type, targetId, metadata.filename, metadata.contentType, bytes.byteLength,
+      detailArgs: [type, targetId, metadata.contentType, bytes.byteLength,
         hash, metadata.visibility, key],
       write: (event, now) => [statement(ctx, `INSERT INTO attachments
         (id, target_type, target_id, uploader_id, filename, content_type, byte_size,

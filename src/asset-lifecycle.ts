@@ -8,7 +8,7 @@ import {noteWrite,reasonRecorded} from './audit-notes.js';
 type Device={
   id:string; asset_tag:string; status:string; kind:string; group_id:string; version:number;
   assigned_user_id:string|null; side:'original'|'spare'|null; related:string|null;
-  related_tag:string|null; holder_active:number; loan:string|null;
+  related_tag:string|null; holder_active:number; loan:string|null; location:string|null;
 };
 
 const managed=`FROM assets a JOIN surf_equipment p ON p.asset_id=a.id
@@ -23,7 +23,8 @@ const managed=`FROM assets a JOIN surf_equipment p ON p.asset_id=a.id
 
 function device(ctx:Context,id:string) {
   return statement(ctx,`SELECT a.id,a.asset_tag,a.status,a.group_id,p.kind,a.version,a.assigned_user_id,
-    b.side,b.related,related.asset_tag AS related_tag,l.state AS loan,holder.active AS holder_active
+    b.side,b.related,related.asset_tag AS related_tag,l.state AS loan,holder.active AS holder_active,
+    a.location
     ${managed}`,ctx.actor.id,id).first<Device>();
 }
 
@@ -114,6 +115,7 @@ export async function moveDevice(ctx:Context,id:string,env:AttachmentEnv) {
   if (proofs.length && proofs[0].sha256===proofs[1].sha256) invalid('消去と廃棄には別々の証明書が必要です。');
   const target=spare?.id ?? id;
   const other=spare?id:d.related;
+  const locationChanged=location!==null && d.location!==location;
   const status={lend:'in_use',return:'maintenance',restock:'in_stock',retire:'retired'}[mode];
   const assignee=spare?d.assigned_user_id:null;
   const result=await commit(ctx,{
@@ -127,9 +129,9 @@ export async function moveDevice(ctx:Context,id:string,env:AttachmentEnv) {
         AND (f.id,f.sha256,f.object_key) IN ((?,?,?),(?,?,?)))` : ''}`,
     gateArgs:[ctx.actor.id,id,version,d.status,d.assigned_user_id,d.related,d.loan,
       ...(spare?[spare.id,spare.version]:[]),...(proofs.length?[ctx.actor.id,id,...proofs.flatMap(f=>[f.id,f.sha256,f.object_key])]:[])],
-    detail:`json_object('assetId',?,'otherAssetId',?,'location',?,'holder',?,
+    detail:`json_object('assetId',?,'otherAssetId',?,'locationChanged',json(?),'holder',?,
       'certificatesVerified',?${reasonRecorded(reason)})`,
-    detailArgs:[target,other,location,d.assigned_user_id,mode==='retire'?1:null],
+    detailArgs:[target,other,locationChanged?'true':'false',d.assigned_user_id,mode==='retire'?1:null],
     write:(event,now)=>[
       ...(spare?[statement(ctx,`INSERT INTO surf_substitutes(issued,original,spare,holder)
         SELECT ?,?,?,? WHERE ${committed}`,event,id,spare.id,assignee,event),

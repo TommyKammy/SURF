@@ -133,3 +133,24 @@ export async function readIntake(ctx: Context, body: Record<string, unknown>) {
   const snapshot = { ...(ctx.company?.channelDemo ? {channel} : {}),...route.snapshot, proxy:!!target };
   return { ...route, target, snapshot, event };
 }
+
+// The business snapshot remains in ticket_intakes. The audit detail keeps only
+// fixed choices/booleans; the old operations.detail intake stays readable for
+// tickets created before that table existed.
+export function auditIntakeSnapshot(snapshot: Record<string, unknown>) {
+  return {
+    version: snapshot.version,
+    topic: snapshot.topic,
+    path: snapshot.path,
+    department: snapshot.department,
+    review: snapshot.review,
+    channel: snapshot.channel,
+    proxy: snapshot.proxy,
+  };
+}
+
+export function ticketIntakeJsonSql(alias: string) {
+  return `coalesce((SELECT snapshot_json FROM ticket_intakes ti WHERE ti.ticket_id=${alias}.id),
+    (SELECT json_extract(o.detail,'$.intake') FROM operations o
+      WHERE o.target_id=${alias}.id AND o.action='ticket.create' LIMIT 1))`;
+}

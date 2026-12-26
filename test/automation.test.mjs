@@ -189,6 +189,14 @@ test('stop ends processing, update rules run once per update and never re-trigge
   const after = await runs(id);
   const fromUpdate = after.filter((run) => run.trigger === 'ticket.updated');
   assert.deepEqual(fromUpdate.map((run) => run.rule_name).sort(), ['ラベル後も一度だけ', '保留はラベル']);
+  const applied = (await json(await call('audit', { cookie: cookies.admin }))).events
+    .filter((event) => event.action === 'automation.apply' && event.target_id === id);
+  assert.equal(applied.length, after.length);
+  for (const event of applied) {
+    const detail = JSON.parse(event.detail);
+    assert.ok(after.some((run) => run.rule_id === detail.ruleId && run.revision === detail.revision));
+    assert.equal(after.some((run) => event.detail.includes(run.rule_name)), false);
+  }
   assert.ok(fromUpdate.every((run) => run.event_id === fromUpdate[0].event_id));
   const op = await app.db.prepare('SELECT operation_id FROM operations WHERE event_id = ?')
     .bind(fromUpdate[0].event_id).first();

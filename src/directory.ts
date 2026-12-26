@@ -290,6 +290,11 @@ async function updateSelf(ctx: Context, body: Record<string, unknown>, allowed: 
       : (current.job_title === null ? null : String(current.job_title ?? '')),
     language: String(changes.language ?? current.language ?? 'ja'),
   };
+  const changedFields = [
+    ['name', current.name, after.name],
+    ['email', current.email, after.email],
+    ['job_title', current.job_title, after.job_title],
+  ].filter(([, before, now]) => before !== now).map(([key]) => String(key));
   const result = await commit(ctx, {
     action, target: ctx.actor.id,
     input,
@@ -300,8 +305,9 @@ async function updateSelf(ctx: Context, body: Record<string, unknown>, allowed: 
       ...(changes.email === undefined ? [] : [nextEmail])],
     detail: '?',
     detailArgs: [JSON.stringify({
-      before: { name: current.name, email: current.email, job_title: current.job_title, language: current.language },
-      after: { name: after.name, email: after.email, job_title: after.job_title, language: after.language },
+      before: { language: current.language },
+      after: { language: after.language },
+      ...(changedFields.length ? { changedFields } : {}),
     })],
     write: (event) => [statement(ctx, `UPDATE users SET name = ?,email = ?,job_title = ?,language = ?,
       updated_at = ?,version = version + 1 WHERE id = ? AND ${committed}`,
@@ -609,9 +615,9 @@ export async function userCreate(ctx: Context) {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const detail = {
-    after: { name, email: mail, department: departmentTitleValue, job_title: jobTitle,
-      role, active, manager_id: managerId, group_ids: groupIds,
+    after: { department: departmentTitleValue, role, active, manager_id: managerId, group_ids: groupIds,
       ...(resolvedIdentity ? { external_id: resolvedIdentity.externalId } : {}) },
+    changedFields: ['name', 'email', ...(jobTitle !== null ? ['job_title'] : [])],
   };
   let result;
   try {
@@ -787,12 +793,17 @@ export async function userUpdate(ctx: Context, id: string) {
       : (current.manager_id === null ? null : String(current.manager_id ?? '')),
     active: nextActive ? 1 : 0,
   };
+  const changedFields = [
+    ['name', current.name, after.name],
+    ['email', current.email, after.email],
+    ['job_title', current.job_title, after.job_title],
+  ].filter(([, before, now]) => before !== now).map(([key]) => String(key));
   const detail = {
-    before: { name: current.name, email: current.email, department: current.department,
-      job_title: current.job_title, role: current.role, active: Number(current.active) === 1,
+    before: { department: current.department,
+      role: current.role, active: Number(current.active) === 1,
       manager_id: current.manager_id, group_ids: currentGroups },
-    after: { name: after.name, email: after.email, department: after.department,
-      job_title: after.job_title, role: after.role, active: nextActive,
+    after: { department: after.department,
+      role: after.role, active: nextActive,
       manager_id: after.manager_id, group_ids: effectiveGroups },
     handover: successorId ? { successor_id: successorId,
       pending_approvals: impact.pending_approvals.count,
@@ -800,6 +811,7 @@ export async function userUpdate(ctx: Context, id: string) {
       published_items: impact.published_items.count,
       direct_reports: impact.direct_reports.count,
       department_heads: impact.department_heads.count } : null,
+    ...(changedFields.length ? { changedFields } : {}),
   };
   const successorClause = successorId
     ? `AND EXISTS (SELECT 1 FROM users x WHERE x.id = ? AND x.active = 1 AND x.role IN ('agent','admin')
@@ -1213,7 +1225,7 @@ export async function groupCreate(ctx: Context) {
     throw new HttpError(409, 'NAME_TAKEN', 'このグループ名は登録済みです。');
   }
   const id = crypto.randomUUID();
-  const detail = { after: { name, active, member_ids: memberIds } };
+  const detail = { after: { active, member_ids: memberIds }, changedFields: ['name'] };
   let result;
   try {
     result = await commit(ctx, {
@@ -1388,14 +1400,15 @@ export async function groupUpdate(ctx: Context, id: string) {
     }
   }
   const detail = {
-    before: { name: current.name, active: Number(current.active) === 1, member_ids: currentMembers },
-    after: { name: changes.name ?? current.name, active: nextActive, member_ids: nextMembers },
+    before: { active: Number(current.active) === 1, member_ids: currentMembers },
+    after: { active: nextActive, member_ids: nextMembers },
     handover: successorId ? { successor_id: successorId,
       published_items: impact.published_items.count,
       pending_requests: impact.pending_requests.count,
       unfinished_tickets: impact.unfinished_tickets.count,
       approval_items: impact.approval_items.count,
       pending_approvals: impact.pending_approvals.count } : null,
+    ...(String(current.name) !== String(changes.name ?? current.name) ? { changedFields: ['name'] } : {}),
   };
   const carries = successorId
     ? await Promise.all([...carrySources.values()].map((source) => prepareCatalogRevisionCarry(ctx, {
@@ -1557,7 +1570,9 @@ export async function departmentCreate(ctx: Context) {
         AND NOT EXISTS (SELECT 1 FROM departments x WHERE lower(x.title) = lower(?))`,
       gateArgs: [ctx.actor.id, name],
       detail: '?',
-      detailArgs: [JSON.stringify({ after: { name, parent_id: parentId, head_user_id: headId } })],
+      detailArgs: [JSON.stringify({
+        after: { parent_id: parentId, head_user_id: headId }, changedFields: ['name'],
+      })],
       write: (event) => [
         statement(ctx, `INSERT INTO departments(id,title,parent_id,head_user_id,version,created_at,updated_at)
           SELECT ?,?,?,?,1,?,? WHERE ${committed}`, id, name, parentId, headId, now, now, event),

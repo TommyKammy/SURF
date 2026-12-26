@@ -607,7 +607,7 @@ async function reviewList(ctx: Context, url: URL) {
     ORDER BY r.created_at DESC,r.id DESC LIMIT 101`,
   ...args));
   await recordRead(ctx, access, 'governance.review.list', 'governance_review', null,
-    requested.from, requested.to, { status, q: query, count: found.length });
+    requested.from, requested.to, { status, filtered: query !== '', count: found.length });
   return json({
     reviews: found.slice(0, 100).map(reviewRow),
     truncated: found.length > 100,
@@ -652,8 +652,8 @@ async function reviewCreate(ctx: Context) {
       WHERE viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
       AND supervisor.active = 1 AND supervisor.role IN ('agent','admin')`,
     gateArgs: [supervisorId, ctx.actor.id],
-    detail: `json_object('reviewId',?,'title',?,'periodFrom',?,'periodTo',?,'supervisorId',?)`,
-    detailArgs: [id, title, periodFrom, periodTo, supervisorId],
+    detail: `json_object('reviewId',?,'periodFrom',?,'periodTo',?,'supervisorId',?)`,
+    detailArgs: [id, periodFrom, periodTo, supervisorId],
     write: (event, at) => [
       statement(ctx, `INSERT INTO governance_reviews
         (id,title,period_from,period_to,status,created_by,supervisor_id,created_event_id,

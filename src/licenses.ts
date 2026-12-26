@@ -308,8 +308,8 @@ export async function licenseCreate(ctx: Context) {
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND ${staff} AND ${groupManageable}
       AND NOT EXISTS (SELECT 1 FROM saas_licenses l WHERE lower(l.name) = lower(?))`,
     gateArgs: [ctx.actor.id, input.groupId, input.name],
-    detail: "json_object('name',?,'group',?,'seats',?,'costPerSeat',?,'billing',?,'renewsOn',?)",
-    detailArgs: [input.name, input.groupId, input.seats, input.costPerSeat, input.billing, input.renewsOn],
+    detail: "json_object('group',?,'seats',?,'costPerSeat',?,'billing',?,'renewsOn',?)",
+    detailArgs: [input.groupId, input.seats, input.costPerSeat, input.billing, input.renewsOn],
     write: (event, now) => [statement(ctx, `INSERT INTO saas_licenses
       (id,name,vendor,group_id,seats,cost_per_seat,billing,renews_on,notes,created_by,created_at,updated_at)
       SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE ${committed}`,
@@ -398,8 +398,8 @@ export async function licenseAssign(ctx: Context, id: string) {
       AND NOT EXISTS (SELECT 1 FROM saas_license_assignments s WHERE s.license_id = l.id AND s.user_id = holder.id
         AND s.released_at IS NULL)`,
     gateArgs: [ctx.actor.id, user, id],
-    detail: "json_object('seatId',?,'userId',?,'license',?)",
-    detailArgs: [seat, user, current.name],
+    detail: "json_object('seatId',?,'userId',?)",
+    detailArgs: [seat, user],
     write: (event, now) => [statement(ctx, `INSERT INTO saas_license_assignments
       (id,license_id,user_id,assigned_by,assigned_at) SELECT ?,?,?,?,? WHERE ${committed}`,
     seat, id, user, ctx.actor.id, now, event)],
@@ -438,8 +438,8 @@ export async function licenseRelease(ctx: Context, id: string, seat: string) {
       JOIN users h ON h.id = s.user_id AND h.active = ?
       WHERE l.id = ? AND ${staff} AND ${manageLicense}`,
     gateArgs: [ctx.actor.id, seat, row.active, id],
-    detail: "json_object('seatId',?,'userId',?,'reason',?,'license',?)",
-    detailArgs: [seat, row.user_id, reason as string, current.name],
+    detail: "json_object('seatId',?,'userId',?,'reason',?)",
+    detailArgs: [seat, row.user_id, reason as string],
     write: (event, now) => [statement(ctx, `UPDATE saas_license_assignments SET released_at = ?,released_by = ?,
       release_reason = ?,release_note = ? WHERE id = ? AND released_at IS NULL AND ${committed}`,
     now, ctx.actor.id, reason as string, note, seat, event)],

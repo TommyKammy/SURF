@@ -70,7 +70,13 @@ export async function checkItem(ctx:Context) {
       WHERE r.campaign=? AND r.asset=? AND r.revision=? AND r.closed IS NULL AND ${check}`,
     gateArgs:[ctx.actor.id,campaign,asset,revision,...(own?[]:[version])],
     detail:`(SELECT json_object('campaign',campaign,'revision',revision,'from',status,
-      'previous',json(expected),'current',json(snapshot)${reasonRecorded(note)})
+      'previous',json(json_remove(expected,'$.tag','$.location','$.product','$.serial','$.department')),
+      'current',json(json_remove(snapshot,'$.tag','$.location','$.product','$.serial','$.department')),
+      'tagChanged',json(CASE WHEN json_extract(expected,'$.tag') IS NOT json_extract(snapshot,'$.tag') THEN 'true' ELSE 'false' END),
+      'locationChanged',json(CASE WHEN json_extract(expected,'$.location') IS NOT json_extract(snapshot,'$.location') THEN 'true' ELSE 'false' END),
+      'departmentChanged',json(CASE WHEN json_extract(expected,'$.department') IS NOT json_extract(snapshot,'$.department') THEN 'true' ELSE 'false' END),
+      'productChanged',json(CASE WHEN json_extract(expected,'$.product') IS NOT json_extract(snapshot,'$.product') THEN 'true' ELSE 'false' END),
+      'serialChanged',json(CASE WHEN json_extract(expected,'$.serial') IS NOT json_extract(snapshot,'$.serial') THEN 'true' ELSE 'false' END)${reasonRecorded(note)})
       FROM surf_count_review WHERE campaign=? AND asset=?)`,detailArgs:[campaign,asset],
     // The item keeps only its latest note; every check keeps its own copy.
     write:(event,now)=>[...noteWrite(ctx,event,now,note),statement(ctx,`UPDATE surf_count_items SET status=${status},expected=snapshot,needs_refresh=0,

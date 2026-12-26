@@ -84,8 +84,8 @@ export async function integrationJobCreate(ctx: Context, source: string) {
     input: [source, kind, operationKey, requestHash, payload, externalId, maxAttempts],
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
-    detail: "json_object('source',?,'kind',?,'operationKey',?,'externalId',?)",
-    detailArgs: [source, kind, operationKey, externalId],
+    detail: "json_object('source',?,'kind',?)",
+    detailArgs: [source, kind],
     write: (event) => [
       statement(ctx, `INSERT INTO integration_jobs
         (id,source,kind,operation_key,request_hash,payload,external_id,state,attempts,max_attempts,

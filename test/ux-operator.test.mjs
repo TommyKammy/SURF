@@ -128,7 +128,8 @@ test('additive label updates preserve concurrent labels and enforce limits and a
   assert.deepEqual(after, [...before, labelA.id, labelB.id].sort());
   const audit = await app.db.prepare(`SELECT detail FROM operations
     WHERE target_id = ? AND action = 'ticket.labels'`).bind(ticketId).all();
-  assert.ok(audit.results.some((row) => row.detail.includes(labelA.name) || row.detail.includes(labelB.name)));
+  assert.ok(audit.results.some((row) => row.detail.includes(labelA.id) || row.detail.includes(labelB.id)));
+  assert.equal(audit.results.some((row) => row.detail.includes(labelA.name) || row.detail.includes(labelB.name)), false);
 
   assert.equal((await read(await request('tickets/' + ticketId + '/labels', agent, {
     method: 'PATCH', body: { version, addLabelIds: [labelA.id], labelIds: [labelA.id] },
@@ -176,7 +177,8 @@ test('additive label updates preserve concurrent labels and enforce limits and a
   assert.equal(await auditCount(), beforeDup + 1);
   const dupAudits = await app.db.prepare(`SELECT detail FROM operations
     WHERE target_id = ? AND action = 'ticket.labels'`).bind(ticketId).all();
-  assert.equal(dupAudits.results.filter((row) => row.detail.includes(labelD.name)).length, 1);
+  assert.equal(dupAudits.results.filter((row) => row.detail.includes(labelD.id)).length, 1);
+  assert.equal(dupAudits.results.some((row) => row.detail.includes(labelD.name)), false);
 
   const labelE = await createLabel('混在追加E');
   const mixedAdd = await read(await request('tickets/' + ticketId + '/labels', agent, {
@@ -185,7 +187,9 @@ test('additive label updates preserve concurrent labels and enforce limits and a
   assert.equal(mixedAdd.status, 200, JSON.stringify(mixedAdd.data));
   const mixedAudit = await app.db.prepare(`SELECT detail FROM operations
     WHERE target_id = ? AND action = 'ticket.labels' ORDER BY rowid DESC LIMIT 1`).bind(ticketId).first();
-  assert.ok(mixedAudit.detail.includes(labelE.name));
+  assert.ok(mixedAudit.detail.includes(labelE.id));
+  assert.equal(mixedAudit.detail.includes(labelA.id), false);
+  assert.equal(mixedAudit.detail.includes(labelE.name), false);
   assert.equal(mixedAudit.detail.includes(labelA.name), false);
 
   // A merged ticket is still refused cleanly.

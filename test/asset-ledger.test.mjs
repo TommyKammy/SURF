@@ -69,8 +69,11 @@ test('directory drift is visible only to managers of the asset and correction is
   assert.equal((await ok(await patch(s.desk,1,key))).replay,true);
   assert.equal((await patch(s.desk,1)).status,409);
   assert.equal((await s.list('ledger=review')).length,0);
-  const audit=await s.db.prepare("SELECT detail FROM operations WHERE target_id=? AND action='asset.update'").bind(id).first('detail');
-  assert.deepEqual(JSON.parse(audit).changes.equipment,{from:pc.equipment,to:equipment});
+  const audit = await s.db.prepare("SELECT detail FROM operations WHERE target_id=? AND action='asset.update'").bind(id).first('detail');
+  assert.deepEqual(JSON.parse(audit).changes.equipment,{changed:true});
+  assert.equal(audit.includes('Sample Model Z'),false);
+  assert.equal(audit.includes('総務'),false);
+  assert.equal(audit.includes('開発'),false);
   await s.close();
   const next=await fixture(t,dir);
   const saved=await next.read(id);

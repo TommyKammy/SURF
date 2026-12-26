@@ -271,7 +271,7 @@ async function createTicket(
   try {
     await ctx.db.batch([
       await operationStatement(ctx, event, input.sender.id, operationId, 'integration.email.ticket.create',
-        ticketId, input.hash, { source: 'email', externalMessageId: input.messageId, category }, now),
+        ticketId, input.hash, { source: 'email', category }, now),
       insertTicket(senderCtx, event, now, {
         id: ticketId, requester: input.sender.id, title: input.subject, description: input.text,
         category, impact: 2, urgency: 2, group: 'helpdesk', kind: 'incident',
@@ -327,7 +327,7 @@ async function createReply(
   try {
     await ctx.db.batch([
       await operationStatement(ctx, event, input.sender.id, operationId, 'integration.email.reply',
-        input.ticket.id, input.hash, { source: 'email', externalMessageId: input.messageId, replyId }, now),
+        input.ticket.id, input.hash, { source: 'email', replyId }, now),
       ctx.db.prepare(`INSERT INTO replies(id,ticket_id,author_id,visibility,body,created_at)
         SELECT ?,?,?, 'public',?,? WHERE ${committed}`).bind(
         replyId, input.ticket.id, input.sender.id, input.text, now, event,

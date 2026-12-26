@@ -528,7 +528,7 @@ export async function auditLog(ctx: Context) {
     WHERE o.occurred_at >= ? AND o.occurred_at <= ?
     UNION ALL
     SELECT r.id,r.created_at,'automation.apply',r.ticket_id,
-      json_object('ruleId',r.rule_id,'ruleName',r.rule_name,'revision',r.revision,'trigger',r.trigger,
+      json_object('ruleId',r.rule_id,'revision',r.revision,'trigger',r.trigger,
         'sourceEvent',r.event_id,'actions',json(r.actions),'groupId',res.group_id,
         'assigneeId',res.assignee_id,'priority',res.priority),
       o.correlation_id,'自動化',o.policy_revision,o.actor_id

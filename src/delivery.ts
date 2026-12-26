@@ -2341,8 +2341,8 @@ export async function workJobRetry(ctx: Context, id: string) {
       JOIN users u ON ${activeActor} WHERE j.id = ? AND j.version = ?
       AND j.state IN ('failed','retry') AND ${staffTicket}`,
     gateArgs: [ctx.actor.id, id, version],
-    detail: "json_object('ticketId',?,'jobId',?,'previousError',?)",
-    detailArgs: [current.ticket_id, id, current.last_error],
+    detail: "json_object('ticketId',?,'jobId',?,'hadError',json(?))",
+    detailArgs: [current.ticket_id, id, JSON.stringify(current.last_error !== null)],
     write: (event, now) => [
       statement(ctx, `UPDATE delivery_work_jobs SET state = 'approved',next_attempt_at = ?,
         lease_owner = NULL,lease_until = NULL,last_error = NULL,version = version + 1,updated_at = ?

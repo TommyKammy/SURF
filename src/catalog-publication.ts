@@ -1695,8 +1695,8 @@ export async function catalogDesignerCreate(ctx: Context) {
       AND NOT EXISTS (SELECT 1 FROM catalog_items i WHERE i.item_id=?)
       AND NOT EXISTS (SELECT 1 FROM catalog_designer_drafts d WHERE d.item_id=?)`,
     gateArgs: [ctx.actor.id, itemId, itemId],
-    detail: `json_object('item',?,'draftVersion',1,'title',?,'fields',?,'steps',?,'restoredFrom',?)`,
-    detailArgs: [itemId, content.value.title, content.value.fields.length, content.value.workflow.steps.length, restore],
+    detail: `json_object('item',?,'draftVersion',1,'fields',?,'steps',?,'restoredFrom',?)`,
+    detailArgs: [itemId, content.value.fields.length, content.value.workflow.steps.length, restore],
     write: (event, now) => [statement(ctx, `INSERT INTO catalog_designer_drafts
       (item_id,draft_version,base_revision,title,summary,ticket_category,fulfillment_group_id,fields_json,workflow_json,
        restored_from,updated_by,created_at,updated_at)
@@ -1755,8 +1755,8 @@ export async function catalogDesignerSaveDraft(ctx: Context, itemId: string) {
         : `NOT EXISTS (SELECT 1 FROM catalog_designer_drafts d WHERE d.item_id=?)
            AND EXISTS (SELECT 1 FROM catalog_items i WHERE i.item_id=? AND i.current_revision=?)`})`,
     gateArgs: existing ? [ctx.actor.id, itemId, version] : [ctx.actor.id, itemId, itemId, baseRevision],
-    detail: `json_object('item',?,'fromDraftVersion',?,'draftVersion',?,'baseRevision',?,'title',?,'fields',?,'steps',?,'restoredFrom',?)`,
-    detailArgs: [itemId, existing?.draft_version ?? 0, nextVersion, baseRevision, content.value.title,
+    detail: `json_object('item',?,'fromDraftVersion',?,'draftVersion',?,'baseRevision',?,'fields',?,'steps',?,'restoredFrom',?)`,
+    detailArgs: [itemId, existing?.draft_version ?? 0, nextVersion, baseRevision,
       content.value.fields.length, content.value.workflow.steps.length, restore],
     write: (event, now) => [existing
       ? statement(ctx, `UPDATE catalog_designer_drafts SET draft_version=?,title=?,summary=?,ticket_category=?,
@@ -1801,7 +1801,7 @@ export async function catalogDesignerDiscardDraft(ctx: Context, itemId: string) 
     gate: `SELECT 1 FROM users viewer WHERE viewer.id=? AND viewer.active=1 AND viewer.role='admin'
       AND EXISTS (SELECT 1 FROM catalog_designer_drafts d WHERE d.item_id=? AND d.draft_version=?)`,
     gateArgs: [ctx.actor.id, itemId, version],
-    detail: `json_object('item',?,'draftVersion',?,'title',?)`, detailArgs: [itemId, version, existing.title],
+    detail: `json_object('item',?,'draftVersion',?)`, detailArgs: [itemId, version],
     write: (event) => [statement(ctx, `DELETE FROM catalog_designer_drafts
       WHERE item_id=? AND draft_version=? AND ${committed}`, itemId, version, event)],
   });
