@@ -291,6 +291,29 @@ export async function ticketSlaRead(ctx: Context, id: string) {
   return json({ sla: await readTicketSla(ctx, id) });
 }
 
+// A list pins one evaluation instant across pages, so a row that changed after
+// that instant must still evaluate at its latest fact instead of failing.
+function rowEvaluationTime(row: TicketSlaRow, pauses: readonly PauseRow[], now: string) {
+  let latest = Date.parse(now);
+  let at = now;
+  const consider = (value: string | null) => {
+    if (value === null) return;
+    const parsed = Date.parse(value);
+    if (Number.isFinite(parsed) && parsed > latest) {
+      latest = parsed;
+      at = value;
+    }
+  };
+  consider(row.created_at);
+  consider(row.first_response_at);
+  consider(row.resolved_at);
+  for (const pause of pauses) {
+    consider(pause.started_at);
+    consider(pause.ended_at);
+  }
+  return at;
+}
+
 // Evaluate many tickets with one SLA calendar load and bounded ID batches.
 // Ticket lists that order or filter by a deadline use this instead of issuing
 // one detail read per row. The caller still gets the same TicketSlaView values
@@ -300,11 +323,12 @@ export async function readTicketSlaBatch(
   ctx: Context,
   ticketIds: readonly string[],
   now: string = new Date().toISOString(),
-): Promise<Map<string, TicketSlaView>> {
+): Promise<Map<string, TicketSlaView | null>> {
   const ids = [...new Set(ticketIds)];
-  const result = new Map<string, TicketSlaView>();
+  const result = new Map<string, TicketSlaView | null>();
   if (ids.length === 0) return result;
   const runtime = await loadRuntime(ctx);
+  let unevaluated = 0;
   for (let offset = 0; offset < ids.length; offset += factBatchSize) {
     const batch = ids.slice(offset, offset + factBatchSize);
     const marks = placeholders(batch.length);
@@ -322,8 +346,21 @@ export async function readTicketSlaBatch(
       else pauses.set(pause.ticket_id, [pause]);
     }
     for (const row of ticketRows) {
-      result.set(row.ticket_id, viewFrom(row, pauses.get(row.ticket_id) ?? [], runtime, now));
+      const rowPauses = pauses.get(row.ticket_id) ?? [];
+      try {
+        const at = rowEvaluationTime(row, rowPauses, now);
+        result.set(row.ticket_id, viewFrom(row, rowPauses, runtime, at));
+      } catch (error) {
+        // Only the row's own evaluation is isolated; configuration load errors
+        // above still fail the whole read.
+        if (!(error instanceof HttpError && error.status === 500)) throw error;
+        result.set(row.ticket_id, null);
+        unevaluated += 1;
+      }
     }
+  }
+  if (unevaluated > 0) {
+    console.error(JSON.stringify({ correlation: ctx.correlation, code: 'SLA_ROWS_UNEVALUATED', count: unevaluated }));
   }
   return result;
 }
