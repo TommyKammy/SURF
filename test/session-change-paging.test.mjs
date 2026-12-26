@@ -212,19 +212,31 @@ test('a transient continuation failure keeps both lists retryable', async () => 
   assert.equal(knowledgeButton.hasAttribute('aria-busy'), false);
 });
 
-test('successful continuations add only the page request', async () => {
+test('successful continuations re-read displayed pages with the next page', async () => {
   await ticketListPage(agent(), 'queue=unassigned&groupId=helpdesk&q=QA-Queue');
   requests = [];
   handler = async (path) => {
     assert.match(path, /^tickets\?/);
+    const query = new URLSearchParams(path.slice(path.indexOf('?') + 1));
+    if (query.get('cursor') === 'ticket-next') {
+      return response({
+        tickets: [ticket('t2', 'QA-Queue qa-t-120')],
+        truncated: false,
+        revision: 'revision-1',
+      });
+    }
     return response({
-      tickets: [ticket('t2', 'QA-Queue qa-t-120')],
-      truncated: false,
+      tickets: [ticket('t1', 'QA-Queue qa-t-000')],
+      truncated: true,
+      nextCursor: 'ticket-next',
       revision: 'revision-1',
     });
   };
   await tickets.action('ticket-load-more', element());
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(requests[0], /cursor=/);
+  assert.match(requests[1], /[?&]cursor=ticket-next(?:&|$)/);
+  assert.match(ticketList.innerHTML, /qa-t-000/);
   assert.match(ticketList.innerHTML, /qa-t-120/);
 
   await knowledgeListPage(agent(), 'mode=drafts&q=search');
