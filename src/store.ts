@@ -152,7 +152,19 @@ export async function commit(ctx: Context, command: {
   event, ctx.actor.id, operation, command.action, command.target, hash, ctx.correlation, now,
   ...(command.detailArgs ?? []), ...command.gateArgs, ...principalArgs);
 
-  await ctx.db.batch([audit, ...command.write(event, now)]);
+  // Read the actor's row in the same batch as the write. Re-reading in a
+  // separate query afterward could miss a later permission change and keep
+  // this request valid using only the trigger bump from its own save.
+  const actorState = statement(ctx, `SELECT role, active, authz_version, department
+    FROM users WHERE id = ? AND ${committed}`, ctx.actor.id, event);
+  const results = await ctx.db.batch<{
+    role: string; active: number; authz_version: number; department: string | null;
+  }>([audit, ...command.write(event, now), actorState]);
+  const own = results[results.length - 1]?.results[0];
+  if (own && Number(own.active) === 1 && own.role === ctx.actor.role) {
+    ctx.actor.authz_version = Number(own.authz_version);
+    ctx.actor.department = own.department;
+  }
   const receipt = await statement(ctx, `SELECT operation_id, target_id, request_hash, event_id FROM operations
     WHERE actor_id = ? AND operation_id = ?`, ctx.actor.id, operation)
     .first<{ operation_id: string; target_id: string; request_hash: string; event_id: string }>();
