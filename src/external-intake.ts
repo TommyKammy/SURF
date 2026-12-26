@@ -51,7 +51,7 @@ export async function emptyLookup(db:D1DatabaseSession,company:Company,grant:Gra
     if (!await db.prepare(`SELECT 1 WHERE ${live}`).bind(...args).first()) conflict();
     missing();
   }
-  const audit=await db.prepare(`${receipt} SELECT ?,?,'read',NULL,'EMPTY' WHERE ${live}`)
-    .bind(correlation,grant.client,...args).run();
+  const audit=await db.prepare(`${receipt} SELECT ?,?,'read',NULL,'EMPTY',? WHERE ${live}`)
+    .bind(correlation,grant.client,grant.purpose,...args).run();
   if (audit.meta.changes!==1) conflict();
 }

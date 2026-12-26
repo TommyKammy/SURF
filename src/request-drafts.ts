@@ -10,7 +10,7 @@ import { runtimeFormView } from './workflow-runtime.js';
 import { supportsDraft } from './draft-submission.js';
 export { personalDrafts } from './personal-drafts.js';
 
-const receipt='INSERT INTO surf_draft_access(correlation_id,client_id,operation,draft_id,result)';
+const receipt='INSERT INTO surf_draft_access(correlation_id,client_id,operation,draft_id,result,purpose)';
 const now="strftime('%Y-%m-%dT%H:%M:%fZ','now')";
 type Revision=Parameters<typeof runtimeFormView>[0];
 
@@ -30,9 +30,9 @@ async function catalog(db:D1DatabaseSession,company:Company,grant:Grant,policy:D
     ON i.item_id=v.item_id AND i.current_revision=v.revision WHERE i.item_id=?`).bind(policy.itemId).first<Revision>();
   if (!row || !row.form_json || !grant.groups.includes(row.fulfillment_group_id)) missing();
   const fields=projection((await runtimeFormView(row)).form_fields,policy);
-  const saved=await db.prepare(`${receipt} SELECT ?,?,'catalog',NULL,'OK' FROM catalog_items i
+  const saved=await db.prepare(`${receipt} SELECT ?,?,'catalog',NULL,'OK',? FROM catalog_items i
     JOIN support_groups g ON g.id=? AND g.active=1 WHERE i.item_id=? AND i.current_revision=? AND ${live}`)
-    .bind(correlation,grant.client,row.fulfillment_group_id,policy.itemId,row.revision,company.id,company.run,grant.expiresAt).run();
+    .bind(correlation,grant.client,grant.purpose,row.fulfillment_group_id,policy.itemId,row.revision,company.id,company.run,grant.expiresAt).run();
   if (saved.meta.changes!==1) missing();
   return json({schemaVersion:1,correlationId:correlation,itemId:policy.itemId,revision:row.revision,fields});
 }
@@ -80,11 +80,16 @@ async function create(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
       WHERE d.source=? AND d.external_ref=? AND d.initial_hash=? AND (d.id=? OR (${live}))
         AND NOT EXISTS (SELECT 1 FROM surf_proposal_operations WHERE client_id=? AND operation_id=?)
       ON CONFLICT(client_id,operation_id) DO NOTHING`).bind(client,key,source,ref,hash,id,...current,client,key),
-    db.prepare(`${receipt} SELECT ?,?,'create',d.id,CASE WHEN d.id=? THEN 'NEW' ELSE 'REPLAY' END
+    db.prepare(`${receipt} SELECT ?,?,'create',d.id,CASE WHEN d.id=? THEN 'NEW' ELSE 'REPLAY' END,?
       FROM surf_draft_operations o JOIN surf_request_drafts d ON d.id=o.draft_id
       JOIN support_groups g ON g.id=d.group_id AND g.active=1
       WHERE o.client_id=? AND o.operation_id=? AND d.initial_hash=? AND (d.id=? OR (${live}))
-      RETURNING draft_id,result`).bind(correlation,client,id,client,key,hash,id,...current),
+      RETURNING draft_id,result`).bind(correlation,client,id,grant.purpose,client,key,hash,id,...current),
+    db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
+      SELECT ?, 'draft', a.draft_id, unixepoch() FROM surf_draft_access a
+      WHERE a.correlation_id=? AND a.operation='create'
+        AND a.result IN ('NEW','REPLAY') AND a.draft_id IS NOT NULL`)
+      .bind(correlation,correlation),
   ]);
   const log=batch[3].results[0];
   if (!log) {
@@ -112,22 +117,49 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
   const query=caseQuery('request',new URLSearchParams(draft ? {externalRef:draft.external_ref} : {}),true);
   const match=target && permits(grant,'request.read',company.id,null,Date.now())
     ? selection('request',grant,query,target) : null;
-  const results=await db.batch<Record<string,Value>>([
+  const statements=[
     db.prepare(`SELECT d.id,d.version,d.request_id,d.updated_at,
       CASE WHEN d.state='draft' AND d.expires_at<=${clock} THEN 'expired' ELSE d.state END status
       FROM surf_request_drafts d WHERE ${where}`).bind(...args),
-    db.prepare(`${receipt} SELECT ?,?,'read',d.id,'OK' FROM surf_request_drafts d WHERE ${where}`)
-      .bind(correlation,grant.client,...args),
-    ...(match ? [db.prepare(match.sql).bind(...match.args),
-      db.prepare(`SELECT t.status,t.version,t.updated_at FROM catalog_requests r JOIN tickets t ON t.id=r.ticket_id WHERE r.id=?`).bind(target)] : []),
-  ]);
-  const row=results[0].results[0];
+    db.prepare(`${receipt} SELECT ?,?,'read',d.id,'OK',? FROM surf_request_drafts d WHERE ${where}`)
+      .bind(correlation,grant.client,grant.purpose,...args),
+    db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
+      SELECT ?, 'draft', a.draft_id, unixepoch() FROM surf_draft_access a
+      WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK' AND a.draft_id IS NOT NULL`)
+      .bind(correlation,correlation),
+  ];
+  let matchIndex: number | null = null;
+  let requestTargetIndex: number | null = null;
+  let ticketIndex: number | null = null;
+  if (match) {
+    matchIndex=statements.length;
+    statements.push(db.prepare(match.sql).bind(...match.args));
+    requestTargetIndex=statements.length;
+    statements.push(db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
+      SELECT ?, 'request', ?, unixepoch()
+      FROM surf_draft_access a JOIN surf_request_drafts d ON d.id=a.draft_id
+      WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK'
+        AND d.request_id=?
+        AND EXISTS (
+          SELECT 1 FROM json_each((${match.sql})) j WHERE json_extract(j.value,'$.id')=?
+        )`)
+      .bind(correlation,target,correlation,target,...match.args,target));
+    ticketIndex=statements.length;
+    statements.push(db.prepare(`SELECT t.status,t.version,t.updated_at FROM catalog_requests r JOIN tickets t ON t.id=r.ticket_id WHERE r.id=?`).bind(target));
+  }
+  const results=await db.batch(statements);
+  type DraftLookupRow = { id:string; status:string; version:number; updated_at:string; request_id:string|null };
+  const row=results[0].results[0] as DraftLookupRow | undefined;
   if (!row) {
     await emptyLookup(db,company,grant,correlation,receipt,id);
   } else if (results[1].meta.changes!==1) conflict();
-  const snapshot=match && row?.request_id===target && JSON.parse(String(results[2].results[0].snapshot))[0];
-  const visibleRequest=snapshot && project(snapshot,grant,'request',query);
-  const ticket=visibleRequest && results[3].results[0];
+  const visible=requestTargetIndex!==null && results[requestTargetIndex].meta.changes===1;
+  const snapshotRow=visible && matchIndex!==null
+    ? results[matchIndex].results[0] as {snapshot?:unknown} | undefined : undefined;
+  const snapshot=snapshotRow ? JSON.parse(String(snapshotRow.snapshot))[0] : null;
+  const visibleRequest=snapshot ? project(snapshot,grant,'request',query) : null;
+  const ticket=visibleRequest && ticketIndex!==null
+    ? results[ticketIndex].results[0] as {status:string;version:number;updated_at:string} | undefined : undefined;
   const item=row ? {id:row.id,status:row.status,version:row.version,updatedAt:row.updated_at,
     ...(visibleRequest ? {requestId:visibleRequest.id,requestStatus:visibleRequest.status,
       requestVersion:visibleRequest.version,requestUpdatedAt:visibleRequest.updatedAt} : {}),
@@ -140,7 +172,7 @@ export async function externalDrafts(db:D1DatabaseSession,company:Company,reques
   const scope=path==='catalog-items'?'catalog.read':request.method==='POST'?'draft.create':'draft.read';
   if (!client) {
     const result=await db.prepare(`${receipt}
-      SELECT ?,NULL,?,NULL,CASE WHEN n<10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END FROM
+      SELECT ?,NULL,?,NULL,CASE WHEN n<10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,NULL FROM
       (SELECT count(*) n FROM surf_draft_access WHERE client_id IS NULL AND occurred_at>unixepoch()-60)
       WHERE n<=10 RETURNING result`).bind(correlation,scope).first('result');
     return rejected(correlation,result,'下書き受付の認証を確認してください。');
@@ -163,7 +195,8 @@ export async function externalDrafts(db:D1DatabaseSession,company:Company,reques
     return await lookup(db,company,grant,policy,url,correlation,id);
   } catch(err) {
     const error=err instanceof HttpError ? err : new HttpError(503,'DRAFT_UNAVAILABLE','下書きを処理できません。');
-    await db.prepare(`${receipt} VALUES(?,?,?,NULL,?)`).bind(correlation,grant.client,scope,error.code).run();
+    await db.prepare(`${receipt} VALUES(?,?,?,NULL,?,?)`)
+      .bind(correlation,grant.client,scope,error.code,grant.purpose).run();
     throw error;
   }
 }

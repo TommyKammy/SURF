@@ -448,7 +448,7 @@ SURF_COMPANY_ID=alpha SURF_PORT=8811 SURF_ENVIRONMENT=development node local/sta
 ```sh
 npm run build
 mkdir -p .local/clients
-SURF_CASE_CLIENTS="$(node local/case-client.mjs alpha ops-dashboard monitor group helpdesk incident.read,request.read 2027-01-15T00:00:00Z 30 .local/clients/alpha-cases.key)"
+SURF_CASE_CLIENTS="$(node local/case-client.mjs alpha ops-dashboard monitor group helpdesk incident.read,request.read monitoring 2027-01-15T00:00:00Z 30 .local/clients/alpha-cases.key)"
 export SURF_CASE_CLIENTS
 SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=locked SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
 ```
@@ -459,7 +459,8 @@ SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=locked SURF_PORT=8811 SURF_ENVIRONMENT=d
 - `incident.read` は `GET /api/v1/external/incidents` と `/{id}`。担当者が有効な対象区分のみ。グループ移管直後の未割当中は含めない。
 - `request.read` は `GET /api/v1/external/requests` と `/{id}`。承認前は申請時の履行グループ、作業票作成後はその現在の担当グループも検査する。承認済みは履行完了を意味しない。
 - 上記の機械専用キーは `mode` が `machine`。本人照会には[専用キーと本人確認](case-mcp.md)を用いる。両方式とも代理起票・代理申請は対象外。グループ、会社、利用者をクエリで指定することもできない。
-- 会社別の起動時に `local-external-cases-v1` を一度だけ適用する。既存の操作記録や集計履歴は変更しない。機能停止には設定の無効化を使い、追加テーブルと監査記録は保持する。
+- 会社別の起動時に `local-external-cases-v1`、`local-case-viewers-v1`、`local-incident-proposals-v1`、`local-request-drafts-v1`、`local-request-read-holds-v1`、`local-external-returns-v1` を一度だけ適用する。既存の操作記録や集計履歴は変更しない。機能停止には設定の無効化を使い、追加テーブルと監査記録は保持する。
+- 個票・候補・下書きのクライアントには `grant.purpose` が必須。許可値は `user-support`（利用者本人への状況の案内）、`desk-support`（担当者の対応の支援）、`monitoring`（監視）、`reporting`（集計・報告）、`intake`（起票・申請の受付）。欠落・未知の値は起動を止め、対象クライアントと不足内容を日本語で示す（鍵・ダイジェストは出さない）。
 
 ### 異動後の外部照会
 
@@ -494,7 +495,18 @@ JS
 1. 同じ会社・クライアント・連携元で、新しい鍵を別ファイルに発行する。新設定の `keys` の先頭を新鍵、2番目を旧鍵の検証値とし、旧鍵の期限を新鍵より短く設定する。クライアントの権限期限も確認する。再起動後に新旧両方を確認する。回数枠は共通で、再起動後も直近の消費分は残る。
 2. 切替え完了後に旧鍵を設定から外す。個別の停止は該当要素を削除するか `grant.enabled` を false にする。全停止は `SURF_CASE_CLIENTS` を未設定にする。設定変更は再起動時に反映される。期限切れは自動反映。再起動で同じ会社の他の利用先にも短時間の停止があり、画面への再ログイン、一覧の先頭からの再取得が必要。
 3. 401は認証と期限、403は権限とメソッド、400は条件・カーソルを確認する。404は未有効・対象外・不存在を区別できない。409は照会確定時の変更を示すため再取得する。429は `Retry-After` に従い60秒以上待つ。認証失敗は会社ごとに直近60秒の10件まで401、その後429。集計用APIの回数枠を消費しない。500・503・通信断時は前回の成功時刻と今回の失敗を区別し、正常0件に置き換えない。
-4. 監査退避の `caseAdmissions` は回数枠の使用記録、`caseReads` は相関ID、会社、利用先、対象種別、一覧・単件、成否、返却件数、時刻を保持する。認証失敗は利用先不明として最初の上限到達まで記録する。使用記録に対応する結果がなければ中断として調査する。成功記録を確定できなければ案件を返さない。
+4. 監査退避の `caseAdmissions` は回数枠の使用記録、`caseReads` は相関ID、会社、利用先、対象種別、一覧・単件、成否、返却件数、目的、時刻を保持する。認証失敗は利用先不明として最初の上限到達まで記録する。使用記録に対応する結果がなければ中断として調査する。成功記録を確定できなければ案件を返さない。`externalTargets` は返却した対象の種別とIDを保持する（古いDBで表がない場合は省く）。
+
+### 外部への返却の監査
+
+外部へデータを返す4経路を、操作者（クライアントIDと本人照会の利用者ID・画面での名前）、送信先（クライアント）、目的、対象（`surf_external_targets` の種別とID）、相関ID、時刻で追えるようにする。件名、本文、氏名、外部参照の値、回答、鍵、ダイジェストは監査表・対象表に保存しない。要求ヘッダーや検索条件で目的を指定・上書きできない。
+
+- 対象と監査は同じDBトランザクションで書き、監査行が入らない場合は対象も入れない。対象または監査の書込みに失敗した場合は全体を取り消し、案件のIDを含めない503など既存のエラーコードで返す。認証済みクライアントの0件・403・404・429・障害行には目的を残し、認証失敗行は目的NULL。拒否時は対象の表に入れない。
+- 個票（一覧・単件・外部参照・本人照会・MCP）は返したすべての案件IDを `surf_case_reads` と同時に記録する。起票候補は候補ID、応答に `incidentId` を含める時だけ同じ判定・同じバッチで案件IDを `surf_proposal_access` と記録する。申請下書きは下書きID、応答に `requestId` を含める時だけ同じ判定・同じバッチで申請IDを `surf_draft_access` と記録する。集計は個別の案件を返さないため対象IDがなく、`surf_report_reads` に固定で目的 `reporting` を記録する。
+- MCPツールと記録の対応は `get_incident` → `kind=incident, operation=get`、`get_service_request` → `kind=request, operation=get`、`list_incidents` → `kind=incident, operation=list`、`list_service_requests` → `kind=request, operation=list`（入口は `case`）。MCPも同じHTTP経路の監査・対象記録を使う。
+- 調べるには管理者または有効な監査権限（許可期間 `log_from`〜`log_to` 内だけ）で `GET /api/v1/governance/external-returns?target=<UUID>` を呼ぶか、管理画面の「監査ログ」→「外部への返却を調べる」で案件IDを検索する。新しい順に最大100件と `more`、日時ISO、kind、入口（case/proposal/draft）、操作、クライアントID、目的、本人照会の利用者ID・名前、相関IDを返す。続きは `next` の値を `before` に渡す（画面では「さらに古い記録を表示」）。サービス申請は、申請IDと、対応するチケットのIDのどちらでも調べられる。閲覧自体も監査閲覧に `target_id` 付きで残す。会社未設定環境ではAPIは404、画面の欄は非表示。狭い画面でも表は横にはみ出さない。
+- 監査退避では `surf_report_reads` の `api`、`caseReads`・`proposalAccess`・`draftAccess` の各行に目的が含まれ、`externalTargets` が追加される。
+- **以前の記録には対象と目的がなく、後から補えない。** 旧監査行の `purpose` はNULL、旧DBに対象表はない。会社DBの次回起動で `local-external-returns-v1` が適用され既存行は残る。移行時は各 `SURF_CASE_CLIENTS` の `grant` に `purpose` を足し、`local/case-client.mjs` のCLI引数は権限の後ろに目的を追加する。目的が欠けた旧設定では起動しないため全クライアントを更新してから起動する。過去の返却先を個別案件へ復元する手段はない。
 
 ## 停止後の監査退避と復旧演習
 

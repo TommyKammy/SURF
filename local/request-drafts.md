@@ -20,7 +20,7 @@ umask 077
 mkdir -p .local
 D="$(mktemp -d .local/draft-trial.XXXXXXXX)"
 echo "$D"
-node local/case-client.mjs alpha monitor watch linked helpdesk catalog.read,draft.create,draft.read,request.read 2027-01-15T00:00:00Z 30 "$D/monitor.key" > "$D/clients.json"
+node local/case-client.mjs alpha monitor watch linked helpdesk catalog.read,draft.create,draft.read,request.read intake 2027-01-15T00:00:00Z 30 "$D/monitor.key" > "$D/clients.json"
 export SURF_REQUEST_DRAFTS='[{"client":"monitor","itemId":"trial-laptop","mode":"open","fields":["device","start","delivery"],"recipients":[{"ref":"r-001","userId":"requester","department":"総務"}]}]'
 SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_PERSIST="$D/data" SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
 ```
@@ -62,7 +62,7 @@ NODE
 
 ## 権限と再送
 
-- [個票キー](company.md#個票照会api-v1)の会社、連携元、クライアント、許可グループ、期限、直近60秒の利用枠が適用される。キー切替時も同じクライアントと連携元を維持する。`locked` では本人の画面操作ができない。実運用での本人確認手段は別途必要。
+- [個票キー](company.md#個票照会api-v1)の会社、連携元、クライアント、許可グループ、期限、直近60秒の利用枠が適用される。クライアントの `grant.purpose` は必須（`intake` など[許可された5値](../docs/external-api.md#外部への返却の監査)）で、欠落・未知の値では起動しない。キー切替時も同じクライアントと連携元を維持する。`locked` では本人の画面操作ができない。実運用での本人確認手段は別途必要。
 - `catalog.read` は `GET external/catalog-items/trial-laptop` の許可項目だけを返す。`fields` は `device`（機種）、`start`（希望日）、`delivery`（受取方法）の部分集合。非公開設問、条件式、承認者や経路は返さない。
 - `draft.create` で `POST external/request-drafts` を呼ぶ。`recipientRef` はサーバー上の連携先別対応表で照合し、有効な本人と所属を検証する。任意の代理指定、許可外の設問、無効な日付や選択肢は拒否する。外部参照には個人情報や回答を含めない。
 - 連携元は送信前に操作IDと外部参照、初回入力を安全に保存する。タイムアウト時は同じ `Idempotency-Key` と本文で再送する。新規201、同一入力の再送200、競合409。Incident 候補と操作ID・外部参照の一意範囲を共有する。破棄・失効した下書きの参照は再利用しない。
@@ -75,4 +75,4 @@ NODE
 
 `mode` を `paused` に変更して会社を再起動する。新規受領と未提出分の確認・提出を止める。既存の照合、同一内容の再送、本人の破棄、提出済み申請の通常処理は継続する。再開する場合は設定と公開版を点検して `open` に戻す。設定自体を外すと下書きの経路は無効になる。
 
-提出・破棄時に未提出回答を削除する。期限切れの回答は失効時にアクセスできなくなり、次の会社起動時に削除する。正式申請の回答は通常の申請記録で管理する。`surf_draft_access` で機械操作を、`surf_request_drafts` の外部入力項目名と `operations` の確認・提出イベントで最終提出者を追跡する。対応付けに失敗すると業務変更もロールバックする。復旧後は同じ操作IDで再試行し、提出済みなら元の申請IDを照合する。重複防止記録・監査・バックアップの保持期間、本人対応表の管理者、対象品目と期限は本番前の業務受入で確定する。
+提出・破棄時に未提出回答を削除する。期限切れの回答は失効時にアクセスできなくなり、次の会社起動時に削除する。正式申請の回答は通常の申請記録で管理する。`surf_draft_access` で機械操作と目的を、`surf_request_drafts` の外部入力項目名と `operations` の確認・提出イベントで最終提出者を追跡する。返却した下書きIDと、応答に含めた申請IDは同じバッチで `surf_external_targets`（監査退避では `externalTargets`）に記録する。[外部への返却の監査](../docs/external-api.md#外部への返却の監査)を参照。以前の記録は目的NULLで対象IDがなく、後から補えない。対応付けに失敗すると業務変更もロールバックする。復旧後は同じ操作IDで再試行し、提出済みなら元の申請IDを照合する。重複防止記録・監査・バックアップの保持期間、本人対応表の管理者、対象品目と期限は本番前の業務受入で確定する。

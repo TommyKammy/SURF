@@ -203,6 +203,7 @@ export async function start({
       await apply(db, new URL('./incident-proposals.sql', import.meta.url), 'local-incident-proposals-v1');
       await apply(db, new URL('./request-drafts.sql', import.meta.url), 'local-request-drafts-v1');
       await apply(db, new URL('./request-read-holds.sql', import.meta.url), 'local-request-read-holds-v1');
+      await apply(db, new URL('./external-returns.sql', import.meta.url), 'local-external-returns-v1');
       if (company.contractorDemo && company.mode==='demo' && company.managerAlternates.includes('alternate-manager')) {
         await applyMigration(db,'local-alternate-manager-v1',`
           INSERT INTO users(id,issuer,subject,name,role,department)

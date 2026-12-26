@@ -18,7 +18,7 @@ const { externalOperations, permits, caseQuery, caseView, ingressKeys, ingressDe
 
 const now = Date.parse('2026-12-16T01:02:03.000Z');
 const grant = {
-  company:'alpha', client:'dashboard', source:'monitor', enabled:true, expiresAt:now+1000,
+  company:'alpha', client:'dashboard', source:'monitor', purpose:'monitoring', enabled:true, expiresAt:now+1000,
   mode:'machine', coverage:'linked', groups:['helpdesk'], scopes:['incident.read'],
 };
 const viewer = { company:'alpha', client:'dashboard', userId:'agent', expiresAt:now+500 };

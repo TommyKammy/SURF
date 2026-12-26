@@ -15,7 +15,7 @@ const expiresAt=Date.now()+3600000;
 const digest=(company,key)=>createHash('sha256').update(company+':'+key).digest('hex');
 function reader(company,client,changes={},perMinute=100) {
   const key='surf_ext_v1_'+randomBytes(32).toString('hex');
-  const grant={company,client,source:'monitor',mode:'machine',coverage:'group',groups:['helpdesk'],
+  const grant={company,client,source:'monitor',purpose:'monitoring',mode:'machine',coverage:'group',groups:['helpdesk'],
     scopes:['incident.read'],enabled:true,expiresAt,...changes};
   return {key,config:{grant,perMinute,keys:[{digest:digest(company,key),expiresAt}]}};
 }
@@ -315,7 +315,7 @@ test('a transfer between selection and audit suppresses the entire page and reco
       if (!req.url.endsWith('/external/incidents')) return worker.fetch(req,env,ctx);
       const DB={withSession(mode) {
         const db=env.DB.withSession(mode);
-        return {prepare(sql) {
+        return {batch:stmts=>db.batch(stmts),prepare(sql) {
           const stmt=db.prepare(sql);
           if (!sql.startsWith('WITH allowed')) return stmt;
           return {bind(...args) {return {async first(column) {
@@ -349,5 +349,6 @@ test('a transfer between selection and audit suppresses the entire page and reco
   assert.equal(error.items,undefined);
   const audit=await sql(app,'SELECT result,returned FROM surf_case_reads WHERE correlation_id=?',error.correlationId).first();
   assert.deepEqual(audit,{result:'CONFLICT',returned:0});
+  assert.equal((await sql(app,'SELECT count(*) n FROM surf_external_targets').first()).n,0);
   assert.deepEqual(ids(await read({origin},'incidents',client.key)),[]);
 });

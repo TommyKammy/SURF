@@ -7,7 +7,7 @@ export const desk='incident-proposals';
 export function client(company='alpha',name='monitor',scopes=['proposal.create','proposal.read','incident.read'],changes={}) {
   const key='surf_ext_v1_'+randomBytes(32).toString('hex'),expiresAt=Date.now()+3600000;
   const digest=createHash('sha256').update(company+':'+key).digest('hex');
-  const grant={company,client:name,source:'watch',mode:'machine',enabled:true,coverage:'linked',groups:['helpdesk'],
+  const grant={company,client:name,source:'watch',purpose:'intake',mode:'machine',enabled:true,coverage:'linked',groups:['helpdesk'],
     scopes,expiresAt,...changes};
   return {key,config:{grant,keys:[{digest,expiresAt}],perMinute:120}};
 }

@@ -2,12 +2,27 @@
 // or take a caller's identity from a query parameter.
 import { createHash, randomBytes } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
+import { externalPurposes, isExternalPurpose } from '../src/external-purposes.ts';
 
 const validId = value => typeof value==='string' && /^[a-z][a-z0-9-]{1,31}$/.test(value);
 const exact = (obj,fields) => obj && typeof obj==='object' && !Array.isArray(obj) &&
   Object.keys(obj).length===fields.length && fields.every(key=>Object.hasOwn(obj,key));
 const unique = values => Array.isArray(values) && values.length>0 && new Set(values).size===values.length;
 const expiry = value => Number.isSafeInteger(value) && value>0;
+const purposeList = externalPurposes.join('、');
+function clientLabel(grant) {
+  return typeof grant?.client==='string' && validId(grant.client) ? grant.client : '不明';
+}
+function checkPurpose(grant) {
+  const label = clientLabel(grant);
+  if (!grant || typeof grant!=='object' || Array.isArray(grant)
+      || !Object.hasOwn(grant,'purpose') || grant.purpose===undefined || grant.purpose===null || grant.purpose==='') {
+    throw new Error(`SURF_CASE_CLIENTS のクライアント「${label}」に目的（purpose）がありません。${purposeList} のいずれかを指定してください。`);
+  }
+  if (!isExternalPurpose(grant.purpose)) {
+    throw new Error(`SURF_CASE_CLIENTS のクライアント「${label}」の目的（purpose）は ${purposeList} のいずれかを指定してください。`);
+  }
+}
 
 export function caseClientsFor(company, clients=[]) {
   const invalid = () => { throw new Error('Invalid SURF_CASE_CLIENTS'); };
@@ -16,8 +31,10 @@ export function caseClientsFor(company, clients=[]) {
   for (const client of clients) {
     if (!exact(client,['grant','perMinute','keys'])) invalid();
     const {grant:g,perMinute,keys}=client;
-    const delegated=g?.mode==='delegated';
-    if (!exact(g,['company','client','source','enabled','mode','coverage','groups','scopes','expiresAt',...(delegated?['viewerId']:[])])
+    if (!g || typeof g!=='object' || Array.isArray(g)) invalid();
+    checkPurpose(g);
+    const delegated=g.mode==='delegated';
+    if (!exact(g,['company','client','source','purpose','enabled','mode','coverage','groups','scopes','expiresAt',...(delegated?['viewerId']:[])])
         || g.company!==company || ![g.company,g.client,g.source].every(validId) || ids.has(g.client)
         || typeof g.enabled!=='boolean' || (!delegated && g.mode!=='machine') || !['group','linked'].includes(g.coverage)
         || !unique(g.scopes) || g.scopes.some(s=>!['incident.read','request.read','proposal.read','proposal.create','catalog.read','draft.create','draft.read'].includes(s))
@@ -47,13 +64,14 @@ export async function issueCaseClient(grant,perMinute,output) {
 }
 
 if (import.meta.main) {
-  const [company,client,source,coverage,groups,scopes,expiryText,quota,output,viewerId]=process.argv.slice(2);
+  const [company,client,source,coverage,groups,scopes,purpose,expiryText,quota,output,viewerId]=process.argv.slice(2);
+  checkPurpose({client,purpose});
   const expiresAt=Date.parse(expiryText);
   if (!expiry(expiresAt) || new Date(expiresAt).toISOString()!==expiryText.replace(/Z$/,'.000Z')) {
     throw new Error('Use UTC YYYY-MM-DDTHH:MM:SSZ');
   }
   const issued=await issueCaseClient({company,client,source,coverage,groups:groups.split(','),scopes:scopes.split(','),
-    enabled:true,expiresAt,...(viewerId===undefined?{mode:'machine'}:{mode:'delegated',viewerId})},Number(quota),output);
+    purpose,enabled:true,expiresAt,...(viewerId===undefined?{mode:'machine'}:{mode:'delegated',viewerId})},Number(quota),output);
   console.log(JSON.stringify([issued]));
 }
 

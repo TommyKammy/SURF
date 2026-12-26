@@ -36,7 +36,7 @@ async function normalize(company:Company, source:string, ref:string, raw:Body, h
   return {group,body,hash,snapshot,category};
 }
 
-const receipt = 'INSERT INTO surf_proposal_access(correlation_id,client_id,operation,proposal_id,result)';
+const receipt = 'INSERT INTO surf_proposal_access(correlation_id,client_id,operation,proposal_id,result,purpose)';
 const activeGroup = 'EXISTS (SELECT 1 FROM support_groups g WHERE g.id=p.group_id AND g.active=1)';
 const permittedGroup = 'p.group_id IN (SELECT value FROM json_each(?)) AND '+activeGroup;
 
@@ -85,11 +85,16 @@ async function submitProposal(db:D1DatabaseSession, company:Company, grant:Grant
         AND ${permittedGroup} AND (p.id=? OR (${gate}))
       ON CONFLICT(client_id,operation_id) DO NOTHING`).bind(client,key,source,ref,hash,client,key,JSON.stringify(grant.groups),id,...current),
     db.prepare(`${receipt}
-      SELECT ?,?,'create',p.id,CASE WHEN p.id=? THEN 'NEW' ELSE 'REPLAY' END
+      SELECT ?,?,'create',p.id,CASE WHEN p.id=? THEN 'NEW' ELSE 'REPLAY' END,?
       FROM surf_incident_proposals p JOIN surf_proposal_operations o ON o.proposal_id=p.id
       WHERE o.client_id=? AND o.operation_id=? AND p.source=? AND p.external_ref=? AND p.initial_hash=?
         AND ${permittedGroup} AND (p.id=? OR (${gate})) RETURNING proposal_id,result`)
-      .bind(correlation,client,id,client,key,source,ref,hash,JSON.stringify(grant.groups),id,...current),
+      .bind(correlation,client,id,grant.purpose,client,key,source,ref,hash,JSON.stringify(grant.groups),id,...current),
+    db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
+      SELECT ?, 'proposal', a.proposal_id, unixepoch() FROM surf_proposal_access a
+      WHERE a.correlation_id=? AND a.operation='create'
+        AND a.result IN ('NEW','REPLAY') AND a.proposal_id IS NOT NULL`)
+      .bind(correlation,correlation),
   ]);
   const row = batch[3].results[0];
   if (!row) {
@@ -113,19 +118,38 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,url:URL,c
     .bind(...args).first<string>('ticket_id');
   const match = candidate && permits(grant,'incident.read',company.id,null,Date.now())
     ? selection('incident',{...grant,coverage:'linked'},caseQuery('incident',new URLSearchParams()),candidate) : null;
-  const results = await db.batch<Record<string,Value>>([
+  const statements = [
     db.prepare(`SELECT p.id,p.version,p.ticket_id,p.updated_at,
       CASE WHEN p.state='pending' AND p.expires_at<=${clock} THEN 'expired' ELSE p.state END status
       FROM surf_incident_proposals p WHERE ${where}`).bind(...args),
-    db.prepare(`${receipt} SELECT ?,?,'read',p.id,'OK' FROM surf_incident_proposals p WHERE ${where}`)
-      .bind(correlation,grant.client,...args),
-    ...(match ? [db.prepare(match.sql).bind(...match.args)] : []),
-  ]);
-  const row = results[0].results[0];
+    db.prepare(`${receipt} SELECT ?,?,'read',p.id,'OK',? FROM surf_incident_proposals p WHERE ${where}`)
+      .bind(correlation,grant.client,grant.purpose,...args),
+    db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
+      SELECT ?, 'proposal', a.proposal_id, unixepoch() FROM surf_proposal_access a
+      WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK' AND a.proposal_id IS NOT NULL`)
+      .bind(correlation,correlation),
+  ];
+  let incidentTargetIndex: number | null = null;
+  if (match) {
+    incidentTargetIndex = statements.length;
+    statements.push(db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
+      SELECT ?, 'incident', ?, unixepoch()
+      WHERE EXISTS (
+        SELECT 1 FROM surf_proposal_access a JOIN surf_incident_proposals p ON p.id=a.proposal_id
+        WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK' AND p.ticket_id=?
+      )
+      AND EXISTS (
+        SELECT 1 FROM json_each((${match.sql})) j WHERE json_extract(j.value,'$.id')=?
+      )`)
+      .bind(correlation,candidate,correlation,candidate,...match.args,candidate));
+  }
+  const results = await db.batch(statements);
+  type LookupRow = { id:string; status:string; version:number; updated_at:string; ticket_id:string|null };
+  const row = results[0].results[0] as LookupRow | undefined;
   if (!row) {
     await emptyLookup(db,company,grant,correlation,receipt,id);
   } else if (results[1].meta.changes!==1) conflict();
-  const reveal = match && row?.ticket_id===candidate && JSON.parse(String(results[2].results[0].snapshot))[0]?.id===candidate;
+  const reveal = incidentTargetIndex!==null && results[incidentTargetIndex].meta.changes===1;
   const item = row ? {id:row.id,status:row.status,version:row.version,updatedAt:row.updated_at,
     ...(reveal ? {incidentId:candidate,acceptedAt:row.updated_at} : {})} : null;
   return json({schemaVersion:1,correlationId:correlation,...(id ? item : {items:item?[item]:[]})});
@@ -137,7 +161,7 @@ export async function externalProposals(db:D1DatabaseSession,company:Company,req
   const operation = create?'create':'read';
   if (!client) {
     const result = await db.prepare(`${receipt}
-      SELECT ?,NULL,?,NULL,CASE WHEN n<10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END FROM
+      SELECT ?,NULL,?,NULL,CASE WHEN n<10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,NULL FROM
       (SELECT count(*) n FROM surf_proposal_access WHERE client_id IS NULL AND occurred_at>unixepoch()-60)
       WHERE n<=10 RETURNING result`).bind(correlation,operation).first('result');
     return rejected(correlation,result,'候補受付の認証を確認してください。');
@@ -152,7 +176,8 @@ export async function externalProposals(db:D1DatabaseSession,company:Company,req
       : await lookup(db,company,grant,url,correlation,id);
   } catch (err) {
     const error = err instanceof HttpError ? err : new HttpError(503,'PROPOSAL_UNAVAILABLE','候補を処理できません。');
-    await db.prepare(`${receipt} VALUES(?,?,?,NULL,?)`).bind(correlation,grant.client,operation,error.code).run();
+    await db.prepare(`${receipt} VALUES(?,?,?,NULL,?,?)`)
+      .bind(correlation,grant.client,operation,error.code,grant.purpose).run();
     throw error;
   }
 }

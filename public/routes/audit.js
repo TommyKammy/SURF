@@ -37,6 +37,113 @@ function href(value) {
   return /^#(?:[A-Za-z0-9_-]+\/?)?/.test(text) ? text : '';
 }
 
+const purposeLabels = {
+  'user-support': '利用者本人への状況の案内',
+  'desk-support': '担当者の対応の支援',
+  'monitoring': '監視',
+  'reporting': '集計・報告',
+  'intake': '起票・申請の受付',
+};
+const entryLabels = { case: '個票照会', proposal: '起票候補', draft: '申請下書き' };
+const operationLabels = { get: '1件の照会', list: '一覧の照会', create: '作成の受付', read: '状態の照会' };
+const kindLabels = { incident: 'Incident', request: 'サービス申請', proposal: '起票候補', draft: '申請下書き' };
+const targetIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+
+function externalReturnRows(items) {
+  return items.map((row) => {
+    const purpose = row.purpose
+      ? t(purposeLabels[row.purpose] ?? row.purpose)
+      : t('記録なし');
+    const viewer = row.viewer_id
+      ? [row.viewer_name, row.viewer_id].filter(Boolean).join(' / ')
+      : '—';
+    return `<tr>
+      <td data-label="${e(t('日時'))}">${time(row.occurred_at)}</td>
+      <td data-label="${e(t('種別'))}">${e(t(kindLabels[row.kind] ?? row.kind ?? ''))}</td>
+      <td data-label="${e(t('入口'))}">${e(t(entryLabels[row.entry] ?? row.entry ?? ''))}</td>
+      <td data-label="${e(t('操作内容'))}">${e(t(operationLabels[row.operation] ?? row.operation ?? ''))}</td>
+      <td data-label="${e(t('クライアントID'))}">${e(row.client_id ?? '')}</td>
+      <td data-label="${e(t('目的'))}">${e(purpose)}</td>
+      <td data-label="${e(t('利用者'))}">${e(viewer)}</td>
+      <td data-label="${e(t('相関ID'))}" class="mono">${e(row.correlation_id ?? '')}</td>
+    </tr>`;
+  }).join('');
+}
+
+// Continues with the page's own form handling, like the search itself.
+function externalReturnsMore(data, target) {
+  return data.next ? `<form id="external-returns-more" data-external-returns-form>
+    <input type="hidden" name="target" value="${e(target)}"><input type="hidden" name="before" value="${e(data.next)}">
+    <button class="button" type="submit">${e(t('さらに古い記録を表示'))}</button></form>` : '';
+}
+
+function renderExternalReturns(data, target) {
+  if (!data.items.length) {
+    return `<p class="muted" data-external-returns-empty>${e(t('該当する返却の記録がありません。'))}</p>`;
+  }
+  return `<div class="ticket-table"><table class="stack-table external-returns-table" aria-label="${e(t('外部への返却の記録'))}">
+    <thead><tr>
+      <th>${e(t('日時'))}</th><th>${e(t('種別'))}</th><th>${e(t('入口'))}</th><th>${e(t('操作内容'))}</th>
+      <th>${e(t('クライアントID'))}</th><th>${e(t('目的'))}</th><th>${e(t('利用者'))}</th><th>${e(t('相関ID'))}</th>
+    </tr></thead>
+    <tbody>${externalReturnRows(data.items)}</tbody>
+  </table></div>
+  ${externalReturnsMore(data, target)}`;
+}
+
+function externalReturnsSection(params) {
+  if (!state.user?.company) return '';
+  const target = params.get('target') ?? '';
+  return `<details class="card padded external-returns" data-external-returns>
+    <summary>${e(t('外部への返却を調べる'))}</summary>
+    <p class="muted">${e(t('案件のIDを指定すると、外部へ返した記録を新しい順に確認できます。IDは、案件や申請の画面のURLに含まれています。'))}</p>
+    <form id="external-returns-search" class="filters" data-external-returns-form>
+      <label>${e(t('案件ID'))}<input type="search" name="target" maxlength="36" required
+        value="${e(target)}" placeholder="00000000-0000-0000-0000-000000000000" autocomplete="off"></label>
+      <button class="button" type="submit">${e(t('検索'))}</button>
+    </form>
+    <div data-external-returns-result role="status" aria-live="polite"></div>
+  </details>`;
+}
+
+async function searchExternalReturns(form, rawTarget, before) {
+  const container = form.closest('[data-external-returns]')?.querySelector('[data-external-returns-result]');
+  const button = form.querySelector('button[type="submit"]');
+  if (!container) return;
+  const target = String(rawTarget ?? '').trim().toLowerCase();
+  container.setAttribute('aria-busy', 'true');
+  if (!before) container.innerHTML = `<p class="muted" data-external-returns-loading>${e(t('読み込み中…'))}</p>`;
+  if (button) button.disabled = true;
+  try {
+    if (!targetIdPattern.test(target)) {
+      throw new Error(t('案件IDの形が正しくありません。URLに含まれるIDを貼り付けてください。'));
+    }
+    const data = await api('governance/external-returns?target=' + encodeURIComponent(target)
+      + (before ? '&before=' + encodeURIComponent(before) : ''), { signal: state.signal });
+    if (state.signal.aborted) return;
+    if (before) {
+      container.querySelector('tbody').insertAdjacentHTML('beforeend', externalReturnRows(data.items));
+      form.outerHTML = externalReturnsMore(data, target);
+    } else container.innerHTML = renderExternalReturns(data, target);
+  } catch (error) {
+    if (state.signal.aborted || error?.name === 'AbortError') return;
+    const message = t(error?.message ?? '検索できませんでした。');
+    const alert = `<p class="form-error" role="alert">${e(message)}</p>`;
+    form.querySelector('[role=alert]')?.remove();
+    if (before) form.insertAdjacentHTML('beforeend', alert);
+    else container.innerHTML = alert;
+  } finally {
+    if (button && button.isConnected) button.disabled = false;
+    if (container.isConnected) container.removeAttribute('aria-busy');
+  }
+}
+
+export function submitForm(form, values) {
+  if (!form.matches('[data-external-returns-form]')) return false;
+  void searchExternalReturns(form, values.target, values.before);
+  return true;
+}
+
 function auditPanel(event) {
   let parsed = null;
   try { parsed = JSON.parse(event.detail); } catch { /* show raw */ }
@@ -95,6 +202,7 @@ export async function render() {
       ${['from','to'].map(key => params.has(key) ? `<input type="hidden" name="${key}" value="${e(params.get(key))}">` : '').join('')}
       <button class="button" type="submit">${e(t('検索'))}</button>
       <a href="#audit">${e(t('クリア'))}</a></form>` +
+    externalReturnsSection(params) +
     `<section class="card padded list audit-list">${events.length ? events.map((event) => `<button type="button" class="row operation-row${event.event_id === id ? ' active' : ''}" data-open="${e(event.event_id)}" data-row-id="${e(event.event_id)}">
       <span class="normal" aria-hidden="true">◇</span><span class="operation-info"><strong>${e(t(actions[event.action] ?? event.action))}</strong><span class="operation-state">${time(event.occurred_at)}</span><small>${e(event.actor)} · ${e(event.target_id)}</small></span></button>`).join('') : empty(t('記録された操作がありません。'))}</section>`;
   if (id) {
