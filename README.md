@@ -30,7 +30,7 @@ npm run dev
 | 井上 彩（上長） | 一次承認 |
 | 森 健太（システム責任者） | 最終承認 |
 
-初回起動時のみ合成データを投入します。変更は `.local/data/` に保存されます。通常の停止は Ctrl+C です。ポートを変更する場合は `SURF_PORT=8795 npm run dev` で起動できます。リッスン先は常に `127.0.0.1` です。検証用アカウントにはパスワードがないため、入力は合成データに限ります。
+合成データは `SURF_ENVIRONMENT=development` の初回起動時のみ投入します。`production` で作った保存先を `development` で起動したり、`development` で作った保存先を `production` で起動したりすると、環境の取り違えとして起動しません。変更は `.local/data/` に保存されます。通常の停止は Ctrl+C です。ポートを変更する場合は `SURF_PORT=8795 npm run dev` で起動できます。リッスン先は常に `127.0.0.1` です。検証用アカウントにはパスワードがないため、入力は合成データに限ります。
 
 どの環境で、どのデータを使ってよいかは[環境の宣言](docs/environments.md)で決めています。環境の種類は `SURF_ENVIRONMENT` で指定します。値は `development` と `production` の2つで、指定がなければ `production` とみなします。`production` では、パスワードのない検証用アカウントなど開発用の設定が1つでも有効なら起動しません。`npm run dev` などのコマンドは `development` を指定済みです。`node` で直接起動するときは、先頭に `SURF_ENVIRONMENT=development` を付けます。
 
