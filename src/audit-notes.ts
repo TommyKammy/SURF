@@ -17,6 +17,7 @@ const auditNoteFields: Readonly<Record<string, string | readonly string[]>> = Ob
   'governance.review.cancel': 'reason',
   'article.draft.return': 'note',
   'ticket.merge': 'reason',
+  'user.identity.update': 'reason',
   'change.create': 'reason',
   'change.edit': 'reason',
   'change.decision': 'reason',

@@ -61,7 +61,7 @@ export const ACCESS_ROUTE_WORDS = Object.freeze({
     'policies', 'routes', 'integrations', 'connections', 'tests', 'scim', 'sync', 'email', 'inbound',
     'chat', 'threads', 'jobs', 'okta', 'asset-sync', 'ai', 'preferences', 'idp', 'assertions', 'exchange',
     'session', 'slack', 'teams', 'teams-cases', 'assets', 'changes', 'channel-replies', 'case-viewers',
-    'asset-review', 'directory-sync', 'workflows', 'home', 'me', 'catalog', 'local', 'auth',
+    'asset-review', 'directory-sync', 'workflows', 'home', 'me', 'catalog', 'local', 'auth', 'identity',
   ]),
   categories: Object.freeze(['account', 'device', 'network', 'software', 'other']),
   sources: Object.freeze([

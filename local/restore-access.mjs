@@ -148,7 +148,8 @@ function parseScope(raw) {
 async function collectStateTables(db) {
   const tables = {};
   tables.users = await rowsFor(db, 'users',
-    ['id', 'active', 'role', 'department', 'manager_id'], { active: 1, manager_id: null });
+    ['id', 'active', 'role', 'department', 'manager_id', 'issuer', 'subject'],
+    { active: 1, manager_id: null });
   tables.support_groups = await rowsFor(db, 'support_groups',
     ['id', 'active', 'successor_id'], { active: 1, successor_id: null });
   tables.memberships = await rowsFor(db, 'memberships', ['user_id', 'group_id']);
@@ -217,7 +218,7 @@ async function collectStateTables(db) {
   tables.surf_request_read_holds = await rowsFor(db, 'surf_request_read_holds',
     ['request_id', 'requester_id', 'version']);
   tables.surf_scim_users = await rowsFor(db, 'surf_scim_users',
-    ['id', 'user_id', 'deleted_at']);
+    ['id', 'user_id', 'deleted_at', 'external_id']);
   tables.surf_scim_groups = await rowsFor(db, 'surf_scim_groups', ['id']);
   tables.surf_scim_group_members = await rowsFor(db, 'surf_scim_group_members',
     ['group_id', 'scim_user_id']);
@@ -593,6 +594,22 @@ function keyStringList(rows, columns = ['id']) {
     : columns.map((name) => String(row[name] ?? '')).join(':'));
 }
 
+const IDENTITY_CONFLICT_MESSAGE = '控えにない利用者が、控えの利用者と同じログインの紐付けを持っています。バックアップより後に作った控えを指定してください。';
+
+function ledgerTracksIdentity(ledger) {
+  const table = ledger?.tables?.users;
+  if (!table || !Array.isArray(table.columns) || !Array.isArray(table.rows)) return false;
+  return table.columns.includes('issuer') && table.columns.includes('subject') &&
+    table.rows.every((row) => row && typeof row === 'object' &&
+      typeof row.issuer === 'string' && typeof row.subject === 'string');
+}
+
+// SCIM derives the login identity from external_id on every update, so an old
+// value here would bring the old identity back at the next synchronization.
+function ledgerTracksScimExternal(ledger) {
+  return ledger.tables.surf_scim_users.rows.every((row) => Object.hasOwn(row, 'external_id'));
+}
+
 // Only purposes approved for the same destination and the same items count.
 function sharedPurposes(ledgerRow, restoredRow) {
   if (!ledgerRow || !restoredRow || ledgerRow.endpoint !== restoredRow.endpoint ||
@@ -694,6 +711,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
   const ledgerUsers = ledgerUsersTable.rows;
   const restoredUserIds = new Set(restoredUsers.map((row) => row.id));
   const ledgerUserMap = new Map(ledgerUsers.map((row) => [row.id, row]));
+  const identityTracked = ledgerTracksIdentity(ledger);
   const actorRow = ledgerUserMap.get(actor);
   if (!actorRow || Number(actorRow.active) !== 1 || actorRow.role !== 'admin' ||
       !restoredUserIds.has(actor)) {
@@ -712,6 +730,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
   const actions = {
     userUpdates: [],
     userDeactivations: [],
+    userIdentitiesUpdated: [],
     usersOnlyInLedger: ledgerUsers.filter((row) => !restoredUserIds.has(row.id)),
     groupUpdates: [],
     groupsOnlyInLedger: [],
@@ -730,6 +749,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     draftsDiscarded: [],
     holdsUpserted: [],
     scimUsersUpdated: [],
+    scimExternalUpdated: [],
     scimGroupsRemoved: [],
     scimMembersRemoved: [],
     releasesRemoved: [],
@@ -762,6 +782,15 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
         (target.manager_id ?? null) !== (restoredUser.manager_id ?? null)) {
       changes.manager_id = target.manager_id ?? null;
     }
+    if (identityTracked && restoredColumns.has('issuer') && restoredColumns.has('subject') &&
+        restoredUser.id !== 'surf-assist' &&
+        (target.issuer !== restoredUser.issuer || target.subject !== restoredUser.subject)) {
+      actions.userIdentitiesUpdated.push({
+        id: restoredUser.id, issuer: target.issuer, subject: target.subject,
+      });
+      changes.issuer = target.issuer;
+      changes.subject = target.subject;
+    }
     if (Number(target.active) !== 1) inactiveResultUsers.add(restoredUser.id);
     if (Object.keys(changes).length) {
       actions.userUpdates.push({
@@ -770,6 +799,24 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
         targetRole: target.role,
       });
       if (changes.active === 0) actions.userDeactivations.push({ id: restoredUser.id });
+    }
+  }
+  if (identityTracked) {
+    const targetIdentities = new Set();
+    for (const row of actions.userIdentitiesUpdated) {
+      const key = `${row.issuer}\u0000${row.subject}`;
+      if (targetIdentities.has(key)) {
+        throw new BackupError('RESTORE_ACCESS_IDENTITY_CONFLICT',
+          '控えの利用者に同じログインの紐付けが重複しています。');
+      }
+      targetIdentities.add(key);
+    }
+    for (const row of restoredUsers) {
+      if (ledgerUserMap.has(row.id)) continue;
+      if (targetIdentities.has(`${row.issuer}\u0000${row.subject}`)) {
+        throw new BackupError('RESTORE_ACCESS_IDENTITY_CONFLICT',
+          IDENTITY_CONFLICT_MESSAGE);
+      }
     }
   }
   const seenDeactivation = new Set();
@@ -964,6 +1011,20 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     if (!current || current.deleted_at !== null) continue;
     actions.scimUsersUpdated.push({ id: row.id, deleted_at: row.deleted_at });
   }
+  if (ledgerTracksScimExternal(ledger)) {
+    const recordedScimIds = new Set(ledger.tables.surf_scim_users.rows.map((row) => row.id));
+    const heldElsewhere = new Set(state.tables.surf_scim_users.rows
+      .filter((row) => !recordedScimIds.has(row.id) && row.deleted_at === null && row.external_id !== null)
+      .map((row) => row.external_id));
+    for (const row of sortByKey(ledger.tables.surf_scim_users.rows, ['id'])) {
+      const current = restoredScimUsers.get(row.id);
+      if (!current || (current.external_id ?? null) === (row.external_id ?? null)) continue;
+      if (row.deleted_at === null && heldElsewhere.has(row.external_id)) {
+        throw new BackupError('RESTORE_ACCESS_IDENTITY_CONFLICT', IDENTITY_CONFLICT_MESSAGE);
+      }
+      actions.scimExternalUpdated.push({ id: row.id, external_id: row.external_id ?? null });
+    }
+  }
 
   const restoredScimGroups = new Set(state.tables.surf_scim_groups.rows.map((row) => row.id));
   const ledgerScimGroups = new Set(ledger.tables.surf_scim_groups.rows.map((row) => row.id));
@@ -1039,6 +1100,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     users_updated: actions.userUpdates.length,
     users_deactivated: actions.userDeactivations.length,
     users_only_in_ledger: actions.usersOnlyInLedger.length,
+    user_identities_updated: actions.userIdentitiesUpdated.length,
     groups_updated: actions.groupUpdates.length,
     memberships_removed: actions.membershipsRemoved.length,
     memberships_added: actions.membershipsAdded.length,
@@ -1058,6 +1120,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     drafts_discarded: actions.draftsDiscarded.length,
     read_holds_changed: actions.holdsUpserted.length,
     scim_users_updated: actions.scimUsersUpdated.length,
+    scim_external_ids_updated: actions.scimExternalUpdated.length,
     scim_groups_removed: actions.scimGroupsRemoved.length,
     scim_group_members_removed: actions.scimMembersRemoved.length,
     read_releases_removed: actions.releasesRemoved.length,
@@ -1068,6 +1131,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
   const target_ids = {
     deactivate_users: keyStringList(actions.userDeactivations, ['id']),
     changed_users: keyStringList(actions.userUpdates, ['id']),
+    changed_user_identities: keyStringList(actions.userIdentitiesUpdated, ['id']),
     only_in_ledger_users: keyStringList(actions.usersOnlyInLedger, ['id']),
     changed_groups: keyStringList(actions.groupUpdates, ['id']),
     only_in_ledger_groups: keyStringList(actions.groupsOnlyInLedger, ['id']),
@@ -1090,6 +1154,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     drafts_discarded: keyStringList(actions.draftsDiscarded, ['id']),
     read_holds_changed: keyStringList(actions.holdsUpserted, ['request_id']),
     scim_users_updated: keyStringList(actions.scimUsersUpdated, ['id']),
+    scim_external_ids_updated: keyStringList(actions.scimExternalUpdated, ['id']),
     scim_groups_removed: keyStringList(actions.scimGroupsRemoved, ['id']),
     scim_group_members_removed: sortByKey(actions.scimMembersRemoved, ['group_id', 'scim_user_id'])
       .map((row) => ({ group_id: row.group_id, scim_user_id: row.scim_user_id })),
@@ -1108,6 +1173,10 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     ledger_sha256: ledger.sha256,
     ledger_created_at: ledger.created_at,
     actor,
+    identity_checked: identityTracked,
+    ...(identityTracked ? {} : {
+      identity_note: 'この控えには紐付けがないため、紐付けは確認できない',
+    }),
     counts,
     target_ids,
   };
@@ -1396,6 +1465,14 @@ function buildApplyStatements(db, {
         WHERE id=? AND deleted_at IS NULL`).bind(row.deleted_at, row.id));
     }
   }
+  // Clear first: external_id is unique, and two users may have swapped values.
+  for (const row of actions.scimExternalUpdated) {
+    statements.push(db.prepare('UPDATE surf_scim_users SET external_id=NULL WHERE id=?').bind(row.id));
+  }
+  for (const row of actions.scimExternalUpdated) {
+    statements.push(db.prepare('UPDATE surf_scim_users SET external_id=? WHERE id=?')
+      .bind(row.external_id, row.id));
+  }
   for (const row of actions.scimMembersRemoved) {
     if (row.viaGroupRemoval) continue;
     statements.push(db.prepare(`DELETE FROM surf_scim_group_members
@@ -1521,6 +1598,46 @@ function buildApplyStatements(db, {
   userStatements.push(...deactivations.map((item) => item.statement));
   statements.push(...userStatements);
 
+  const identityUpdates = actions.userIdentitiesUpdated
+    .filter((row) => row.id !== 'surf-assist')
+    .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+  if (identityUpdates.length && userColumns.has('issuer') && userColumns.has('subject')) {
+    // UNIQUE(issuer, subject) may form swaps or cycles. Move every changed
+    // row to a non-overlapping temporary pair before writing the final pairs.
+    const used = new Set();
+    for (const row of analysis.restoredTables?.users?.rows ?? []) {
+      if (typeof row.issuer === 'string' && typeof row.subject === 'string') {
+        used.add(`${row.issuer}\u0000${row.subject}`);
+      }
+    }
+    for (const row of identityUpdates) used.add(`${row.issuer}\u0000${row.subject}`);
+    const temporary = identityUpdates.map((row) => {
+      let issuer;
+      let subject;
+      do {
+        issuer = `urn:surf:restore-temp:${crypto.randomUUID()}`;
+        subject = crypto.randomUUID();
+      } while (used.has(`${issuer}\u0000${subject}`));
+      used.add(`${issuer}\u0000${subject}`);
+      return { id: row.id, issuer, subject };
+    });
+    for (const row of temporary) {
+      statements.push(db.prepare('UPDATE users SET issuer = ?, subject = ? WHERE id = ?')
+        .bind(row.issuer, row.subject, row.id));
+    }
+    for (const row of identityUpdates) {
+      const set = ['issuer = ?', 'subject = ?'];
+      const values = [row.issuer, row.subject];
+      if (userColumns.has('updated_at')) {
+        set.push('updated_at = ?');
+        values.push(nowText);
+      }
+      if (userColumns.has('version')) set.push('version = version + 1');
+      statements.push(db.prepare(`UPDATE users SET ${set.join(', ')} WHERE id = ?`)
+        .bind(...values, row.id));
+    }
+  }
+
   // After the user rows: a department change adds holds of its own.
   for (const row of actions.holdsUpserted) {
     statements.push(db.prepare(`INSERT INTO surf_request_read_holds
@@ -1571,6 +1688,7 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
   const restoredUsersTable = state.tables.users;
   const restoredUserIds = new Set(restoredUsersTable.rows.map((row) => row.id));
   const columns = new Set(restoredUsersTable.columns);
+  const identityTracked = ledgerTracksIdentity(ledger);
   for (const row of restoredUsersTable.rows) {
     const target = ledgerUsers.get(row.id);
     if (!target) {
@@ -1583,6 +1701,11 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
     if (columns.has('manager_id') &&
         (row.manager_id ?? null) !== (target.manager_id ?? null)) {
       fail('user_manager', { id: row.id });
+    }
+    if (identityTracked && row.id !== 'surf-assist' &&
+        columns.has('issuer') && columns.has('subject') &&
+        (row.issuer !== target.issuer || row.subject !== target.subject)) {
+      fail('user_identity', { id: row.id });
     }
   }
   if (!restoredUserIds.has(actor) || !ledgerUsers.has(actor)) fail('actor', { actor });
@@ -1709,6 +1832,15 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
 
   const restoredScimUsers = new Map(
     state.tables.surf_scim_users.rows.map((row) => [row.id, row]));
+  if (ledgerTracksScimExternal(ledger)) {
+    const actualScimUsers = new Map(state.tables.surf_scim_users.rows.map((row) => [row.id, row]));
+    for (const row of ledger.tables.surf_scim_users.rows) {
+      const current = actualScimUsers.get(row.id);
+      if (current && (current.external_id ?? null) !== (row.external_id ?? null)) {
+        fail('scim_external_id', { id: row.id });
+      }
+    }
+  }
   for (const row of ledger.tables.surf_scim_users.rows) {
     if (row.deleted_at !== null && row.deleted_at !== undefined &&
         restoredScimUsers.has(row.id) && restoredScimUsers.get(row.id).deleted_at === null) {

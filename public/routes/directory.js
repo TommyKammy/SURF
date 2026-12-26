@@ -101,6 +101,7 @@ async function usersPage() {
     loadDepartments(signal),
   ]);
   if (signal.aborted) return null;
+  oidcInput = data.oidc?.input === 'oid' ? 'oid' : data.oidc?.input === 'sub' ? 'sub' : null;
   const users = (data.users ?? data.items ?? []).map(normalizeUser);
   const selectedId = params.get('id') ?? '';
   if (selectedId) await showUser(selectedId, signal);
@@ -120,6 +121,9 @@ async function showUser(id, signal) {
     person.approval_history = detail.approval_history ?? [];
     person.assets = detail.assets ?? [];
     person.asset_count = detail.asset_count ?? person.assets.length;
+    person.identity = detail.identity
+      ? { ...detail.identity, self: detail.user.id === state.user?.id }
+      : null;
     state.current = { person, assetView };
     showDetail({ label:'ユーザー管理', id:person.id, title:person.name,
       body:view.userPanel(person, assetView.panel(person)) });
@@ -207,6 +211,17 @@ function searchAssets(form, delay = 0) {
   }, delay);
 }
 
+let oidcInput = null;
+let identityDraft = null;
+
+function openIdentityDialog(person, draft = null) {
+  if (!person?.identity) return;
+  identityDraft = draft;
+  const changing = person.identity.status !== 'unlinked';
+  openDialog(t(changing ? 'ログインの紐付けを変更' : 'ログインの紐付けを設定'),
+    view.userIdentityForm(person, { changing, input: person.identity.input, draft }));
+}
+
 export async function action(name, button) {
   if (name==='entra-sync') {
     const {company,revision}=button.dataset;
@@ -234,6 +249,14 @@ export async function action(name, button) {
   }
   if (name === 'directory-edit') {
     await directoryDialog(button.dataset.kind, button.dataset.id);
+    return true;
+  }
+  if (name === 'user-identity') {
+    openIdentityDialog(state.current?.person);
+    return true;
+  }
+  if (name === 'user-identity-back') {
+    openIdentityDialog(state.current?.person, identityDraft);
     return true;
   }
   return false;
@@ -276,7 +299,8 @@ async function directoryDialog(kind, id) {
     return;
   }
   if (signal.aborted) return;
-  const context = { departments, groups, users: candidates, impactItems: record.impactItems ?? [] };
+  const context = { departments, groups, users: candidates, impactItems: record.impactItems ?? [],
+    oidc: kind === 'users' && !id && oidcInput ? { input: oidcInput } : null };
   const title = id ? t(kind === 'users' ? 'ユーザーを編集' : kind === 'groups' ? 'グループを編集' : '部署を編集')
     : t(kind === 'users' ? 'ユーザーを登録' : kind === 'groups' ? 'グループを登録' : '部署を登録');
   const html = kind === 'users' ? view.userForm(record, context)
@@ -328,9 +352,53 @@ export function submitForm(form, values) {
     });
     return true;
   }
+  if (form.id === 'user-identity-form') {
+    prepareIdentityConfirm(form, values);
+    return true;
+  }
+  if (form.id === 'user-identity-confirm') {
+    saveIdentity(form, values);
+    return true;
+  }
   if (form.id !== 'directory-form') return false;
   directorySubmit(form, values);
   return true;
+}
+
+function prepareIdentityConfirm(form, values) {
+  const person = state.current?.person;
+  if (!person?.identity) return;
+  const changing = form.dataset.changing === '1';
+  const externalId = String(values.external_id ?? '').trim();
+  const reason = String(values.reason ?? '').trim();
+  const fail = (message, field) => {
+    const slot = form.querySelector('.form-error');
+    if (slot) {
+      slot.textContent = t(message);
+      slot.hidden = false;
+    }
+    form.querySelector(`[name="${field}"]`)?.focus();
+  };
+  if (!externalId) return fail('IdPの固有IDを入力してください。', 'external_id');
+  if (changing && !reason) return fail('理由を入力してください。', 'reason');
+  identityDraft = { external_id: externalId, reason };
+  openDialog(t(changing ? 'ログインの紐付けを変更' : 'ログインの紐付けを設定'),
+    view.userIdentityConfirm(person, { changing, external_id: externalId, reason }));
+}
+
+function saveIdentity(form, values) {
+  const person = state.current?.person;
+  if (!person?.id) return;
+  const changing = form.dataset.changing === '1';
+  const payload = {
+    version: Number(form.dataset.version),
+    external_id: values.external_id,
+    ...(changing ? { reason: values.reason } : {}),
+  };
+  submit(form, 'users/' + encodeURIComponent(person.id) + '/identity', 'PUT', payload, async () => {
+    form.closest('dialog')?.close();
+    await update(t('ログインの紐付けを保存しました。'));
+  });
 }
 
 async function directorySubmit(form, values) {
@@ -355,6 +423,9 @@ async function directorySubmit(form, values) {
     };
     const demoting = form.dataset.role && form.dataset.role !== 'requester' && values.role === 'requester';
     if (values.successor_id && (values.status === 'inactive' || demoting)) payload.successor_id = values.successor_id;
+    if (!id && oidcInput && typeof values.external_id === 'string' && values.external_id.trim() !== '') {
+      payload.external_id = values.external_id;
+    }
     if (version) payload.version = version;
     path = id ? 'users/' + encodeURIComponent(id) : 'users';
     method = id ? 'PATCH' : 'POST';

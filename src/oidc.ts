@@ -556,7 +556,8 @@ async function callbackFlow(request: Request, db: D1DatabaseSession, company: Co
       db.prepare('DELETE FROM local_sessions WHERE expires_at <= unixepoch() OR token = ?').bind(oldHash),
       db.prepare('DELETE FROM surf_oidc_sessions WHERE token = ?').bind(oldHash),
       db.prepare(`INSERT INTO local_sessions(token,user_id,expires_at)
-        SELECT ?,id,unixepoch()+28800 FROM users WHERE id=? AND active=1`).bind(tokenHash, user.id),
+        SELECT ?,id,unixepoch()+28800 FROM users WHERE id=? AND issuer=? AND subject=? AND active=1`)
+        .bind(tokenHash, user.id, oidc.issuer, subject),
       db.prepare(`INSERT INTO surf_oidc_sessions(token)
         SELECT ? WHERE EXISTS (SELECT 1 FROM local_sessions WHERE token=?)`).bind(tokenHash, tokenHash),
       db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,reason_code,occurred_at)
