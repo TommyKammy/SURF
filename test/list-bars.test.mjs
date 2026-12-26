@@ -6,7 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ok, site } from './company-helpers.mjs';
+import { navigation, ok, site } from './company-helpers.mjs';
 import { TIMEOUT, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 function browserHelpers(cdp) {
@@ -41,6 +41,7 @@ function browserHelpers(cdp) {
   const login = (persona) => evaluate(`fetch('/api/v1/local/login', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ persona: ${JSON.stringify(persona)} })
   }).then((response) => response.status)`);
+  const { go, rerender } = navigation({ evaluate, until });
   const click = (selector) => evaluate(`(() => {
     const element = document.querySelector(${JSON.stringify(selector)});
     if (!element) return false;
@@ -118,7 +119,7 @@ function browserHelpers(cdp) {
     window.dispatchEvent(event);
     return event.defaultPrevented;
   })()`);
-  return { evaluate, until, setViewport, login, click, setInput, setSelect, press, measure, params, buttonInfo, beforeUnloadPrevented };
+  return { evaluate, until, go, rerender, setViewport, login, click, setInput, setSelect, press, measure, params, buttonInfo, beforeUnloadPrevented };
 }
 
 function sameRow(first, second) {
@@ -179,7 +180,7 @@ test('list bars: inbox, knowledge and reply templates share the ticket list row'
     ({ chrome, cdp } = await launchChrome(profile));
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
     const {
-      evaluate, until, setViewport, login, click, setInput, setSelect, press, measure,
+      evaluate, until, go, rerender, setViewport, login, click, setInput, setSelect, press, measure,
       params, buttonInfo, beforeUnloadPrevented,
     } = browserHelpers(cdp);
 
@@ -716,9 +717,9 @@ test('list bars: inbox, knowledge and reply templates share the ticket list row'
     // English labels and dark theme across all three screens.
     await goto('agent', 'inbox', `!!document.querySelector('#filters')`, 'english inbox start');
     await evaluate(`import('/ui.js').then((ui) => ui.loadLanguage('en'))`);
-    await evaluate(`location.hash = '#home'`);
+    await go('#home');
     await until(`location.hash === '#home' && !document.querySelector('#main').hasAttribute('aria-busy') && !!document.querySelector('#nav a')`, 'english home before inbox');
-    await evaluate(`location.hash = '#inbox'`);
+    await go('#inbox');
     await until(`document.querySelector('#main h1')?.textContent === 'Inbox' && !document.querySelector('#main').hasAttribute('aria-busy') && !!document.querySelector('#filters')`, 'english inbox');
     const englishInboxInfo = await evaluate(`(() => {
       const main = document.querySelector('#main');
@@ -739,7 +740,7 @@ test('list bars: inbox, knowledge and reply templates share the ticket list row'
       assert.ok(!englishInboxInfo.text.includes(word), `english inbox contains ${word}`);
     }
 
-    await evaluate(`location.hash = '#knowledge?category=' + encodeURIComponent('IT/ネットワーク')`);
+    await go('#knowledge?category=' + encodeURIComponent('IT/ネットワーク'));
     await until(`document.querySelector('#main h1')?.textContent === 'Knowledge base' && !document.querySelector('#main').hasAttribute('aria-busy')
       && !!document.querySelector('#kb-filters') && !!document.querySelector('#main .condition-chip')`, 'english knowledge');
     const englishKnowledge = await evaluate(`(() => {
@@ -788,7 +789,7 @@ test('list bars: inbox, knowledge and reply templates share the ticket list row'
       assert.ok(!englishPopover.text.includes(word), `english popover contains ${word}`);
     }
 
-    await evaluate(`location.hash = '#templates?q=Beta'`);
+    await go('#templates?q=Beta');
     await until(`document.querySelector('#main h1')?.textContent === 'Reply templates' && !document.querySelector('#main').hasAttribute('aria-busy')
       && !!document.querySelector('#template-filter')`, 'english templates');
     const englishTemplates = await evaluate(`(() => {
@@ -822,7 +823,7 @@ test('list bars: inbox, knowledge and reply templates share the ticket list row'
       ['templates', '#templates?q=Beta', `document.querySelector('#main h1')?.textContent === 'Reply templates' && !!document.querySelector('#template-filter')`],
     ];
     for (const [name, hash, ready] of darkScreens) {
-      await evaluate(`location.hash = ${JSON.stringify(hash)}`);
+      await go(hash);
       await until(`!document.querySelector('#main').hasAttribute('aria-busy') && (${ready})`, `dark ${name}`);
       for (const width of [1440, 390, 320]) {
         await setViewport(width, width <= 720 ? 844 : 900);

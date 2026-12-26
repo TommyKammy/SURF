@@ -145,7 +145,7 @@ test('inbox change plans remain searchable after 201 earlier scheduled changes',
 });
 
 async function screen(t,s,persona,width,run) {
-  await browser(t,async({cdp,evaluate,until})=>{
+  await browser(t,async({cdp,evaluate,until,go,rerender})=>{
     const click=async selector=>{
       const node=`document.querySelector('${selector}')`;
       await until('!!'+node+'?.offsetWidth');
@@ -155,15 +155,15 @@ async function screen(t,s,persona,width,run) {
     await cdp.send('Page.navigate',{url:s.origin});
     await click('[data-action=login][data-id='+persona+']');
     await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket],.help-heading')");
-    await run({click,evaluate,until});
+    await run({click,evaluate,until,go,rerender});
   });
 }
 
 test('Chrome: requester can reach and answer a waiting ticket on page two at mobile width',{skip:!chromeAvailable},async t=>{
   const s=await setup(t);
   await tickets(s,36,0,10);
-  await screen(t,s,'requester',375,async({click,evaluate,until})=>{
-    await click('.portal-grid a[href="#home?page=2"]');
+  await screen(t,s,'requester',375,async({click,evaluate,until,rerender})=>{
+    await rerender(() => click('.portal-grid a[href="#home?page=2"]'));
     const answer='[data-action=portal-answer][data-id="'+key(0)+'"]';
     await until(`!!document.querySelector('${answer}')`);
     assert.ok(await evaluate("document.querySelector('#main').scrollWidth<=document.querySelector('#main').clientWidth+1"));
@@ -171,7 +171,7 @@ test('Chrome: requester can reach and answer a waiting ticket on page two at mob
     await until("!!document.querySelector('#portal-answer textarea')");
     await evaluate("document.querySelector('#portal-answer textarea').value='Second page'; document.querySelector('#portal-answer').requestSubmit()");
     await until(`!document.querySelector('${answer}') && !!document.querySelector('.portal-grid a[href="#home?page=1"]')`);
-    await click('[data-action=my-requests]');
+    await rerender(() => click('[data-action=my-requests]'));
     await until("location.hash==='#home?page=1' && !document.querySelector('.portal-grid a[href=\"#home?page=1\"]')");
     assert.equal(await s.sql('SELECT count(*) n FROM replies WHERE ticket_id=? AND body=?',key(0),'Second page').first('n'),1);
   });
@@ -180,15 +180,15 @@ test('Chrome: requester can reach and answer a waiting ticket on page two at mob
 test('Chrome: agent can page filtered inbox results and search for the older item',{skip:!chromeAvailable},async t=>{
   const s=await setup(t);
   await tickets(s,202);
-  await screen(t,s,'agent',1366,async({click,evaluate,until})=>{
-    await evaluate("location.hash='#inbox?filter=unread&q=QueueCase'");
+  await screen(t,s,'agent',1366,async({click,evaluate,until,go,rerender})=>{
+    await go('#inbox?filter=unread&q=QueueCase');
     await until("document.querySelectorAll('.approval-list [data-open]').length===100");
-    await click('.ticket-pagination a[href$="page=2"]');
+    await rerender(() => click('.ticket-pagination a[href$="page=2"]'));
     await until("!!document.querySelector('.ticket-pagination a[href$=\"page=3\"]')");
-    await click('.ticket-pagination a[href$="page=3"]');
+    await rerender(() => click('.ticket-pagination a[href$="page=3"]'));
     await until("document.querySelectorAll('.approval-list [data-open]').length===2");
     assert.equal(await evaluate('location.hash'),'#inbox?filter=unread&q=QueueCase&page=3');
-    await evaluate("document.querySelector('#filters [name=q]').value='QueueCase 0'; document.querySelector('#filters').requestSubmit()");
+    await rerender(() => evaluate("document.querySelector('#filters [name=q]').value='QueueCase 0'; document.querySelector('#filters').requestSubmit()"));
     await until("document.querySelectorAll('.approval-list [data-open]').length===1");
     assert.equal(await evaluate("document.querySelector('.approval-list [data-open]').dataset.open"),'ticket:'+key(0));
     assert.match(await evaluate("document.querySelector('#main').innerText"),/該当件数 1/);

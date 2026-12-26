@@ -381,24 +381,24 @@ test('offline audit and recovery authenticate company, purpose and bytes, and re
 test('Chrome confines approval navigation and filters audit rows by target ID', {skip:!chromeAvailable}, async t => {
   const s = await site(t,'alpha',{approvers:['manager']});
   const {targetId} = await ok(await s.call('requests',await s.login('requester'),loan));
-  await browser(t,async ({cdp,evaluate,until})=>{
+  await browser(t,async ({cdp,evaluate,until,go,rerender})=>{
     await cdp.send('Page.navigate',{url:s.origin});
     await until(`!!document.querySelector('[data-action="login"][data-id="manager"]')`);
     await evaluate(`document.querySelector('[data-action="login"][data-id="manager"]').click()`);
     const pending = `location.hash === '#requests?mode=approval' && !!document.querySelector('[data-open="${targetId}"]')`;
     await until(pending);
-    await evaluate(`document.querySelector('[data-open="${targetId}"]').click()`);
+    await rerender(() => evaluate(`document.querySelector('[data-open="${targetId}"]').click()`));
     await until("!!document.querySelector('[data-attachment-panel]')");
     assert.equal(await evaluate("document.querySelectorAll('[data-attachment-upload]').length"),0);
     assert.equal(await evaluate(`document.querySelectorAll('nav a[href="#tickets"],nav a[href="#audit"]').length`),0);
-    await evaluate("location.hash='#tickets'");
+    await rerender(() => evaluate("location.hash='#tickets'"));
     await until(pending);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({persona:'admin'})}).then(r=>r.ok)`);
     await cdp.send('Page.reload',{});
     await until(`document.querySelector('a[href="#audit"]') !== null`);
-    await evaluate("location.hash='#audit'");
+    await go('#audit');
     await until("!!document.querySelector('#filters input[name=q]')");
-    await evaluate(`document.querySelector('#filters input[name=q]').value='${targetId}';document.querySelector('#filters').requestSubmit()`);
+    await rerender(() => evaluate(`document.querySelector('#filters input[name=q]').value='${targetId}';document.querySelector('#filters').requestSubmit()`));
     await until(`location.hash.includes('q=${targetId}') && document.querySelector('.audit-list')?.innerText.includes('${targetId}')`);
     await evaluate("document.querySelector('.audit-list [data-open]').click()");
     await until("document.querySelector('#item-detail')?.innerText.includes('依頼者ID')");
@@ -415,7 +415,7 @@ test('Chrome keeps user roles separate across ports and rechecks an open auditor
   await ok(await a.call(path+'/snapshot',a.admin,{userIds:['requester']}));
   await ok(await a.call('governance/auditors',a.admin,{userId:'platform-agent',reason:'監査画面の検証',
     logFrom:'2026-01-01T00:00:00.000Z', logTo:'2999-01-01T00:00:00.000Z'}));
-  await browser(t,async ({cdp,evaluate,until})=>{
+  await browser(t,async ({cdp,evaluate,until,go:goHash})=>{
     const go=async site=>{
       await cdp.send('Page.navigate',{url:site.origin});
       await until(`location.origin==='${site.origin}' && document.readyState==='complete'`);
@@ -428,17 +428,17 @@ test('Chrome keeps user roles separate across ports and rechecks an open auditor
       await until(`document.querySelector('#account')?.innerText.includes('${site.id}')`);
     }
     await signIn(a,'agent');
-    await evaluate(`location.hash='#tickets?q=${a.title}'`);
+    await goHash(`#tickets?q=${a.title}`);
     await until(`document.querySelector('#main').innerText.includes('${a.title}')`);
     await signIn(b,'requester');
     await until("!!document.querySelector('#main .portal-grid')");
     assert.equal(await evaluate(`!!document.querySelector('nav a[href="#governance"]')`),false);
-    await evaluate(`location.hash='#ticket/${b.ticket.id}'`);
+    await goHash(`#ticket/${b.ticket.id}`);
     await until(`document.querySelector('#main').innerText.includes('${b.title}')`);
     assert.equal(await evaluate(`document.body.innerText.includes('${a.title}')`),false);
     await go(a);
     await until("document.querySelector('#account')?.innerText.includes('alpha')");
-    await evaluate(`location.hash='#governance?id=${review.id}'`);
+    await goHash(`#governance?id=${review.id}`);
     await until(`!!document.querySelector('[data-decision="retain"]')`);
     assert.equal(await evaluate("!!document.querySelector('[data-snapshot-form]')"),false);
     await evaluate(`document.querySelector('[data-decision="retain"]').click()`);
@@ -448,11 +448,11 @@ test('Chrome keeps user roles separate across ports and rechecks an open auditor
     await evaluate(`fetch('/api/v1/local/logout',{method:'POST'}).then(r=>r.ok)`);
     await cdp.send('Page.navigate',{url:'about:blank'});
     await signIn(a,'platform-agent');
-    await evaluate("location.hash='#audit'");
+    await goHash('#audit');
     await until("!!document.querySelector('#main .audit-list') && !!document.querySelector('#main [role=note]')");
     assert.equal(await evaluate(`!!document.querySelector('nav a[href="#users"]')`),false);
     await ok(await a.call('governance/auditors/platform-agent/revoke',a.admin,{reason:'監査終了'}));
-    await evaluate("location.hash='#audit?q=requester'");
+    await goHash('#audit?q=requester');
     await until("!document.querySelector('#main .audit-list') && !document.querySelector('#main').hasAttribute('aria-busy')");
     assert.equal(await evaluate("fetch('/api/v1/audit').then(r=>r.status)"),403);
   });

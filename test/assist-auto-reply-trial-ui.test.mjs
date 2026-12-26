@@ -41,9 +41,9 @@ test('Chrome: reply editor has four ordered sections, unified searchable list, k
     limitIds.push(id);
     await addArticle(app, { id, title: 'LimitItem' + i + ' 手順', body: '短い手順です。' });
   }
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until(`!!${form} && !!${host}?.open`);
     const sections = await evaluate(`[...${form}.querySelectorAll(':scope > .reply-step')].map((s) => ({
       step: s.dataset.step,
@@ -207,9 +207,9 @@ test('Chrome: trial result ignores late responses, shows external/mode notes and
     articles: [{ id: 'trial-a', version: 1, keyword: 'TypeScript' }],
   }, 'PUT');
   await api('admin', 'assist/mode', { version: 1, mode: 'shadow' }, 'PUT');
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until(`!!${form} && !!${form}.querySelector('[data-article="trial-a"]')`);
     assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] [data-keyword-chip]').dataset.keywordChip`), 'TypeScript');
     assert.equal(await evaluate(`${form}.querySelector('[data-article="trial-a"] input[name="keyword"]').value`), '');
@@ -280,14 +280,14 @@ test('Chrome: trial result ignores late responses, shows external/mode notes and
     await until(`!${form}.querySelector('[data-trial-fields-error]').hidden`);
     assert.equal(await evaluate('document.activeElement?.name'), 'description');
 
-    await evaluate("location.hash='#assist?view=reply&article=a1000000-0000-4000-8000-000000000099'");
+    await go('#assist?view=reply&article=a1000000-0000-4000-8000-000000000099');
     await until(`!!${form} && !!${form}.querySelector('[data-focus-missing]')`);
     assert.equal(await evaluate(`${form}.querySelector('details.reply-unavailable').open`), false);
     assert.match(await evaluate(`${form}.querySelector('[data-focus-missing]').innerText`), /指定した記事は全社公開の公開済み記事ではない/);
 
     // English and 390px with a visible result.
     await evaluate("import('/ui.js').then(ui => ui.loadLanguage('en'))");
-    await evaluate("location.hash='#assist?view=reply&en=1'");
+    await go('#assist?view=reply&en=1');
     await until(`!!${form} && !!${form}.querySelector('[data-article="trial-a"]')`);
     await evaluate(`(() => {
       const f=${form};
@@ -320,12 +320,12 @@ test('Chrome: published company article links to the focused reply settings with
   await addArticle(app, { id: 'a1000000-0000-4000-8000-000000000001', title: 'GoodArticle 手順', body: '手順です。' });
   await addArticle(app, { id: 'a1000000-0000-4000-8000-000000000002', title: 'LongArticle 手順', body: 'あ'.repeat(1201) });
   await addArticle(app, { id: 'a1000000-0000-4000-8000-000000000003', title: 'DeptArticle 手順', body: '部署向けです。', visibility: 'department', department: '総務' });
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go, rerender }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#article/a1000000-0000-4000-8000-000000000001'");
+    await go('#article/a1000000-0000-4000-8000-000000000001');
     await until(`!!document.querySelector('[data-auto-reply-link]')`);
     assert.equal(await evaluate("document.querySelector('[data-auto-reply-link]').getAttribute('href')"), '#assist?view=reply&article=a1000000-0000-4000-8000-000000000001');
-    await evaluate("document.querySelector('[data-auto-reply-link]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-auto-reply-link]').click()"));
     await until("location.hash==='#assist?view=reply&article=a1000000-0000-4000-8000-000000000001' && !!document.querySelector('#auto-reply-policy')");
     await until(`!!${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000001"][data-focus="true"]')`);
     assert.equal(await evaluate(`${form}.querySelector('details.reply-unavailable').open`), false);
@@ -337,16 +337,16 @@ test('Chrome: published company article links to the focused reply settings with
     assert.equal(await evaluate(`!!${form}.querySelector('[data-focus-missing]')`), false);
     assert.doesNotMatch(await evaluate(`${form}.innerText`), /指定した記事は全社公開の公開済み記事ではない/);
 
-    await evaluate("location.hash='#article/a1000000-0000-4000-8000-000000000002'");
+    await go('#article/a1000000-0000-4000-8000-000000000002');
     await until(`!!document.querySelector('[data-auto-reply-link]')`);
-    await evaluate("document.querySelector('[data-auto-reply-link]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-auto-reply-link]').click()"));
     await until("location.hash==='#assist?view=reply&article=a1000000-0000-4000-8000-000000000002' && !!document.querySelector('#auto-reply-policy')");
     await until(`!!${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000002"][data-state="unavailable"][data-focus="true"]')`);
     assert.equal(await evaluate(`${form}.querySelector('details.reply-unavailable').open`), true);
     assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000002"]').innerText`), /1,200 文字を超えています/);
     assert.equal(await evaluate(`${form}.querySelector('[data-candidate][data-id="a1000000-0000-4000-8000-000000000002"] [data-add]')`), null);
 
-    await evaluate("location.hash='#article/a1000000-0000-4000-8000-000000000003'");
+    await go('#article/a1000000-0000-4000-8000-000000000003');
     await until(`location.hash==='#article/a1000000-0000-4000-8000-000000000003' && document.querySelector('#main h1')?.textContent==='DeptArticle 手順'`);
     assert.equal(await evaluate("!!document.querySelector('[data-auto-reply-link]')"), false);
 
@@ -369,9 +369,9 @@ test('Chrome: admin home checklist shows required progress, next step, observati
     version: initial.version, provider: 'off',
     articles: [{ id: 'check-a', version: 1, keyword: 'CheckTypeScript' }],
   }, 'PUT');
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("!!document.querySelector('[data-assist-reply-start]') && !!document.querySelector('[data-checklist-progress]')");
     const state = () => evaluate(`(() => {
       const root=document.querySelector('[data-assist-reply-start]');
@@ -445,9 +445,9 @@ test('Chrome: checklist shows the observed matched count from the single extra r
   const app = await start();
   t.after(() => app.mf.dispose());
   await seedAssistShadow(app);
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("!!document.querySelector('[data-assist-reply-start]') && !!document.querySelector('[data-checklist-progress]')");
     const info = await evaluate(`(() => {
       const root=document.querySelector('[data-assist-reply-start]');
@@ -470,12 +470,12 @@ test('Chrome: checklist does not appear for agents or company-wide intake mode',
 }, async (t) => {
   const app = await start();
   t.after(() => app.mf.dispose());
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await evaluate(`location.href='${app.url.origin}'`);
     await until(`!!document.querySelector('[data-action="login"][data-id="agent"]')`);
     await evaluate(`document.querySelector('[data-action="login"][data-id="agent"]').click()`);
     await until("!!document.querySelector('#nav a')");
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("!!document.querySelector('[data-assist-hub-copilot]')");
     assert.equal(await evaluate("!!document.querySelector('[data-assist-reply-start]')"), false);
   });

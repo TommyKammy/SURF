@@ -97,7 +97,7 @@ test('staff can inspect cases beyond the proposal preview limit',{skip:!chromeAv
     const {ticket}=await ok(await s.decide(await s.review(id,agent),agent));
     ids.push(ticket.id);
   }
-  await browser(t,async({cdp,evaluate,until})=>{
+  await browser(t,async({cdp,evaluate,until,go})=>{
     const click=async selector=>{
       const item=`document.querySelector(${JSON.stringify(selector)})`;
       await until(item+'?.getClientRects().length && !'+item+'.disabled');
@@ -106,7 +106,7 @@ test('staff can inspect cases beyond the proposal preview limit',{skip:!chromeAv
     await cdp.send('Page.navigate',{url:s.origin});
     await click('[data-action=login][data-id=agent]');
     await until("!!document.querySelector('#main [data-action=new-ticket]')");
-    await evaluate("location.hash='#tickets'");
+    await go('#tickets');
     await click('[data-action=incident-proposals]');
     await click('[data-proposal="'+pending+'"]');
     await click('.proposal-desk button[type=submit]');
@@ -164,7 +164,7 @@ test('Enter after a Teams version conflict must not create a new incident',{skip
   const path='tickets/'+ticket.id;
   const count=()=>s.db.prepare('SELECT count(*) n FROM surf_incidents').first('n');
   const before=await count();
-  await browser(t,async({cdp,evaluate,until})=>{
+  await browser(t,async({cdp,evaluate,until,rerender})=>{
     const el=selector=>`document.querySelector(${JSON.stringify(selector)})`;
     const click=async selector=>{
       await until('!!'+el(selector)+'?.getClientRects().length && !'+el(selector)+'.disabled');
@@ -212,7 +212,7 @@ test('Enter after a Teams version conflict must not create a new incident',{skip
     assert.equal(replies.length,0);
     await click('[data-teams-new]');
     assert.ok(await evaluate('!'+el(submit)+'.disabled && !'+el(submit)+'.hidden'));
-    await click(submit);
+    await rerender(() => click(submit));
     await until("location.hash.startsWith('#ticket/')");
     assert.equal(await count(),before+1);
   });

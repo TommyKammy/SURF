@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { navigation } from './company-helpers.mjs';
 
 test('every width keeps all menus reachable, no sideways scroll and focus on the row', {
   timeout: 300_000,
@@ -61,6 +62,7 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
       throw new Error(`${label} timed out: ${JSON.stringify(state)}\n${await describePage(evaluate)}`);
     }
 
+    const { go, rerender } = navigation({ evaluate, until: (expression) => waitFor(expression, 'navigation') });
     const settled = `!document.querySelector('#main').hasAttribute('aria-busy')`;
     async function size(width, height = 900) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -79,7 +81,7 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
     async function sweep(label) {
       const pages = await evaluate(`[...document.querySelectorAll('#nav a')].map((link) => link.getAttribute('href')).concat('#settings')`);
       for (const hash of pages) {
-        await evaluate(`location.hash = ${JSON.stringify(hash)}`);
+        if (await evaluate('location.hash') !== hash) await go(hash);
         await waitFor(`location.hash === ${JSON.stringify(hash)} && ${settled}`, `${label} ${hash}`);
         await sleep(150);
         if (hash !== '#settings') {
@@ -143,7 +145,7 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
 
     // Open the third ticket row, then leave by Esc or by the back button.
     async function focusReturns(label, how) {
-      await evaluate(`location.hash = '#tickets'`);
+      if (await evaluate('location.hash') !== '#tickets') await go('#tickets');
       await waitFor(`location.hash === '#tickets' && ${settled} && document.querySelectorAll('#main [data-open]').length > 2`, `${label} list`);
       const id = await evaluate(`(() => { const link = document.querySelectorAll('#main [data-open]')[2]; link.click(); return link.dataset.open; })()`);
       await waitFor(`!document.querySelector('#item-detail').hidden && document.querySelector('#item-detail h2')`, `${label} detail`);
@@ -197,13 +199,13 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
     })()`), 'expanded labels are visible above the workspace');
     await evaluate(`document.querySelector('#nav details:has([href="#assets"]) summary').click()`);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('#nav details[open]')].map(d=>d.querySelector('a').hash)`),['#assets']);
-    await evaluate(`document.querySelector('#nav a[href="#licenses"]').click()`);
+    await rerender(() => evaluate(`document.querySelector('#nav a[href="#licenses"]').click()`));
     await waitFor(`document.querySelector('#nav details[open] [aria-current]')?.hash==='#licenses' && ${settled}`,'select license');
     await size(375);
     await evaluate(`document.querySelector('#tabbar [data-action=menu]').click()`);
     await waitFor(`document.activeElement?.hash==='#licenses'`,'drawer focuses current child');
     await evaluate(`document.querySelector('#nav details:has([href="#audit"]) summary').click()`);
-    await evaluate(`document.querySelector('#nav details[open] [href="#audit"]').click()`);
+    await rerender(() => evaluate(`document.querySelector('#nav details[open] [href="#audit"]').click()`));
     await waitFor(`!document.querySelector('.menu-open') && location.hash==='#audit' && ${settled}`,'drawer selection');
 
     for (const width of [1440, 1024, 768, 720, 375]) {
@@ -229,7 +231,7 @@ test('every width keeps all menus reachable, no sideways scroll and focus on the
     await evaluate(`import('/ui.js').then((ui) => ui.loadLanguage('en'))`);
     await evaluate(`document.documentElement.dataset.theme = 'dark'`);
     await size(1280,768);
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await waitFor(`document.querySelector('#nav a')?.title==='Home' && ${settled}`,'English navigation');
     assert.equal(await evaluate(`document.querySelector('#nav').scrollHeight<=document.querySelector('#nav').clientHeight`),true);
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('#nav a,#nav summary')]

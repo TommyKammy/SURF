@@ -40,9 +40,9 @@ test('Chrome: initial data guides an administrator from the empty reply state th
   t.after(() => app.mf.dispose());
   const jaCopy = replyCopyFor('ja');
   const jaTemplate = autoReplyTemplate('ja');
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go, rerender }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until(`!!${form} && !!${host}?.open`);
 
     // Initial seed has no selectable articles, only two excluded articles.
@@ -141,7 +141,7 @@ test('Chrome: initial data guides an administrator from the empty reply state th
     assert.equal(await evaluate(`${form}.querySelector('[data-trial-result] [data-trial-template]').getAttribute('href')`), '#knowledge?mode=edit&template=auto-reply');
 
     const beforeTemplate = (await app.db.prepare('SELECT count(*) n FROM articles').first()).n;
-    await evaluate(`${form}.querySelector('[data-trial-result] [data-trial-template]').click()`);
+    await rerender(() => evaluate(`${form}.querySelector('[data-trial-result] [data-trial-template]').click()`));
     await until(`document.querySelector('#dialog')?.open && !!document.querySelector('#save-article')`);
     const template = await evaluate(`(() => {
       const f=document.querySelector('#save-article');
@@ -158,12 +158,12 @@ test('Chrome: initial data guides an administrator from the empty reply state th
     assert.equal((await app.db.prepare('SELECT count(*) n FROM articles').first()).n, beforeTemplate, 'template must not save automatically');
 
     // Publishing the template opens the article view with the existing link back.
-    await evaluate(`document.querySelector('#save-article button[value="publish"]').click()`);
+    await rerender(() => evaluate(`document.querySelector('#save-article button[value="publish"]').click()`));
     await until("location.hash.startsWith('#article/') && !!document.querySelector('[data-auto-reply-link]')");
     const publishedId = await evaluate(`new URLSearchParams(location.hash.split('?')[1]).get('article') ?? location.hash.split('/')[1]`);
     assert.ok(publishedId);
     assert.equal(await evaluate(`document.querySelector('[data-auto-reply-link]').getAttribute('href')`), '#assist?view=reply&article=' + publishedId);
-    await evaluate("document.querySelector('[data-auto-reply-link]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-auto-reply-link]').click()"));
     await until(`location.hash==='#assist?view=reply&article=${publishedId}' && !!${form}`);
     await until(`!!${form}.querySelector('[data-candidate][data-focus="true"][data-state="available"]')`);
     assert.equal(await evaluate(`!!${form}.querySelector('[data-empty-state]')`), false);
@@ -337,9 +337,9 @@ test('Chrome: initial data guides an administrator from the empty reply state th
     assert.equal((await app.db.prepare('SELECT mode FROM assist_modes ORDER BY version DESC LIMIT 1').first()).mode, 'shadow');
 
     // Reopening the settings reloads every saved keyword as chips.
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await until(`!${form}`);
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until(`!!${form} && !!${form}.querySelector('${row}')`);
     assert.deepEqual(await chips(), ['対処手順', 'プリンター', '紙切れ', '切れの']);
     assert.equal(await inputValue(), '');
@@ -423,10 +423,10 @@ test('Chrome: English empty state, fold, search miss and template example contai
   t.after(() => app.mf.dispose());
   const enCopy = replyCopyFor('en');
   const enTemplate = autoReplyTemplate('en');
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, go, rerender }) => {
     await loginAdmin(evaluate, until, app.url.origin);
     await evaluate("import('/ui.js').then(ui => ui.loadLanguage('en'))");
-    await evaluate("location.hash='#assist?view=reply&lang=en'");
+    await go('#assist?view=reply&lang=en');
     await until(`location.hash==='#assist?view=reply&lang=en' && !!${form} && !!${host}?.open`);
     await until(`!!${form}.querySelector('[data-empty-state]')`);
     assert.equal(await evaluate(`${form}.querySelector('[data-empty-heading]').innerText`), 'No articles are ready for automatic replies yet');
@@ -463,7 +463,7 @@ test('Chrome: English empty state, fold, search miss and template example contai
     await evaluate(`(() => { const q=${form}.elements.query; q.value=''; q.dispatchEvent(new Event('input',{bubbles:true})); })()`);
     await evaluate(`${form}.querySelector('[data-search]').click()`);
     await until(`!!${form}.querySelector('[data-template-article]')`);
-    await evaluate(`${form}.querySelector('[data-template-article]').click()`);
+    await rerender(() => evaluate(`${form}.querySelector('[data-template-article]').click()`));
     await until(`document.querySelector('#dialog')?.open && !!document.querySelector('#save-article')`);
     const template = await evaluate(`(() => {
       const f=document.querySelector('#save-article');
@@ -480,12 +480,12 @@ test('Chrome: English empty state, fold, search miss and template example contai
     assert.deepEqual(await leftoverFor('#dialog'), []);
 
     // The English example publishes and appears as a selectable article.
-    await evaluate(`document.querySelector('#save-article button[value="publish"]').click()`);
+    await rerender(() => evaluate(`document.querySelector('#save-article button[value="publish"]').click()`));
     await until("location.hash.startsWith('#article/') && !!document.querySelector('[data-auto-reply-link]')");
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await evaluate("document.documentElement.dataset.theme='dark'");
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 390'), true);
-    await evaluate("document.querySelector('[data-auto-reply-link]').click()");
+    await rerender(() => evaluate("document.querySelector('[data-auto-reply-link]').click()"));
     await until(`location.hash.startsWith('#assist?view=reply&article=') && !!${form}`);
     await until(`!!${form}.querySelector('[data-candidate][data-focus="true"][data-state="available"]')`);
     assert.match(await evaluate(`${form}.querySelector('[data-candidate][data-focus="true"]').innerText`), /Printer out of paper troubleshooting/);
@@ -516,9 +516,9 @@ test('Chrome: no-article trial renders ready, not-ready and unusable suggestions
   const competeOtherId = await publish(api, { title: 'UiContestRival Quux', body: 'uicontestshared を実行します。' });
   const jaCopy = replyCopyFor('ja');
 
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until(`!!${form} && !!${host}?.open`);
     assert.equal(await evaluate(`${form}.querySelectorAll('[data-article]').length`), 0);
     assert.equal(await evaluate(`${form}.querySelector('[data-article-hint]').hidden`), false);
@@ -590,14 +590,14 @@ test('Chrome: template links open guarded editors, blank creation stays empty an
 }, async (t) => {
   const app = await start();
   t.after(() => app.mf.dispose());
-  await browser(t, async ({ evaluate, until, cdp }) => {
+  await browser(t, async ({ evaluate, until, cdp, rerender }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#knowledge?mode=edit&template=unknown'");
+    await rerender(() => evaluate("location.hash='#knowledge?mode=edit&template=unknown'"));
     await until("!document.querySelector('#main').hasAttribute('aria-busy') && !!document.querySelector('[data-action=\"new-article\"]')");
     assert.equal(await evaluate("document.querySelector('#dialog').open"), false);
     assert.equal(await evaluate("!!document.querySelector('#save-article')"), false);
 
-    await evaluate("location.hash='#knowledge?mode=edit&new=1'");
+    await rerender(() => evaluate("location.hash='#knowledge?mode=edit&new=1'"));
     await until("document.querySelector('#dialog').open && !!document.querySelector('#save-article')");
     const blank = await evaluate(`(() => {
       const f=document.querySelector('#save-article');
@@ -608,7 +608,7 @@ test('Chrome: template links open guarded editors, blank creation stays empty an
     await evaluate("document.querySelector('#dialog').close()");
     await until("!document.querySelector('#dialog').open");
 
-    await evaluate("location.hash='#knowledge?mode=edit&template=auto-reply'");
+    await rerender(() => evaluate("location.hash='#knowledge?mode=edit&template=auto-reply'"));
     await until("document.querySelector('#dialog').open && !!document.querySelector('#save-article')");
     assert.equal(await evaluate("document.querySelector('#save-article').elements.title.value"), 'プリンター 用紙切れの対処手順');
     assert.equal(await evaluate("!!document.querySelector('[data-article-template-notice]')"), true);
@@ -639,9 +639,9 @@ test('Chrome: a ready suggestion outside the 30-candidate list still shows its e
   const settings = await api('admin', 'assist/auto-reply');
   assert.equal(settings.candidates.some(item => item.id === targetId), false);
   const excerpt = 'OverflowTarget Alpha の手順を実行します。';
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until(`!!${form} && !!${host}?.open`);
     assert.equal(await evaluate(`${form}.querySelectorAll('[data-article]').length`), 0);
     await evaluate(fillTrial('OverflowTarget Alpha', '状況を確認したいです。'));
@@ -673,7 +673,7 @@ test('Chrome: publishing returns to the article only for template or blank creat
 }, async (t) => {
   const app = await start();
   t.after(() => app.mf.dispose());
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go, rerender }) => {
     await loginAdmin(evaluate, until, app.url.origin);
     const publishDialog = async (title, body) => evaluate(`(() => {
       const f=document.querySelector('#dialog #save-article');
@@ -684,17 +684,17 @@ test('Chrome: publishing returns to the article only for template or blank creat
     })()`);
 
     // Normal creation from the management screen keeps the old #edit destination.
-    await evaluate("location.hash='#knowledge?mode=edit'");
+    await go('#knowledge?mode=edit');
     await until("!!document.querySelector('[data-action=\"new-article\"]') && !document.querySelector('#dialog').open");
     await evaluate("document.querySelector('[data-action=\"new-article\"]').click()");
     await until("document.querySelector('#dialog').open && !!document.querySelector('#dialog #save-article')");
     assert.equal(await evaluate("document.querySelector('#dialog #save-article').dataset.publishReturn ?? null"), null);
-    await publishDialog('NormalPublish 手順', '通常の手順です。');
+    await rerender(() => publishDialog('NormalPublish 手順', '通常の手順です。'));
     await until("location.hash.startsWith('#edit/') && document.querySelector('#main h1')?.textContent === '記事を編集'");
     assert.equal(await evaluate("location.hash.startsWith('#article/')"), false);
 
     // Closing a template dialog does not leak the article destination to the next normal create.
-    await evaluate("location.hash='#knowledge?mode=edit&template=auto-reply'");
+    await rerender(() => evaluate("location.hash='#knowledge?mode=edit&template=auto-reply'"));
     await until("location.hash==='#knowledge?mode=edit' && document.querySelector('#dialog').open && !!document.querySelector('#dialog [data-article-template-notice]')");
     assert.equal(await evaluate("document.querySelector('#dialog #save-article').dataset.publishReturn"), 'article');
     await evaluate("document.querySelector('#dialog').close()");
@@ -702,14 +702,14 @@ test('Chrome: publishing returns to the article only for template or blank creat
     await evaluate("document.querySelector('[data-action=\"new-article\"]').click()");
     await until("document.querySelector('#dialog').open && !!document.querySelector('#dialog #save-article')");
     assert.equal(await evaluate("document.querySelector('#dialog #save-article').dataset.publishReturn ?? null"), null);
-    await publishDialog('AfterCloseNormal 手順', '閉じた後の通常手順です。');
+    await rerender(() => publishDialog('AfterCloseNormal 手順', '閉じた後の通常手順です。'));
     await until("location.hash.startsWith('#edit/') && document.querySelector('#main h1')?.textContent === '記事を編集'");
 
     // Blank creation launched from the reply empty state publishes to the article view.
-    await evaluate("location.hash='#knowledge?mode=edit&new=1'");
+    await rerender(() => evaluate("location.hash='#knowledge?mode=edit&new=1'"));
     await until("location.hash==='#knowledge?mode=edit' && document.querySelector('#dialog').open && !!document.querySelector('#dialog #save-article')");
     assert.equal(await evaluate("document.querySelector('#dialog #save-article').dataset.publishReturn"), 'article');
-    await publishDialog('BlankPublish 手順', '空の記事から作成した手順です。');
+    await rerender(() => publishDialog('BlankPublish 手順', '空の記事から作成した手順です。'));
     await until("location.hash.startsWith('#article/') && !!document.querySelector('[data-auto-reply-link]')");
   });
 });
@@ -721,9 +721,9 @@ test('Chrome: a saved non-off provider with no articles keeps the method and sav
   t.after(() => app.mf.dispose());
   await app.db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at)
     VALUES (2,'local','[]',?)`).bind(new Date().toISOString()).run();
-  await browser(t, async ({ evaluate, until }) => {
+  await browser(t, async ({ evaluate, until, go }) => {
     await loginAdmin(evaluate, until, app.url.origin);
-    await evaluate("location.hash='#assist?view=reply'");
+    await go('#assist?view=reply');
     await until(`!!${form} && !!${host}?.open`);
     assert.equal(await evaluate(`${form}.querySelectorAll('[data-article]').length`), 0);
     assert.equal(await evaluate(`${form}.querySelector('[data-step-body="method"]').hidden`), false);

@@ -76,8 +76,8 @@ async function uiLogin({ cdp, evaluate, until }, origin, persona) {
   await until("location.hash==='#home' && !document.querySelector('#account').hidden");
 }
 
-async function openKnowledge({ evaluate, until }, id) {
-  await evaluate(`location.hash=${JSON.stringify('#tickets?id=' + id)}`);
+async function openKnowledge({ evaluate, until, go }, id) {
+  await go('#tickets?id=' + id);
   await until("!!document.querySelector('[data-knowledge-assist]')");
   await evaluate("document.querySelector('[data-knowledge-assist]').parentElement.scrollIntoView({ block: 'center' })");
   await until("!document.querySelector('[data-knowledge-assist]').hidden && document.querySelector('[data-knowledge-assist]').getClientRects().length > 0");
@@ -93,10 +93,10 @@ test('ticket assist shows the paused state in Japanese and English at 390px and 
   const ready = await waitAssist(s, id);
   assert.equal(ready.suggestion.article.id, s.articleId);
   await setMode(s, 'paused');
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, go }) => {
     await uiLogin({ cdp, evaluate, until }, s.app.url.origin, 'agent');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
-    await evaluate(`location.hash=${JSON.stringify(ticketHash(id))}`);
+    await go(ticketHash(id));
     await until("!!document.querySelector('[data-ticket-assist] [data-assist-paused]') && !!document.querySelector('[data-assist-insert]')");
     const paused = `document.querySelector('[data-ticket-assist] [data-assist-paused]')`;
     assert.equal(await evaluate(`${paused}.getAttribute('role')`), 'status');
@@ -108,9 +108,9 @@ test('ticket assist shows the paused state in Japanese and English at 390px and 
     assert.equal(await evaluate("document.querySelector('#reply textarea[name=body]').value"), draft);
 
     await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await until("location.hash==='#home' && !!document.querySelector('#main')");
-    await evaluate(`location.hash=${JSON.stringify(ticketHash(id))}`);
+    await go(ticketHash(id));
     await until("!!document.querySelector('[data-ticket-assist] [data-assist-paused]')");
     assert.equal(await evaluate(`${paused}.textContent`), pausedMessageEn);
     assert.equal(await evaluate(`${paused}.getAttribute('role')`), 'status');
@@ -123,10 +123,10 @@ test('ticket assist shows ASSIST_PAUSED when stopped after opening and reloads t
   const s = await setup(t, ['draft']);
   const id = await createTicket(s, { externalAssist: ['openai'] });
   await waitAssist(s, id);
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, go }) => {
     await uiLogin({ cdp, evaluate, until }, s.app.url.origin, 'agent');
     await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await evaluate(`location.hash=${JSON.stringify(ticketHash(id))}`);
+    await go(ticketHash(id));
     await until("!!document.querySelector('[data-ticket-assist] [data-assist-provider=\"openai\"]')");
     assert.equal(await evaluate("!!document.querySelector('[data-ticket-assist] [data-assist-paused]')"), false);
     await setMode(s, 'paused');
@@ -143,25 +143,25 @@ test('knowledge drafting shows the paused state in Japanese and English at 390px
   const jaId = await resolvedKnowledgeTicket(s);
   const enId = await resolvedKnowledgeTicket(s);
   await setMode(s, 'paused');
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, go, rerender }) => {
     await uiLogin({ cdp, evaluate, until }, s.app.url.origin, 'agent');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
-    await openKnowledge({ evaluate, until }, jaId);
+    await openKnowledge({ evaluate, until, go }, jaId);
     const note = `document.querySelector('#knowledge-assist [data-knowledge-paused]')`;
     await until(`!${note}.hidden`);
     assert.equal(await evaluate(`${note}.getAttribute('role')`), 'status');
     assert.equal(await evaluate(`${note}.textContent`), pausedMessage);
     assert.deepEqual(await evaluate("[...document.querySelector('#knowledge-assist [name=provider]').options].map(o=>o.value)"), ['local']);
     assert.equal(await evaluate("document.querySelector('#knowledge-assist').scrollWidth <= document.querySelector('#knowledge-assist').clientWidth + 1"), true);
-    await evaluate("document.querySelector('#knowledge-assist [type=submit]').click()");
+    await rerender(() => evaluate("document.querySelector('#knowledge-assist [type=submit]').click()"));
     await until("location.hash.startsWith('#knowledge?mode=drafts&draft=')");
     const drafts = await s.app.db.prepare("SELECT count(*) AS n FROM article_drafts WHERE author_id='agent'").first();
     assert.equal(drafts.n, 1);
 
     await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await evaluate("location.hash='#home'");
+    await go('#home');
     await until("location.hash==='#home' && !!document.querySelector('#main')");
-    await openKnowledge({ evaluate, until }, enId);
+    await openKnowledge({ evaluate, until, go }, enId);
     await until("!document.querySelector('#knowledge-assist [data-knowledge-paused]').hidden");
     assert.equal(await evaluate(`${note}.textContent`), pausedMessageEn);
     assert.equal(await evaluate(`${note}.getAttribute('role')`), 'status');
@@ -173,12 +173,12 @@ test('knowledge drafting shows the paused state in Japanese and English at 390px
 test('knowledge drafting shows ASSIST_PAUSED after opening and returns to local input', async (t) => {
   const s = await setup(t, ['knowledge']);
   const id = await resolvedKnowledgeTicket(s);
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, go, rerender }) => {
     await uiLogin({ cdp, evaluate, until }, s.app.url.origin, 'agent');
     await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await evaluate("location.hash='#home'");
+    if (await evaluate('location.hash') !== '#home') await go('#home');
     await until("location.hash==='#home' && !!document.querySelector('#main')");
-    await openKnowledge({ evaluate, until }, id);
+    await openKnowledge({ evaluate, until, go }, id);
     assert.ok((await evaluate("document.querySelector('#knowledge-assist [name=provider]').value")) === 'local');
     await evaluate(`(() => { const f=document.querySelector('#knowledge-assist');
       f.elements.provider.value='openai'; f.elements.provider.dispatchEvent(new Event('change'));
@@ -193,7 +193,7 @@ test('knowledge drafting shows ASSIST_PAUSED after opening and returns to local 
     await evaluate(`(() => { const f=document.querySelector('#knowledge-assist');
       f.elements.provider.value='local'; f.elements.provider.dispatchEvent(new Event('change')); })()`);
     assert.equal(await evaluate("document.querySelector('#knowledge-assist [type=submit]').disabled"), false);
-    await evaluate("document.querySelector('#knowledge-assist [type=submit]').click()");
+    await rerender(() => evaluate("document.querySelector('#knowledge-assist [type=submit]').click()"));
     await until("location.hash.startsWith('#knowledge?mode=drafts&draft=')");
     assert.equal((await s.app.db.prepare("SELECT count(*) AS n FROM article_drafts WHERE author_id='agent'").first()).n, 1);
   });
@@ -202,32 +202,32 @@ test('knowledge drafting shows ASSIST_PAUSED after opening and returns to local 
 
 test('AI Operations uses the complete stop confirmation and paused explanation in Japanese and English', async (t) => {
   const s = await setup(t);
-  await browser(t, async ({ cdp, evaluate, until }) => {
+  await browser(t, async ({ cdp, evaluate, until, go }) => {
     await uiLogin({ cdp, evaluate, until }, s.app.url.origin, 'admin');
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("!!document.querySelector('[data-assist-hub-automation]') && !!document.querySelector('[data-action=\"assist-hub-stop\"]')");
     await evaluate("window.confirm=message=>{window.confirmCopy=message;return false}; document.querySelector('[data-action=\"assist-hub-stop\"]').click()");
     await until("typeof window.confirmCopy==='string'");
     assert.equal(await evaluate('window.confirmCopy'), stopConfirmJa);
 
     await setMode(s, 'paused');
-    await evaluate("location.hash='#tickets'");
+    await go('#tickets');
     await until("location.hash==='#tickets' && !!document.querySelector('#main')");
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("!!document.querySelector('[data-assist-hub-effect]')");
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-effect]').textContent"), effectPausedJa);
 
     await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
-    await evaluate("location.hash='#tickets'");
+    await go('#tickets');
     await until("location.hash==='#tickets' && !!document.querySelector('#main')");
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("!!document.querySelector('[data-assist-hub-effect]')");
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-effect]').textContent"), effectPausedEn);
 
     await setMode(s, 'normal');
-    await evaluate("location.hash='#tickets'");
+    await go('#tickets');
     await until("location.hash==='#tickets' && !!document.querySelector('#main')");
-    await evaluate("location.hash='#assist'");
+    await go('#assist');
     await until("!!document.querySelector('[data-action=\"assist-hub-stop\"]')");
     await evaluate("window.confirmCopy=''; document.querySelector('[data-action=\"assist-hub-stop\"]').click()");
     await until("typeof window.confirmCopy==='string' && window.confirmCopy.length>0");

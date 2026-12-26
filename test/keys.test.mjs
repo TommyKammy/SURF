@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { navigation } from './company-helpers.mjs';
 
 test('the palette and J/K reach only what the person can open', {
   timeout: 180_000,
@@ -53,6 +54,8 @@ test('the palette and J/K reach only what the person can open', {
         active: document.activeElement?.tagName + '#' + document.activeElement?.id })`).catch(() => null);
       throw new Error(`${label} timed out: ${JSON.stringify(state)}\n${await describePage(evaluate)}`);
     }
+
+    const { rerender } = navigation({ evaluate, until: (expression) => waitFor(expression, 'navigation') });
 
     // A real key press: text keys type into a focused field.
     async function press(key, { code = 'Key' + key.toUpperCase(), vk = key.toUpperCase().charCodeAt(0), modifiers = 0, text } = {}) {
@@ -142,7 +145,7 @@ test('the palette and J/K reach only what the person can open', {
     await waitFor(`!document.querySelector('#dialog').open && !document.querySelector('.palette-dialog')`, 'Esc closes the palette');
     await openPalette('agent screens');
     await query('ナレッジ');
-    await enter();
+    await rerender(() => enter());
     await waitFor(`location.hash === '#knowledge' && ${settled}`, 'palette to knowledge');
     // An action opens its own dialog, with the query as the ticket title.
     await openPalette('agent action');

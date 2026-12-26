@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { incident, seedAssistShadow, settled } from '../local/assist-shadow-fixture.mjs';
 import { start } from '../local/runtime.mjs';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { navigation } from './company-helpers.mjs';
 
 test('shadow dashboard filters, mode controls and requester consent stay separate', {
   timeout: 120_000, skip: chromeAvailable ? false : 'Chrome not found at ' + CHROME_BIN,
@@ -31,26 +32,27 @@ test('shadow dashboard filters, mode controls and requester consent stay separat
       assert.fail(expression + ' timed out. ' + await read('document.body.innerText.slice(0,800)') + '\n' + await describePage(read));
     }
     const click = selector => read(`document.querySelector('${selector}').click()`);
+    const { go, rerender } = navigation({ evaluate: read, until: wait });
     const report='#assist?view=shadow';
     await cdp.send('Page.navigate',{url:origin});
     await wait(`!!document.querySelector('[data-action="login"][data-id="admin"]')`);
     await click('[data-action="login"][data-id="admin"]');
     await wait(`!!document.querySelector('#nav a[href="#assist"]')`);
-    await click('#nav a[href="#assist"]');
+    await rerender(() => click('#nav a[href="#assist"]'));
     await wait(`!!document.querySelector('.tabs a[href="${report}"]')`);
-    await click(`.tabs a[href="${report}"]`);
+    await rerender(() => click(`.tabs a[href="${report}"]`));
     const rows=`document.querySelectorAll('.shadow-cases tbody tr').length`;
     await wait(`${rows}===6`);
-    await click('.tabs a[href*="result=different"]');
+    await rerender(() => click('.tabs a[href*="result=different"]'));
     await wait(`${rows}===2`);
     assert.match(await read("document.querySelector('.shadow-cases').innerText"),/基盤・アクセス/);
     await read(`import('/ui.js').then(ui=>ui.loadLanguage('en'))`);
     await read(`document.documentElement.dataset.theme='dark'`);
-    await click('.tabs a[href*="result=all"]');
+    await rerender(() => click('.tabs a[href*="result=all"]'));
     await wait(`${rows}===6 && document.querySelector('#main h1')?.textContent==='Observation results'`);
     assert.equal(await read("!!document.querySelector('#shadow-mode')"), false);
     assert.equal(await read("!!document.querySelector('.shadow-settings a[href=\"#assist\"]')"), true);
-    await read(`document.querySelector('.shadow-settings a[href="#assist"]').click()`);
+    await rerender(() => read(`document.querySelector('.shadow-settings a[href="#assist"]').click()`));
     await wait(`location.hash==='#assist' && !!document.querySelector('#assist-hub-mode')`);
     await read(`window.confirm=()=>false;document.querySelector('#assist-hub-mode select').value='normal'`);
     await click('#assist-hub-mode button');
@@ -72,18 +74,18 @@ test('shadow dashboard filters, mode controls and requester consent stay separat
     await cdp.send('Page.navigate', { url:origin + '/?requester=1#reports?view=shadow' });
     await wait(`location.search==='?requester=1' && !!document.querySelector('#report-filters')`);
     assert.equal(await read(`!!document.querySelector('.shadow-cases,.tabs a[href="#reports?view=shadow"]')`), false);
-    await read("location.hash='#home'");
+    await go('#home');
     await wait(`!!document.querySelector('#main [data-action="new-ticket"]')`);
     await click('#main [data-action="new-ticket"]');
     await wait(`!!document.querySelector('#create-ticket input[name="shadowVersion"]')`);
     assert.equal(await read(`document.querySelectorAll('#create-ticket input:checked').length`),0);
     assert.match(await read("document.querySelector('#create-ticket').innerText"),/neither reply|返信も転送もしません/);
     await click('#create-ticket [name="autoReply"]');
-    await read(`(() => {
+    await rerender(() => read(`(() => {
       const f=document.querySelector('#create-ticket');
       for(const [name,value] of Object.entries(${JSON.stringify(incident)})) f.elements[name].value=value;
       f.requestSubmit();
-    })()`);
+    })()`));
     await wait(`location.hash.startsWith('#ticket/')`);
     const id=await read('location.hash.slice(8)');
     assert.equal((await settled(app.db,id)).reply,'shadow_answer');

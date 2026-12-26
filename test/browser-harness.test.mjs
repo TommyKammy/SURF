@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -108,19 +108,21 @@ test('browser harness helpers handle delayed screens, aborted work, traces and l
       await signIn('agent');
       await until(`!!document.querySelector('.today-band')`);
       const hold = "window.__moveGate = new Promise((resolve) => { window.__openMove = resolve; }); true";
+      // These reads look at the old screen on purpose, so they bypass the stale screen check.
+      const peek = async (expression) => (await cdp.raw('Runtime.evaluate', { expression, returnByValue: true })).result.value;
       await evaluate(hold);
       await evaluate("location.hash='#tickets'");
-      assert.equal(await evaluate(`location.hash === '#tickets' && !!document.querySelector('#nav a')
+      assert.equal(await peek(`location.hash === '#tickets' && !!document.querySelector('#nav a')
         && !!document.querySelector('.today-band') && !document.querySelector('[data-ticket-list]')`), true);
-      await evaluate('window.__openMove()');
+      await peek('window.__openMove()');
       await until(`!!document.querySelector('[data-ticket-list]') && !document.querySelector('#main').hasAttribute('aria-busy')`);
       await evaluate(hold);
       let arrived = false;
       const moving = go('#home').then(() => { arrived = true; });
-      await until("location.hash === '#home'");
+      while (await peek('location.hash') !== '#home') await sleep(10);
       await sleep(150);
       assert.equal(arrived, false);
-      await evaluate('window.__openMove()');
+      await peek('window.__openMove()');
       await moving;
       assert.equal(await evaluate(`location.hash === '#home' && !!document.querySelector('.today-band')
         && !document.querySelector('[data-ticket-list]')`), true);
@@ -483,5 +485,255 @@ test('intentional browser failure', async (t) => {
         try { process.kill(wrapperPid, 'SIGKILL'); } catch { /* process already gone */ }
       }
     }
+  });
+});
+
+test('stale screen detection catches delayed navigation reads and actions', {
+  skip: !chromeAvailable,
+  timeout: 300_000,
+}, async (t) => {
+  const caseDir = await mkdtemp(join(tmpdir(), 'surf-stale-harness-'));
+  await mkdir(join(caseDir, 'test'), { recursive: true });
+  t.after(() => rm(caseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const helpersUrl = pathToFileURL(join(fileURLToPath(new URL('../', import.meta.url)), 'test', 'company-helpers.mjs')).href;
+  const page = `<!doctype html>
+<html><body>
+<nav><a id="to-home" href="#home">home</a> <a id="to-tickets" href="#tickets">tickets</a></nav>
+<button id="dirty" type="button">dirty</button>
+<main id="main" tabindex="-1"></main>
+<dialog id="dialog"></dialog>
+<script>
+  const main = document.querySelector('#main');
+  const dialog = document.querySelector('#dialog');
+  window.dirty = false;
+  window.__stable = location.hash || '#home';
+  document.querySelector('#dirty').addEventListener('click', () => { window.dirty = true; });
+  const label = (hash) => String(hash || '#home').replace(/^#/, '').split('?')[0];
+  async function render() {
+    main.setAttribute('aria-busy', 'true');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    main.innerHTML = '<h1>' + label(location.hash) + '</h1>';
+    main.removeAttribute('aria-busy');
+    window.__stable = location.hash || '#home';
+  }
+  window.addEventListener('hashchange', async () => {
+    if (window.dirty) {
+      const choice = await new Promise((resolve) => {
+        const finish = (value) => { dialog.close(); resolve(value); };
+        dialog.innerHTML = '<p>unsaved changes</p><button id="continue" type="button">keep</button><button id="discard" type="button">discard</button>';
+        dialog.querySelector('#continue').onclick = () => finish('keep');
+        dialog.querySelector('#discard').onclick = () => finish('discard');
+        dialog.showModal();
+      });
+      if (choice === 'keep') {
+        history.replaceState(null, '', window.__stable);
+        return;
+      }
+      window.dirty = false;
+    }
+    await render();
+  });
+  render();
+</script>
+</body></html>`;
+  const header = `import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { test } from 'node:test';
+import { browser } from ${JSON.stringify(helpersUrl)};
+
+const PAGE = ${JSON.stringify(page)};
+function startServer() {
+  return new Promise((resolve) => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(PAGE);
+    });
+    server.listen(0, '127.0.0.1', () => resolve({
+      server,
+      origin: 'http://127.0.0.1:' + server.address().port,
+    }));
+  });
+}
+`;
+  const source = (cases) => header + cases.map((item) => `
+test(${JSON.stringify(item.name)}, { timeout: 120_000 }, async (t) => {
+  const { server, origin } = await startServer();
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections?.();
+  }));
+  await browser(t, async ({ evaluate, until, go, rerender, load }) => {
+${item.body}
+  });
+});
+`).join('\n');
+  const run = async (name, text, extraEnv = {}) => {
+    const file = join(caseDir, 'test', name);
+    await writeFile(file, text);
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.SURF_HASH_DELAY_MS;
+    delete env.SURF_STALE_LOG;
+    env.SURF_ENVIRONMENT = 'development';
+    env.SURF_CHROME_BIN = CHROME_BIN;
+    Object.assign(env, extraEnv);
+    const child = spawn(process.execPath, ['--test', '--test-force-exit', file], {
+      cwd: caseDir,
+      detached: process.platform !== 'win32',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    const exit = await new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        try { process.kill(-child.pid, 'SIGKILL'); } catch { /* group already gone */ }
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        resolve({ timedOut: true, code: null, signal: null });
+      }, 120_000);
+      child.once('exit', (code, signal) => {
+        clearTimeout(timer);
+        resolve({ timedOut: false, code, signal });
+      });
+    });
+    return { ...exit, output: stdout + stderr };
+  };
+
+  await t.test('go, rerender, repeated waits and unsaved confirmation pass', async () => {
+    const result = await run('pass-case.test.mjs', source([{
+      name: 'navigation helpers and waits',
+      body: `    await load(origin);
+    assert.equal(await evaluate("document.querySelector('#main h1').textContent"), 'home');
+    await go('#tickets');
+    assert.equal(await evaluate("document.querySelector('#main h1').textContent"), 'tickets');
+    await rerender(() => evaluate("document.querySelector('#to-home').click()"));
+    assert.equal(await evaluate("document.querySelector('#main h1').textContent"), 'home');
+    await evaluate("location.hash = '#tickets'");
+    await until("document.querySelector('#main h1').textContent === 'tickets'");
+    await evaluate("document.querySelector('#dirty').click()");
+    assert.equal(await evaluate("window.dirty"), true);
+    await evaluate("location.hash = '#home'");
+    await until("!!document.querySelector('#dialog[open]')");
+    assert.match(await evaluate("document.querySelector('#dialog').textContent"), /unsaved changes/);
+    await evaluate("document.querySelector('#continue').click()");
+    await until("!document.querySelector('#dialog[open]') && location.hash === '#tickets'");
+    assert.equal(await evaluate("document.querySelector('#main h1').textContent"), 'tickets');
+    await evaluate("document.querySelector('#dirty').click()");
+    await evaluate("location.hash = '#home'");
+    await until("!!document.querySelector('#dialog[open]')");
+    await rerender(() => evaluate("document.querySelector('#discard').click()"));
+    assert.equal(await evaluate("document.querySelector('#main h1').textContent"), 'home');`,
+    }]), { SURF_HASH_DELAY_MS: '300' });
+    assert.equal(result.timedOut, false, result.output);
+    assert.equal(result.code, 0, result.output);
+  });
+
+  await t.test('stale reads, actions and one-off falsy reads fail', async () => {
+    const result = await run('fail-cases.test.mjs', source([
+      {
+        name: 'stale read fails',
+        body: `    await load(origin);
+    await go('#tickets');
+    await evaluate("location.hash = '#home'");
+    await evaluate("document.querySelector('#main h1').textContent + ' READ_FAIL_MARKER'");`,
+      },
+      {
+        name: 'stale action fails at the next send',
+        body: `    await load(origin);
+    await go('#tickets');
+    await evaluate("location.hash = '#home'");
+    await evaluate("(() => { document.querySelector('#main').dataset.touched = 'ACTION_FAIL_MARKER'; })()");
+    await evaluate("document.querySelector('#main').dataset.touched");`,
+      },
+      {
+        name: 'stale falsy read fails at the next send',
+        body: `    await load(origin);
+    await go('#tickets');
+    await evaluate("location.hash = '#home'");
+    await evaluate("document.querySelector('#main h1').textContent === 'NO_SUCH FALSY_FAIL_MARKER'");
+    await evaluate("document.querySelector('#main h1').textContent");`,
+      },
+      {
+        name: 'a one-off read is not excused by an earlier wait for the same thing',
+        body: `    await load(origin);
+    await evaluate("location.hash = '#tickets'");
+    const probe = "document.querySelector('#main h1').textContent === 'NO_SUCH REPEAT_FAIL_MARKER'";
+    await evaluate(probe);
+    await evaluate(probe);
+    // Wait inside the page: polling from here would hide the repeated probe.
+    await evaluate("new Promise((done) => { const timer = setInterval(() => { if (document.querySelector('#main h1').textContent === 'tickets' && !document.querySelector('#main').hasAttribute('aria-busy')) { clearInterval(timer); setTimeout(done, 50); } }, 10); })");
+    await evaluate("location.hash = '#home'");
+    await evaluate(probe);
+    await evaluate("location.hash");`,
+      },
+      {
+        name: 'last candidate fails when closing',
+        body: `    await load(origin);
+    await go('#tickets');
+    await evaluate("location.hash = '#home'");
+    await evaluate("document.querySelector('#main h1').textContent === 'NO_SUCH LAST_FAIL_MARKER'");`,
+      },
+      {
+        name: 'closing keeps the original failure',
+        body: `    await load(origin);
+    await go('#tickets');
+    await evaluate("location.hash = '#home'");
+    await evaluate("document.querySelector('#main h1').textContent === 'NO_SUCH BOTH_FAIL_MARKER'");
+    throw new Error('ORIGINAL_FAILURE_MARKER');`,
+      },
+    ]), { SURF_HASH_DELAY_MS: '300' });
+    assert.equal(result.timedOut, false, result.output);
+    assert.equal(result.code, 1, result.output);
+    for (const marker of [
+      'READ_FAIL_MARKER',
+      'ACTION_FAIL_MARKER',
+      'FALSY_FAIL_MARKER',
+      'REPEAT_FAIL_MARKER',
+      'LAST_FAIL_MARKER',
+      'BOTH_FAIL_MARKER',
+      'ORIGINAL_FAILURE_MARKER',
+      'stale screen read during navigation',
+      'stale screen action during navigation',
+      'stale screen falsy during navigation',
+    ]) {
+      assert.ok(result.output.includes(marker), `missing ${marker}\n${result.output}`);
+    }
+    assert.match(result.output, /test\/fail-cases\.test\.mjs:\d+/);
+    assert.match(result.output, /url: http:\/\/127\.0\.0\.1:\d+\/#home/);
+  });
+
+  await t.test('without SURF_HASH_DELAY_MS the instrumentation does nothing', async () => {
+    const result = await run('no-env-case.test.mjs', source([{
+      name: 'no delay checks',
+      body: `    await load(origin);
+    assert.equal(await evaluate("window.__surfNav === undefined"), true);
+    await evaluate("location.hash = '#tickets'");
+    await evaluate("document.querySelector('#main h1').textContent === 'NOPE'");
+    await until("location.hash === '#tickets' && document.querySelector('#main h1').textContent === 'tickets'");`,
+    }]));
+    assert.equal(result.timedOut, false, result.output);
+    assert.equal(result.code, 0, result.output);
+  });
+
+  await t.test('SURF_STALE_LOG records findings without failing', async () => {
+    const logPath = join(caseDir, 'stale.log');
+    const result = await run('log-case.test.mjs', source([{
+      name: 'logged stale read',
+      body: `    await load(origin);
+    await go('#tickets');
+    await evaluate("location.hash = '#home'");
+    await evaluate("document.querySelector('#main h1').textContent + ' LOG_FAIL_MARKER'");
+    await until("location.hash === '#home' && document.querySelector('#main h1').textContent === 'home'");`,
+    }]), { SURF_HASH_DELAY_MS: '300', SURF_STALE_LOG: logPath });
+    assert.equal(result.timedOut, false, result.output);
+    assert.equal(result.code, 0, result.output);
+    const lines = (await readFile(logPath, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+    const entry = lines.find((item) => item.expression?.includes('LOG_FAIL_MARKER'));
+    assert.ok(entry, JSON.stringify(lines));
+    assert.equal(entry.kind, 'read');
+    assert.ok(entry.at.some((frame) => /test\/log-case\.test\.mjs:\d+/.test(frame)), JSON.stringify(entry));
+    assert.match(entry.url, /\/#home$/);
   });
 });

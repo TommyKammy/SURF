@@ -124,7 +124,7 @@ test('Chrome requester and agent use the linked portal fields without saving pro
   const s = await site(t,'alpha',config);
   await s.db.prepare("UPDATE users SET email='proxy-target@example.test' WHERE id='requester'").run();
   async function portal(persona, run) {
-    await browser(t,async ({cdp,evaluate,until})=>{
+    await browser(t,async ({cdp,evaluate,until,rerender})=>{
       const click = selector => evaluate(`document.querySelector('${selector}').click()`);
       const set = (name,value) => evaluate(`(() => {
         const input=document.querySelector('#create-ticket').elements.namedItem('${name}');
@@ -141,10 +141,10 @@ test('Chrome requester and agent use the linked portal fields without saving pro
       await until(`document.querySelector('[data-action="login"][data-id="${persona}"]') !== null`);
       await click(`[data-action="login"][data-id="${persona}"]`);
       await open();
-      await run({click,open,set,evaluate,until});
+      await run({click,open,set,evaluate,until,rerender});
     });
   }
-  await portal('requester',async ({click,open,set,evaluate,until})=>{
+  await portal('requester',async ({click,open,set,evaluate,until,rerender})=>{
     assert.equal(await evaluate("document.querySelector('[name=onBehalfOf]') === null"),true);
     await set('topic','app');
     await set('application','SmartHR');
@@ -168,18 +168,18 @@ test('Chrome requester and agent use the linked portal fields without saving pro
     assert.equal(await evaluate("document.querySelector('#create-ticket [name=description]').value"),'Example');
     assert.equal(await evaluate("document.querySelector('[name=item]').value"),'Excel');
     assert.equal(await evaluate("document.querySelector('[name=application]').value"),'SmartHR');
-    await click('#create-ticket button[type=submit]');
+    await rerender(() => click('#create-ticket button[type=submit]'));
     await until("location.hash.startsWith('#ticket/') && !!document.querySelector('[data-intake-summary]')");
     assert.match(await evaluate("document.querySelector('[data-intake-summary]').innerText"),/SmartHR.*Office.*Excel/);
   });
-  await portal('agent',async ({click,set,evaluate,until})=>{
+  await portal('agent',async ({click,set,evaluate,until,rerender})=>{
     await set('onBehalfOf','requester');
     assert.match(await evaluate("document.querySelector('[data-intake]').innerText"),/佐藤 美咲.*proxy-target@example.test.*総務/);
     await set('title','Private proxy input');
     await set('description','Test');
     await set('topic','network');
     assert.doesNotMatch(await evaluate('JSON.stringify(localStorage)'),/Private proxy input|proxy-target@example.test/);
-    await click('#create-ticket button[type=submit]');
+    await rerender(() => click('#create-ticket button[type=submit]'));
     await until("document.querySelector('[data-intake-summary]')?.innerText.includes('代理起票')");
   });
 });
@@ -190,7 +190,7 @@ test('Chrome shows the proposal queue only to staff and requires a separate expl
   const id=await s.propose({...example,title:'<VPN> & notice'});
   const select=selector=>'document.querySelector('+JSON.stringify(selector)+')';
   for (const role of ['requester','agent']) {
-    await browser(t,async({cdp,evaluate,until})=>{
+    await browser(t,async({cdp,evaluate,until,go,rerender})=>{
       const click=async selector=>{
         await until(select(selector)+' !== null');
         await evaluate(select(selector)+'.click()');
@@ -198,7 +198,7 @@ test('Chrome shows the proposal queue only to staff and requires a separate expl
       await cdp.send('Page.navigate',{url:s.origin});
       await click('[data-action="login"][data-id="'+role+'"]');
       await until(select('#main [data-action="new-ticket"]')+' !== null');
-      await evaluate("location.hash='#tickets'");
+      await go('#tickets');
       await until(select('[data-ticket-list]')+' !== null');
       const queue='[data-action="incident-proposals"]';
       if (role==='requester') {
@@ -214,7 +214,7 @@ test('Chrome shows the proposal queue only to staff and requires a separate expl
       await until(select('.proposal-desk [value=accept]')+' !== null');
       assert.match(await evaluate("document.querySelector('#dialog').innerText"),/Reviewed VPN/);
       assert.equal(await s.count('surf_case_links'),0);
-      await click('.proposal-desk [value=accept]');
+      await rerender(() => click('.proposal-desk [value=accept]'));
       await until("location.hash.startsWith('#tickets?id=') && !document.querySelector('#dialog').open");
       assert.equal(await s.count('tickets',"title='Reviewed VPN' AND requester_id='agent'"),1);
     });

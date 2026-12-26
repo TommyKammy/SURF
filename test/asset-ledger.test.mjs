@@ -108,7 +108,7 @@ test('legacy devices are flagged, malformed profiles rejected and concurrent edi
 test('Chrome staff register, filter and correct a mobile device while the requester has no ledger access',
   {skip:!chromeAvailable},async t=>{
   const s=await fixture(t);
-  for(const persona of ['agent','requester']) await browser(t,async({cdp,evaluate,until})=>{
+  for(const persona of ['agent','requester']) await browser(t,async({cdp,evaluate,until,go,rerender})=>{
     const click=async selector=>{
       const node=`document.querySelector('${selector}')`;
       await until(`${node}?.offsetWidth && !${node}.disabled`);
@@ -120,14 +120,14 @@ test('Chrome staff register, filter and correct a mobile device while the reques
     await click('[data-action="login"][data-id="'+persona+'"]');
     await until("location.hash==='#home' && !!document.querySelector('#main [data-action=new-ticket],.help-heading')");
     if(persona==='requester'){
-      await evaluate("location.hash='#assets?assigneeId=requester'");
+      await go('#assets?assigneeId=requester');
       await click('#main .operation-row');
       await until("!!document.querySelector('#item-detail .props')");
       assert.equal(await evaluate("document.querySelectorAll('[name=ledger],[name=equipmentKind],[data-action=asset-edit]').length"),0);
       assert.doesNotMatch(await evaluate("document.querySelector('#item-detail').innerText"),/台帳上の部署|利用者の所属|所属不一致|営業|総務|Model-Z/);
       return;
     }
-    await evaluate("location.hash='#assets'");
+    await go('#assets');
     await click('[data-action="asset-create"]');
     await evaluate(`(()=>{
       const f=document.querySelector('#asset-create');
@@ -144,10 +144,10 @@ test('Chrome staff register, filter and correct a mobile device while the reques
     await until("document.querySelector('#item-detail .props')?.innerText.includes('所属不一致')");
     const detail=await evaluate("document.querySelector('#item-detail .props').innerText");
     for(const label of ['総務','営業','Model-Z','モバイル']) assert.ok(detail.includes(label),detail);
-    await evaluate(`(()=>{
+    await rerender(()=>evaluate(`(()=>{
       const f=document.querySelector('#asset-filters');
       f.elements.ledger.value='department'; f.elements.equipmentKind.value='mobile';f.requestSubmit();
-    })()`);
+    })()`));
     await until("location.hash.includes('ledger=department') && document.querySelectorAll('#main .operation-row').length===1");
     await size(375);
     await until("document.documentElement.scrollWidth<=375");

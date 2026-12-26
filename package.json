@@ -13,6 +13,7 @@
     "test": "npm run build && SURF_ENVIRONMENT=development node --test test/*.test.mjs",
     "test:core": "npm run build && SURF_ENVIRONMENT=development node test/run-suite.mjs core --forbid-skip",
     "test:browser": "npm run build && SURF_ENVIRONMENT=development node test/run-suite.mjs browser --forbid-skip",
+    "test:browser:delayed": "npm run build && SURF_ENVIRONMENT=development SURF_HASH_DELAY_MS=300 node test/run-suite.mjs browser --forbid-skip",
     "test:ocr": "npm run build && SURF_ENVIRONMENT=development node test/run-suite.mjs ocr --forbid-skip",
     "test:workload": "npm run build && SURF_ENVIRONMENT=development node test/run-suite.mjs --files test/workload-baseline.mjs --concurrency=1 --forbid-skip",
     "test:docker": "npm run build && SURF_ENVIRONMENT=development node test/run-suite.mjs --files test/summary-transfer-docker.mjs --concurrency=1 --forbid-skip",
