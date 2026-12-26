@@ -79,7 +79,7 @@ export async function workflows(ctx: Context) {
     : '';
   const result = await commit(ctx,{
     action:'workflow.configure', target:item, input:[item,version,owner,group],
-    gate:`SELECT 1 FROM catalog_items i JOIN catalog_owners o ON o.item_id=i.item_id
+    gate:`SELECT 1 FROM catalog_items i LEFT JOIN catalog_owners o ON o.item_id=i.item_id
       WHERE i.item_id=? AND i.current_revision=? AND ${guard}
       AND EXISTS (SELECT 1 FROM users WHERE id=? AND active=1 AND role IN ('agent','admin'))
       AND EXISTS (SELECT 1 FROM support_groups WHERE id=? AND active=1)
@@ -90,8 +90,18 @@ export async function workflows(ctx: Context) {
     write:(event,now)=>[
       catalogRevisionCarryStatement(ctx,event,now,carry),
       statement(ctx,`UPDATE catalog_items SET current_revision=? WHERE item_id=? AND ${committed}`,version+1,item,event),
-      statement(ctx,`UPDATE catalog_owners SET approver_id=? WHERE item_id=? AND approver_id!=? AND ${committed}`,owner,item,owner,event),
+      statement(ctx,`INSERT INTO catalog_owners(item_id,approver_id)
+        SELECT ?,? WHERE ${committed}
+        ON CONFLICT(item_id) DO UPDATE SET approver_id=excluded.approver_id
+        WHERE catalog_owners.approver_id != excluded.approver_id`,item,owner,event),
     ],
   });
+  if (!result.replay && currentOwner !== owner &&
+      (ctx.actor.id === owner || ctx.actor.id === currentOwner)) {
+    // The catalog_owners triggers raise the old/new approver's authz_version in
+    // this same batch. Mirror that known bump only; do not reload the row, so a
+    // concurrent permission change still fails the post-route check.
+    ctx.actor.authz_version += 1;
+  }
   return json(result);
 }

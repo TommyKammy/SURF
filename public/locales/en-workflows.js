@@ -308,4 +308,9 @@ export default {
   '保存に失敗しました': 'Save failed',
   'キャンバス内の「実行」は安全な模擬実行（シミュレーション）のみで、実際の申請や処理は作成しません。': '“Run” inside the canvas is a safe simulation only and never creates real requests or actions.',
   '承認後の作業の未保存の変更は、このまま移動すると破棄されます。保存する場合は「編集を続ける」を選び、承認後の作業タブから保存してください。': 'Unsaved changes in Post-approval tasks will be discarded if you leave now. To save them, choose “Keep editing” and save from the Post-approval tasks tab.',
+
+  // Legacy service settings: unset or unavailable approver
+  '承認者を選んでください': 'Select an approver',
+  '承認者が未設定': 'Approver not set',
+  '承認者の変更が必要': 'Approver change required',
 };

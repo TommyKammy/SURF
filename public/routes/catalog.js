@@ -2,6 +2,7 @@ import { api, notify, showDetail, showDetailError, state } from '../core.js';
 import { submit } from '../submit.js';
 import { t } from '../ui.js';
 import * as view from '../views/catalog.js';
+import { requestFailed } from '../request-failure.js';
 import { refreshRuntimeForm, runtimeRequestPayload } from '../workflow-runtime-ui.js';
 
 export async function render() {
@@ -68,7 +69,7 @@ export function submitForm(form, values) {
       return;
     }
     location.hash = '#request/' + result.targetId;
-  });
+  }, requestFailed);
   return true;
 }
 
