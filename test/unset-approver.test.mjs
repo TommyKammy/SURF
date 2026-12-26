@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
+import { buildRaceWorker } from './authz-race-worker.mjs';
 
 const company = {
   id: 'alpha',
@@ -29,7 +30,7 @@ const fields = [
 ];
 const answers = { note: '未設定承認者の確認', reason: '承認者設定の確認' };
 
-async function withSite(kind, t, run) {
+async function withSite(kind, t, run, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), `surf-unset-approver-${kind}-`));
   let app;
   t.after(async () => {
@@ -37,8 +38,10 @@ async function withSite(kind, t, run) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   app = await start(kind === 'production'
-    ? { environment: 'production', persist: join(dir, 'data'), company }
-    : { environment: 'development', persist: join(dir, 'data') });
+    ? { environment: 'production', persist: join(dir, 'data'), company,
+      ...(options.modules ? { modules: options.modules, modulesRoot: options.modulesRoot } : {}) }
+    : { environment: 'development', persist: join(dir, 'data'),
+      ...(options.modules ? { modules: options.modules, modulesRoot: options.modulesRoot } : {}) });
   const origin = app.url.origin;
   const cookieName = kind === 'production' ? 'surf_session_alpha' : 'surf_session';
 
@@ -52,8 +55,8 @@ async function withSite(kind, t, run) {
     const row = await first(`SELECT count(*) AS n FROM ${table}${where ? ` WHERE ${where}` : ''}`, ...args);
     return Number(row?.n ?? 0);
   }
-  function call(path, cookie, payload, { method, key } = {}) {
-    const headers = {};
+  function call(path, cookie, payload, { method, key, headers: extraHeaders = {} } = {}) {
+    const headers = { ...extraHeaders };
     const verb = method ?? (payload === undefined ? 'GET' : 'POST');
     if (cookie) headers.cookie = cookie;
     if (verb !== 'GET') {
@@ -506,34 +509,55 @@ for (const kind of ['development', 'production']) {
     });
   });
 
-  test(`${kind}: an extra authz_version change in the same save is still rejected as 401`, async (t) => {
+  test(`${kind}: a different authz_version change after the simple settings save is still rejected as 401`, async (t) => {
+    const worker = await buildRaceWorker(t);
     await withSite(kind, t, async (h) => {
       const admin = await h.session('admin');
+      await h.createLegacyItem('race-version-control');
+      const beforeControl = Number((await h.first("SELECT authz_version FROM users WHERE id='admin'")).authz_version);
+      const control = await h.call('workflows', admin, {
+        item: 'race-version-control', version: 1, owner: 'admin', group: 'helpdesk',
+      }, { method: 'POST', key: crypto.randomUUID() });
+      const controlText = await control.text();
+      assert.equal(control.status, 200, controlText);
+      assert.equal((await h.first("SELECT approver_id FROM catalog_owners WHERE item_id='race-version-control'")).approver_id, 'admin');
+      assert.equal(Number((await h.first("SELECT authz_version FROM users WHERE id='admin'")).authz_version), beforeControl + 1);
+      assert.equal((await h.call('workflows', admin)).status, 200);
+
       await h.createLegacyItem('race-version-insert');
-      await h.app.db.prepare(`CREATE TRIGGER test_extra_authz_insert AFTER INSERT ON catalog_owners
-        WHEN NEW.approver_id='admin'
-        BEGIN UPDATE users SET authz_version=authz_version+1 WHERE id='admin'; END`).run();
       const beforeInsert = Number((await h.first("SELECT authz_version FROM users WHERE id='admin'")).authz_version);
-      const inserted = await h.workflows(admin, {
+      const inserted = await h.call('workflows', admin, {
         item: 'race-version-insert', version: 1, owner: 'admin', group: 'helpdesk',
-      });
-      assert.equal(inserted.status, 401, await inserted.clone().text());
+      }, { method: 'POST', key: crypto.randomUUID(), headers: { 'x-surf-test-after-save': 'admin' } });
+      const insertedText = await inserted.text();
+      assert.equal(inserted.status, 401, insertedText);
+      const insertedBody = JSON.parse(insertedText);
+      assert.equal(insertedBody.code, 'AUTH_REQUIRED');
       assert.equal((await h.first("SELECT approver_id FROM catalog_owners WHERE item_id='race-version-insert'")).approver_id, 'admin');
       assert.equal(Number((await h.first("SELECT authz_version FROM users WHERE id='admin'")).authz_version), beforeInsert + 2);
-      await h.app.db.prepare('DROP TRIGGER test_extra_authz_insert').run();
+      const rejectedInsert = await h.first(
+        'SELECT actor_id,reason_code FROM access_events WHERE correlation_id=?', insertedBody.correlationId);
+      assert.ok(rejectedInsert);
+      assert.equal(rejectedInsert.actor_id, 'admin');
+      assert.equal(rejectedInsert.reason_code, 'AUTH_REQUIRED');
 
       await h.createLegacyItem('race-version-update', { owner: 'service-owner' });
-      await h.app.db.prepare(`CREATE TRIGGER test_extra_authz_update AFTER UPDATE OF approver_id ON catalog_owners
-        WHEN NEW.approver_id='admin'
-        BEGIN UPDATE users SET authz_version=authz_version+1 WHERE id='admin'; END`).run();
       const beforeUpdate = Number((await h.first("SELECT authz_version FROM users WHERE id='admin'")).authz_version);
-      const updated = await h.workflows(admin, {
+      const updated = await h.call('workflows', admin, {
         item: 'race-version-update', version: 1, owner: 'admin', group: 'helpdesk',
-      });
-      assert.equal(updated.status, 401, await updated.clone().text());
+      }, { method: 'POST', key: crypto.randomUUID(), headers: { 'x-surf-test-after-save': 'admin' } });
+      const updatedText = await updated.text();
+      assert.equal(updated.status, 401, updatedText);
+      const updatedBody = JSON.parse(updatedText);
+      assert.equal(updatedBody.code, 'AUTH_REQUIRED');
       assert.equal((await h.first("SELECT approver_id FROM catalog_owners WHERE item_id='race-version-update'")).approver_id, 'admin');
       assert.equal(Number((await h.first("SELECT authz_version FROM users WHERE id='admin'")).authz_version), beforeUpdate + 2);
-    });
+      const rejectedUpdate = await h.first(
+        'SELECT actor_id,reason_code FROM access_events WHERE correlation_id=?', updatedBody.correlationId);
+      assert.ok(rejectedUpdate);
+      assert.equal(rejectedUpdate.actor_id, 'admin');
+      assert.equal(rejectedUpdate.reason_code, 'AUTH_REQUIRED');
+    }, worker);
   });
 
   test(`${kind}: two administrators setting the first owner concurrently produce one success`, async (t) => {

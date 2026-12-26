@@ -96,12 +96,5 @@ export async function workflows(ctx: Context) {
         WHERE catalog_owners.approver_id != excluded.approver_id`,item,owner,event),
     ],
   });
-  if (!result.replay && currentOwner !== owner &&
-      (ctx.actor.id === owner || ctx.actor.id === currentOwner)) {
-    // The catalog_owners triggers raise the old/new approver's authz_version in
-    // this same batch. Mirror that known bump only; do not reload the row, so a
-    // concurrent permission change still fails the post-route check.
-    ctx.actor.authz_version += 1;
-  }
   return json(result);
 }
