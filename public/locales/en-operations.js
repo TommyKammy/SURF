@@ -47,6 +47,8 @@ export default {
   '相関ID': 'Correlation ID',
   'ポリシー版': 'Policy revision',
   'チケット変更': 'Ticket changed',
+  '最初の管理者の登録': 'First admin registered',
+  '理由は監査とは別に保存されています。画面では表示しません。': 'The reason is stored separately from the audit log and is not shown on screen.',
   '記事作成': 'Article created',
   '記事変更': 'Article changed',
   '記事評価': 'Article feedback',
