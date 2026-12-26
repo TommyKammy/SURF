@@ -170,3 +170,33 @@ test('audit notes render escaped business reasons in English, dark mode and 390p
     assert.equal(await evaluate('document.documentElement.scrollWidth <= 390'), true);
   });
 });
+
+test('audit screen shows the first admin action label in Japanese and English', {
+  skip: !chromeAvailable,
+  timeout: 120_000,
+}, async (t) => {
+  const s = await site(t, 'alpha');
+  const eventId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  await s.db.prepare(`INSERT INTO operations
+    (event_id,actor_id,operation_id,action,target_id,request_hash,detail,correlation_id,occurred_at)
+    VALUES (?, 'admin', ?, 'user.first_admin', 'admin', ?, ?, ?, ?)`)
+    .bind(eventId, crypto.randomUUID(), 'a'.repeat(64),
+      JSON.stringify({ mode: 'create', after: { role: 'admin', active: true }, reasonRecorded: true }),
+      crypto.randomUUID(), now).run();
+  await browser(t, async ({ cdp, evaluate, until, go }) => {
+    await cdp.send('Page.navigate', { url: s.origin });
+    await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
+    await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
+    await until("location.hash==='#home' && !document.querySelector('#main').hasAttribute('aria-busy')");
+    await go(`#audit?q=${eventId}`);
+    await until("document.querySelector('.audit-list')?.innerText.includes('最初の管理者の登録')");
+    await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
+    await go('#home');
+    await go(`#audit?q=${eventId}`);
+    await until("document.querySelector('.audit-list')?.innerText.includes('First admin registered')");
+    await go(`#audit?id=${eventId}`);
+    await until("document.querySelector('[data-reason-recorded]')?.innerText.includes('not shown on screen')");
+    assert.equal(await evaluate("document.querySelector('[data-reason-recorded] a')"), null);
+  });
+});

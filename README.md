@@ -1110,6 +1110,10 @@ SURF_PERSIST="$PWD/.local/restored-before-update/data" SURF_PORT=8795 npm run de
 
 復元したコピーは [localhost:8795](http://127.0.0.1:8795/) で開けます。管理者が「権限棚卸し」で復元結果を開くと、D1の件数・履歴、添付のハッシュ、閲覧権限の照合結果を確認できます。会社別の手順は [local/company.md](local/company.md) にあります。
 
+### 本番で最初の管理者を登録する
+
+本番の保存先に有効な管理者がいない場合は、サーバーを停止してから `local/first-admin.mjs` で最初の管理者を登録します。会社と OIDC の設定を環境変数で指定し、`plan` の `plan_sha256` を `--confirm` に付けて `apply` します。手順、断られる条件、固有IDの調べ方は [local/company.md の「本番で最初の管理者を登録する」](local/company.md#本番で最初の管理者を登録する) を参照してください。
+
 ## 検証
 
 ```sh
