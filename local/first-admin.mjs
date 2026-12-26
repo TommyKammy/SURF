@@ -215,15 +215,22 @@ async function assertNotBackup(dataRoot) {
   }
 }
 
-async function assertServerStopped(files) {
+async function assertStorageReady(files) {
   for (const file of files) {
     const db = new DatabaseSync(file, { timeout: 0 });
     let locked = false;
+    let damaged = false;
     try {
       try {
         db.exec('PRAGMA locking_mode=EXCLUSIVE; BEGIN IMMEDIATE; ROLLBACK;');
+        // Stop here on a damaged file: the runtime would print its own
+        // diagnostics before the error this command reports.
+        const check = db.prepare('PRAGMA quick_check(1)').get();
+        damaged = check?.quick_check !== 'ok';
       } catch (error) {
-        if (/database is locked/i.test(String(error?.message ?? error))) locked = true;
+        const message = String(error?.message ?? error);
+        if (/database is locked/i.test(message)) locked = true;
+        else if (/not a database|malformed/i.test(message)) damaged = true;
         else throw error;
       }
     } finally {
@@ -231,6 +238,10 @@ async function assertServerStopped(files) {
     }
     if (locked) {
       fail('SERVER_RUNNING', 'サーバーが動いています。先にサーバーを停止してから実行してください。');
+    }
+    if (damaged) {
+      fail('DATA_DAMAGED',
+        'D1 の保存先が壊れています。バックアップから復元した保存先を指定してください。');
     }
   }
 }
@@ -483,7 +494,7 @@ export async function planFirstAdmin(options = {}) {
   const ctx = validateOptions(options, { apply: false });
   const files = await listSqliteFiles(ctx.dataRoot);
   await assertNotBackup(ctx.dataRoot);
-  await assertServerStopped(files);
+  await assertStorageReady(files);
   await assertNoPendingMarker(ctx.dataRoot);
   return withDataCopy(ctx.dataRoot, {
     d1Name: ctx.d1Name, r2Bucket: ctx.r2Bucket,
@@ -497,7 +508,7 @@ export async function applyFirstAdmin(options = {}) {
   const ctx = validateOptions(options, { apply: true });
   const files = await listSqliteFiles(ctx.dataRoot);
   await assertNotBackup(ctx.dataRoot);
-  await assertServerStopped(files);
+  await assertStorageReady(files);
   await assertNoPendingMarker(ctx.dataRoot);
   const precheck = await withDataCopy(ctx.dataRoot, {
     d1Name: ctx.d1Name, r2Bucket: ctx.r2Bucket,
@@ -521,7 +532,7 @@ export async function applyFirstAdmin(options = {}) {
   });
   if (precheck.replay) return precheck.replay;
   if (ctx.hooks.beforeWrite) await ctx.hooks.beforeWrite({ plan: precheck.plan });
-  await assertServerStopped(await listSqliteFiles(ctx.dataRoot));
+  await assertStorageReady(await listSqliteFiles(ctx.dataRoot));
   await assertNoPendingMarker(ctx.dataRoot);
   return withPersistence(ctx.dataRoot, {
     d1Name: ctx.d1Name, r2Bucket: ctx.r2Bucket,

@@ -1004,8 +1004,14 @@ test('CLI plan/apply output JSON and use the printed confirm value', async (t) =
   const broken = await copyBaseline(t);
   const file = await sqlitePath(broken.data);
   await writeFile(file, 'not a database');
+  const damaged = await runCli(['plan', ...common.with(1, broken.data)], env, true);
+  assert.equal(damaged.code, 1);
+  assert.equal(JSON.parse(damaged.stderr).code, 'DATA_DAMAGED');
+
+  const altered = await copyBaseline(t);
+  await rawDb(altered.data, (db) => db.exec('ALTER TABLE users RENAME COLUMN email TO mail'));
   const unexpected = await runCli(['plan',
-    '--data', broken.data,
+    '--data', altered.data,
     '--subject', 'LEAK-SUBJECT-123',
     '--name', 'LEAK-NAME-456',
     '--email', 'leak-email@example.test',
