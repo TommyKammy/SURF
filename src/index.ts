@@ -33,7 +33,7 @@ import { articleFeedback, articleList, articleRead, articleSave } from './articl
 import { changesRoute } from './changes.js';
 import { departmentCreate, departmentList, departmentRead, departmentUpdate, directoryId,
   groupCreate, groupImpact, groupList, groupRead, groupUpdate, localAccounts, meLanguage, meProfile,
-  meRead, meUpdate, userCreate, userImpact, userList, userRead, userUpdate } from './directory.js';
+  meRead, meUpdate, userCreate, userIdentityUpdate, userImpact, userList, userRead, userUpdate } from './directory.js';
 import { auditorGrantFor, auditorReadOnlyGate, governanceRoute } from './governance.js';
 import { choice, forbidden, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
@@ -188,6 +188,10 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   if (id && directoryId.test(id) && path.length === 3 && method === 'GET') {
     if (collection === 'users' && action === 'impact') return userImpact(ctx, id);
     if (collection === 'groups' && action === 'impact') return groupImpact(ctx, id);
+  }
+  if (id && directoryId.test(id) && path.length === 3 && method === 'PUT' &&
+      collection === 'users' && action === 'identity') {
+    return userIdentityUpdate(ctx, id);
   }
   if (id && uuid.test(id) && path.length === 2) {
     if (collection === 'requests' && method === 'GET') return withReadReview(ctx,id,await requestRead(ctx,id));

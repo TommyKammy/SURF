@@ -18,7 +18,8 @@ const actions = {
   'automation.escalation.configure':'自動引き継ぎの設定変更',
   'ticket.create':'起票','ticket.update':'チケット変更','ticket.reply':'返信','article.create':'記事作成','article.update':'記事変更','article.feedback':'記事評価',
   'catalog.submit':'サービス申請の提出','catalog.decision':'承認判断','catalog.resubmit':'再申請','catalog.cancel':'申請取り消し',
-  'user.update':'ユーザー変更','user.create':'ユーザー登録','user.first_admin':'最初の管理者の登録','group.update':'グループ変更','group.create':'グループ登録',
+  'user.update':'ユーザー変更','user.create':'ユーザー登録','user.first_admin':'最初の管理者の登録',
+  'user.identity.update':'ログインの紐付けの変更','group.update':'グループ変更','group.create':'グループ登録',
   'department.update':'部署変更','department.create':'部署登録','workflow.configure':'ワークフロー変更',
   'change.create':'変更計画の作成','change.edit':'変更計画の変更','change.submit':'変更の承認依頼','change.decision':'変更の承認判断',
   'change.schedule':'変更日程の確定','change.start':'変更実施の開始','change.result':'変更結果の記録','change.backout':'変更の切戻し','change.review':'変更の事後レビュー','change.cancel':'変更計画の取消',
@@ -50,8 +51,9 @@ function auditPanel(event) {
     [english ? 'Delegated by' : '委任元ID', event.delegated_from],
     [english ? 'Decision' : '決裁結果', event.decision],
   ].filter(([,value]) => value).map(([key,value]) => `<dt>${key}</dt><dd>${e(value)}</dd>`).join('');
+  const privateReason = event.action === 'user.first_admin' || event.action === 'user.identity.update';
   const notice = recorded
-    ? `<div class="impact-box" role="note" data-reason-recorded>${e(t(event.action === 'user.first_admin' ? '理由は監査とは別に保存されています。画面では表示しません。' : '理由は対象の業務記録に保存されています。'))}${target && event.action !== 'user.first_admin'
+    ? `<div class="impact-box" role="note" data-reason-recorded>${e(t(privateReason ? '理由は監査とは別に保存されています。画面では表示しません。' : '理由は対象の業務記録に保存されています。'))}${target && !privateReason
       ? ` <a href="${e(target)}">${e(t('対象の業務記録'))}</a>` : ''}</div>`
     : '';
   return `<dl>${fields}<dt>${e(t('対象ID'))}</dt><dd>${target

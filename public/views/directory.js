@@ -25,6 +25,25 @@ export function usersPage(params, users, departments, selectedId = '', truncated
     </section>`;
 }
 
+function identitySection(identity) {
+  if (!identity) return '';
+  const status = identity.status === 'linked' ? '設定済み'
+    : identity.status === 'other' ? '別の発行元' : '未設定';
+  const hints = [];
+  if (identity.self) hints.push('自分の紐付けは変えられません。');
+  if (identity.managed_by_scim) hints.push('SCIM で管理しているため、IdP 側で変更してください。');
+  if (!identity.editable && !hints.length) hints.push('この利用者の紐付けは変更できません。');
+  const value = identity.external_id ?? t('未設定');
+  return `<section class="section" data-user-identity><h3>${e(t('ログインの紐付け'))}</h3>
+    <dl class="props">
+      <dt>${e(t('状態'))}</dt><dd>${e(t(status))}</dd>
+      <dt>${e(t('固有ID'))}</dt><dd class="${identity.external_id ? 'mono' : 'muted'}">${e(value)}</dd>
+    </dl>
+    ${hints.length ? `<p class="muted">${hints.map((hint) => e(t(hint))).join(' ')}</p>`
+      : `<div class="tools"><button class="button secondary" type="button" data-action="user-identity">${e(t(identity.status === 'unlinked' ? '紐付けを設定' : '紐付けを変更'))}</button></div>`}
+  </section>`;
+}
+
 export function userPanel(user, assetsPanel = '') {
   const groups = user.groups ?? [];
   return `<dl class="props">
@@ -36,6 +55,7 @@ export function userPanel(user, assetsPanel = '') {
       <dt>${e(t('状態'))}</dt><dd>${statusChip(user.active)}</dd>
     </dl>
     <div class="tools"><button class="button secondary" type="button" data-action="directory-edit" data-kind="users" data-id="${e(user.id)}">${e(t('設定を編集'))}</button></div>
+    ${identitySection(user.identity)}
     ${assetsPanel}
     <section class="section"><h3>${e(t('所属グループ'))}</h3>
       ${groups.length ? `<div class="member-links">${groups.map((group) => `<a href="#groups?id=${e(group.id)}" data-open="${e(group.id)}">${e(group.name)}</a>`).join('')}</div>` : `<p class="muted">${e(t('所属グループはありません'))}</p>`}
@@ -147,6 +167,7 @@ export function userForm(user = {}, context) {
   return `<form id="directory-form" class="form-stack" data-kind="users" data-id="${e(user.id ?? '')}" data-version="${e(user.version ?? '')}" data-role="${e(user.role ?? '')}">
     ${dirField('氏名', 'name', user.name)}
     ${dirField('メールアドレス', 'email', user.email, 'email')}
+    ${!user.id && context.oidc ? `<label>${e(t('IdPの固有ID（任意）'))}<input name="external_id" type="text" maxlength="255" autocomplete="off" aria-describedby="user-external-id-hint"><small id="user-external-id-hint" class="muted">${e(t(context.oidc.input === 'oid' ? 'Entra ID の oid' : 'IdP の sub'))} · ${e(t('後から設定できます'))}</small></label>` : ''}
     ${dirSelectField('所属部署', 'department', Object.fromEntries(departments.map((department) => [department.name, department.name])), user.department, '未設定')}
     ${dirField('役職', 'job_title', user.job_title, 'text', false)}
     <label>${e(t('候補者を検索'))}<input type="search" data-user-search autocomplete="off" placeholder="${e(t('氏名・メールで検索'))}"></label>
@@ -190,6 +211,33 @@ export function departmentForm(department = {}, context) {
     ${dirSelectField('部署長', 'head_user_id', Object.fromEntries(people.map((person) => [person.id, person.name])), department.head_user_id ?? '', '未設定', 'data-user-select')}
     <p class="form-error" role="alert" hidden></p>
     <div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button><button class="button primary">${e(t('保存'))}</button></div>
+  </form>`;
+}
+
+export function userIdentityForm(person, { changing = false, input = 'sub', draft = null } = {}) {
+  const value = draft?.external_id ?? (changing ? person.identity?.external_id ?? '' : '');
+  const reason = draft?.reason ?? '';
+  return `<form id="user-identity-form" class="form-stack" data-id="${e(person.id)}" data-changing="${changing ? '1' : '0'}">
+    <div class="profile-summary"><strong>${e(person.name)}</strong><small>${e(person.email ?? '')}</small></div>
+    <label>${e(t('IdPの固有ID'))}<input name="external_id" type="text" maxlength="255" autocomplete="off" required autofocus value="${e(value)}"><small class="muted">${e(t(input === 'oid' ? 'Entra ID の oid' : 'IdP の sub'))}</small></label>
+    ${changing ? `<label>${e(t('理由（必須）'))}<textarea name="reason" required maxlength="500" rows="3">${e(reason)}</textarea></label>` : ''}
+    <p class="form-error" role="alert" hidden></p>
+    <div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button><button class="button primary">${e(t('次へ'))}</button></div>
+  </form>`;
+}
+
+export function userIdentityConfirm(person, { changing = false, external_id = '', reason = '' } = {}) {
+  return `<form id="user-identity-confirm" class="form-stack" data-id="${e(person.id)}" data-version="${e(person.version)}" data-changing="${changing ? '1' : '0'}">
+    <input type="hidden" name="external_id" value="${e(external_id)}">
+    <input type="hidden" name="reason" value="${e(reason)}">
+    <dl class="props">
+      <dt>${e(t('氏名'))}</dt><dd>${e(person.name)}</dd>
+      <dt>${e(t('メールアドレス'))}</dt><dd>${e(person.email ?? '')}</dd>
+      <dt>${e(t('固有ID'))}</dt><dd class="mono">${e(external_id)}</dd>
+    </dl>
+    ${changing ? `<p class="impact-box">${e(t('この利用者のログインはすべて終了します。'))}</p>` : ''}
+    <p class="form-error" role="alert" hidden></p>
+    <div class="form-actions"><button type="button" class="button secondary" data-action="user-identity-back">${e(t('戻る'))}</button><button class="button primary">${e(t('確定'))}</button></div>
   </form>`;
 }
 

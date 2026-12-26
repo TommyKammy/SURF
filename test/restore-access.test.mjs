@@ -1124,3 +1124,199 @@ test('every table deleted from in src or local SQL is classified in the central 
     assert.equal(DELETE_TABLE_POLICY[table]?.kind, 'deleted');
   }
 });
+
+async function buildIdentityFixture(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'surf-restore-identity-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const source = join(dir, 'source');
+  const backup = join(dir, 'backup');
+  const ledgerPath = join(dir, 'ledger.json');
+  const baseline = join(dir, 'baseline');
+  const issuer = 'https://idp.identity.test/oidc';
+  const old = {
+    agent: { issuer, subject: 'restore-old-agent' },
+    requester: { issuer, subject: 'restore-old-requester' },
+    manager: { issuer, subject: 'restore-old-manager' },
+  };
+  const next = {
+    agent: { issuer, subject: 'restore-old-requester' },
+    requester: { issuer, subject: 'restore-old-agent' },
+    manager: { issuer, subject: 'restore-new-manager' },
+  };
+  const app = await start({ persist: source });
+  try {
+    await app.db.batch(Object.entries(old).map(([id, value]) => app.db.prepare(
+      'UPDATE users SET issuer = ?, subject = ? WHERE id = ?').bind(value.issuer, value.subject, id)));
+  } finally {
+    await app.mf.dispose();
+  }
+  await createBackup({ source, destination: backup, label: 'identity fixture' });
+  await withPersistence(source, {}, async ({ db }) => {
+    await db.batch([
+      db.prepare("UPDATE users SET subject = 'restore-temp-swap' WHERE id = 'agent'"),
+      db.prepare('UPDATE users SET subject = ? WHERE id = ?').bind(next.requester.subject, 'requester'),
+      db.prepare('UPDATE users SET subject = ? WHERE id = ?').bind(next.agent.subject, 'agent'),
+      db.prepare('UPDATE users SET subject = ? WHERE id = ?').bind(next.manager.subject, 'manager'),
+    ]);
+  });
+  await exportAccessLedger({ source, out: ledgerPath });
+  await restoreBackup({ backup, target: baseline });
+  return { dir, source, backup, ledgerPath, baseline, data: join(baseline, 'data'), issuer, old, next };
+}
+
+test('restore access reapplies changed and swapped login identities without printing their values', async (t) => {
+  const fixture = await buildIdentityFixture(t);
+  const plan = await planAccessApply({
+    data: fixture.data, ledger: fixture.ledgerPath, actor: 'admin',
+  });
+  assert.equal(plan.identity_checked, true);
+  assert.ok(plan.counts.user_identities_updated >= 3);
+  assert.ok(plan.target_ids.changed_user_identities.includes('agent'));
+  assert.ok(plan.target_ids.changed_user_identities.includes('requester'));
+  assert.ok(plan.target_ids.changed_user_identities.includes('manager'));
+  const applied = await applyAccessApply({
+    data: fixture.data, ledger: fixture.ledgerPath, actor: 'admin', confirm: plan.plan_sha256,
+  });
+  assert.equal(applied.ok, true);
+  const rows = await withDataCopy(fixture.data, {}, async ({ db }) =>
+    (await db.prepare(`SELECT id,issuer,subject FROM users
+      WHERE id IN ('agent','requester','manager') ORDER BY id`).all()).results);
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, { issuer: row.issuer, subject: row.subject }])), fixture.next);
+  const resultText = await readFile(join(fixture.baseline, 'restore-access.json'), 'utf8');
+  const audits = await withDataCopy(fixture.data, {}, async ({ db }) =>
+    (await db.prepare("SELECT detail FROM operations WHERE action = 'restore.access.apply'").all()).results);
+  const output = JSON.stringify(plan) + resultText + JSON.stringify(audits);
+  for (const value of [
+    fixture.issuer,
+    fixture.old.agent.subject, fixture.old.requester.subject, fixture.old.manager.subject,
+    fixture.next.agent.subject, fixture.next.requester.subject, fixture.next.manager.subject,
+  ]) {
+    assert.equal(output.includes(value), false, value);
+  }
+});
+
+test('restore access accepts an older ledger without identity columns and reports that it cannot check links', async (t) => {
+  const fixture = await buildIdentityFixture(t);
+  const ledger = await writeLedger(fixture.ledgerPath, join(fixture.dir, 'ledgers'), 'old-format.json', (raw) => {
+    raw.tables.users.columns = raw.tables.users.columns
+      .filter(column => column !== 'issuer' && column !== 'subject');
+    for (const row of raw.tables.users.rows) {
+      delete row.issuer;
+      delete row.subject;
+    }
+  });
+  const plan = await planAccessApply({ data: fixture.data, ledger, actor: 'admin' });
+  assert.equal(plan.identity_checked, false);
+  assert.ok(JSON.stringify(plan).includes('この控えには紐付けがないため、紐付けは確認できない'));
+  assert.equal(plan.counts.user_identities_updated, 0);
+  const applied = await applyAccessApply({
+    data: fixture.data, ledger, actor: 'admin', confirm: plan.plan_sha256,
+  });
+  assert.equal(applied.ok, true);
+  const rows = await withDataCopy(fixture.data, {}, async ({ db }) =>
+    (await db.prepare(`SELECT id,issuer,subject FROM users
+      WHERE id IN ('agent','requester','manager') ORDER BY id`).all()).results);
+  assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, { issuer: row.issuer, subject: row.subject }])), fixture.old);
+  const resultText = await readFile(join(fixture.baseline, 'restore-access.json'), 'utf8');
+  for (const value of [fixture.issuer, fixture.old.agent.subject, fixture.old.requester.subject, fixture.old.manager.subject]) {
+    assert.equal(JSON.stringify(plan).includes(value), false, value);
+    assert.equal(resultText.includes(value), false, value);
+  }
+});
+
+test('restore access refuses a link held by a user absent from the ledger without changing data', async (t) => {
+  const fixture = await buildIdentityFixture(t);
+  const conflictLedger = await writeLedger(fixture.ledgerPath, join(fixture.dir, 'ledgers'), 'conflict.json', (raw) => {
+    raw.tables.users.rows = raw.tables.users.rows.filter(row => row.id !== 'requester');
+  });
+  const before = await targetFingerprint(fixture.data);
+  await assert.rejects(
+    () => planAccessApply({ data: fixture.data, ledger: conflictLedger, actor: 'admin' }),
+    (error) => {
+      assert.equal(error.code, 'RESTORE_ACCESS_IDENTITY_CONFLICT');
+      assert.ok(/紐付け/.test(error.message));
+      assert.equal(error.message.includes('restore-old'), false);
+      assert.equal(JSON.stringify(error.details ?? {}).includes('restore-old'), false);
+      return true;
+    },
+  );
+  await assert.rejects(
+    () => applyAccessApply({
+      data: fixture.data, ledger: conflictLedger, actor: 'admin', confirm: 'f'.repeat(64),
+    }),
+    (error) => error.code === 'RESTORE_ACCESS_IDENTITY_CONFLICT',
+  );
+  assert.deepEqual(await targetFingerprint(fixture.data), before);
+});
+
+test('restore access keeps changed SCIM external IDs, so the next synchronization cannot revive an old link', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'surf-restore-scim-identity-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  const source = join(dir, 'source');
+  const backup = join(dir, 'backup');
+  const ledger = join(dir, 'ledger.json');
+  const restored = join(dir, 'restored');
+  const scim = scimToken();
+  const issuer = 'https://idp.identity.test/oidc';
+  const company = { id: 'alpha', mode: 'locked',
+    oidc: { provider: 'okta', issuer, clientId: 'x' }, scim: { ...scim.config, linkOidc: true } };
+  const run = async (persist, callback) => {
+    const app = await start({ persist, company });
+    try {
+      return await callback(app, async (method, path, body) => {
+        const response = await fetch(app.url.origin + '/api/v1/scim/v2/' + path, {
+          method,
+          headers: { authorization: 'Bearer ' + scim.token,
+            accept: 'application/scim+json', 'content-type': 'application/scim+json' },
+          body: JSON.stringify(body),
+        });
+        const text = await response.text();
+        assert.ok(response.ok, `${method} ${response.status} ${text}`);
+        return JSON.parse(text);
+      });
+    } finally {
+      await app.mf.dispose();
+    }
+  };
+  const patch = (path, value) => ({
+    schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
+    Operations: [{ op: 'replace', path, value }],
+  });
+  const links = async (db) => Object.fromEntries((await db.prepare(`SELECT s.user_name,s.external_id,u.issuer,u.subject
+    FROM surf_scim_users s JOIN users u ON u.id=s.user_id ORDER BY s.user_name`).all()).results
+    .map((row) => [row.user_name, [row.external_id, row.issuer, row.subject]]));
+  const ids = await run(source, async (app, call) => {
+    const created = {};
+    for (const name of ['one', 'two', 'three']) {
+      created[name] = (await call('POST', 'Users', {
+        schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: name, externalId: 'old-' + name,
+        name: { givenName: name, familyName: 'x' },
+        emails: [{ value: name + '@example.test', primary: true }], active: true,
+      })).id;
+    }
+    return created;
+  });
+  await createBackup({ source, destination: backup, label: 'scim identity' });
+  await run(source, async (app, call) => {
+    await call('PATCH', 'Users/' + ids.one, patch('externalId', 'parked'));
+    await call('PATCH', 'Users/' + ids.two, patch('externalId', 'old-one'));
+    await call('PATCH', 'Users/' + ids.one, patch('externalId', 'old-two'));
+    await call('PATCH', 'Users/' + ids.three, patch('externalId', 'new-three'));
+  });
+  await exportAccessLedger({ source, out: ledger, company: 'alpha' });
+  await restoreBackup({ backup, target: restored });
+  const args = { data: join(restored, 'data'), ledger, actor: 'admin', company: 'alpha' };
+  const plan = await planAccessApply(args);
+  assert.equal(plan.counts.scim_external_ids_updated, 3);
+  assert.equal(JSON.stringify(plan).includes('new-three'), false);
+  assert.equal((await applyAccessApply({ ...args, confirm: plan.plan_sha256 })).ok, true);
+  const expected = {
+    one: ['old-two', issuer, 'old-two'], two: ['old-one', issuer, 'old-one'],
+    three: ['new-three', issuer, 'new-three'],
+  };
+  await run(args.data, async (app, call) => {
+    assert.deepEqual(await links(app.db), expected);
+    await call('PATCH', 'Users/' + ids.three, patch('displayName', 'renamed'));
+    assert.deepEqual(await links(app.db), expected);
+  });
+});

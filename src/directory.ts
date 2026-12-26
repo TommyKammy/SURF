@@ -2,7 +2,12 @@ import { viewerClients } from './case-viewers.js';
 import { ticketParticipant } from './company.js';
 import { catalogRevisionCarryStatement, prepareCatalogRevisionCarry } from './catalog-revision-carry.js';
 import { choice, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
+import { noteWrite } from './audit-notes.js';
 import { commit, committed, replayed, rows, statement, type Context } from './store.js';
+import {
+  describeUserIdentity, identityInput, resolveUserIdentity, scimUsersTableExists,
+  userIdentityStatus, userManagedByScim,
+} from './user-identity.js';
 
 export const directoryId = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const roles = ['requester', 'agent', 'admin'] as const;
@@ -200,7 +205,7 @@ function mapDepartment(row: Row) {
   };
 }
 
-const userSelect = (withAssets = false) => `SELECT u.id,u.name,u.email,u.department,u.job_title,u.role,u.active,
+const userSelect = (withAssets = false) => `SELECT u.id,u.issuer,u.subject,u.name,u.email,u.department,u.job_title,u.role,u.active,
   ${withAssets ? '(SELECT count(*) FROM assets a WHERE a.assigned_user_id = u.id) AS asset_count,' : ''}
   u.manager_id,u.language,u.version,u.updated_at,u.authz_version,m.name AS manager_name,
   (SELECT COALESCE(json_group_array(json_object('id',g.id,'name',g.name)),'[]')
@@ -413,7 +418,8 @@ export async function userList(ctx: Context, url: URL) {
   const sync=ctx.company?.mode === 'demo' && ctx.company.entraLinks && Object.keys(ctx.company.entraLinks).length
     ? await statement(ctx,'SELECT COALESCE(MAX(revision),0) AS revision FROM surf_entra_runs').first<{revision:number}>() : null;
   return json({ users, items: users, truncated: result.length > 100,
-    ...(sync ? {entra:{company:ctx.company!.id,revision:sync.revision}} : {}) });
+    ...(sync ? {entra:{company:ctx.company!.id,revision:sync.revision}} : {}),
+    ...(ctx.company?.oidc ? { oidc: { input: identityInput(ctx.company.oidc) } } : {}) });
 }
 
 export async function userRead(ctx: Context, id: string) {
@@ -448,6 +454,9 @@ export async function userRead(ctx: Context, id: string) {
       WHERE a.assigned_user_id = ? ORDER BY a.updated_at DESC,a.asset_tag LIMIT 10`, ctx.actor.id, id)),
   ]);
   const user = mapUser(record);
+  const identity = ctx.company?.oidc && ctx.actor.role === 'admin'
+    ? await describeUserIdentity(ctx.db, ctx.company, record, ctx.actor.id)
+    : null;
   return json({
     user,
     groups: groups.map((group) => ({ id: group.id, name: group.name, active: Number(group.active) === 1 })),
@@ -459,6 +468,7 @@ export async function userRead(ctx: Context, id: string) {
     approval_history: history,
     asset_count: assets[0]?.total ?? 0,
     assets: assets.map(({ total, ...asset }) => asset),
+    ...(identity ? { identity } : {}),
   });
 }
 
@@ -536,7 +546,7 @@ function userBodyGroups(body: Record<string, unknown>) {
 export async function userCreate(ctx: Context) {
   requireAdmin(ctx);
   const body = await jsonInput(ctx.request, ['name', 'title', 'email', 'department', 'department_id', 'job_title', 'jobTitle',
-    'job', 'role', 'manager_id', 'managerId', 'manager', 'active', 'status', 'group_ids', 'groupIds']);
+    'job', 'role', 'manager_id', 'managerId', 'manager', 'active', 'status', 'group_ids', 'groupIds', 'external_id']);
   const nameInput = alias(body, ['name', 'title']);
   if (!nameInput.present) invalid('氏名を入力してください。');
   const name = field(nameInput.value, '氏名', 80);
@@ -559,29 +569,49 @@ export async function userCreate(ctx: Context) {
   const groupInput = userBodyGroups(body);
   const groupIds = groupInput.present ? idList(groupInput.value, 'グループ') : [];
   const departmentTitleValue = department?.title ?? null;
-  const input = [name, mail, departmentTitleValue, jobTitle, role, active, managerValue, groupIds];
+  const externalInput = body.external_id;
+  const hasExternal = externalInput !== undefined && externalInput !== null && externalInput !== '';
+  let resolvedIdentity: ReturnType<typeof resolveUserIdentity> | null = null;
+  if (hasExternal) {
+    if (!ctx.company?.oidc) {
+      invalid('この会社では OIDC が設定されていないため、IdP の固有IDを指定できません。');
+    }
+    resolvedIdentity = resolveUserIdentity(ctx.company.oidc, externalInput);
+  }
+  const input = [name, mail, departmentTitleValue, jobTitle, role, active, managerValue, groupIds,
+    ...(resolvedIdentity ? [resolvedIdentity.externalId] : [])];
+  const legacyInput = (target: string) => [target, name, mail, departmentTitleValue, jobTitle, role, active,
+    managerValue, groupIds, ...(resolvedIdentity ? [resolvedIdentity.externalId] : [])];
   const replay = async (receipt: Awaited<ReturnType<typeof replayed>>) => {
     const row = receipt ? await userRecord(ctx, receipt.targetId) : null;
     return json({ ...receipt, user: row ? mapUser(row) : null });
   };
-  const prior = await replayed(ctx, 'user.create', input,
-    (target) => [target, name, mail, departmentTitleValue, jobTitle, role, active, managerValue, groupIds]);
+  const prior = await replayed(ctx, 'user.create', input, legacyInput);
   if (prior) return replay(prior);
   let managerId: string | null = null;
   if (managerValue) managerId = String((await managerRecord(ctx, managerValue, '')).id);
   await activeGroupStates(ctx, groupIds);
   const duplicate = await statement(ctx, `SELECT 1 FROM users WHERE lower(email) = lower(?)`, mail).first();
   if (duplicate) {
-    const late = await replayed(ctx, 'user.create', input,
-      (target) => [target, name, mail, departmentTitleValue, jobTitle, role, active, managerValue, groupIds]);
+    const late = await replayed(ctx, 'user.create', input, legacyInput);
     if (late) return replay(late);
     throw new HttpError(409, 'EMAIL_TAKEN', 'このメールアドレスは登録済みです。');
+  }
+  if (resolvedIdentity) {
+    const taken = await statement(ctx, `SELECT 1 FROM users WHERE issuer = ? AND subject = ?`,
+      resolvedIdentity.issuer, resolvedIdentity.subject).first();
+    if (taken) {
+      const late = await replayed(ctx, 'user.create', input, legacyInput);
+      if (late) return replay(late);
+      throw new HttpError(409, 'IDENTITY_TAKEN', 'この固有IDは別の利用者に設定されています。');
+    }
   }
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const detail = {
     after: { name, email: mail, department: departmentTitleValue, job_title: jobTitle,
-      role, active, manager_id: managerId, group_ids: groupIds },
+      role, active, manager_id: managerId, group_ids: groupIds,
+      ...(resolvedIdentity ? { external_id: resolvedIdentity.externalId } : {}) },
   };
   let result;
   try {
@@ -589,15 +619,18 @@ export async function userCreate(ctx: Context) {
       action: 'user.create', target: id,
       input,
       gate: `SELECT 1 FROM users viewer WHERE viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
-        AND NOT EXISTS (SELECT 1 FROM users x WHERE lower(x.email) = lower(?))`,
-      gateArgs: [ctx.actor.id, mail],
+        AND NOT EXISTS (SELECT 1 FROM users x WHERE lower(x.email) = lower(?))
+        ${resolvedIdentity ? 'AND NOT EXISTS (SELECT 1 FROM users x WHERE x.issuer = ? AND x.subject = ?)' : ''}`,
+      gateArgs: [ctx.actor.id, mail,
+        ...(resolvedIdentity ? [resolvedIdentity.issuer, resolvedIdentity.subject] : [])],
       detail: '?', detailArgs: [JSON.stringify(detail)],
       write: (event, at) => [
         ...(department?.create ? [ensureDepartment(ctx, event, at, department.title)] : []),
         statement(ctx, `INSERT INTO users(id,issuer,subject,name,role,department,active,email,job_title,
           manager_id,language,version,updated_at)
           SELECT ?,?,?,?,?,?,?,?,?,?, 'ja',1,? WHERE ${committed}`,
-        id, 'urn:surf:local', id, name, role, departmentTitleValue, active ? 1 : 0,
+        id, resolvedIdentity?.issuer ?? 'urn:surf:local',
+        resolvedIdentity?.subject ?? id, name, role, departmentTitleValue, active ? 1 : 0,
         mail, jobTitle, managerId, at, event),
         ...groupIds.map((groupId) => statement(ctx, `INSERT INTO memberships(user_id,group_id)
           SELECT ?,? WHERE ${committed}`, id, groupId, event)),
@@ -606,9 +639,13 @@ export async function userCreate(ctx: Context) {
       ],
     });
   } catch (err) {
+    if (resolvedIdentity && String(err).includes('users.issuer')) {
+      const late = await replayed(ctx, 'user.create', input, legacyInput);
+      if (late) return replay(late);
+      throw new HttpError(409, 'IDENTITY_TAKEN', 'この固有IDは別の利用者に設定されています。');
+    }
     if (err instanceof HttpError && err.status === 409) {
-      const late = await replayed(ctx, 'user.create', input,
-        (target) => [target, name, mail, departmentTitleValue, jobTitle, role, active, managerValue, groupIds]);
+      const late = await replayed(ctx, 'user.create', input, legacyInput);
       if (late) return replay(late);
     }
     throw err;
@@ -916,6 +953,95 @@ export async function userUpdate(ctx: Context, id: string) {
     userImpactData(ctx, id),
   ]);
   return json({ ...result, user: row ? mapUser(row) : null, impact: latest });
+}
+
+export async function userIdentityUpdate(ctx: Context, id: string) {
+  requireAdmin(ctx);
+  id = targetId(id);
+  if (id === 'surf-assist') forbidden();
+  if (id === ctx.actor.id) forbidden();
+  const body = await jsonInput(ctx.request, ['version', 'external_id', 'reason']);
+  const oidc = ctx.company?.oidc;
+  if (!oidc) {
+    invalid('この会社では OIDC が設定されていないため、ログインの紐付けを変更できません。');
+  }
+  if (body.external_id === undefined || body.external_id === null || body.external_id === '') {
+    invalid('IdPの固有IDを入力してください。');
+  }
+  const identity = resolveUserIdentity(oidc, body.external_id);
+  let reason: string | null = null;
+  if (body.reason !== undefined && body.reason !== null && body.reason !== '') {
+    if (typeof body.reason !== 'string') invalid('理由を入力してください。');
+    reason = field(body.reason, '理由', 500);
+  }
+  const version = versionInput(body.version);
+  const input = [id, version, identity.externalId, reason];
+  const response = async (receipt: Awaited<ReturnType<typeof replayed>> | Awaited<ReturnType<typeof commit>>) => {
+    const row = await userRecord(ctx, id);
+    const identityView = row && ctx.company?.oidc
+      ? await describeUserIdentity(ctx.db, ctx.company, row, ctx.actor.id)
+      : null;
+    return json({ ...receipt, user: row ? mapUser(row) : null,
+      ...(identityView ? { identity: identityView } : {}) });
+  };
+  const prior = await replayed(ctx, 'user.identity.update', input);
+  if (prior) return response(prior);
+  const current = await userRecord(ctx, id);
+  if (!current) missing();
+  const status = userIdentityStatus(ctx.company, current.issuer);
+  if (status !== 'unlinked' && !reason) {
+    invalid('ログインの紐付けを変更する理由を入力してください。');
+  }
+  if (current.issuer === identity.issuer && current.subject === identity.subject) {
+    const late = await replayed(ctx, 'user.identity.update', input);
+    if (late) return response(late);
+    invalid('ログインの固有IDは変更されていません。');
+  }
+  if (await userManagedByScim(ctx.db, ctx.company, id)) {
+    throw new HttpError(409, 'SCIM_MANAGED',
+      'SCIM で管理しているため、IdP 側で変更して SCIM で同期してください。');
+  }
+  const duplicate = await statement(ctx, `SELECT 1 FROM users
+    WHERE id != ? AND issuer = ? AND subject = ?`,
+  id, identity.issuer, identity.subject).first();
+  if (duplicate) throw new HttpError(409, 'IDENTITY_TAKEN', 'この固有IDは別の利用者に設定されています。');
+  const scimGate = ctx.company?.scim && await scimUsersTableExists(ctx.db)
+    ? `AND NOT EXISTS (SELECT 1 FROM surf_scim_users s WHERE s.user_id = u.id AND s.deleted_at IS NULL)`
+    : '';
+  const before = status === 'unlinked' ? null : { issuer: current.issuer, subject: current.subject };
+  const after = { issuer: identity.issuer, subject: identity.subject };
+  const detail = { before, after, ...(reason ? { reasonRecorded: true } : {}) };
+  let result;
+  try {
+    // The reason rule and the audited "before" depend on the link read above,
+    // so the write also requires that this link is unchanged.
+    result = await commit(ctx, {
+      action: 'user.identity.update', target: id, input,
+      gate: `SELECT 1 FROM users u
+        JOIN users viewer ON viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
+        WHERE u.id = ? AND u.id != viewer.id AND u.id <> 'surf-assist'
+        AND u.issuer = ? AND u.subject = ?
+        ${version === null ? '' : 'AND u.version = ?'}
+        AND NOT EXISTS (SELECT 1 FROM users x WHERE x.id != u.id AND x.issuer = ? AND x.subject = ?)
+        ${scimGate}`,
+      gateArgs: [ctx.actor.id, id, String(current.issuer), String(current.subject),
+        ...(version === null ? [] : [version]), identity.issuer, identity.subject],
+      detail: '?', detailArgs: [JSON.stringify(detail)],
+      write: (event, at) => [
+        statement(ctx, `UPDATE users SET issuer = ?, subject = ?, updated_at = ?, version = version + 1
+          WHERE id = ? AND ${committed}`, identity.issuer, identity.subject, at, id, event),
+        statement(ctx, `DELETE FROM local_sessions WHERE user_id = ? AND ${committed}`, id, event),
+        ...noteWrite(ctx, event, at, reason),
+      ],
+    });
+  } catch (err) {
+    if (String(err).includes('UNIQUE constraint failed') &&
+        (String(err).includes('users.issuer') || String(err).includes('users.subject'))) {
+      throw new HttpError(409, 'IDENTITY_TAKEN', 'この固有IDは別の利用者に設定されています。');
+    }
+    throw err;
+  }
+  return response(result);
 }
 
 async function groupRecord(ctx: Context, id: string) {
