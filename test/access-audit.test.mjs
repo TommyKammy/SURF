@@ -201,7 +201,8 @@ test('company approver-only, external cases, SCIM failures and channel replies r
 
   const caseKey = 'surf_ext_v1_' + randomBytes(32).toString('hex');
   const caseGrant = {
-    company: 'alpha', client: 'desk', source: 'monitor', mode: 'machine', coverage: 'group',
+    company: 'alpha', client: 'desk', source: 'monitor', purpose: 'monitoring',
+    mode: 'machine', coverage: 'group',
     groups: ['helpdesk'], scopes: ['incident.read'], enabled: true, expiresAt: Date.now() + 300000,
   };
   const caseSite = await launch(t, {

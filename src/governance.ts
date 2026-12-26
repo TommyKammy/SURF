@@ -1592,6 +1592,68 @@ async function overview(ctx: Context) {
   });
 }
 
+async function externalReturns(ctx: Context, url: URL) {
+  if (!ctx.company) missing();
+  const access = await readContext(ctx);
+  const keys = [...url.searchParams.keys()];
+  if (new Set(keys).size !== keys.length || keys.some(key => !['target', 'before'].includes(key))) {
+    invalid('検索条件を確認してください。');
+  }
+  const target = url.searchParams.get('target') ?? '';
+  if (!uuid.test(target)) invalid('対象IDを確認してください。');
+  // Position of the last row already shown: its time and correlation ID.
+  const before = url.searchParams.get('before');
+  const position = before === null ? null
+    : /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)_([a-f0-9-]{36})$/.exec(before);
+  if (before !== null && !position) invalid('続きの位置を確認してください。');
+  const window = auditorLogWindow(access.grant);
+  // A service request is returned under its request ID, while staff mostly see
+  // the ID of its ticket. Accept either, or a real return would look absent.
+  const found = await rows<Row>(statement(ctx, `WITH hits AS (
+      SELECT correlation_id,kind FROM surf_external_targets
+      WHERE target_id=?1 OR target_id IN (SELECT id FROM catalog_requests WHERE ticket_id=?1)
+    )
+    SELECT occurred_at,kind,entry,operation,client_id,
+      purpose,viewer_id,viewer_name,correlation_id
+    FROM (
+      SELECT strftime('%Y-%m-%dT%H:%M:%fZ', a.occurred_at, 'unixepoch') AS occurred_at,
+        t.kind AS kind,'case' AS entry,a.operation AS operation,a.client_id AS client_id,
+        a.purpose AS purpose,a.viewer_id AS viewer_id,u.name AS viewer_name,
+        a.correlation_id AS correlation_id
+      FROM hits t
+      JOIN surf_case_reads a ON a.correlation_id=t.correlation_id
+      LEFT JOIN users u ON u.id=a.viewer_id
+      UNION ALL
+      SELECT strftime('%Y-%m-%dT%H:%M:%fZ', a.occurred_at, 'unixepoch'),
+        t.kind,'proposal',a.operation,a.client_id,a.purpose,NULL,NULL,a.correlation_id
+      FROM hits t JOIN surf_proposal_access a ON a.correlation_id=t.correlation_id
+      UNION ALL
+      SELECT strftime('%Y-%m-%dT%H:%M:%fZ', a.occurred_at, 'unixepoch'),
+        t.kind,'draft',a.operation,a.client_id,a.purpose,NULL,NULL,a.correlation_id
+      FROM hits t JOIN surf_draft_access a ON a.correlation_id=t.correlation_id
+    ) returns
+    WHERE occurred_at >= ?2 AND occurred_at <= ?3
+      AND (?4 IS NULL OR (occurred_at,correlation_id) < (?4,?5))
+    ORDER BY occurred_at DESC,correlation_id DESC
+    LIMIT 101`, target, window.from, window.to, position?.[1] ?? null, position?.[2] ?? null));
+  const items = found.slice(0, 100).map((row) => ({
+    occurred_at: row.occurred_at,
+    kind: row.kind,
+    entry: row.entry,
+    operation: row.operation,
+    client_id: row.client_id,
+    purpose: row.purpose ?? null,
+    viewer_id: row.viewer_id ?? null,
+    viewer_name: row.viewer_name ?? null,
+    correlation_id: row.correlation_id,
+  }));
+  await recordRead(ctx, access, 'governance.external-returns.read', 'external_return',
+    target, window.from, window.to, { count: items.length, more: found.length > 100 });
+  const last = found.length > 100 ? items[99] : null;
+  return json({ items, more: last !== null,
+    next: last ? `${last.occurred_at}_${last.correlation_id}` : null });
+}
+
 export function governanceRoute(
   ctx: Context, url: URL,
 ): Response | Promise<Response> | undefined {
@@ -1643,6 +1705,9 @@ export function governanceRoute(
   if (collection === 'restore' && id === 'verify' && parts.length === 2 && method === 'POST') {
     return restoreVerify(ctx);
   }
+  if (collection === 'external-returns' && parts.length === 1 && method === 'GET') {
+    return externalReturns(ctx, url);
+  }
   return undefined;
 }
 
@@ -1660,4 +1725,5 @@ export const governanceApiRoutes = Object.freeze([
   'GET /api/v1/governance/retention',
   'GET /api/v1/governance/restore',
   'POST /api/v1/governance/restore/verify',
+  'GET /api/v1/governance/external-returns',
 ]);

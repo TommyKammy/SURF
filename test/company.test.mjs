@@ -460,7 +460,7 @@ test('Chrome keeps user roles separate across ports and rechecks an open auditor
 
 test('case audit data and the restored installation preserve scope without storing credentials',async t=>{
   const dir=await temporary(t), source=dir+'/source',target=dir+'/restore';
-  const grant={company:'alpha',client:'desk',source:'monitor',mode:'machine',groups:['helpdesk'],
+  const grant={company:'alpha',client:'desk',source:'monitor',purpose:'monitoring',mode:'machine',groups:['helpdesk'],
     scopes:['incident.read'],coverage:'group',enabled:true,expiresAt:Date.now()+300000};
   const settings={caseClients:[await issueCaseClient(grant,20,dir+'/demo.key')],intake:true};
   const key=await readFile(dir+'/demo.key','utf8');

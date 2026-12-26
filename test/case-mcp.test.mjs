@@ -329,7 +329,7 @@ test('closing the issuing session after selection denies the pending response at
       if (!req.headers.has('x-surf-viewer')) return worker.fetch(req,env,ctx);
       const DB={withSession(mode) {
         const db=env.DB.withSession(mode);
-        return {prepare(sql) {
+        return {batch:stmts=>db.batch(stmts),prepare(sql) {
           const stmt=db.prepare(sql);
           if (!sql.startsWith('WITH allowed')) return stmt;
           return {bind(...args) {return {async first(column) {

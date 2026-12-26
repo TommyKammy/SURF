@@ -13,7 +13,7 @@ npm run build
 umask 077
 mkdir -p .local
 D="$(mktemp -d .local/proposal-trial.XXXXXXXX)"
-node local/case-client.mjs alpha watch-job watch linked helpdesk proposal.create,proposal.read,incident.read 2027-01-15T00:00:00Z 30 "$D/watch.key" > "$D/clients.json"
+node local/case-client.mjs alpha watch-job watch linked helpdesk proposal.create,proposal.read,incident.read intake 2027-01-15T00:00:00Z 30 "$D/watch.key" > "$D/clients.json"
 SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_INTAKE=1 SURF_PROPOSAL_INTAKE=open \
   SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_PERSIST="$D/data" SURF_PORT=8811 \
   SURF_ENVIRONMENT=development node local/start.mjs
@@ -21,6 +21,7 @@ SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_INTAKE=1 SURF_PROPOSAL_INTAKE=
 
 - `demo` は合成アカウントで確認画面を試すための構成。利用者の画面に入れない `locked` でも、有効な会社設定があれば機械用の受付・照合は動作する。人の確認経路を用意する前に実運用の受付を開けない。
 - `SURF_INTAKE=1` が前提。`SURF_PROPOSAL_INTAKE` は未設定または `off` で無効。`open` は新規受付可。`paused` は新規候補を503で拒否し、受領済みの再送照合、状態照会と人の引継ぎを維持する。設定変更後は会社単位で再起動する。
+- クライアントの `grant.purpose` は必須（`intake` など[許可された5値](../docs/external-api.md#外部への返却の監査)）。欠落・未知の値では起動しない。
 - 例は試験用に3権限をまとめている。通常は専用キーを新規発行し、送信だけなら `proposal.create`、候補の状態照合には `proposal.read`、許可範囲内の案件 ID と受付時刻が必要な場合だけ `incident.read` を付与する。同じ連携元の照合用クライアントには同じ `source` を設定する。`linked` で自分の連携元と対応付けた案件だけに絞る。既存集計・個票キーに権限を自動追加しない。
 - [鍵の保管・切替え・失効](company.md#個票照会api-v1) は個票と共通。クライアント ID と連携元を維持する。個票と候補で同じ利用先の直近60秒の利用枠を共有し、再試行も消費する。429 は60秒以上待機する。秘密鍵は権限0600のファイルに保存し、URL・引数・ログに入れない。
 
@@ -88,4 +89,4 @@ NODE
 
 新規受付の停止時は `paused` で再起動し、照合権限と引継ぎ用の画面を維持する。会社再起動時は再ログインが必要。再開は同じ DB と連携元で `open` に戻し、既存候補の照合後に新規送信を許可する。全経路の停止は `off`。鍵漏えい時は対象の検証値を外す。対応付けや操作履歴を消去して再開しない。
 
-監査退避の `proposalAccess` と `proposalReviews` で受領結果、相関 ID、確認者、入力の版・ハッシュ、確認時刻、期限を追跡する。業務操作の記録は `proposal.review`、`proposal.reject`、`ticket.create`。失効・却下後も外部参照を再利用しない。候補の本文と重複防止の記録は別表で保持し、自動削除はしない。保存期間、本文の消去手順、実際の依頼者の扱いは運用受入前に決める。
+監査退避の `proposalAccess` と `proposalReviews` で受領結果、相関 ID、確認者、入力の版・ハッシュ、確認時刻、期限を追跡する。`proposalAccess` には目的（`purpose`）が入り、返却した候補IDと応答に含めた案件IDは `surf_external_targets`（`externalTargets`）に同じバッチで記録する。[外部への返却の監査](../docs/external-api.md#外部への返却の監査)を参照。業務操作の記録は `proposal.review`、`proposal.reject`、`ticket.create`。失効・却下後も外部参照を再利用しない。以前の記録は目的NULLで対象IDがなく、後から補えない。候補の本文と重複防止の記録は別表で保持し、自動削除はしない。保存期間、本文の消去手順、実際の依頼者の扱いは運用受入前に決める。

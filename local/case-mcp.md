@@ -66,11 +66,11 @@ umask 077
 mkdir -p .local
 D="$(mktemp -d "$PWD/.local/lookup.XXXXXXXX")"
 echo "$D"
-node local/case-client.mjs alpha pilot-01 watch group helpdesk incident.read,request.read 2027-01-15T00:00:00Z 30 "$D/client.key" requester > "$D/clients.json"
+node local/case-client.mjs alpha pilot-01 watch group helpdesk incident.read,request.read user-support 2027-01-15T00:00:00Z 30 "$D/client.key" requester > "$D/clients.json"
 SURF_CASE_CLIENTS="$(cat "$D/clients.json")" SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=demo SURF_INTAKE=1 SURF_PERSIST="$D/data" SURF_PORT=8811 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
-生成した設定の `grant.mode` は `delegated`、`viewerId` は `requester`。本設定は本人ごとに異なるクライアントIDと鍵を使用する。`group` でも本人の案件閲覧権限を毎回検証する。連携元が確定した案件だけに絞る場合は `linked` にする。未割当、混在区分、代理、移管先が権限外の案件などは[個票の対象条件](../docs/external-api.md)も適用される。
+生成した設定の `grant.mode` は `delegated`、`viewerId` は `requester`。`grant.purpose` も必須で、ここでは `user-support`（利用者本人への状況の案内）を指定する。許可値は `user-support`、`desk-support`（担当者の対応の支援）、`monitoring`（監視）、`reporting`（集計・報告）、`intake`（起票・申請の受付）。欠落・未知の値は起動を止め、クライアントIDと不足内容を日本語で示す（鍵・ダイジェストは出さない）。本設定は本人ごとに異なるクライアントIDと鍵を使用する。`group` でも本人の案件閲覧権限を毎回検証する。連携元が確定した案件だけに絞る場合は `linked` にする。未割当、混在区分、代理、移管先が権限外の案件などは[個票の対象条件](../docs/external-api.md)も適用される。
 
 既存の会社で試す場合は管理者が既存の `SURF_CASE_CLIENTS` 配列に専用設定を追加する。機械用の鍵、集計キー、他の利用者の鍵との共用を避ける。鍵は専用ディレクトリに保持し、平文を引数、モデル、ログやチーム共有の設定に入れない。
 
@@ -109,6 +109,23 @@ mv "$HOME/Downloads/surf-pilot-01.json" "$D/viewer.json"
 
 `tools/list` に上記の4件だけが出ることを確認し、閲覧できる案件IDで単件照会、または引数なしの `list_incidents` / `list_service_requests` で一覧照会を試す。Incidentは本人が作成し窓口が受付済みのもの、申請は本人が提出したものを使う。外部参照は[起票候補の確定](incident-proposals.md)または[本人による提出](request-drafts.md)で登録される。自動試験は `npm run build && SURF_ENVIRONMENT=development node --test test/case-mcp.test.mjs`。専用プロセスを自動で起動し、一時的な会社DBで両経路を比較する。
 
+## 監査と調べ方
+
+外部へ案件を返した記録は、操作者（クライアントID、本人照会では検証済みの利用者IDと画面・APIで利用者表から引く名前）、送信先（クライアントID）、目的、対象（種別とID）、相関ID、時刻を残す。件名、本文、氏名、外部参照の値、回答、鍵、ダイジェストは監査表・対象表に保存しない。目的はクライアント設定の `grant.purpose` で固定し、要求のヘッダーや検索条件から指定・上書きできない。
+
+|MCPツール|入口|kind|operation|
+|---|---|---|---|
+|`get_incident`|`case`|`incident`|`get`|
+|`get_service_request`|`case`|`request`|`get`|
+|`list_incidents`|`case`|`incident`|`list`|
+|`list_service_requests`|`case`|`request`|`list`|
+
+4つの外部返却はいずれも会社別DBで監査行と同じバッチ（1トランザクション）で対象IDを `surf_external_targets` に記録し、監査行が入らなければ対象も入れない。個票は返した全案件ID、起票候補は候補IDと応答に `incidentId` を含める時の案件ID、申請下書きは下書きIDと応答に `requestId` を含める時の申請IDを記録する。集計は個別案件を返さないため対象IDがなく、目的 `reporting` のみを `surf_report_reads` に記録する。拒否・0件・エラーにも認証済みクライアントの目的を残し、認証失敗行は目的NULL。
+
+管理者または有効な監査権限（許可期間 `log_from`〜`log_to` 内だけ）は `GET /api/v1/governance/external-returns?target=<UUID>`、または「監査ログ」の「外部への返却を調べる」欄で案件IDを検索できる。新しい順に最大100件と `more`、続きの位置 `next`（次の要求の `before` に渡す）、日時ISO、kind、入口（case/proposal/draft）、操作、クライアントID、目的、本人照会の利用者ID・名前、相関IDを返し、閲覧自体を `target_id` 付きで記録する。会社未設定環境はAPIが404、画面の欄は非表示。監査退避では `surf_report_reads` の `api` と各監査表に目的、`externalTargets` に対象が含まれる。
+
+**以前の記録には対象と目的がなく、後から補えない。** 旧行の `purpose` はNULLで、過去の対象IDへ復元できない。移行は各 `SURF_CASE_CLIENTS` の `grant.purpose` を追加し、上記CLIの権限の後ろへ目的を追加してから起動する。会社DBの次回起動で `local-external-returns-v1` が適用され、既存行はそのまま残る。
+
 ## 障害対応と停止
 
 |表示|対応|
@@ -123,6 +140,6 @@ mv "$HOME/Downloads/surf-pilot-01.json" "$D/viewer.json"
 
 一覧の正常0件は `isError` が付かず `items: []`、`nextCursor: null` を返す。タイムアウト、利用枠超過、503、リダイレクト、過大・不正な応答は `isError: true` と上記のコードになり、0件と区別できる。
 
-標準エラーにはツール名、クライアントID、結果、件数、処理時間、相関IDの6項目だけを出す。一覧成功時は `result` が `ok`（1件以上）または `empty`（0件）、`count` が返却件数。単件は `found` / `empty`。トークン、鍵、本文、回答、カーソル、案件ID、検索条件の生値は出さない。SURF側は `surf_case_reads` に本人IDを含む照会監査（一覧は `operation='list'`）を記録する。SURFの相関IDを受け取れなかった場合はアダプター側で発行し、SURFに到達したとは判断しない。
+標準エラーにはツール名、クライアントID、結果、件数、処理時間、相関IDの6項目だけを出す。一覧成功時は `result` が `ok`（1件以上）または `empty`（0件）、`count` が返却件数。単件は `found` / `empty`。トークン、鍵、本文、回答、カーソル、案件ID、検索条件の生値は出さない。SURF側は `surf_case_reads` に本人IDと目的を含む照会監査（一覧は `operation='list'`）と返却対象IDを記録する。SURFの相関IDを受け取れなかった場合はアダプター側で発行し、SURFに到達したとは判断しない。
 
 クライアントのMCP登録を停止すればアダプターだけを切り離せる。通常のSURF画面とHTTP照会は継続する。本人が「失効」を押すかログアウトすると、その確認ファイルからの照会は停止する。再発行は前のファイルとカーソルを無効にする。会社の再起動時も再発行が必要。利用終了時は秘密ファイルを削除し、必要に応じ管理者が専用クライアントを無効化する。

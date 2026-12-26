@@ -900,6 +900,10 @@ meter { width: 100%; min-height: 20px; accent-color: var(--ui-accent); }
 /* Wide tables in narrow panes become one block per row, each value
    led by its column name, instead of scrolling sideways. */
 .stack-table { overflow-wrap: anywhere; }
+.external-returns > summary { cursor: pointer; font-weight: 600; }
+.external-returns-table { overflow-wrap: break-word; }
+.external-returns-table th { word-break: keep-all; }
+.external-returns-table .mono { overflow-wrap: anywhere; }
 @container (max-width: 600px) {
   .stack-table, .stack-table tbody { display: block; }
   .stack-table thead { display: none; }

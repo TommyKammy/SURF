@@ -63,6 +63,9 @@ async function auditRecords(db) {
     records.draftDecisions = (await db.prepare(`SELECT id,client_id,source,item_id,revision,external_fields,
       initial_hash,created_at,expires_at,decision_event,review_id,submitted_revision,request_id FROM surf_request_drafts`).all()).results;
   }
+  if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_external_targets'").first()) {
+    records.externalTargets = (await db.prepare('SELECT * FROM surf_external_targets').all()).results;
+  }
   return {policy,records};
 }
 

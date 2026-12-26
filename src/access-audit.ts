@@ -50,7 +50,7 @@ export const ACCESS_ROUTE_WORDS = Object.freeze({
     'ServiceProviderConfig', 'summary', 'incidents', 'requests', 'catalog-items', 'request-drafts',
     'incident-proposals', 'entra', 'gaps', 'reply-effect', 'reply-quality', 'monitor', 'improvement',
     'shadow', 'assist-quality', 'monthly', 'retry', 'scan', 'recipients', 'auditors', 'revoke', 'snapshot',
-    'decisions', 'complete', 'retention', 'restore', 'verify', 'inbox', 'conflicts', 'schedule', 'result',
+    'decisions', 'complete', 'retention', 'restore', 'verify', 'external-returns', 'inbox', 'conflicts', 'schedule', 'result',
     'backout', 'audit', 'impacts', 'contracts', 'relations', 'assign', 'assignment', 'tickets', 'unlink',
     'suggest', 'renewals', 'preview', 'queues', 'article-drafts', 'article-reviews', 'reviewers',
     'articles', 'versions', 'notification-destinations', 'deliveries', 'process', 'events', 'attempts',

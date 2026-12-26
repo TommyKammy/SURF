@@ -177,8 +177,8 @@ export async function externalSummary(db: D1DatabaseSession, company: Company | 
   if (request.method !== 'GET' || new URL(request.url).search) forbidden();
   // Admission and its audit receipt are one conditional write. Retries use
   // new correlation IDs and count towards the same rolling quota.
-  const receipt = await db.prepare(`INSERT INTO surf_report_reads(id,occurred_at,client_id)
-    SELECT ?,unixepoch(),? WHERE ${live} AND
+  const receipt = await db.prepare(`INSERT INTO surf_report_reads(id,occurred_at,client_id,purpose)
+    SELECT ?,unixepoch(),?,'reporting' WHERE ${live} AND
       (SELECT count(*) FROM surf_report_reads WHERE client_id=? AND occurred_at > unixepoch()-60) < ?`)
     .bind(correlation,client.id,company.id,company.run,client.expiresAt,client.id,client.perMinute).run();
   if (receipt.meta.changes !== 1) {

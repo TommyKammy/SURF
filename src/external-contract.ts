@@ -2,6 +2,9 @@
 // Callers must supply verified server-side grants and fresh business ACL results.
 import { HttpError, invalid, uuid } from './http.js';
 import { incidentStates } from './incident-workflow.js';
+import { externalPurposes, isExternalPurpose, type ExternalPurpose } from './external-purposes.js';
+
+export { externalPurposes };
 
 export const externalOperations = [
   ['GET', 'incidents', 'incident.read'],
@@ -88,6 +91,7 @@ export type Grant = {
   company: string;
   client: string;
   source: string;
+  purpose: ExternalPurpose;
   mode: 'machine' | 'delegated';
   viewerId?: string;
   coverage: 'linked' | 'group';
@@ -107,7 +111,7 @@ export type Viewer = {
 // The entry point must bind the viewer to the client, company and current
 // user, independently of request parameters. Delegation never falls back.
 export function permits(grant: Grant, scope: Scope, company: string, viewer: Viewer | null, now: number) {
-  if (grant.enabled !== true || grant.company !== company || ![company,grant.client,grant.source].every(identifier)
+  if (!grant || !isExternalPurpose(grant.purpose) || grant.enabled !== true || grant.company !== company || ![company,grant.client,grant.source].every(identifier)
       || !['group','linked'].includes(grant.coverage) || !Array.isArray(grant.groups) || !grant.groups.length
       || !Number.isSafeInteger(now) || !Number.isSafeInteger(grant.expiresAt) || grant.expiresAt <= now
       || !externalOperations.some(op => op[2] === scope) || !Array.isArray(grant.scopes)

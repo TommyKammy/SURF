@@ -141,7 +141,7 @@ export function project(row:Row, grant:Grant, kind:Kind, query:Query, viewer:Bou
 }
 
 const audit = `INSERT INTO surf_case_reads
-  (correlation_id,company,client_id,kind,operation,result,returned,occurred_at)`;
+  (correlation_id,company,client_id,kind,operation,result,returned,occurred_at,purpose)`;
 export async function externalCases(db:D1DatabaseSession, company:Company, request:Request,
   correlation:string, kind:Kind, id?:string) {
   const url = new URL(request.url);
@@ -154,7 +154,7 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
     // Authentication failures have their own bounded window, independent
     // of both the summary endpoint and the quota of authenticated readers.
     const attempt = await db.prepare(`${audit}
-      SELECT ?,?,NULL,?,?,CASE WHEN n<10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,0,unixepoch()
+      SELECT ?,?,NULL,?,?,CASE WHEN n<10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,0,unixepoch(),NULL
       FROM (SELECT count(*) n FROM surf_case_reads WHERE result IN ('CLIENT_INVALID','CLIENT_LIMIT')
         AND occurred_at>unixepoch()-60) WHERE n<=10 AND ${activeRun} RETURNING result`)
       .bind(correlation,company.id,kind,operation,...run).first<string>('result');
@@ -168,7 +168,7 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
   const {grant,perMinute} = client;
   const receipt = [correlation,company.id,grant.client,kind,operation];
   const readAudit=`INSERT INTO surf_case_reads
-    (correlation_id,company,client_id,kind,operation,viewer_id,result,returned,occurred_at)`;
+    (correlation_id,company,client_id,kind,operation,viewer_id,result,returned,occurred_at,purpose)`;
   let viewer:BoundViewer|null=null;
   try {
     await admitCase(db,company,grant,perMinute,correlation);
@@ -198,18 +198,25 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
     // the very statement that authorizes release. No snapshot goes into logs.
     const deadline = Math.min(grant.expiresAt, viewer?.expiresAt ?? grant.expiresAt,
       after?.until ?? grant.expiresAt);
-    const accepted = await db.prepare(`${readAudit} SELECT ?,?,?,?,?,?,'OK',?,unixepoch()
-      WHERE ${activeRun} AND ${clock}<? ${viewer?'AND EXISTS ('+validViewer+')':''} AND (${sql})=?`)
-      .bind(...receipt,viewer?.userId ?? null,items.length,...run,deadline,
-        ...(viewer?[viewer.client,viewer.userId,viewer.hash]:[]),...args,snapshot).run();
+    const [accepted] = await db.batch([
+      db.prepare(`${readAudit} SELECT ?,?,?,?,?,?,'OK',?,unixepoch(),?
+        WHERE ${activeRun} AND ${clock}<? ${viewer?'AND EXISTS ('+validViewer+')':''} AND (${sql})=?`)
+        .bind(...receipt,viewer?.userId ?? null,items.length,grant.purpose,...run,deadline,
+          ...(viewer?[viewer.client,viewer.userId,viewer.hash]:[]),...args,snapshot),
+      // Same transaction: IDs exist only together with their admitted read.
+      db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
+        SELECT ?,?,value,unixepoch() FROM json_each(?)
+        WHERE EXISTS (SELECT 1 FROM surf_case_reads WHERE correlation_id=? AND result='OK')`)
+        .bind(correlation,kind,JSON.stringify(items.map(item=>item.id)),correlation),
+    ]);
     if (accepted.meta.changes!==1) conflict();
     const envelope = {schemaVersion:1,correlationId:correlation,
       ...(viewer?{delegated:true,retrievedAt:new Date().toISOString()}: {})};
     return json(id ? {...envelope,...items[0]} : {...envelope,items,nextCursor});
   } catch (error) {
     const result = error instanceof HttpError ? error : new HttpError(503,'CASE_UNAVAILABLE','個票照会を利用できません。');
-    await db.prepare(`${readAudit} SELECT ?,?,?,?,?,?,?,0,unixepoch() WHERE ${activeRun}`)
-      .bind(...receipt,viewer?.userId ?? null,result.code,...run).run();
+    await db.prepare(`${readAudit} SELECT ?,?,?,?,?,?,?,0,unixepoch(),? WHERE ${activeRun}`)
+      .bind(...receipt,viewer?.userId ?? null,result.code,grant.purpose,...run).run();
     throw result;
   }
 }
