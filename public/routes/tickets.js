@@ -586,7 +586,9 @@ async function refreshAfterBulk(failedIds, success, successIds, signal, stillAct
   // cursor/expanded page stays in place; failed IDs not visible after the
   // refresh are pruned below and never mutated by a later bulk action.
   clearListRefresh();
-  const refresh = { key: listKey(query.user, query.search) };
+  let settleBulk;
+  const done = new Promise((resolve) => { settleBulk = resolve; });
+  const refresh = { key: listKey(query.user, query.search), done };
   const refreshStartSeq = listRevalidationSeq;
   postBulkRefresh = refresh;
   let refreshed = null;
@@ -597,6 +599,7 @@ async function refreshAfterBulk(failedIds, success, successIds, signal, stillAct
     throw error;
   } finally {
     if (postBulkRefresh === refresh) postBulkRefresh = null;
+    settleBulk();
   }
   if (!stillActive() || signal.aborted) return false;
   // A newer openDetail/revalidation owns the list now and may still have the
@@ -1390,52 +1393,113 @@ function scheduleCurrentListRefresh(signal, isCurrent, options = {}) {
   scheduleListRefresh(currentListQuery.user, currentListQuery.search, signal, isCurrent, options);
 }
 
+function focusAfterLoadMore(tickets, previousIds) {
+  const host = listHost();
+  const active = document.activeElement;
+  if (active && active !== document.body && active !== document.documentElement
+    && !host?.contains?.(active)) return;
+  const rows = Array.isArray(tickets) ? tickets : [];
+  let targetId = '';
+  if (rows.length) {
+    let index = Math.min(previousIds.size, rows.length - 1);
+    if (!previousIds.has(rows[index].id)) {
+      while (index > 0 && !previousIds.has(rows[index - 1].id)) index -= 1;
+      targetId = rows[index].id;
+    } else {
+      for (let next = index + 1; next < rows.length; next += 1) {
+        if (!previousIds.has(rows[next].id)) {
+          targetId = rows[next].id;
+          break;
+        }
+      }
+    }
+  }
+  if (targetId) {
+    const target = [...document.querySelectorAll('#main [data-row-id]')]
+      .find((element) => element.dataset.rowId === targetId)?.querySelector('[data-open]');
+    if (target) {
+      target.focus({ preventScroll: false });
+      return;
+    }
+  }
+  document.querySelector('#main [data-ticket-pagination] [data-action="ticket-load-more"]')?.focus();
+}
+
 async function loadMoreTickets(button) {
   const query = currentListQuery;
-  const cached = query ? cache.getList(query.user, query.search) : null;
-  const cursor = cached?.nextCursor;
-  if (!query || !cached || !cursor) return true;
+  if (!query) return true;
+  const cached = cache.getList(query.user, query.search);
+  if (cached && !cached.nextCursor) return true;
   const route = state.page;
-  const generation = cache.generation;
   const expected = filterKey(query.search);
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
   listRefreshing += 1;
   syncBulkUi();
-  try {
-    const search = new URLSearchParams(query.search);
-    search.set('cursor', cursor);
-    const data = await api(listPath(search), { signal: state.signal });
-    if (state.signal.aborted || state.loadingSession || state.page !== route
-      || currentListQuery !== query || cache.generation !== generation
-      || filterKey(query.search) !== expected) return true;
-    const latest = cache.getList(query.user, query.search) ?? cached;
-    const merged = cache.appendList(query.user, query.search, data);
-    const previousIds = new Set((latest.tickets ?? []).map((ticket) => ticket.id));
-    const appended = (data.tickets ?? []).filter((ticket) => !previousIds.has(ticket.id));
-    const host = document.querySelector('#main [data-ticket-list]');
-    if (host) {
-      host.innerHTML = view.ticketTable(merged.tickets, merged.truncated, selectedListId(),
-        { nextCursor: merged.nextCursor, bulk: query.user.role !== 'requester', selectedIds: [...bulkSelected] });
-      const meta = cache.getListMeta(query.user, query.search);
-      if (meta) rememberDisplayedPages(query.user, query.search, meta.pageCount);
-      indexDisplayedTickets(merged.tickets);
-      pruneAndSyncBulkUi();
-    }
-    const first = appended[0]
-      ? document.querySelector(`#main [data-row-id="${CSS.escape(appended[0].id)}"] [data-open]`)
-      : null;
-    if (first) first.focus({ preventScroll: false });
-    else document.querySelector('#main [data-ticket-pagination] [data-action="ticket-load-more"]')?.focus();
-  } catch (error) {
-    if (isAbort(error)) return true;
-    if (isAccessLost(error)) {
-      clearAccessLostList(route, generation, query, expected);
-      return true;
-    }
+  let shown = 1;
+  let stopped = false;
+  let generation = cache.generation;
+  let seq = listRevalidationSeq;
+  const restoreFailure = (error) => {
+    rememberDisplayedPages(query.user, query.search, shown);
     button.disabled = false;
     button.removeAttribute('aria-busy');
     notify(error.message);
+    if (stopped) scheduleCurrentListRefresh(state.signal, () => state.page === 'tickets', { quiet: true });
+  };
+  try {
+    // Both reloads also carry work beyond the list (the bulk result, the open
+    // detail), so wait for them rather than supersede them.
+    while (postBulkRefresh || listRevalidationAbort) {
+      await (postBulkRefresh ?? listRevalidationAbort).done;
+      if (state.signal.aborted || state.page !== route
+        || currentListQuery !== query || filterKey(query.search) !== expected
+        || authorizationKey(state.user) !== authorizationKey(query.user)) return true;
+    }
+    const meta = cache.getListMeta(query.user, query.search);
+    shown = Math.max(meta?.pageCount ?? 1, activeDisplayedPages(query.user, query.search));
+    // Reserve the next page before the request so an overtaking revalidation
+    // includes it too.
+    rememberDisplayedPages(query.user, query.search, shown + 1);
+    stopped = Boolean(listRefreshScheduled || listRefreshController);
+    clearListRefresh();
+    seq = ++listRevalidationSeq;
+    generation = cache.generation;
+    const stale = () => state.signal.aborted || state.loadingSession || state.page !== route
+      || currentListQuery !== query || filterKey(query.search) !== expected
+      || authorizationKey(state.user) !== authorizationKey(query.user)
+      || seq !== listRevalidationSeq;
+    const minRows = displayedTicketIndex.size;
+    let result;
+    for (let attempt = 1; ; attempt += 1) {
+      result = await fetchListPages(query.search, state.signal, {
+        minPages: shown + 1,
+        minRows,
+      });
+      if (stale()) return true;
+      if (cache.generation === generation) break;
+      if (attempt >= 3) {
+        restoreFailure(new Error(t('チケット一覧を確認できませんでした。再読み込みしてください。')));
+        return true;
+      }
+      generation = cache.generation;
+    }
+    const snapshot = captureListUi(query.user, query.search);
+    const previousIds = new Set(displayedTicketIndex.keys());
+    cache.setList(query.user, query.search, result.data, { pages: result.pages });
+    renderListData(result.data, query.user, query.search, snapshot);
+    focusAfterLoadMore(result.data.tickets, previousIds);
+  } catch (error) {
+    if (isAbort(error)) return true;
+    if (state.loadingSession || state.page !== route || currentListQuery !== query
+      || filterKey(query.search) !== expected
+      || authorizationKey(state.user) !== authorizationKey(query.user)
+      || seq !== listRevalidationSeq) return true;
+    if (isAccessLost(error)) {
+      clearAccessLostList(route, cache.generation, query, expected);
+      return true;
+    }
+    restoreFailure(error);
   } finally {
     listRefreshing = Math.max(0, listRefreshing - 1);
     syncBulkUi();
@@ -3000,10 +3064,12 @@ export async function openDetail(id) {
   const multiPageList = Boolean(listContext?.multiPage);
   const revalidationSeq = multiPageList ? ++listRevalidationSeq : 0;
   let revalidationController = null;
+  let settleRevalidation = () => {};
   let listSignal = state.signal;
   if (multiPageList) {
     listRevalidationAbort?.abort();
     revalidationController = new AbortController();
+    revalidationController.done = new Promise((resolve) => { settleRevalidation = resolve; });
     listRevalidationAbort = revalidationController;
     listSignal = AbortSignal.any([state.signal, revalidationController.signal]);
   }
@@ -3156,6 +3222,7 @@ export async function openDetail(id) {
       if (revalidationController && listRevalidationAbort === revalidationController) {
         listRevalidationAbort = null;
       }
+      settleRevalidation();
       if (sequence === detailSequence) detailRequest = null;
     }
   }
