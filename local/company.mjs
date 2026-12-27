@@ -5,7 +5,7 @@ export const marker = 'surf-organization-v1';
 const validId = /^[a-z][a-z0-9-]{1,31}$/;
 
 export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients, caseClients,
-  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput, scim: scimInput, scheduler: schedulerInput, monitor: monitorInput, oktaProvisioning: oktaProvisioningInput } = {}) {
+  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput, scim: scimInput, scheduler: schedulerInput, monitor: monitorInput, retention: retentionInput, oktaProvisioning: oktaProvisioningInput } = {}) {
   if (typeof id !== 'string' || !validId.test(id) || !['demo', 'locked'].includes(mode)) {
     throw new Error('Invalid SURF company or mode');
   }
@@ -115,7 +115,8 @@ export function companyOptions({ id, mode = 'locked', approvers = [], managerAlt
     throw new Error('Invalid SURF monitor settings: SURF_MONITOR and SURF_SCHEDULER keys must differ');
   }
   const oktaProvisioning = oktaProvisioningInput === undefined ? undefined : oktaProvisioningOptions(oktaProvisioningInput);
-  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), ...(scim ? { scim } : {}), ...(scheduler ? { scheduler } : {}), ...(monitor ? { monitor } : {}), ...(oktaProvisioning ? { oktaProvisioning } : {}), run: randomUUID() };
+  const retention = retentionInput === undefined ? undefined : retentionOptions(retentionInput);
+  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), ...(scim ? { scim } : {}), ...(scheduler ? { scheduler } : {}), ...(monitor ? { monitor } : {}), ...(retention ? { retention } : {}), ...(oktaProvisioning ? { oktaProvisioning } : {}), run: randomUUID() };
 }
 
 function keySetOptions(input, errorMessage) {
@@ -145,6 +146,27 @@ function monitorOptions(input, scheduler) {
   const normalized = keySetOptions(input, 'Invalid SURF monitor settings');
   if (!scheduler) throw new Error('Invalid SURF monitor settings: SURF_SCHEDULER is required');
   return normalized;
+}
+
+const retentionKinds = new Set([
+  'ticket', 'request', 'change', 'knowledge', 'asset', 'settings',
+  'draft', 'user', 'audit', 'record',
+]);
+
+function retentionOptions(input) {
+  const invalid = () => { throw new Error('Invalid SURF retention settings'); };
+  if (!input || typeof input !== 'object' || Array.isArray(input)
+      || Object.keys(input).some(key => key !== 'days')) invalid();
+  const { days } = input;
+  if (!days || typeof days !== 'object' || Array.isArray(days)) invalid();
+  const entries = Object.entries(days);
+  if (!entries.length) invalid();
+  const normalizedDays = {};
+  for (const [kind, value] of entries) {
+    if (!retentionKinds.has(kind) || !Number.isInteger(value) || value < 30 || value > 36500) invalid();
+    normalizedDays[kind] = value;
+  }
+  return { days: normalizedDays };
 }
 
 const scimFields = new Set(['provider','keys','perMinute','linkOidc','allowReactivation']);

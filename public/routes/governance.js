@@ -7,7 +7,7 @@
  */
 import { api, closeDetail, notify, setHash, showDetail, showDetailError, state, update } from '../core.js';
 import { submit } from '../submit.js';
-import { escape as e, t } from '../ui.js';
+import { escape as e, loadTranslationPart, t } from '../ui.js';
 import { localizeOperations } from '../operations-labels.js';
 
 const SNAPSHOT_TARGET_LIMIT = 200;
@@ -204,6 +204,7 @@ async function renderSupervisor(params, signal, ui) {
 
 export async function render() {
   const { params, signal } = state;
+  await loadTranslationPart('governance');
   const ui = await governanceUi();
   if (!canManageGovernance()) return renderSupervisor(params, signal, ui);
   const overview = await api('governance', { signal });

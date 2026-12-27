@@ -11,6 +11,7 @@ import {
 } from './backup-common.mjs';
 import { reportIsVerified, withDataCopy, withPersistence } from './backup-snapshot.mjs';
 import { checkCompany, companyOptions } from './company.mjs';
+import { runPrune } from './prune-common.mjs';
 
 export const ACCESS_LEDGER_FORMAT = 'surf-restore-access';
 export const ACCESS_LEDGER_VERSION = 1;
@@ -78,6 +79,9 @@ export const EXCLUDED_DELETE_TABLES = Object.freeze({
   surf_case_viewers: 'ログイン情報として適用時に削除する表',
   surf_oidc_sessions: 'ログイン情報として適用時に削除する表',
   surf_oidc_states: 'ログイン情報として適用時に削除する表',
+  integration_idp_sessions: 'ログイン情報として適用時に削除し、期限切れを保持処理で消す表',
+  integration_idp_assertions: 'ログイン情報として適用時に削除し、期限切れを保持処理で消す表',
+  retention_ends: '保持期間の数え始めを記録する内部台帳で、対象行の削除に合わせて消す表',
   surf_request_read_releases: '照会の再承認として控えに合わせて取消を適用する表',
   surf_scim_group_members: 'SCIMのグループ所属として控えに合わせて削除する表',
   surf_scim_groups: 'SCIMのグループとして控えに合わせて削除する表',
@@ -2099,6 +2103,27 @@ export async function applyAccessApply({
   return { ...result, applied_event_id: appliedResult.event_id };
 }
 
+export async function pruneAccessLedgers({
+  dir, days = 30, apply = false, now = Date.now(), hooks = {},
+} = {}) {
+  return runPrune({
+    dir, days, apply, now, hooks,
+    inspect: async (full, entry) => {
+      if (!entry.isFile()) return { excluded: true, reason: 'not-file' };
+      if (!entry.name.endsWith('.json')) return { excluded: true, reason: 'not-json' };
+      try {
+        const raw = JSON.parse(await readFile(full, 'utf8'));
+        validateLedger(raw);
+        const createdAt = Date.parse(raw.created_at);
+        if (!Number.isFinite(createdAt)) return { excluded: true, reason: 'invalid-date' };
+        return { createdAt, id: raw.sha256 };
+      } catch {
+        return { excluded: true, reason: 'ledger-invalid' };
+      }
+    },
+  });
+}
+
 function parseCli(argv) {
   const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : null;
   const start = command ? 1 : 0;
@@ -2163,8 +2188,17 @@ async function main() {
     console.log(JSON.stringify(result, null, 2));
     return;
   }
+  if (command === 'prune') {
+    const result = await pruneAccessLedgers({
+      dir: common(options.dir, '--dir'),
+      days: options.days === undefined ? 30 : options.days,
+      apply: options.apply === true,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
   throw new BackupError('COMMAND_INVALID',
-    '使い方: node local/restore-access.mjs export --source <data> --out <file> | plan --data <data> --ledger <file> --actor <id> | apply --data <data> --ledger <file> --actor <id> --confirm <sha256>');
+    '使い方: node local/restore-access.mjs export --source <data> --out <file> | plan --data <data> --ledger <file> --actor <id> | apply --data <data> --ledger <file> --actor <id> --confirm <sha256> | prune --dir <dir> [--days 30] [--apply]');
 }
 
 if (isMain(import.meta.url)) {

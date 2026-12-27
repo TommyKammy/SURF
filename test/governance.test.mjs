@@ -347,7 +347,7 @@ test('retention reports conditions and append-only guards without a delete path'
   const audit = retention.policies.find((policy) => policy.id === 'audit');
   const tickets = retention.policies.find((policy) => policy.id === 'ticket');
   assert.equal(audit.retention_days, 1825);
-  assert.equal(tickets.retention_days, 730);
+  assert.equal(tickets.retention_days, 1825);
   assert.equal(audit.deletion_api, false);
   assert.equal(audit.application_mutation, 'forbidden');
   assert.ok(retention.guards.some((guard) => guard.table === 'operations'

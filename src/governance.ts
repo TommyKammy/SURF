@@ -21,6 +21,10 @@ import {
 } from './store.js';
 import { reasonRecorded } from './audit-notes.js';
 import {
+  RETENTION_KINDS, START_RULES, TABLE_RETENTION, effectiveRetentionPolicy,
+  type RetentionKind, type RetentionPolicyRow,
+} from './retention.js';
+import {
   createBusinessCalendar, createSlaPolicies, evaluateSla, SlaConfigError,
   type BusinessCalendar, type SlaPolicyTable,
 } from './sla-calendar.js';
@@ -1074,94 +1078,73 @@ async function reviewCancel(ctx: Context, id: string) {
   return json({ ...(await reviewDetail(ctx, id)), ...result });
 }
 
-const retentionSources: Record<string, { table: string; time: string | null }[]> = {
-  audit: [
-    { table: 'operations', time: 'occurred_at' },
-    { table: 'access_events', time: 'occurred_at' },
-    { table: 'governance_access_events', time: 'occurred_at' },
-  ],
-  ticket: [
-    { table: 'tickets', time: 'created_at' },
-    { table: 'replies', time: 'created_at' },
-  ],
-  session: [{ table: 'local_sessions', time: null }],
-  restore: [{ table: 'restore_reports', time: 'generated_at' }],
-  governance: [
-    { table: 'governance_reviews', time: 'created_at' },
-    { table: 'governance_review_subjects', time: 'created_at' },
-    { table: 'governance_review_decisions', time: 'decided_at' },
-    { table: 'governance_review_events', time: 'occurred_at' },
-    { table: 'governance_review_completions', time: 'completed_at' },
-  ],
-};
-
 async function retentionReport(ctx: Context) {
   const access = await readContext(ctx);
   const window = auditorLogWindow(access.grant);
-  const policyRows = await rows<Row>(statement(ctx, `SELECT * FROM governance_retention_policies
-    ORDER BY retention_days,id`));
+  const policyRows = await rows<RetentionPolicyRow>(statement(ctx, `SELECT
+    id,label,retention_days,disposition,tables_json,basis,legal_status
+    FROM governance_retention_policies`));
+  const byId = new Map(policyRows.map((row) => [row.id, row]));
   const now = new Date();
-  const policies = [];
-  for (const policy of policyRows) {
-    const id = String(policy.id);
-    const sources = retentionSources[id] ?? [];
-    const cutoff = iso(now.getTime() - Number(policy.retention_days) * DAY_MS);
-    const tables = [];
-    let total = 0;
-    let eligible = 0;
-    let oldest: string | null = null;
-    let newest: string | null = null;
-    for (const source of sources) {
-      if (!safeTableName(source.table)) continue;
-      if (source.time === null) {
-        const count = await statement(ctx, `SELECT count(*) AS n FROM ${quoteIdent(source.table)}`)
-          .first<{ n: number }>();
-        const n = Number(count?.n ?? 0);
-        total += n;
-        tables.push({ table: source.table, count: n, oldest_at: null, newest_at: null, eligible: 0 });
-        continue;
-      }
-      const column = quoteIdent(source.time);
-      const range = access.grant
-        ? ` AND ${column} >= ? AND ${column} <= ?`
-        : '';
-      const args: Value[] = access.grant ? [window.from, window.to] : [];
-      const stat = await statement(ctx, `SELECT count(*) AS n,
-        min(${column}) AS oldest_at,max(${column}) AS newest_at,
-        sum(CASE WHEN ${column} < ? THEN 1 ELSE 0 END) AS eligible
-        FROM ${quoteIdent(source.table)}
-        WHERE 1 = 1${range}`, cutoff, ...args).first<Row>();
-      const n = Number(stat?.n ?? 0);
-      const e = Number(stat?.eligible ?? 0);
-      total += n;
-      eligible += e;
-      if (stat?.oldest_at && (!oldest || String(stat.oldest_at) < oldest)) oldest = String(stat.oldest_at);
-      if (stat?.newest_at && (!newest || String(stat.newest_at) > newest)) newest = String(stat.newest_at);
-      tables.push({
-        table: source.table,
-        count: n,
-        oldest_at: stat?.oldest_at ?? null,
-        newest_at: stat?.newest_at ?? null,
-        eligible: e,
-      });
-    }
-    policies.push({
-      id,
-      label: policy.label,
-      retention_days: policy.retention_days,
-      disposition: policy.disposition,
-      basis: policy.basis,
-      legal_status: policy.legal_status,
-      cutoff,
-      count: total,
-      eligible_for_disposition: eligible,
-      oldest_at: oldest,
-      newest_at: newest,
-      tables,
+
+  const latest = await statement(ctx, `SELECT occurred_at,detail FROM operations
+    WHERE action='retention.run' AND occurred_at <= ?
+    ORDER BY occurred_at DESC,event_id DESC LIMIT 1`, now.toISOString())
+    .first<{ occurred_at: string; detail: string }>();
+  let latestDetail: Row = {};
+  if (latest) {
+    try {
+      const parsed = JSON.parse(latest.detail);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) latestDetail = parsed;
+    } catch { /* unreadable detail is treated as uncounted */ }
+  }
+  const latestVisible = Boolean(latest) && (!access.grant || (
+    latest !== null && latest.occurred_at >= window.from && latest.occurred_at <= window.to));
+  const tablesByKind = new Map<string, string[]>();
+  for (const [table, entry] of Object.entries(TABLE_RETENTION)) {
+    const list = tablesByKind.get(entry.kind) ?? [];
+    list.push(table);
+    tablesByKind.set(entry.kind, list);
+  }
+
+  const policies = RETENTION_KINDS.flatMap((kind: RetentionKind) => {
+    const row = byId.get(kind);
+    if (!row) return [];
+    const effective = effectiveRetentionPolicy(row, ctx.company);
+    const entry = latestVisible ? latestDetail[kind] : undefined;
+    const countEntry = entry && typeof entry === 'object' && !Array.isArray(entry)
+      ? entry as Row : null;
+    const counted = countEntry ? Number(countEntry.counted ?? 0) : null;
+    const deleted = countEntry ? Number(countEntry.deleted ?? 0) : null;
+    return [{
+      id: kind,
+      kind,
+      label: row.label,
+      retention_days: effective.days,
+      default_days: effective.defaultDays,
+      default_retention_days: effective.defaultDays,
+      company_days: effective.configuredDays,
+      source: effective.source,
+      is_company_setting: effective.source === 'company',
+      disposition: row.disposition,
+      basis: row.basis,
+      legal_status: row.legal_status,
+      cutoff: iso(now.getTime() - effective.days * DAY_MS),
+      start_rule: START_RULES[kind],
+      expired_count: counted,
+      counted,
+      deleted_count: deleted,
+      last_counted_at: countEntry ? latest?.occurred_at ?? null : null,
+      automatic_deletion: kind === 'temporary',
+      deletion_mode: kind === 'temporary' ? 'daily_temporary' : 'not_implemented',
+      eligible_for_disposition: counted,
+      count: counted,
+      table_names: (tablesByKind.get(kind) ?? []).slice().sort(),
       deletion_api: false,
       application_mutation: 'forbidden',
-    });
-  }
+    }];
+  });
+
   const guards = await rows<Row>(statement(ctx, `SELECT tbl_name AS table_name,name
     FROM sqlite_master WHERE type = 'trigger' AND (
       tbl_name IN ('operations','access_events','governance_access_events',
@@ -1192,6 +1175,9 @@ async function retentionReport(ctx: Context) {
       to: window.to,
       bounded: window.bounded,
     },
+    latest_counted_at: latestVisible ? latest?.occurred_at ?? null : null,
+    clock_skipped: latestVisible && latestDetail.clockSkipped === true,
+    company_retention: ctx.company?.retention ?? null,
     generated_at: now.toISOString(),
     auditor: {
       read_only: access.readOnly,

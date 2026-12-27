@@ -17,7 +17,7 @@ test('direct delivery runner help advertises the 60000 ms default and override',
 
 const login = 'local/login';
 const draflow = 'automation/draflow/scan';
-const scans = ['sla/alerts/scan','automation/scan',draflow,'schedules/scan','absences/scan','reports/monthly/scan','deliveries/process'];
+const scans = ['sla/alerts/scan','automation/scan',draflow,'schedules/scan','absences/scan','reports/monthly/scan','retention/scan','deliveries/process'];
 
 async function fixture(t, respond) {
   const calls = [];

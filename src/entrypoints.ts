@@ -108,6 +108,7 @@ export const ENTRYPOINTS: readonly Entrypoint[] = Object.freeze([
   e('POST', '/api/v1/scheduled/absences', 'scheduler-key'),
   e('POST', '/api/v1/scheduled/monthly-report', 'scheduler-key'),
   e('POST', '/api/v1/scheduled/deliveries', 'scheduler-key'),
+  e('POST', '/api/v1/scheduled/retention', 'scheduler-key'),
 
   // Monitoring status with a dedicated company key.
   e('GET', '/api/v1/monitoring/status', 'monitor-key'),
@@ -353,6 +354,7 @@ export const ENTRYPOINTS: readonly Entrypoint[] = Object.freeze([
   e('POST', '/api/v1/governance/reviews/{uuid}/complete', 'session'),
   e('POST', '/api/v1/governance/reviews/{uuid}/cancel', 'session'),
   e('GET', '/api/v1/governance/retention', 'session'),
+  e('POST', '/api/v1/retention/scan', 'session'),
   e('GET', '/api/v1/governance/restore', 'session'),
   e('POST', '/api/v1/governance/restore/verify', 'session'),
   e('GET', '/api/v1/governance/external-returns', 'session'),

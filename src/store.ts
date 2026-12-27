@@ -145,13 +145,15 @@ export async function commit(ctx: Context, command: {
   gateArgs: Value[];
   detail?: string;
   detailArgs?: Value[];
+  /** Optional caller-provided clock, used by retention tests and scheduled scans. */
+  now?: string;
   write: (event: string, now: string) => D1PreparedStatement[];
 }) {
   const httpOperation = operationId(ctx);
   const operation = command.inboundKey ? 'inbound-' + await requestHash('inbound',command.inboundKey) : httpOperation;
   const hash = await requestHash(command.action, command.input);
   const event = crypto.randomUUID();
-  const now = new Date().toISOString();
+  const now = command.now ?? new Date().toISOString();
   const principal = ctx.scheduler
     ? `SELECT 1 FROM surf_company c JOIN users su ON su.id = 'system-scheduler'
       WHERE c.singleton = 1 AND c.company = ? AND c.run = ? AND ? > CAST(unixepoch('subsec') * 1000 AS INTEGER)`

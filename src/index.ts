@@ -55,6 +55,7 @@ import { home, homeMetrics, homePortal, homeRecent, homeToday } from './home.js'
 import { moduleRoute } from './module-routes.js';
 import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
+import { retentionScan } from './retention.js';
 import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
@@ -76,6 +77,8 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   const { method } = ctx.request;
   const path = url.pathname.slice('/api/v1/'.length).split('/');
   const [collection, id, action] = path;
+  if (collection==='retention' && id==='scan' && path.length===2 && method==='POST' && !url.search)
+    return retentionScan(ctx);
   if (collection==='case-viewers' && path.length===1 && method==='POST' && !url.search)
     return pairViewer(ctx);
   if (collection==='request-drafts' && ctx.company?.requestDrafts?.length && path.length<=3)

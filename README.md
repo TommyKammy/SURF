@@ -1047,7 +1047,7 @@ npm run chat:drill
 - 自由記述は、理由・コメント・要約をはじめ、件名、氏名、メールアドレス、部署の新設名、ラベル名、製品名・型番、設置場所、ファイル名、連絡先、ライセンス名、申請の自由入力など、監査の `detail` に含めません。受付内容はチケットの業務用スナップショット（`ticket_intakes`）に保存し、旧形式のチケットは従来どおり `operations.detail` の受付情報を業務画面で参照します。
 - 理由など専用の記録先がない文は `operation_notes` に保存します。監査の `detail` には、文が入力されたときだけ `reasonRecorded: true` を入れます。監査のイベントIDから業務の記録をたどれます。
 - 以前の操作記録に入っている文や、未知の操作に付いた自由記述風の項目は、書き換えも移行もせず、監査APIと画面では表示しません（非表示にした項目名を `redactedFields` に返す場合があります）。業務の画面では引き続き表示します。
-- `operation_notes` の行は変更できません。保持期間を決めた後に消せるよう、削除は禁止していません（保持期間は未決定です）。
+- `operation_notes` の行は変更できません。保持期間と削除の扱いは [docs/data-retention.md](docs/data-retention.md) に定めています（業務データ・監査・記録の自動削除は、まだ動きません）。
 
 拒否された要求は `access_events` に1件ずつ残ります。
 
@@ -1079,6 +1079,15 @@ node local/backup.mjs verify --backup .local/backups/before-update
 ```sh
 node local/restore-access.mjs export --source .local/data --out .local/ledgers/before-restore.json
 node local/restore.mjs --backup .local/backups/before-update --target .local/restored-before-update
+```
+
+古いバックアップと権限の控えは、作成日から30日を過ぎたものを削除できます。予定を確認してから `--apply` を付けます。最新の壊れていないバックアップ（控え）は1つ必ず残ります。詳しい規則は [docs/data-retention.md](docs/data-retention.md) にあります。
+
+```sh
+node local/backup.mjs prune --dir .local/backups
+node local/backup.mjs prune --dir .local/backups --apply
+node local/restore-access.mjs prune --dir .local/ledgers
+node local/restore-access.mjs prune --dir .local/ledgers --apply
 ```
 
 復元したデータは、控えを適用するまで起動できません。まず `plan` で適用する内容を確認します。データは変わりません。

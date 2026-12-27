@@ -421,7 +421,11 @@ SURF_COMPANY_ID=alpha SURF_SCHEDULER_KEY_FILE=.local/scheduler/alpha.key \
 
 ### 監視と通知
 
-停止、エラーの増加、滞留を見張るには、`SURF_SCHEDULER` とセットで `SURF_MONITOR` を設定し、`local/monitor.mjs` を別に起動する。`local/start.mjs` からは起動しない。設定、しきい値、通知ごとの手順は [監視と通知](../docs/monitoring.md) を参照。
+停止、エラーの増加、滞留を見張るには、`SURF_SCHEDULER` とセットで `SURF_MONITOR` を設定し、`local/monitor.mjs` を別に起動する。`local/start.mjs` からは起動しない。設定、しきい値、通知ごとの手順は [監視と通知](../docs/monitoring.md) を参照する。
+
+### 保持期間の設定
+
+会社ごとの保持期間は `SURF_RETENTION`（JSON 文字列）で指定できる。例は `{"days":{"ticket":2555,"audit":2555}}`。指定できるのは `ticket`、`request`、`change`、`knowledge`、`asset`、`settings`、`draft`、`user`、`audit`、`record` で、日数は 30〜36500 の整数。`temporary`、未知の項目、空の `days`、配列や余分な項目は `Invalid SURF retention settings` で起動を拒否する。`SURF_COMPANY_ID` がない場合は既存の `SURF_COMPANY_ID is required for company settings` で拒否する。指定しない種類は DB の既定値（`governance_retention_policies`）を使い、画面と API には既定値か会社の設定かを表示する。詳しい値と数え方は [保持期間と期限切れデータの扱い](../docs/data-retention.md) を参照する。`SURF_RETENTION` は `SURF_SCHEDULER` がなくても指定できる。
 
 ## 集計API v1
 
@@ -574,6 +578,7 @@ unset SURF_VAULT_KEY
 
 - 適用は、控えの利用者・ログインの紐付け・グループ・所属・承認の担当・委任取消・監査権限の取消・外部AIの承認・代理対応の取消・レポート配信先の停止・規程と記事の公開状態・SCIMと照会再承認・外部下書きの破棄・削除されたデータを復元先に反映する。ログイン情報はすべて削除する。自動返信と自動転送の設定が控えと異なる時はAIを停止した状態にする。控えにだけある利用者は作らず、その利用者が上長や承認の担当なら空欄にして、一覧に表示する。控えのないデータは起動できない。控えがない時は再開せず、POに相談する。控えの後の取消、配送や外部作業の待ち行列は反映しない。再開の前に別に確認する。
 - `preserve-audit` は復号認証済みの監査退避ファイルをハッシュ名で別ディレクトリへコピーする。内容を再読込し、独立した鍵（小文字16進数64文字）のHMAC-SHA256で会社・ハッシュ・時刻・スナップショットを結び付けた受領記録を作る。コピーと受領記録は別に保管する。`verify-copy` は両者を検証し、最後の出力先を指定すると照合結果も認証付きで新規保存する。保留は検証ごとに明示する。ファイル権限だけでは管理者による改変や削除を防げない。外部保管サービスや法的保留の運用は含まない。
+- 古い暗号化控えは `SURF_COMPANY_ID`、`SURF_VAULT_KEY` と `--kind audit|backup` を付けて `node local/company-vault.mjs prune --kind audit --dir <フォルダ> [--apply]` で削除できる。監査の控えは5年（既定1825日）、バックアップは30日。最新の壊れていない1つは残し、合格するものがなければ何も消さず終了コード1になる。受領記録（`receipt.json`）は対象外なので、控えと対応して人が扱う。詳細は [保持期間と期限切れデータの扱い](../docs/data-retention.md) を参照する。
 - ビルド後に `SURF_ENVIRONMENT=development node --test test/company.test.mjs test/tickets-cache.test.mjs` で試験する。Chromeの場所は `SURF_CHROME_BIN` で指定できる。
 - 通常構成は `SURF_ENVIRONMENT=development node local/benchmark.mjs`、会社別は `SURF_ENVIRONMENT=development node local/benchmark.mjs --company` で測定する。負荷の干渉を避けるため順番に実施する。`SURF_ENVIRONMENT=development node local/company-drill.mjs` は合成チケット1万件・記事1千件・添付8件で復旧を検証する。退避後の利用者の無効化とデータの削除、保留中の起動拒否、監査退避の控えの適用、再開後のログイン拒否とデータの反映も確認する。専用の一時ディレクトリは終了時に削除される。
 

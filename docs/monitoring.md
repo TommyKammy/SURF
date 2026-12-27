@@ -149,7 +149,7 @@ node local/monitor-key.mjs alpha 2027-03-25T00:00:00Z .local/monitor/monitor.key
 
 ### 定時の処理の停止
 
-- 確かめること: 通知の固定のタスク名（`sla-alerts`、`automation`、`draflow`、`schedules`、`absences`、`monthly-report`、`deliveries`）で止まっている処理を確認します。`SURF_SCHEDULER` と `SURF_SCHEDULER_KEY_FILE`、鍵の期限、`SURF_OPERATIONS_RUNNER` が停止値になっていないか、起動ログの自動処理の表示を確認します。状態の `GET /api/v1/monitoring/status` の `scheduled.tasks` で最後に成功した時刻を見ます。
+- 確かめること: 通知の固定のタスク名（`sla-alerts`、`automation`、`draflow`、`schedules`、`absences`、`monthly-report`、`deliveries`、`retention`）で止まっている処理を確認します。`SURF_SCHEDULER` と `SURF_SCHEDULER_KEY_FILE`、鍵の期限、`SURF_OPERATIONS_RUNNER` が停止値になっていないか、起動ログの自動処理の表示を確認します。状態の `GET /api/v1/monitoring/status` の `scheduled.tasks` で最後に成功した時刻を見ます。
 - 直し方: `SURF_OPERATIONS_RUNNER=off` などで止めている時は起動設定を戻して SURF を再起動します（本番は PO）。鍵が期限切れなら「定時の鍵の期限」の手順で入れ替えます。鍵のファイルが読めない・権限が緩い時は権限を直します。手元で1回だけ動かして確かめる時は、`SURF_COMPANY_ID` と `SURF_SCHEDULER_KEY_FILE` を付けて `node local/delivery-runner.mjs --url <SURFのURL> --once` を実行します。処理の失敗は標準エラーに `500 INTERNAL_ERROR` と時刻が出ます。
 - 直らない時: サーバーの標準エラーで失敗した処理と時刻を確認します。会社 `locked` や OIDC の `disableLocalLogin` で定時の設定がない状態なら、PO が会社設定を確認します。データの破損が疑われる時は「停止・DBの異常」の手順に進みます。
 

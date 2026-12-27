@@ -14,12 +14,13 @@ import { deliveryProcess } from './delivery.js';
 import { scanTicketSlaAlerts } from './ticket-sla.js';
 import { scheduleScan } from './schedules.js';
 import { monthlyScan } from './surveys.js';
+import { retentionScan } from './retention.js';
 import type { Company } from './company.js';
 import type { Context } from './store.js';
 
 export type ScheduledTask =
   | 'sla-alerts' | 'automation' | 'draflow' | 'schedules'
-  | 'absences' | 'monthly-report' | 'deliveries';
+  | 'absences' | 'monthly-report' | 'deliveries' | 'retention';
 
 export const SCHEDULED_TASK_BY_PATH: Readonly<Record<string, ScheduledTask>> = Object.freeze({
   '/api/v1/scheduled/sla-alerts': 'sla-alerts',
@@ -29,6 +30,7 @@ export const SCHEDULED_TASK_BY_PATH: Readonly<Record<string, ScheduledTask>> = O
   '/api/v1/scheduled/absences': 'absences',
   '/api/v1/scheduled/monthly-report': 'monthly-report',
   '/api/v1/scheduled/deliveries': 'deliveries',
+  '/api/v1/scheduled/retention': 'retention',
 });
 
 async function recordScheduledRun(
@@ -126,6 +128,9 @@ export async function scheduledRoute(
       break;
     case '/api/v1/scheduled/deliveries':
       response = await deliveryProcess(ctx);
+      break;
+    case '/api/v1/scheduled/retention':
+      response = await retentionScan(ctx);
       break;
     default:
       throw forbidden();
