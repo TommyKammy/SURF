@@ -680,7 +680,8 @@ async function snapshotPeople(ctx: Context, userIds: string[]): Promise<Map<stri
   const placeholders = userIds.map(() => '?').join(',');
   const [users, groups, directReports, heads, owners, grants] = await Promise.all([
     rows<Row>(statement(ctx, `SELECT id,name,email,department,job_title,role,active,manager_id,
-      language,version,updated_at FROM users WHERE id IN (${placeholders}) ORDER BY id`, ...userIds)),
+      language,version,updated_at FROM users WHERE id IN (${placeholders})
+      AND id <> 'system-scheduler' ORDER BY id`, ...userIds)),
     rows<Row>(statement(ctx, `SELECT m.user_id,g.id,g.name,g.active
       FROM memberships m JOIN support_groups g ON g.id = m.group_id
       WHERE m.user_id IN (${placeholders}) ORDER BY m.user_id,g.name,g.id`, ...userIds)),

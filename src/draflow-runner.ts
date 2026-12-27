@@ -3,7 +3,7 @@ import { checkCancellation, checkDeadline, prepareAutomation,
 import { contractAuditorClear } from './asset-contracts.js';
 import { incidentContract } from './draflow-catalog.js';
 import { HttpError } from './http.js';
-import { activeActor, commit, committed, rows, statement, type Context } from './store.js';
+import { activeActor, actorSource, commit, committed, rows, statement, type Context } from './store.js';
 
 type Job = {
   id:string; ticket_id:string; cycle:number; occurred:string; category:string; priority:number;
@@ -63,7 +63,7 @@ async function execute(ctx:Context,organization:string,job:Job,now:number) {
     input:[job.id,plan?.fingerprint ?? null,status,reason],
     gate:`SELECT 1 ${tables} WHERE j.id=? AND j.status='pending' AND t.version=?
       AND i.cycle=? AND i.state=? AND t.category=? AND t.priority=? AND (${eligible})=?
-      AND EXISTS (SELECT 1 FROM users u WHERE ${activeActor} AND u.role='admin' AND ${contractAuditorClear})`,
+      AND EXISTS (SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role='admin' AND ${contractAuditorClear})`,
     gateArgs:[job.id,job.version,job.current_cycle,job.state,job.current_category,job.current_priority,job.eligible,ctx.actor.id],
     detail:"json_object('automation',?,'revision',?,'publisher',?,'job',?,'status',?,'reason',?,'operation',?)",
     detailArgs:[definition.id,definition.revision,job.publisher,job.id,status,reason,definition.operation],
@@ -126,12 +126,19 @@ export async function scanDraflow(ctx:Context,organization:string) {
     // Rotate only the failed heads across tickets. The inner query still
     // enforces the original order within each entry, even after a restart.
     // An overlapping scan may already have completed or cancelled a job.
-    await statement(ctx,`UPDATE surf_df_jobs SET last_failure_ms=max(coalesce(last_failure_ms,0),?)
-      WHERE status='pending' AND id IN (SELECT value FROM json_each(?))
-        AND EXISTS (SELECT 1 FROM local_sessions s JOIN users u ON u.id=s.user_id
+    const guard = ctx.scheduler
+      ? `EXISTS (SELECT 1 FROM surf_company c JOIN users su ON su.id='system-scheduler'
+          WHERE c.singleton=1 AND c.company=? AND c.run=? AND ? > CAST(unixepoch('subsec')*1000 AS INTEGER))`
+      : `EXISTS (SELECT 1 FROM local_sessions s JOIN users u ON u.id=s.user_id
           WHERE s.token=? AND s.expires_at>unixepoch() AND ${activeActor}
-            AND u.authz_version=? AND u.role='admin' AND ${contractAuditorClear})`,
-      Math.max(now+1,Date.now()),JSON.stringify(failed),ctx.session,ctx.actor.id,ctx.actor.authz_version).run();
+            AND u.authz_version=? AND u.role='admin' AND ${contractAuditorClear})`;
+    const guardArgs = ctx.scheduler
+      ? [ctx.company?.id ?? '', ctx.company?.run ?? '', ctx.scheduler.expiresAt]
+      : [ctx.session, ctx.actor.id, ctx.actor.authz_version];
+    await statement(ctx, `UPDATE surf_df_jobs SET last_failure_ms=max(coalesce(last_failure_ms,0),?)
+      WHERE status='pending' AND id IN (SELECT value FROM json_each(?))
+        AND ${guard}`,
+      Math.max(now+1,Date.now()),JSON.stringify(failed),...guardArgs).run();
     throw failure;
   }
   return {processed,candidates:jobs.length};

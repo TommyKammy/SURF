@@ -214,7 +214,7 @@ const userSelect = (withAssets = false) => `SELECT u.id,u.issuer,u.subject,u.nam
   FROM users u LEFT JOIN users m ON m.id = u.manager_id`;
 
 async function userRecord(ctx: Context, id: string) {
-  return statement(ctx, `${userSelect()} WHERE u.id = ? AND u.id<>'surf-assist'`, id).first<Row>();
+  return statement(ctx, `${userSelect()} WHERE u.id = ? AND u.id NOT IN ('surf-assist','system-scheduler')`, id).first<Row>();
 }
 
 async function userGroups(ctx: Context, id: string) {
@@ -398,7 +398,8 @@ async function userImpactData(ctx: Context, id: string) {
 
 export async function userImpact(ctx: Context, id: string) {
   requireAdmin(ctx);
-  targetId(id);
+  id = targetId(id);
+  if (id === 'system-scheduler') missing();
   if (!await userRecord(ctx, id)) missing();
   return json({ user_id: id, impact: await userImpactData(ctx, id) });
 }
@@ -414,7 +415,7 @@ export async function userList(ctx: Context, url: URL) {
   const selectedDepartment = department === null || department === '' ? null : field(department, '部署', 80);
   const result = await rows<Row>(statement(ctx, `${userSelect(true)}
     JOIN users viewer ON viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
-    WHERE u.id<>'surf-assist' AND (? IS NULL OR u.active = ?) AND (? IS NULL OR u.role = ?)
+    WHERE u.id NOT IN ('surf-assist','system-scheduler') AND (? IS NULL OR u.active = ?) AND (? IS NULL OR u.role = ?)
     AND (? IS NULL OR u.department = ?)
     AND (instr(lower(u.name),lower(?)) > 0 OR instr(lower(COALESCE(u.email,'')),lower(?)) > 0 OR ? = '')
     ORDER BY u.active DESC,u.name LIMIT 101`,
@@ -431,6 +432,7 @@ export async function userList(ctx: Context, url: URL) {
 export async function userRead(ctx: Context, id: string) {
   requireAdmin(ctx);
   id = targetId(id);
+  if (id === 'system-scheduler') missing();
   const record = await userRecord(ctx, id);
   if (!record) missing();
   const [groups, impact, history, assets] = await Promise.all([
@@ -682,6 +684,7 @@ async function handoverUser(ctx: Context, oldId: string, successorId: string, ol
 export async function userUpdate(ctx: Context, id: string) {
   requireAdmin(ctx);
   id = targetId(id);
+  if (id === 'system-scheduler') missing();
   const body = await jsonInput(ctx.request, ['version', 'name', 'title', 'email', 'department', 'department_id',
     'job_title', 'jobTitle', 'job', 'role', 'manager_id', 'managerId', 'manager', 'active', 'status',
     'group_ids', 'groupIds', 'successor_id', 'successorId']);
@@ -971,6 +974,7 @@ export async function userIdentityUpdate(ctx: Context, id: string) {
   requireAdmin(ctx);
   id = targetId(id);
   if (id === 'surf-assist') forbidden();
+  if (id === 'system-scheduler') missing();
   if (id === ctx.actor.id) forbidden();
   const body = await jsonInput(ctx.request, ['version', 'external_id', 'reason']);
   const oidc = ctx.company?.oidc;
@@ -1062,13 +1066,15 @@ async function groupRecord(ctx: Context, id: string) {
     (SELECT count(*) FROM tickets t WHERE t.group_id = g.id AND t.status IN ('open','pending')) AS open_ticket_count,
     (SELECT COALESCE(json_group_array(json_object('id',u.id,'name',u.name,'email',u.email,
       'department',u.department,'role',u.role,'active',u.active)),'[]')
-      FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.group_id = g.id) AS members_json
+      FROM memberships m JOIN users u ON u.id = m.user_id
+      WHERE m.group_id = g.id AND u.id <> 'system-scheduler') AS members_json
     FROM support_groups g WHERE g.id = ?`, id).first<Row>();
 }
 
 async function groupMembers(ctx: Context, id: string) {
   return rows<Row>(statement(ctx, `SELECT u.id,u.name,u.email,u.department,u.role,u.active
-    FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.group_id = ? ORDER BY u.name`, id));
+    FROM memberships m JOIN users u ON u.id = m.user_id
+    WHERE m.group_id = ? AND u.id <> 'system-scheduler' ORDER BY u.name`, id));
 }
 
 async function groupImpactData(ctx: Context, id: string) {
@@ -1166,7 +1172,8 @@ export async function groupList(ctx: Context, url: URL) {
     (SELECT count(*) FROM tickets t WHERE t.group_id = g.id AND t.status IN ('open','pending')) AS open_ticket_count,
     (SELECT COALESCE(json_group_array(json_object('id',u.id,'name',u.name,'email',u.email,
       'department',u.department,'role',u.role,'active',u.active)),'[]')
-      FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.group_id = g.id) AS members_json
+      FROM memberships m JOIN users u ON u.id = m.user_id
+      WHERE m.group_id = g.id AND u.id <> 'system-scheduler') AS members_json
     FROM support_groups g JOIN users viewer ON viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
     WHERE (? IS NULL OR g.active = ?) AND (? = '' OR instr(lower(g.name),lower(?)) > 0)
     ORDER BY g.active DESC,g.name LIMIT 101`, ctx.actor.id, active, active, q, q));

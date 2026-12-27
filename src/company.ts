@@ -31,6 +31,10 @@ export interface ScimConfig {
   allowReactivation: boolean;
 }
 
+export interface SchedulerConfig {
+  keys: { digest: string; expiresAt: number }[];
+}
+
 export interface OktaProvisioningConfig {
   baseUrl: string;
   apiToken: string;
@@ -47,6 +51,7 @@ export interface Company {
   run: string;
   oidc?: OidcConfig;
   scim?: ScimConfig;
+  scheduler?: SchedulerConfig;
   oktaProvisioning?: OktaProvisioningConfig;
   approvers: string[];
   managerAlternates?: string[];
@@ -83,6 +88,7 @@ export const draftPath = /^\/api\/v1\/external\/(catalog-items|request-drafts)(?
 export const proposalPath = /^\/api\/v1\/external\/incident-proposals(?:\/([^/]+))?$/;
 export const externalCasePath = /^\/api\/v1\/external\/(incidents|requests)(?:\/([^/]+))?$/;
 export const scimPath = /^\/api\/v1\/scim\/v2(?:\/.*)?$/;
+export const scheduledPath = /^\/api\/v1\/scheduled(?:\/|$)/;
 
 // Only the launcher's server-side binding selects a site. Neither a URL
 // parameter nor the browser's session determines which persistence is mounted.
@@ -90,6 +96,10 @@ export async function companyGate(db: D1DatabaseSession, company: Company, path:
   if (!await db.prepare('SELECT 1 FROM surf_company WHERE singleton=1 AND company=? AND run=?')
     .bind(company.id, company.run).first()) {
     throw new HttpError(503, 'COMPANY_NOT_READY', '会社別の環境を確認できません。');
+  }
+  if (scheduledPath.test(path)) {
+    if (!company.scheduler) missing();
+    return;
   }
   if (scimPath.test(path)) {
     if (!company.scim) missing();

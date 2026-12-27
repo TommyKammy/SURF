@@ -1181,7 +1181,8 @@ test('middleware pathname branches before the route lookup stay explicit', async
   for (const match of before.matchAll(/url\.pathname\.startsWith\('([^']+)'\)/g)) patterns.push(match[1] + '*');
   for (const match of before.matchAll(/([A-Za-z0-9_$]+)\.(?:test|exec)\(url\.pathname\)/g)) patterns.push(match[1]);
   const expected = ['/api/v1/*', '/policy-ocr/*', '/', '/company/', '/company/*', 'staticFile', 'scimPath',
-    '/api/v1/external/summary', 'draftPath', 'proposalPath', 'externalCasePath'];
+    '/api/v1/external/summary', 'draftPath', 'proposalPath', 'externalCasePath',
+    'scheduledPath', '/api/v1/scheduled/*'];
   assert.deepEqual([...new Set(patterns)].sort(), [...expected].sort());
   const source = await readFile(docsPath, 'utf8');
   assert.match(source, /確かめた版: `main` の `ed7b383` にこの変更を加えた版/);

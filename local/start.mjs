@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { loadQualityReport } from './assist-quality-report.mjs';
 import { assistConfig } from './assist-config.mjs';
@@ -20,14 +22,47 @@ const interval = Number(process.env.SURF_OPERATIONS_INTERVAL_MS ?? process.env.S
 if (!Number.isFinite(interval) || interval < 1000) {
   throw new Error('SURF_OPERATIONS_INTERVAL_MS は 1000 以上で指定してください。');
 }
-const runnerEnabled = normalizedCompany?.mode !== 'locked'
-  && !normalizedCompany?.oidc?.disableLocalLogin
-  && !['0', 'false', 'off', 'no'].includes(
-    String(process.env.SURF_OPERATIONS_RUNNER ?? '').toLowerCase(),
-  );
+const runnerStopRequested = ['0', 'false', 'off', 'no'].includes(
+  String(process.env.SURF_OPERATIONS_RUNNER ?? '').toLowerCase(),
+);
+const schedulerConfigured = Boolean(normalizedCompany?.scheduler);
+const runnerEnabled = !runnerStopRequested
+  && (normalizedCompany?.mode !== 'locked' || schedulerConfigured)
+  && (!normalizedCompany?.oidc?.disableLocalLogin || schedulerConfigured);
 const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL(
   company ? '../.local/companies/' + company.id + '/data' : '../.local/data', import.meta.url));
 const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
+
+let schedulerKey = null;
+if (schedulerConfigured && runnerEnabled) {
+  try {
+    const keyFile = process.env.SURF_SCHEDULER_KEY_FILE;
+    if (!keyFile) {
+      throw new Error('SURF_SCHEDULER を使うには SURF_SCHEDULER_KEY_FILE で鍵ファイルを指定してください。');
+    }
+    const info = await stat(keyFile).catch(() => null);
+    if (!info) throw new Error('SURF_SCHEDULER_KEY_FILE の鍵ファイルを読み取れません。');
+    if (!info.isFile()) throw new Error('SURF_SCHEDULER_KEY_FILE は通常ファイルにしてください。');
+    if ((info.mode & 0o077) !== 0) {
+      throw new Error('SURF_SCHEDULER_KEY_FILE はグループとその他に権限がないファイル（0600 など）にしてください。');
+    }
+    const value = (await readFile(keyFile, 'utf8').catch(() => {
+      throw new Error('SURF_SCHEDULER_KEY_FILE の鍵ファイルを読み取れません。');
+    })).trim();
+    const digest = createHash('sha256').update(normalizedCompany.id + ':' + value).digest('hex');
+    const matched = normalizedCompany.scheduler.keys.find((key) => key.digest === digest);
+    if (!matched) {
+      throw new Error('SURF_SCHEDULER_KEY_FILE の鍵が SURF_SCHEDULER のどの鍵とも一致しません。');
+    }
+    if (matched.expiresAt <= Date.now()) {
+      throw new Error('SURF_SCHEDULER_KEY_FILE の鍵は期限切れです。');
+    }
+    schedulerKey = { file: keyFile, expiresAt: matched.expiresAt };
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
 
 // The coding subscription is reserved for the isolated development trial.
 const { enabled, openai } = company ? { enabled:false } : assistConfig();
@@ -54,7 +89,12 @@ function launch() {
   if (!runnerEnabled || stopping) return;
   const processHandle = spawn(process.execPath, [
     runner, '--url', url.origin, '--interval', String(interval),
-  ], { stdio: 'inherit', env: company ? {SURF_COMPANY_ID:company.id} : process.env });
+  ], {
+    stdio: 'inherit',
+    env: schedulerKey
+      ? { SURF_COMPANY_ID: company.id, SURF_SCHEDULER_KEY_FILE: schedulerKey.file }
+      : company ? { SURF_COMPANY_ID: company.id } : process.env,
+  });
   child = processHandle;
   let finished = false;
   const finish = (reason) => {
@@ -95,13 +135,13 @@ async function shutdown() {
 }
 
 console.log(`SURF ITSM  |  ${url.origin}  |  ${development ? 'ローカルデモ' : '本番'}${company ? ' / ' + company.id + ' / ' + company.mode : ''}  |  ${development ? 'development' : 'production'}`);
-const runnerStopped = normalizedCompany?.mode === 'locked'
-  ? '会社別の locked モードにより停止中'
-  : normalizedCompany?.oidc?.disableLocalLogin
+const runnerStopped = normalizedCompany?.mode === 'locked' && !schedulerConfigured
+  ? '会社別の locked モードにより停止中（SURF_SCHEDULER が未設定）'
+  : normalizedCompany?.oidc?.disableLocalLogin && !schedulerConfigured
     ? 'OIDC の disableLocalLogin（ローカルログイン無効）により停止中'
     : 'SURF_OPERATIONS_RUNNER により停止中';
 console.log(runnerEnabled
-  ? `自動処理    |  SLA期限スキャン + 自動化の時間経過 + 模擬配送/承認済み作業  |  ${interval}ms`
+  ? `自動処理    |  SLA期限スキャン + 自動化の時間経過 + 模擬配送/承認済み作業${schedulerKey ? `（定時の鍵: 期限 ${new Date(schedulerKey.expiresAt).toISOString()}）` : ''}  |  ${interval}ms`
   : `自動処理    |  ${runnerStopped}`);
 
 for (const signal of ['SIGINT', 'SIGTERM']) {

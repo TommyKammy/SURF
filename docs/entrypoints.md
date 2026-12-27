@@ -10,7 +10,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 
 - HTTP の表は認証の方法ごとの節に分けています。`auth` の値は `src/entrypoints.ts` の固定値と同じです。
 - 「照会」は業務データを書かない要求、「更新」は業務データや設定を書く要求です。閲覧・アクセス記録、再計算できる期限キャッシュ（`ticket_sla_due`）、OIDC や連携セッションの一時状態だけを書く GET も「照会」と書いています。
-- 「権限を確かめる場所」は、その入口の認証の後に権限・対象を確認しているファイルと関数です。入口の認証そのものは `src/index.ts` の `fetch` と `route`、SCIM は `src/scim.ts` の `scimRoute`、外部 API は各 `external*` 関数が確認します。
+- 「権限を確かめる場所」は、その入口の認証の後に権限・対象を確認しているファイルと関数です。入口の認証そのものは `src/index.ts` の `fetch` と `route`、SCIM は `src/scim.ts` の `scimRoute`、定時の処理は `src/scheduled.ts` の `scheduledRoute`、外部 API は各 `external*` 関数が確認します。
 - 経路の `{uuid}` は小文字の UUID、`{directory}` は利用者・グループ・部署の ID、`{item}` はカタログ品目 ID、`{source}` は連携元、`{category}` は分類、`{number}` は数字、`{anyId}` は形式を受け側の処理で確かめる ID（形式が違う時は 400 を返す）、`{uuid36}` は既存の36文字の ID 形式、`{clause}` と `{slaPolicy}` はそれぞれの番号、`{safeId}` は英数字と `._:-` の ID、`{eventId}` は配送イベント ID、`{scim}` は SCIM の1区画、`{scimRest}` は SCIM の残り、`{rest}` は残りの経路、`{company}` は会社 ID、`{chatSource}` は `slack` か `teams` です。
 - 会社の設定で使えない入口は、コード上も到達しません。未設定の会社では会社の設定を確認する入口が 404 になり、会社のロック（`locked`）ではローカルログインなどが 404 になります。
 - 古い経路や未知の経路は、ログイン前はログインの確認（401）、ログイン後は 404 になります。ただし `/api/v1/auth/sso/` の一覧にないメソッド・経路は、ログインや Origin の確認より前に 404 になります。監査者の書き込みは一覧の確認より前に拒否されます。
@@ -467,6 +467,23 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `PATCH /api/v1/scim/v2/Groups/{scim}` | 更新 | 会社のSCIMの鍵を持つ連携元（②③） | `src/scim.ts` の `scimRoute` |
 | `DELETE /api/v1/scim/v2/Groups/{scim}` | 更新 | 会社のSCIMの鍵を持つ連携元（②③） | `src/scim.ts` の `scimRoute` |
 
+### 定時の鍵（`scheduler-key`）
+
+会社の定時処理設定がある時だけ使える、定時の処理専用の入口です。Bearer の鍵と会社ヘッダーを毎回照合し、画面のログインや Cookie は使えません。認証失敗は60秒に10件まで数えます。
+
+- 使える環境: 会社に `SURF_SCHEDULER` と鍵ファイルを設定した①②③と本番の設定（④⑤は未提供）
+- 共通の確認: 会社に `SURF_SCHEDULER` があること、`Authorization: Bearer surf_job_v1_...`、`x-surf-runner-company` が会社IDと一致すること、Cookie がないこと、POST のみ、操作ID（`idempotency-key`）。本文は `{}`、`/api/v1/scheduled/deliveries` だけ `{"limit":1〜100}` を受け付け、自動実行の指定はサーバー側で付ける。ほかの経路へ同じ鍵を付けた要求は403。
+
+| METHOD 経路 | できること | 誰が使えるか | 権限を確かめる場所 |
+|---|---|---|---|
+| `POST /api/v1/scheduled/sla-alerts` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+| `POST /api/v1/scheduled/automation` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+| `POST /api/v1/scheduled/draflow` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+| `POST /api/v1/scheduled/schedules` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+| `POST /api/v1/scheduled/absences` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+| `POST /api/v1/scheduled/monthly-report` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+| `POST /api/v1/scheduled/deliveries` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+
 ### 集計用の鍵（`report-key`）
 
 会社の集計クライアント設定がある時に、状態別件数の集計だけを返します。
@@ -551,21 +568,21 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 
 ### 定時の処理（`local/delivery-runner.mjs`）
 
-`local/start.mjs` が会社の `locked`・`oidc.disableLocalLogin`・`SURF_OPERATIONS_RUNNER` の停止を確認し、動く時だけ子プロセスとして起動します。既定は1回の起動直後に実行し、以降は同じ間隔で繰り返します。身分は `POST /api/v1/local/login` で入るローカル管理者（`--persona`、既定 `admin`）のセッションで、各要求に同じ Origin・操作ID・`x-surf-runner-company`（未指定は `-`）を付けます。
+`local/start.mjs` が会社の `locked`・`oidc.disableLocalLogin`・`SURF_OPERATIONS_RUNNER` の停止を確認し、動く時だけ子プロセスとして起動します。既定は1回の起動直後に実行し、以降は同じ間隔で繰り返します。会社に `SURF_SCHEDULER` がある時は `SURF_SCHEDULER_KEY_FILE` の鍵を使い、ログインせずに `POST /api/v1/scheduled/*` を呼びます（子プロセスに渡すのは `SURF_COMPANY_ID` と `SURF_SCHEDULER_KEY_FILE` だけ）。`SURF_SCHEDULER` がない時は従来どおり `POST /api/v1/local/login` で入るローカル管理者（`--persona`、既定 `admin`）のセッションで、各要求に同じ Origin・操作ID・`x-surf-runner-company`（未指定は `-`）を付けます。鍵の方式では Cookie と Origin を付けず、認証の鍵と会社ヘッダーを付けます。
 
 | 呼ぶ経路 | 何をするか | どの身分で動くか | 止まる条件・扱い | 間隔 |
 |---|---|---|---|---|
-| `POST /api/v1/local/login` | ローカル管理者のセッションを取る（401 の時に1回だけ再ログイン） | `--persona` のローカル利用者 | ログインできない・会社ヘッダー不一致はサイクルを止める | 起動時と401時 |
-| `POST /api/v1/sla/alerts/scan` | SLA の期限・未応答の通知を走査する | 取得中は管理者、処理は `scanTicketSlaAlerts`（自動時は空振りを記録しない） | `--no-sla` で省略。500 は ProcessingError として記録して続行、その他は中断 | 既定60000ms（1000ms以上） |
-| `POST /api/v1/automation/scan` | 公開済み自動化ルールを時間経過チケットへ適用する | 管理者。空振りは自動では記録しない | `--no-sla` で省略。500 は記録して続行 | 同上 |
-| `POST /api/v1/automation/draflow/scan` | Draflow の遅延ジョブを処理する（会社の `SURF_COMPANY_ID` がある時だけ呼ぶ） | 会社の管理者 | 会社がない時は呼ばない。失敗は同上 | 同上 |
-| `POST /api/v1/schedules/scan` | 期限の来た定期起票・更新起票を起票する | 管理者。空振りは自動では記録しない | `--no-sla` で省略。失敗は同上 | 同上 |
-| `POST /api/v1/absences/scan` | 不在の開始・終了で担当を移す・戻す | 管理者 | `--no-sla` で省略。失敗は同上 | 同上 |
-| `POST /api/v1/reports/monthly/scan` | 終わった月の月次レポートを確定・配信予定にする | 管理者 | `--no-sla` で省略。失敗は同上 | 同上 |
-| `POST /api/v1/deliveries/process` | 配送イベントを展開し、模擬メール/チャットと承認済み作業を処理する（`limit` は既定50、上限100） | 管理者（有効なローカルセッションを毎回確認） | 500 は記録して続行。その他の HTTP 失敗・輸送失敗はサイクルを止める | 同上 |
+| `POST /api/v1/local/login` | 鍵の方式では呼ばない。ローカル管理者のセッションを取る（401 の時に1回だけ再ログイン） | `--persona` のローカル利用者 | ログインできない・会社ヘッダー不一致はサイクルを止める | 起動時と401時 |
+| `POST /api/v1/sla/alerts/scan`（鍵方式 `POST /api/v1/scheduled/sla-alerts`） | SLA の期限・未応答の通知を走査する | 取得中は管理者、鍵方式は `system-scheduler`（処理は `scanTicketSlaAlerts`。自動時は空振りを記録しない） | `--no-sla` で省略。500 は ProcessingError として記録して続行、その他は中断。鍵方式の401はその回を中断して次の間隔でファイルを読み直す | 既定60000ms（1000ms以上） |
+| `POST /api/v1/automation/scan`（鍵方式 `POST /api/v1/scheduled/automation`） | 公開済み自動化ルールを時間経過チケットへ適用する | 管理者、鍵方式は `system-scheduler`。空振りは自動では記録しない | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
+| `POST /api/v1/automation/draflow/scan`（鍵方式 `POST /api/v1/scheduled/draflow`） | Draflow の遅延ジョブを処理する（従来は会社の `SURF_COMPANY_ID` がある時だけ呼ぶ） | 会社の管理者、鍵方式は `system-scheduler` | 会社がない時は呼ばない。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
+| `POST /api/v1/schedules/scan`（鍵方式 `POST /api/v1/scheduled/schedules`） | 期限の来た定期起票・更新起票を起票する | 管理者、鍵方式は `system-scheduler`。空振りは自動では記録しない | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
+| `POST /api/v1/absences/scan`（鍵方式 `POST /api/v1/scheduled/absences`） | 不在の開始・終了で担当を移す・戻す | 管理者、鍵方式は `system-scheduler` | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
+| `POST /api/v1/reports/monthly/scan`（鍵方式 `POST /api/v1/scheduled/monthly-report`） | 終わった月の月次レポートを確定・配信予定にする | 管理者、鍵方式は `system-scheduler` | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
+| `POST /api/v1/deliveries/process`（鍵方式 `POST /api/v1/scheduled/deliveries`） | 配送イベントを展開し、模擬メール/チャットと承認済み作業を処理する（`limit` は既定50、上限100） | 管理者（有効なローカルセッションを毎回確認）、鍵方式は1要求ごとに別の `consumer` の `system-scheduler` | 500 は記録して続行。その他の HTTP 失敗・輸送失敗はサイクルを止める。鍵方式の401は次の間隔で再試行 | 同上 |
 
-- 止まる条件: `--once` は1サイクルで終了し、処理失敗があれば終了コード1。`--help` は使い方を表示して終了。`SURF_OPERATIONS_INTERVAL_MS` / `SURF_DELIVERY_INTERVAL_MS` は1000未満で起動しない。`local/start.mjs` は会社 `locked`・OIDC の `disableLocalLogin`・`SURF_OPERATIONS_RUNNER` が停止値の時は起動しない。子プロセスが落ちると2秒後に再起動し、SIGINT/SIGTERM で止めて Worker を閉じる。
-- 使える環境: ①（会社なし）と②（会社別デモ。会社は `intake` と設定による）。本番の設定では動かない。Issue #64 で対応予定。
+- 止まる条件: `--once` は1サイクルで終了し、処理失敗（鍵方式の401を含む）があれば終了コード1。`--help` は使い方を表示して終了。`SURF_OPERATIONS_INTERVAL_MS` / `SURF_DELIVERY_INTERVAL_MS` は1000未満で起動しない。`local/start.mjs` は会社 `locked`・OIDC の `disableLocalLogin`・`SURF_OPERATIONS_RUNNER` が停止値の時は起動しない（会社に `SURF_SCHEDULER` がある時は `locked` と `disableLocalLogin` でも鍵の方式で起動し、`SURF_OPERATIONS_RUNNER` の停止を優先する）。鍵ファイルは通常ファイルで権限がグループ・その他に開いていないこと（`mode & 0o077 === 0`）を起動時と各回の読み直しで確かめ、違えば理由を出して止まる。`SURF_SCHEDULER` のどの `digest` とも一致しない鍵ファイル、期限切れの鍵ファイルではサーバーを開く前に終了コード1。子プロセスが落ちると2秒後に再起動し、SIGINT/SIGTERM で止めて Worker を閉じる。
+- 使える環境: ①②③と、会社に `SURF_SCHEDULER` と鍵ファイルを設定した本番の設定（`SURF_ENVIRONMENT` 未指定 + 会社 `locked`）。④⑤は未提供。`SURF_SCHEDULER` がない時の `locked` 会社では従来どおり自動処理を停止する。
 
 ### サーバー側で応答の後に動く処理
 
@@ -678,7 +695,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/company-entry.mjs` | 会社の入口ページ HTML を作る（`--company=port` の一覧） | 運用者 | HTML ファイルを新規作成（`wx`、0600） | サイトとポートの重複を検証 | ①②③（ローカル案内） |
 | `local/company-vault.mjs` | 暗号化退避の封印・抽出・監査写し・権限控えの計画と適用 | 保守担当 | 暗号化ファイル・監査写し・復元先を書く。`apply-access` は `confirm` 引数が必要 | 計画の SHA-256 を `--confirm` に一致、鍵・権限の不一致で拒否 | ①②③（合成データの保守） |
 | `local/contractor-demo.mjs` | 委託者ID発行・解除の合成デモ（`--catalog` でカタログ込み） | 開発者 | 一時メモリの会社 DB | なし | ②（模擬委託者） |
-| `local/delivery-runner.mjs` | 定時の走査・配送・作業を同じ HTTP 経路で実行する | 開発者・ローカル起動 | サーバー経由で業務データを書く | `--once` は1回で終了、失敗で終了コード1。localhost 限定 | ①② |
+| `local/delivery-runner.mjs` | 定時の走査・配送・作業を同じ HTTP 経路で実行する | 開発者・ローカル起動 | サーバー経由で業務データを書く | `--once` は1回で終了、失敗で終了コード1。localhost 限定。鍵ファイルの権限を検証 | ①②③と会社の `SURF_SCHEDULER` を設定した本番の設定 |
 | `local/first-admin.mjs` | 本番用データの最初の管理者を計画・適用する（`plan` / `apply --confirm`） | 運用者 | DB の users・operations・監査を書く | `apply` は `--confirm` に計画 SHA-256 が必要。復元保留や未適用マイグレーションは拒否、DB ロック中は拒否 | ④⑤（承認後。今は未提供） |
 | `local/policies-demo.mjs` | 規程の合成デモ（`--search`/`--ocr`） | 開発者 | 一時メモリの DB | なし | ① |
 | `local/policy-auto-demo.mjs` | 規程の自動返信の合成デモ・評価（`--demo` で起動を保持） | 開発者 | 一時メモリの DB | なし。評価失敗で終了コード1 | ① |
@@ -703,6 +720,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/restore-access.mjs` | 復元データの権限控えを輸出・計画・適用する（`export` / `plan` / `apply`） | 保守担当 | 復元先 DB・控え JSON・結果ファイルを書く | `apply` は `--confirm` に計画 SHA-256 が必要。保留状態・会社不一致・適用済みは拒否 | ①②③（合成データの保守） |
 | `local/restore.mjs` | バックアップを新しい保存先へ復元する（`--backup --target`） | 保守担当 | 新しい復元先とアーカイブ、D1、R2、`restore_reports`、`surf_restore_pending` を書く | 空でない復元先は拒否、マニフェスト不一致・再開状態の不一致で拒否 | ①②③（合成データの保守） |
 | `local/start.mjs` | ローカルサーバーを起動し、必要なら定時 runner も起動する | 開発者・運用者 | 指定した保存先の DB・R2 と `.local` を書く | `SURF_PORT`・間隔・環境設定を検証。環境の宣言に反する設定を拒否 | ①②③（SURF_ENVIRONMENT=development） |
+| `local/scheduler-key.mjs` | 定時の処理の鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（既存は拒否、0600） | 会社・期限（未来から366日以内）を検証、`wx` | ①②③と本番の設定作業 |
 | `local/summary-transfer.mjs` | 集計結果を mTLS で送る・受ける・状態を見る（`send`/`receive`/`status`） | 運用者 | `history.sqlite` と受信結果を書く（ネットワークは指定の相手だけ） | 証明書・指紋・時刻・利用先を検証、失敗で終了コード1（待機は2） | ①②③の開発検証（実配備は未実施） |
 | `local/workload.mjs` | 作業負荷の測定票 JSON を集計して標準出力へ返す | 開発者・分析者 | 書かない（読むだけ） | 測定票の項目・数値を検証、失敗で終了コード1 | どこでも（オフライン） |
 

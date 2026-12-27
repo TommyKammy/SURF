@@ -172,6 +172,17 @@ export async function start({
       await upgradeCompany(db);
       await apply(db, new URL('./oidc-sso.sql', import.meta.url), 'local-oidc-sso-v1');
       await apply(db, new URL('./scim-v2.sql', import.meta.url), 'local-scim-v2-v1');
+      if (company.scheduler) {
+        if (!await isApplied(db, 'local-scheduler-v1')) {
+          if (await db.prepare("SELECT 1 FROM users WHERE id = 'system-scheduler'").first()) {
+            throw new Error('system-scheduler の行が既に存在するため起動できません。定時の処理の行を確認してください。');
+          }
+          await apply(db, new URL('./scheduler.sql', import.meta.url), 'local-scheduler-v1');
+        }
+        if (!await db.prepare("SELECT 1 FROM users WHERE id = 'system-scheduler'").first()) {
+          throw new Error('system-scheduler の行を確認できません。定時の処理の行を確認してください。');
+        }
+      }
       if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_oidc_sessions'").first()) {
         await db.prepare('CREATE TABLE surf_oidc_sessions (token TEXT PRIMARY KEY NOT NULL)').run();
       }

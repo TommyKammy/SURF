@@ -26,7 +26,7 @@ import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInpu
 import { categories, statuses } from './domain.js';
 import { absentAt, nowSql, oncallAt, standInAt } from './absences.js';
 import {
-  activeActor, commit, committed, replayed, rows, staffTicket, statement, type Context, type Value,
+  activeActor, actorSource, commit, committed, replayed, rows, staffTicket, statement, type Context, type Value,
 } from './store.js';
 
 export const triggers = ['ticket.created', 'ticket.updated', 'ticket.idle'] as const;
@@ -814,7 +814,7 @@ export async function automationScan(ctx: Context, nowOverride?: string) {
   let eventId = '';
   const result = await commit(ctx, {
     action: 'automation.scan', target: 'automation:idle', input: [],
-    gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
+    gate: `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
     detail: "json_object('candidates',?,'revision',?)",
     detailArgs: [pairs.length, loaded?.revision ?? null],

@@ -86,6 +86,7 @@ export const EXCLUDED_DELETE_TABLES = Object.freeze({
   surf_contract_locks: '実行中の排他ロックで、処理終了時に削除する一時行の表',
   surf_app_contacts: '起動設定から毎回作り直す連絡先設定の表',
   surf_notice_templates: '起動設定から毎回作り直す通知文面の表',
+  delivery_destinations: '定時の処理用の内部利用者の配送先を起動時に消す表',
 });
 
 export const DELETE_TABLE_POLICY = Object.freeze({

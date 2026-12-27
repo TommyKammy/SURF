@@ -390,6 +390,33 @@ SURF_COMPANY_ID=bravo SURF_COMPANY_MODE=demo SURF_APPROVERS=manager,service-owne
 
 起動時の自動処理は同じ会社IDを引き継ぐ。単発で検証する場合は `SURF_COMPANY_ID=alpha node local/delivery-runner.mjs --url http://127.0.0.1:8811 --once` のように指定する。指定違いは403。会社情報は実行先の照合用で、認証と権限確認も別に行う。
 
+### 定時の処理を鍵で動かす
+
+会社に `SURF_SCHEDULER`（JSON）を設定すると、`locked` や `disableLocalLogin` でも定時の処理を動かせる。`keys` は1〜2個で、各要素は `{"digest":"<64桁の小文字16進>","expiresAt":<Unixミリ秒>}`。`digest` は `SHA-256(会社ID + ":" + 鍵の文字列)`。余分なキー・重複・不正な値は `Invalid SURF scheduler settings` で起動を拒否する。`SURF_SCHEDULER` を使う時は、鍵だけを書いた通常ファイルのパスを `SURF_SCHEDULER_KEY_FILE` に指定する。ファイルはグループとその他に権限がないもの（`0600` など、`mode & 0o077 === 0`）にし、値はログ・応答・監査・起動時の出力に出さない。`SURF_OPERATIONS_RUNNER` の停止指定は従来どおり優先する。
+
+鍵は未来のUTC期限（366日以内）を指定して新しいファイルに発行する。標準出力は `keys` にそのまま入れる要素だけ。
+
+```sh
+mkdir -m 700 .local/scheduler
+ENTRY="$(node local/scheduler-key.mjs alpha 2027-01-15T00:00:00Z .local/scheduler/alpha.key)"
+export SURF_SCHEDULER="{\"keys\":[${ENTRY}]}"
+export SURF_SCHEDULER_KEY_FILE=.local/scheduler/alpha.key
+SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=locked SURF_PORT=8811 node local/start.mjs
+```
+
+起動ログには使う鍵の期限が出る。すぐに1回だけ動かして確かめる時は、別の端末で次を実行する。鍵はファイルから読むので、コマンドの文字列には現れない。
+
+```sh
+SURF_COMPANY_ID=alpha SURF_SCHEDULER_KEY_FILE=.local/scheduler/alpha.key \
+  node local/delivery-runner.mjs --url http://127.0.0.1:8811 --once
+```
+
+処理した内容は、監査の画面に「定時の処理」（`system-scheduler`）の操作として残る。専用の入口は画面の Cookie では呼べず、この鍵でほかの入口は呼べない。
+
+期限が切れると定時の処理だけが止まり、画面は使い続けられる。ただし、期限切れの鍵のまま再起動するとサーバーは起動しない。期限の前に入れ替える。先に画面だけを起動する時は `SURF_OPERATIONS_RUNNER=off` を付ける。
+
+鍵を入れ替える時は、新しいファイルに発行し、`SURF_SCHEDULER` の `keys` に新旧2つを入れて（旧の期限を短くする）再起動し、新しい鍵で動作を確認してから旧を外して再起動する。鍵が漏れた時は、その鍵の `digest` を `keys` から外して再起動し、新しい鍵に発行し直す。鍵ファイルは作り直し、古いファイルは削除する。定時の処理を外す時は `SURF_SCHEDULER` と `SURF_SCHEDULER_KEY_FILE` を外して再起動する（専用の入口は404に戻り、`system-scheduler` の行と過去の監査は残る）。
+
 会社別構成は既定の模擬宛先だけを会社別のローカル配送先に変換する。例として alpha の agent は `agent@alpha.example.test` になる。登録先が任意のメールアドレスに変更された場合は配送を止め、月報であればスキップする。旧版からの更新で宛先表記が一致しない待機中の通知も抑止される。メール、Slack、Teamsへの実送信は行わない。
 
 ## 集計API v1
