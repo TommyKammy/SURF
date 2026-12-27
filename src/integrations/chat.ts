@@ -36,6 +36,7 @@ export type ChatSource = 'slack' | 'teams';
 type ChatAction = 'create_ticket' | 'dismiss' | 'approve' | 'return';
 type Db = D1DatabaseSession;
 
+export const chatSourcePattern = /^(?:slack|teams)$/;
 const eventPath = /^\/api\/v1\/integrations\/(slack|teams)\/events$/;
 const maxSkewSeconds = 5 * 60;
 const maxBodyBytes = 64 * 1024;

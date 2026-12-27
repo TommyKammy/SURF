@@ -166,12 +166,16 @@ async function failedAuthentication(db: D1DatabaseSession, correlation: string, 
   return response;
 }
 
+// The caller supplies the fixed entrypoint lookup so this module does not
+// import entrypoints.ts (entrypoints.ts -> directory.ts -> company.ts).
 export async function externalSummary(db: D1DatabaseSession, company: Company | undefined,
-  request: Request, correlation: string) {
+  request: Request, correlation: string,
+  hasEntrypoint: (method: string, pathname: string) => boolean) {
   if (!company?.clients.length) missing();
   const client = await reportClient(company,request);
   if (!client) return failedAuthentication(db,correlation,request);
-  if (request.method !== 'GET' || new URL(request.url).search) forbidden();
+  const url = new URL(request.url);
+  if (!hasEntrypoint(request.method, url.pathname) || url.search) forbidden();
   // Admission and its audit receipt are one conditional write. Retries use
   // new correlation IDs and count towards the same rolling quota.
   const receipt = await db.prepare(`INSERT INTO surf_report_reads(id,occurred_at,client_id,purpose)

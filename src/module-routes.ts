@@ -30,6 +30,7 @@ import { absenceRoute, oncallRoute } from './absences.js';
 import { monthlyRoute, surveyAnswer } from './surveys.js';
 
 const prefix = '/api/v1/';
+export const slaPolicyNumberPattern = /^[1-9]\d{0,2}$/;
 
 /**
  * Routes owned by the stage 2 SLA and stage 4 asset/CMDB modules. Kept apart
@@ -176,7 +177,7 @@ export function moduleRoute(ctx: Context, url: URL): Response | Promise<Response
       if (method === 'PATCH') return ticketSlaSettingsUpdate(ctx);
       return undefined;
     }
-    if (path.length === 3 && id === 'policies' && action !== undefined && /^[1-9]\d{0,2}$/.test(action)
+    if (path.length === 3 && id === 'policies' && action !== undefined && slaPolicyNumberPattern.test(action)
       && method === 'PATCH') {
       return ticketSlaPolicyUpdate(ctx, action);
     }

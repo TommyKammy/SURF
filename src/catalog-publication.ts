@@ -210,7 +210,7 @@ interface DraftRow {
   updated_at: string;
 }
 
-const itemIdPattern = /^[a-z][a-z-]{1,39}$/;
+export const itemIdPattern = /^[a-z][a-z-]{1,39}$/;
 const keyPattern = /^[a-z][a-zA-Z0-9]{0,39}$/;
 const stepKeyPattern = /^[a-z][a-z0-9-]{0,39}$/;
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;

@@ -16,7 +16,7 @@ import {
 } from './workforce.js';
 
 const prefix = '/api/v1/integrations';
-const sourcePattern = /^(?:idp-oidc|scim-okta|scim-entra|email|slack|teams|okta|entra|asset-sync|ai-kb)$/;
+export const sourcePattern = /^(?:idp-oidc|scim-okta|scim-entra|email|slack|teams|okta|entra|asset-sync|ai-kb)$/;
 
 function rewritten(ctx: Context, body: Record<string, unknown>) {
   const headers = new Headers(ctx.request.headers);

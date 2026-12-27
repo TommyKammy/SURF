@@ -2,7 +2,7 @@
 
 **会社別のローカル環境で、[集計](../local/company.md#集計api-v1)と[個票照会](../local/company.md#個票照会api-v1)を独立して有効化できる。**
 個票照会に加え、[起票候補の受付・担当者による確定](../local/incident-proposals.md)と[申請下書きの受領・本人による提出](../local/request-drafts.md)を実装した。設定なしでは無効。別ホストには[専用ジョブで状態別集計だけを配送](../local/summary-transfer.md)できる。[本人確認付き照会とMCP](../local/case-mcp.md)は会社別のローカル試用環境で提供する。別ホストへの配送対象は引き続き集計のみ。
-上限、対象分類、認証方式は初期実装の設定で、実運用の承認は別途行う。
+上限、対象分類、認証方式は初期実装の設定で、実運用の承認は別途行う。受け取ったデータの所有・正本・保存先は[データの所有と保存先](data-ownership.md)を参照する。
 
 - [操作・権限・状態・再送判定](../src/external-contract.ts) と [機械キーの検証](../src/external-auth.ts) は独立して試験できる。外部入力をそのまま権限や案件情報として渡してはならない。
 - [契約試験](../test/external-contract.test.mjs) はリポジトリのルートで `npm run build && SURF_ENVIRONMENT=development node --test test/external-contract.test.mjs test/external-cases.test.mjs test/incident-proposals.test.mjs test/request-drafts.test.mjs test/catalog.test.mjs test/phase3-approval.test.mjs test/case-mcp.test.mjs` を実行する。実際の鍵、顧客データ、外部接続は不要。

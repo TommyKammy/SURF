@@ -348,13 +348,15 @@ export async function templateReadable(ctx: Context, id: string) {
     WHERE rt.id = ? AND ${readable}`, ctx.actor.id, id).first());
 }
 
+export const replyTemplateIdPattern = /^[0-9a-f-]{36}$/;
+
 export function replyTemplateRoute(ctx: Context, url: URL, path: string[]): Promise<Response> | undefined {
   const method = ctx.request.method;
   const [, part, action] = path;
   if (path.length === 1 && method === 'GET') return replyTemplateList(ctx, url);
   if (path.length === 1 && method === 'POST') return replyTemplateCreate(ctx);
   if (path.length === 2 && part === 'stale' && method === 'GET') return replyTemplateStale(ctx);
-  if (!part || !/^[0-9a-f-]{36}$/.test(part)) return undefined;
+  if (!part || !replyTemplateIdPattern.test(part)) return undefined;
   if (path.length === 2 && method === 'GET') return replyTemplateRead(ctx, part);
   if (path.length === 2 && method === 'PATCH') return replyTemplateUpdate(ctx, part);
   if (path.length === 3 && action === 'insert' && method === 'GET') return replyTemplateInsert(ctx, part, url);

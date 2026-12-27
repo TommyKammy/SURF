@@ -7,6 +7,7 @@ import { requestAccessSql } from './request-access.js';
 import { queueVisible } from './manager-routing.js';
 import { authenticateExternal } from './external-auth.js';
 import { caseQuery, caseView, permits, type Case, type Grant, type Kind } from './external-contract.js';
+import { findEntrypoint } from './entrypoints.js';
 import { conflict, forbidden, HttpError, invalid, json, missing, uuid } from './http.js';
 
 type Query = ReturnType<typeof caseQuery>;
@@ -176,6 +177,7 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
     if (request.method!=='GET' || !permits(grant,kind==='incident'?'incident.read':'request.read',
       company.id,viewer,Date.now())) forbidden();
     if (id && !uuid.test(id)) missing();
+    if (!findEntrypoint(request.method, url.pathname)) missing();
     if (id && url.search) invalid('単件照会に検索条件は指定できません。');
     if (viewer && !id && url.searchParams.has('externalRef')
         && [...url.searchParams.keys()].some(key=>key!=='externalRef'))
