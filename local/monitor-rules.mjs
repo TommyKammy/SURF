@@ -4,7 +4,7 @@
 
 export const TASK_NAMES = Object.freeze([
   'sla-alerts', 'automation', 'draflow', 'schedules',
-  'absences', 'monthly-report', 'deliveries',
+  'absences', 'monthly-report', 'deliveries', 'retention',
 ]);
 
 export const ALERT_KINDS = Object.freeze([

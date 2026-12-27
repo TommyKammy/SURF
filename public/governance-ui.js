@@ -6,7 +6,7 @@
  * standard DOM and existing styles.css classes; no inline script or CDN.
  */
 
-import { isEnglish } from './ui.js';
+import { isEnglish, t } from './ui.js';
 
 function esc(value) {
   return String(value ?? '').replace(/[&<>"']/g, (character) => ({
@@ -246,20 +246,22 @@ export function renderAuditorGrant(grant) {
 export function renderRetentionReport(retention) {
   const policies = retention?.policies ?? [];
   return `<section class="page-block" data-governance-retention>
-    <div class="page-heading"><div><h2>保持条件</h2>
-      <p>アプリから履歴の変更・削除は提供しません。期限超過は退避・削除の候補として表示するだけです。</p></div></div>
+    <div class="page-heading"><div><h2>${esc(t('保持条件'))}</h2>
+      <p>${esc(t('期限を過ぎたデータの自動削除はまだ動きません。件数だけを表示しています。'))}</p>
+      <p class="muted">${esc(t('一時データは、期限切れのものを毎日削除します。'))}</p></div></div>
     <section class="card padded list">
-      ${policies.length ? policies.map((policy) => `<div class="row">
-        <span class="operation-info"><strong>${esc(policy.label)}</strong>
-          <span class="operation-state">${esc(policy.disposition)} · ${Number(policy.retention_days)}日</span>
-          <small>${Number(policy.count)} 件 · 最古 ${esc(time(policy.oldest_at))} · 期限超過候補 ${Number(policy.eligible_for_disposition)} 件</small>
-          <small>${esc(policy.basis)} (${esc(policy.legal_status)})</small>
+      ${policies.length ? policies.map((policy) => `<div class="row" data-retention-kind="${esc(policy.kind ?? policy.id)}">
+        <span class="operation-info"><strong>${esc(t(policy.label))}</strong>
+          <span class="operation-state">${Number(policy.retention_days)}${esc(t('日'))} · ${esc(policy.source === 'company' ? t('会社の設定') : t('既定'))}${policy.source === 'company' ? ` (${esc(t('既定'))} ${Number(policy.default_days)}${esc(t('日'))})` : ''}</span>
+          <small>${esc(t('数え始める日'))}: ${esc(t(policy.start_rule ?? ''))}</small>
+          <small>${esc(t('期限切れ'))}: ${policy.expired_count === null || policy.expired_count === undefined ? esc(t('未計測')) : `${Number(policy.expired_count)}${esc(t('件'))}`} · ${esc(t('最後に数えた日'))}: ${policy.last_counted_at ? time(policy.last_counted_at) : '—'}</small>
+          ${policy.automatic_deletion ? `<small>${esc(t('一時データは毎日の保持処理で削除されます。'))}</small>` : ''}
         </span>
-      </div>`).join('') : '<p class="muted">保持方針がありません。</p>'}
+      </div>`).join('') : `<p class="muted">${esc(t('保持方針がありません。'))}</p>`}
     </section>
-    <section class="card padded"><h3>追記専用ガード</h3>
+    <section class="card padded"><h3>${esc(t('追記専用ガード'))}</h3>
       <ul>${(retention?.guards ?? []).map((guard) => `<li><span class="mono">${esc(guard.table)}</span>
-        · 更新${guard.update_blocked ? '拒否' : '未確認'} · 削除${guard.delete_blocked ? '拒否' : '未確認'}</li>`).join('')}</ul>
+        · ${esc(t('更新'))}: ${guard.update_blocked ? esc(t('拒否')) : esc(t('未確認'))} · ${esc(t('削除'))}: ${guard.delete_blocked ? esc(t('拒否')) : esc(t('未確認'))}</li>`).join('')}</ul>
     </section>
   </section>`;
 }

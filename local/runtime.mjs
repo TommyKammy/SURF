@@ -183,6 +183,7 @@ export async function start({
           throw new Error('system-scheduler の行を確認できません。定時の処理の行を確認してください。');
         }
         await apply(db, new URL('./monitoring.sql', import.meta.url), 'local-monitoring-v1');
+        await apply(db, new URL('./retention-runs.sql', import.meta.url), 'local-retention-runs-v1');
       }
       if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_oidc_sessions'").first()) {
         await db.prepare('CREATE TABLE surf_oidc_sessions (token TEXT PRIMARY KEY NOT NULL)').run();
@@ -239,6 +240,9 @@ export async function start({
       if (groups.length && await db.prepare(`SELECT 1 FROM json_each(?) j
         WHERE NOT EXISTS (SELECT 1 FROM support_groups g WHERE g.id=j.value AND g.active=1) LIMIT 1`)
         .bind(JSON.stringify(groups)).first()) throw new Error('Unknown or inactive SURF case group');
+      if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retention_ends'").first()) {
+        await apply(db, new URL('./retention-tables.sql', import.meta.url), 'local-retention-tables-v1');
+      }
       await db.batch([
         db.prepare("CREATE INDEX IF NOT EXISTS surf_intake_history ON operations(target_id) WHERE action='ticket.create'"),
         db.prepare(`CREATE TRIGGER IF NOT EXISTS surf_end_session AFTER UPDATE OF active,role ON users

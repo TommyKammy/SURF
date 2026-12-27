@@ -13,7 +13,7 @@ import type { Env } from './identity.js';
 
 export const SCHEDULED_TASKS = Object.freeze([
   'sla-alerts', 'automation', 'draflow', 'schedules',
-  'absences', 'monthly-report', 'deliveries',
+  'absences', 'monthly-report', 'deliveries', 'retention',
 ] as const);
 
 const HEALTH_TIMEOUT_MS = 5_000;

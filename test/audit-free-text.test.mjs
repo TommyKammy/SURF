@@ -1220,6 +1220,11 @@ test('operations writes never add free-text keys (static)', async () => {
   // runtime test that exercises it.
   const dynamicExceptions = [
     {
+      file: 'src/retention.ts', action: 'retention.run',
+      pattern: 'detail: detailSql, detailArgs: detailArgs',
+      reason: 'fixed retention kinds with counted/deleted numbers only; covered by test/retention-lifecycle.test.mjs',
+    },
+    {
       file: 'src/directory.ts', action: 'user.create',
       pattern: "detail: '?', detailArgs: [JSON.stringify(detail)]",
       reason: 'detail is built with only department/role/active/manager/group ids/external_id; covered by free text runtime test',

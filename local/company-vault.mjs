@@ -6,7 +6,8 @@ import { basename, dirname, join, sep } from 'node:path';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createBackup } from './backup.mjs';
 import { restoreBackup } from './restore.mjs';
-import { safeJoin, scanTree, sha256Hex } from './backup-common.mjs';
+import { BackupError, safeJoin, scanTree, sha256Hex } from './backup-common.mjs';
+import { runPrune } from './prune-common.mjs';
 import { withPersistence, reportIsVerified } from './backup-snapshot.mjs';
 import { companyOptions, checkCompany } from './company.mjs';
 import {
@@ -90,11 +91,11 @@ async function inspect(root, directory, company, audit = false, createdAt = Date
   });
 }
 
-export async function seal({company, kind, key, source, output}) {
+export async function seal({company, kind, key, source, output, now = Date.now()}) {
   const config = context(company,kind,key);
   const path = join(await realpath(dirname(output)),basename(output));
   if (path.startsWith(await realpath(source) + sep)) throw new Error('Archive must be outside the source');
-  const createdAt = Date.now();
+  const createdAt = now;
   return temporary(async root => {
     const destination = join(root,'snapshot');
     const { manifestSha256 } = await createBackup({source,destination,now:createdAt});
@@ -250,9 +251,65 @@ export async function recover({company, key, input, target}) {
   });
 }
 
+export async function pruneVaultArchives({
+  company, kind, key, dir, days, apply = false, now = Date.now(), hooks = {},
+} = {}) {
+  const config = context(company, kind, key);
+  return runPrune({
+    dir,
+    days: days === undefined ? (kind === 'audit' ? 1825 : 30) : days,
+    apply,
+    now,
+    hooks,
+    inspect: async (full, entry) => {
+      if (!entry.isFile()) return { excluded: true, reason: 'not-file' };
+      if (!entry.name.endsWith('.enc')) return { excluded: true, reason: 'not-archive' };
+      let archive;
+      try {
+        archive = openArchive(config, await archiveBytes(full));
+      } catch {
+        return { excluded: true, reason: 'invalid-archive' };
+      }
+      const createdAt = Number(archive?.createdAt);
+      if (!Number.isFinite(createdAt) || createdAt <= 0) {
+        return { excluded: true, reason: 'invalid-archive' };
+      }
+      if (kind === 'audit' && (!archive.policy || !archive.records)) {
+        return { excluded: true, reason: 'invalid-archive' };
+      }
+      if (kind === 'backup' && !Array.isArray(archive.files)) {
+        return { excluded: true, reason: 'invalid-archive' };
+      }
+      return { createdAt, id: archive.manifestSha256 ?? null };
+    },
+  });
+}
+
 if (import.meta.main) {
-  const [command,input,output,third,fourth] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
   const config = {company:process.env.SURF_COMPANY_ID,key:process.env.SURF_VAULT_KEY,receiptKey:process.env.SURF_RECEIPT_KEY};
+  if (argv[0] === 'prune') {
+    const options = {};
+    for (let index = 1; index < argv.length; index += 1) {
+      const argument = argv[index];
+      if (!argument.startsWith('--')) throw new BackupError('ARGUMENT_INVALID', `不明な引数: ${argument}`);
+      const key = argument.slice(2);
+      const next = argv[index + 1];
+      if (next === undefined || next.startsWith('--')) options[key] = true;
+      else { options[key] = next; index += 1; }
+    }
+    if (typeof options.kind !== 'string' || !['audit', 'backup'].includes(options.kind)) {
+      throw new BackupError('ARGUMENT_INVALID', '--kind audit または --kind backup を指定してください。');
+    }
+    if (typeof options.dir !== 'string') throw new BackupError('ARGUMENT_INVALID', '--dir を指定してください。');
+    const result = await pruneVaultArchives({
+      company: config.company, key: config.key, kind: options.kind, dir: options.dir,
+      days: options.days === undefined ? undefined : options.days,
+      apply: options.apply === true,
+    });
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+  const [command,input,output,third,fourth] = argv;
   if (command === 'preserve-audit') console.log(await preserveAudit({...config,input,directory:output,receipt:third}));
   else if (command === 'verify-copy') console.log(await verifyAuditCopy({...config,directory:input,receipt:output,
     output:third,hold:process.env.SURF_AUDIT_HOLD==='1'}));
@@ -267,4 +324,5 @@ if (import.meta.main) {
       policy:archive.policy,disposition:disposition(archive),
       counts:Object.fromEntries(Object.entries(archive.records).map(([k,v])=>[k,v.length]))});
   } else console.log(await seal({...config,kind:command,source:input,output}));
+  }
 }

@@ -1098,8 +1098,8 @@ test('delivery runner key mode reads the key file, recovers after 401, continues
   assert.deepEqual(secondPaths, [
     '/api/v1/scheduled/absences', '/api/v1/scheduled/automation',
     '/api/v1/scheduled/deliveries', '/api/v1/scheduled/draflow',
-    '/api/v1/scheduled/monthly-report', '/api/v1/scheduled/schedules',
-    '/api/v1/scheduled/sla-alerts',
+    '/api/v1/scheduled/monthly-report', '/api/v1/scheduled/retention',
+    '/api/v1/scheduled/schedules', '/api/v1/scheduled/sla-alerts',
   ]);
   const sla = calls.find((call) => call.path === '/api/v1/scheduled/sla-alerts'
     && call.headers.authorization === 'Bearer ' + replacement);

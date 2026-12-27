@@ -8,8 +8,9 @@
 // Stop the local service before taking a backup. The tool scans the source
 // before and after copying and aborts if any byte changed, so a running writer
 // cannot silently produce a torn D1/R2 pair. It never writes inside .local.
-import { mkdir, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
+import { runPrune } from './prune-common.mjs';
 import { pathToFileURL } from 'node:url';
 import {
   BACKUP_DATA_DIR, BACKUP_FORMAT, BACKUP_FORMAT_VERSION, BACKUP_MANIFEST_FILE,
@@ -314,6 +315,40 @@ export async function verifyBackup({
   };
 }
 
+export async function pruneBackups({
+  dir, days = 30, apply = false, now = Date.now(), hooks = {},
+} = {}) {
+  return runPrune({
+    dir, days, apply, now, hooks,
+    inspect: async (full, entry) => {
+      if (!entry.isDirectory()) return { excluded: true, reason: 'not-directory' };
+      const manifestPath = join(full, BACKUP_MANIFEST_FILE);
+      let info = null;
+      try {
+        info = await lstat(manifestPath);
+      } catch (error) {
+        if (error?.code === 'ENOENT') return { excluded: true, reason: 'manifest-missing' };
+        throw error;
+      }
+      if (info.isSymbolicLink()) return { excluded: true, reason: 'symlink' };
+      if (!info.isFile()) return { excluded: true, reason: 'manifest-invalid' };
+      let verified;
+      try {
+        verified = await verifyBackup({ backupDir: full, deep: false });
+      } catch (error) {
+        return {
+          excluded: true,
+          reason: error instanceof BackupError ? error.code.toLowerCase() : 'manifest-invalid',
+        };
+      }
+      if (!verified.ok) return { excluded: true, reason: 'integrity' };
+      const createdAt = Date.parse(verified.manifest.created_at);
+      if (!Number.isFinite(createdAt)) return { excluded: true, reason: 'manifest-invalid' };
+      return { createdAt, id: verified.manifest.backup_id };
+    },
+  });
+}
+
 function parseCli(argv) {
   const command = argv[0] && !argv[0].startsWith('-') ? argv[0] : 'create';
   const start = command === argv[0] ? 1 : 0;
@@ -377,8 +412,18 @@ async function main() {
     if (!result.ok) process.exitCode = 1;
     return;
   }
+  if (command === 'prune') {
+    if (!options.dir) throw new BackupError('PRUNE_DIR_REQUIRED', '--dir を指定してください。');
+    const result = await pruneBackups({
+      dir: options.dir,
+      days: options.days === undefined ? 30 : options.days,
+      apply: options.apply === true,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
   throw new BackupError('COMMAND_INVALID',
-    '使い方: node local/backup.mjs create --source <dir> --out <new-dir> | verify --backup <dir>');
+    '使い方: node local/backup.mjs create --source <dir> --out <new-dir> | verify --backup <dir> | prune --dir <dir> [--days 30] [--apply]');
 }
 
 if (isMain(import.meta.url)) {

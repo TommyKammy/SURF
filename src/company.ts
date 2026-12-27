@@ -39,6 +39,13 @@ export interface MonitorConfig {
   keys: { digest: string; expiresAt: number }[];
 }
 
+export interface RetentionConfig {
+  days: Partial<Record<
+    'ticket' | 'request' | 'change' | 'knowledge' | 'asset' | 'settings' | 'draft' | 'user' | 'audit' | 'record',
+    number
+  >>;
+}
+
 export interface OktaProvisioningConfig {
   baseUrl: string;
   apiToken: string;
@@ -57,6 +64,7 @@ export interface Company {
   scim?: ScimConfig;
   scheduler?: SchedulerConfig;
   monitor?: MonitorConfig;
+  retention?: RetentionConfig;
   oktaProvisioning?: OktaProvisioningConfig;
   approvers: string[];
   managerAlternates?: string[];

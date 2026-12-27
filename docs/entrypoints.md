@@ -299,6 +299,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/governance/reviews/{uuid}/complete` | 更新 | その棚卸しの監督者（監査者・対象者本人を除く） | `src/governance.ts` の `reviewComplete` |
 | `POST /api/v1/governance/reviews/{uuid}/cancel` | 更新 | その棚卸しの監督者または管理者（監査者を除く） | `src/governance.ts` の `reviewCancel` |
 | `GET /api/v1/governance/retention` | 照会 | 管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `retentionReport` |
+| `POST /api/v1/retention/scan` | 更新 | 管理者（監査者を除く。`automatic` は任意の真偽値） | `src/retention.ts` の `retentionScan` |
 | `GET /api/v1/governance/restore` | 照会 | 管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `restoreOverview` |
 | `POST /api/v1/governance/restore/verify` | 更新 | 管理者（監査者を除く） | `src/governance.ts` の `restoreVerify` |
 | `GET /api/v1/governance/external-returns` | 照会 | 会社別環境の管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `externalReturns` |
@@ -484,6 +485,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/scheduled/absences` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
 | `POST /api/v1/scheduled/monthly-report` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
 | `POST /api/v1/scheduled/deliveries` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
+| `POST /api/v1/scheduled/retention` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
 
 ### 監視の鍵（`monitor-key`）
 
@@ -591,6 +593,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `POST /api/v1/schedules/scan`（鍵方式 `POST /api/v1/scheduled/schedules`） | 期限の来た定期起票・更新起票を起票する | 管理者、鍵方式は `system-scheduler`。空振りは自動では記録しない | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
 | `POST /api/v1/absences/scan`（鍵方式 `POST /api/v1/scheduled/absences`） | 不在の開始・終了で担当を移す・戻す | 管理者、鍵方式は `system-scheduler` | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
 | `POST /api/v1/reports/monthly/scan`（鍵方式 `POST /api/v1/scheduled/monthly-report`） | 終わった月の月次レポートを確定・配信予定にする | 管理者、鍵方式は `system-scheduler` | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
+| `POST /api/v1/retention/scan`（鍵方式 `POST /api/v1/scheduled/retention`） | 日本時間の1日1回、期限切れの件数を数え、一時データの期限切れを上限付きで消す | 管理者、鍵方式は `system-scheduler`。同日の2回目は空振りで記録しない | `--no-sla` で省略。500 は記録して続行。鍵方式の401は次の間隔で再試行 | 同上 |
 | `POST /api/v1/deliveries/process`（鍵方式 `POST /api/v1/scheduled/deliveries`） | 配送イベントを展開し、模擬メール/チャットと承認済み作業を処理する（`limit` は既定50、上限100） | 管理者（有効なローカルセッションを毎回確認）、鍵方式は1要求ごとに別の `consumer` の `system-scheduler` | 500 は記録して続行。その他の HTTP 失敗・輸送失敗はサイクルを止める。鍵方式の401は次の間隔で再試行 | 同上 |
 
 - 止まる条件: `--once` は1サイクルで終了し、処理失敗（鍵方式の401を含む）があれば終了コード1。`--help` は使い方を表示して終了。`SURF_OPERATIONS_INTERVAL_MS` / `SURF_DELIVERY_INTERVAL_MS` は1000未満で起動しない。`local/start.mjs` は会社 `locked`・OIDC の `disableLocalLogin`・`SURF_OPERATIONS_RUNNER` が停止値の時は起動しない（会社に `SURF_SCHEDULER` がある時は `locked` と `disableLocalLogin` でも鍵の方式で起動し、`SURF_OPERATIONS_RUNNER` の停止を優先する）。鍵ファイルは通常ファイルで権限がグループ・その他に開いていないこと（`mode & 0o077 === 0`）を起動時と各回の読み直しで確かめ、違えば理由を出して止まる。`SURF_SCHEDULER` のどの `digest` とも一致しない鍵ファイル、期限切れの鍵ファイルではサーバーを開く前に終了コード1。子プロセスが落ちると2秒後に再起動し、SIGINT/SIGTERM で止めて Worker を閉じる。
@@ -695,7 +698,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/assist-report-demo.mjs` | 支援効果レポートの合成デモ | 開発者 | 一時メモリの DB | なし | ① |
 | `local/assist-shadow-demo.mjs` | 観測のみモードの合成デモ | 開発者 | 一時メモリの DB | なし | ① |
 | `local/assist-trial.mjs` | 実の外部AIへ合成1件を送る（`--knowledge`、提供者選択） | 開発者（鍵を持つ人） | 書かない（外部へ送信） | 引数のみ、失敗時終了コード1 | ①（外部AI試験） |
-| `local/backup.mjs` | ローカル保存先のバックアップ作成・検証（`create --source --out` / `verify --backup`） | 保守担当 | バックアップ先のファイルを作る（元データは書かない）。保留中の復元がある元は拒否 | 開始前後の走査で変更を検出したら中止。`--no-deep` で検証を省略可 | ①②③（合成データの保守） |
+| `local/backup.mjs` | ローカル保存先のバックアップ作成・検証・削除（`create --source --out` / `verify --backup` / `prune --dir [--days 30] [--apply]`） | 保守担当 | バックアップ先のファイルを作る（元データは書かない）。`prune --apply` は直下の古い正しいバックアップを消す（最新の壊れていない1つは残す） | 開始前後の走査で変更を検出したら中止。`--no-deep` で検証を省略可。`prune` はシンボリックリンク・実行中のデータ・バックアップ自身を拒否し、壊れていないものがなければ何も消さず終了コード1 | ①②③（合成データの保守） |
 | `local/benchmark-browser.mjs` | Chrome で1万件規模の一覧・検索・承認を測る | 開発者 | 一時 DB と一時ブラウザプロファイル | なし（`SURF_CHROME_BIN` が必要） | ① |
 | `local/benchmark.mjs` | 1万件規模の HTTP/D1 ベンチ（`--company` で会社別） | 開発者 | 一時 DB と一時ファイル | なし | ①（`--company` は②） |
 | `local/case-client.mjs` | 外部クライアントの鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（既存は拒否、0600） | 引数と期限を検証、作成は `wx` | ①②③の設定作業 |
@@ -705,7 +708,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/company-client.mjs` | 集計用クライアントの鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（0600） | 引数と期限を検証、`wx` | ②③の設定作業 |
 | `local/company-drill.mjs` | 一時的な会社別環境でバックアップ・復元の演習 | 開発者 | 一時ディレクトリの暗号化アーカイブと復元先 | 一時領域を確認し、失敗で終了コード1 | ① |
 | `local/company-entry.mjs` | 会社の入口ページ HTML を作る（`--company=port` の一覧） | 運用者 | HTML ファイルを新規作成（`wx`、0600） | サイトとポートの重複を検証 | ①②③（ローカル案内） |
-| `local/company-vault.mjs` | 暗号化退避の封印・抽出・監査写し・権限控えの計画と適用 | 保守担当 | 暗号化ファイル・監査写し・復元先を書く。`apply-access` は `confirm` 引数が必要 | 計画の SHA-256 を `--confirm` に一致、鍵・権限の不一致で拒否 | ①②③（合成データの保守） |
+| `local/company-vault.mjs` | 暗号化退避の封印・抽出・監査写し・権限控えの計画と適用・古い控えの削除（`prune --kind audit\|backup --dir [--days] [--apply]`） | 保守担当 | 暗号化ファイル・監査写し・復元先を書く。`prune --apply` は直下の古い暗号化控えを消す | 計画の SHA-256 を `--confirm` に一致、鍵・権限の不一致で拒否。`prune` は認証済みの作成年で判定し、最新の1つを残す | ①②③（合成データの保守） |
 | `local/contractor-demo.mjs` | 委託者ID発行・解除の合成デモ（`--catalog` でカタログ込み） | 開発者 | 一時メモリの会社 DB | なし | ②（模擬委託者） |
 | `local/delivery-runner.mjs` | 定時の走査・配送・作業を同じ HTTP 経路で実行する | 開発者・ローカル起動 | サーバー経由で業務データを書く | `--once` は1回で終了、失敗で終了コード1。localhost 限定。鍵ファイルの権限を検証 | ①②③と会社の `SURF_SCHEDULER` を設定した本番の設定 |
 | `local/first-admin.mjs` | 本番用データの最初の管理者を計画・適用する（`plan` / `apply --confirm`） | 運用者 | DB の users・operations・監査を書く | `apply` は `--confirm` に計画 SHA-256 が必要。復元保留や未適用マイグレーションは拒否、DB ロック中は拒否 | ④⑤（承認後。今は未提供） |
@@ -732,7 +735,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/policy-reviews-demo.mjs` | 規程の期限・見直しの合成デモ | 開発者 | 一時メモリの DB | なし | ① |
 | `local/reply-effect-demo.mjs` | 返信効果の合成デモ・評価（`--demo`） | 開発者 | 一時メモリの DB | なし（`--demo` で保持） | ① |
 | `local/reply-quality-demo.mjs` | 返信品質の合成デモ・評価（`--demo`） | 開発者 | 一時メモリの DB | なし（`--demo` で保持） | ① |
-| `local/restore-access.mjs` | 復元データの権限控えを輸出・計画・適用する（`export` / `plan` / `apply`） | 保守担当 | 復元先 DB・控え JSON・結果ファイルを書く | `apply` は `--confirm` に計画 SHA-256 が必要。保留状態・会社不一致・適用済みは拒否 | ①②③（合成データの保守） |
+| `local/restore-access.mjs` | 復元データの権限控えを輸出・計画・適用・削除する（`export` / `plan` / `apply` / `prune --dir [--days 30] [--apply]`） | 保守担当 | 復元先 DB・控え JSON・結果ファイルを書く。`prune --apply` は直下の古い正しい控えを消す | `apply` は `--confirm` に計画 SHA-256 が必要。保留状態・会社不一致・適用済みは拒否。`prune` は正しい形の `.json` だけを対象にし、最新の1つを残す | ①②③（合成データの保守） |
 | `local/restore.mjs` | バックアップを新しい保存先へ復元する（`--backup --target`） | 保守担当 | 新しい復元先とアーカイブ、D1、R2、`restore_reports`、`surf_restore_pending` を書く | 空でない復元先は拒否、マニフェスト不一致・再開状態の不一致で拒否 | ①②③（合成データの保守） |
 | `local/start.mjs` | ローカルサーバーを起動し、必要なら定時 runner も起動する | 開発者・運用者 | 指定した保存先の DB・R2 と `.local` を書く | `SURF_PORT`・間隔・環境設定を検証。環境の宣言に反する設定を拒否 | ①②③（SURF_ENVIRONMENT=development） |
 | `local/scheduler-key.mjs` | 定時の処理の鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（既存は拒否、0600） | 会社・期限（未来から366日以内）を検証、`wx` | ①②③と本番の設定作業 |

@@ -194,6 +194,7 @@ async function keyCycle() {
     await run('scheduled/monthly-report', monthly => monthly.operationId && monthly.fixed && ({
       monthlyReport: { month: monthly.month, mailed: monthly.mailed, skipped: monthly.skipped },
     }));
+    await run('scheduled/retention', result => retentionSummary(result));
   }
   await run('scheduled/deliveries', body => body, { limit });
   if (failed && options.once) process.exitCode = 1;
@@ -247,9 +248,22 @@ async function cycle() {
     await run('reports/monthly/scan', monthly => monthly.operationId && monthly.fixed && ({
       monthlyReport: { month: monthly.month, mailed: monthly.mailed, skipped: monthly.skipped },
     }));
+    await run('retention/scan', result => retentionSummary(result));
   }
   await run('deliveries/process', body => body, { limit, automatic: true });
   if (failed && options.once) process.exitCode = 1;
+}
+
+function retentionSummary(result) {
+  if (!result?.operationId) return null;
+  let counted = 0;
+  let deleted = 0;
+  for (const entry of Object.values(result.counts ?? {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    counted += Number(entry.counted ?? 0);
+    deleted += Number(entry.deleted ?? 0);
+  }
+  return { retention: { counted, deleted, clockSkipped: Boolean(result.clockSkipped) } };
 }
 
 function wait(ms) {
