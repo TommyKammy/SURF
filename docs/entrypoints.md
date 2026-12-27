@@ -489,14 +489,14 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 
 ### 監視の鍵（`monitor-key`）
 
-会社の監視設定がある時だけ使える、見張り役が状態を読む専用の入口です。Bearer の鍵と会社ヘッダーを毎回照合し、画面のログインや Cookie は使えません。認証失敗は60秒に10件まで数えます。
+会社の監視設定がある時だけ使える、外部の監視ツールが状態を読む専用の入口です。Bearer の鍵と会社ヘッダーを毎回照合し、画面のログインや Cookie は使えません。認証失敗は60秒に10件まで数えます。
 
 - 使える環境: 会社に `SURF_SCHEDULER` と `SURF_MONITOR` を設定した①②③と本番の設定（④⑤は未提供）
 - 共通の確認: 会社に `SURF_MONITOR` と `SURF_SCHEDULER` があること、`Authorization: Bearer surf_mon_v1_...`、`x-surf-runner-company` が会社IDと一致すること、Cookie がないこと、GET のみ、照会パラメーターなし。成功時は業務データも監査も書かない。ほかの経路へ同じ鍵を付けた要求は403。
 
 | METHOD 経路 | できること | 誰が使えるか | 権限を確かめる場所 |
 |---|---|---|---|
-| `GET /api/v1/monitoring/status` | 照会 | 会社の監視の鍵を持つ見張り役（①②③、本番の設定） | `src/monitoring.ts` の `monitoringRoute` |
+| `GET /api/v1/monitoring/status` | 照会 | 会社の監視の鍵を持つ監視ツール（①②③、本番の設定） | `src/monitoring.ts` の `monitoringRoute` |
 
 ### 集計用の鍵（`report-key`）
 
@@ -627,6 +627,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `test:docker` | 試験を実行する（テスト対象は名前のとおり） | 開発者・CI | `dist/index.js` と一時ファイルを作る | なし | ①（`SURF_ENVIRONMENT=development`） |
 | `test:oidc-docker` | 試験を実行する（テスト対象は名前のとおり） | 開発者・CI | `dist/index.js` と一時ファイルを作る | なし | ①（`SURF_ENVIRONMENT=development`） |
 | `test:scim-docker` | 試験を実行する（テスト対象は名前のとおり） | 開発者・CI | `dist/index.js` と一時ファイルを作る | なし | ①（`SURF_ENVIRONMENT=development`） |
+| `test:zabbix-docker` | Zabbix 7.0 のテンプレートを Docker で確認する（手動、CI には入れない） | 開発者 | `dist/index.js`、一時ファイル、試験用の Docker コンテナとネットワークを作る（終了時に消す） | なし | ①（`SURF_ENVIRONMENT=development`） |
 | `test:ci` | 試験を実行する（テスト対象は名前のとおり） | 開発者・CI | `dist/index.js` と一時ファイルを作る | なし | ①（`SURF_ENVIRONMENT=development`） |
 | `dev:assist` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
 | `dev:escalation` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
@@ -714,7 +715,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/first-admin.mjs` | 本番用データの最初の管理者を計画・適用する（`plan` / `apply --confirm`） | 運用者 | DB の users・operations・監査を書く | `apply` は `--confirm` に計画 SHA-256 が必要。復元保留や未適用マイグレーションは拒否、DB ロック中は拒否 | ④⑤（承認後。今は未提供） |
 | `local/monitor-key.mjs` | 監視の鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（既存は拒否、0600） | 会社・期限（未来から366日以内）を検証、`wx` | ①②③と本番の設定作業 |
 | `local/monitor-receiver.mjs` | 監視通知の試験用受け口（127.0.0.1 限定） | 開発者・試験 | 新しい JSONL ファイルに受信時刻と本文を書く | `--port` と `--out` を検証。既存ファイルは拒否 | ①（ローカル試験） |
-| `local/monitor.mjs` | SURF と定時の状態を見張り、試験用の宛先へ通知する | 運用者・開発者・試験 | 状態ファイルと排他ファイルを書く。通知を送る | 設定・状態・宛先を検証。`--once` は異常や送信失敗で終了コード1。`--test` は試験通知1件 | ①②③の開発検証と、承認された本番の設定（外部の宛先は承認後） |
+| `local/monitor.mjs` | SURF と定時の状態を見張り、試験用の宛先へ通知する任意の見本 | 開発者・試験 | 状態ファイルと排他ファイルを書く。通知を送る | 設定・状態・宛先を検証。`--once` は異常や送信失敗で終了コード1。`--test` は試験通知1件 | ①②③の開発検証（本番で使うことは求めない） |
 | `local/policies-demo.mjs` | 規程の合成デモ（`--search`/`--ocr`） | 開発者 | 一時メモリの DB | なし | ① |
 | `local/policy-auto-demo.mjs` | 規程の自動返信の合成デモ・評価（`--demo` で起動を保持） | 開発者 | 一時メモリの DB | なし。評価失敗で終了コード1 | ① |
 | `local/policy-comparison-demo.mjs` | 規程の比較表示の合成デモ | 開発者 | 一時メモリの DB | なし | ① |

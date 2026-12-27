@@ -1,0 +1,961 @@
+{
+  "zabbix_export": {
+    "version": "7.0",
+    "template_groups": [
+      {
+        "uuid": "7df96b18c230490a9a0a9e2307226338",
+        "name": "Templates"
+      }
+    ],
+    "templates": [
+      {
+        "uuid": "29dcea343fef4f20914f7fe36865dbc9",
+        "template": "SURF Monitoring",
+        "name": "SURF Monitoring",
+        "description": "SURF の稼働確認と監視の状態を読む Zabbix 7.0 LTS テンプレート。接続先と鍵はマクロで設定する。",
+        "groups": [
+          {
+            "name": "Templates"
+          }
+        ],
+        "items": [
+          {
+            "uuid": "64a09856952a4c668f12363a877fa539",
+            "name": "稼働確認",
+            "type": "HTTP_AGENT",
+            "key": "surf.health",
+            "delay": "{$SURF.POLL.INTERVAL}",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "GET /api/v1/health の応答コードが 200 で本文の status が ok なら 1、それ以外は 0。接続できない時はデータなし。",
+            "timeout": "10s",
+            "url": "{$SURF.URL}/api/v1/health",
+            "retrieve_mode": "BOTH",
+            "headers": [
+              {
+                "name": "Host",
+                "value": "{$SURF.HOST}"
+              }
+            ],
+            "follow_redirects": "NO",
+            "request_method": "GET",
+            "status_codes": "200-599",
+            "verify_peer": "YES",
+            "verify_host": "YES",
+            "preprocessing": [
+              {
+                "type": "JAVASCRIPT",
+                "parameters": [
+                  "var text = String(value).replace(/\\r\\n/g, \"\\n\");\nvar split = text.indexOf(\"\\n\\n\");\nif (split < 0) return 0;\nvar head = text.substring(0, split);\nvar body = text.substring(split + 2);\nvar first = head.split(\"\\n\")[0] || \"\";\nif (!/^HTTP\\/[0-9.]+\\s+200(?:\\s|$)/.test(first)) return 0;\ntry {\n  var data = JSON.parse(body);\n  if (!data || typeof data !== \"object\" || Array.isArray(data)) return 0;\n  var keys = Object.keys(data);\n  return keys.length === 1 && data.status === \"ok\" ? 1 : 0;\n} catch (e) {\n  return 0;\n}"
+                ]
+              }
+            ],
+            "triggers": [
+              {
+                "uuid": "8659561092d041638e3bcb4aa168beb2",
+                "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0",
+                "name": "停止・DBの異常",
+                "priority": "HIGH",
+                "description": "docs/monitoring.md「停止・DBの異常」\nhealth が {$SURF.SERVICE.FAILURES} 回続けて正常でないか、データが来ません。{$SURF.RECOVERY.CHECKS} 回続けて正常になると復旧します。"
+              }
+            ]
+          },
+          {
+            "uuid": "4e88728b90de436695979a78bc68ebea",
+            "name": "監視状態の取得",
+            "type": "HTTP_AGENT",
+            "key": "surf.status",
+            "delay": "{$SURF.POLL.INTERVAL}",
+            "history": "0",
+            "value_type": "TEXT",
+            "trends": "0",
+            "description": "GET /api/v1/monitoring/status の本文。検証して時刻を応答の now との差に変換し、履歴には残さない。",
+            "timeout": "10s",
+            "url": "{$SURF.URL}/api/v1/monitoring/status",
+            "retrieve_mode": "BODY",
+            "headers": [
+              {
+                "name": "Host",
+                "value": "{$SURF.HOST}"
+              },
+              {
+                "name": "Authorization",
+                "value": "Bearer {$SURF.MONITOR.KEY}"
+              },
+              {
+                "name": "x-surf-runner-company",
+                "value": "{$SURF.COMPANY}"
+              }
+            ],
+            "follow_redirects": "NO",
+            "request_method": "GET",
+            "status_codes": "200",
+            "verify_peer": "YES",
+            "verify_host": "YES",
+            "preprocessing": [
+              {
+                "type": "JAVASCRIPT",
+                "parameters": [
+                  "var data;\ntry {\n  data = JSON.parse(value);\n} catch (e) {\n  throw new Error(\"invalid monitoring status json\");\n}\nif (!data || typeof data !== \"object\" || Array.isArray(data)) throw new Error(\"invalid monitoring status\");\nif (data.schemaVersion !== 1 || typeof data.now !== \"string\") throw new Error(\"invalid monitoring status\");\nvar nowMs = Date.parse(data.now);\nif (!isFinite(nowMs)) throw new Error(\"invalid monitoring status\");\nvar keys = [\"scheduled\", \"monitorKeyExpiresAt\", \"errors\", \"deliveries\", \"workJobs\", \"integrations\"];\nfor (var i = 0; i < keys.length; i++) {\n  if (!Object.prototype.hasOwnProperty.call(data, keys[i])) throw new Error(\"invalid monitoring status\");\n}\nif (!data.scheduled || typeof data.scheduled !== \"object\" || !data.scheduled.tasks || typeof data.scheduled.tasks !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.errors || typeof data.errors !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.deliveries || typeof data.deliveries !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.workJobs || typeof data.workJobs !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.integrations || typeof data.integrations !== \"object\") throw new Error(\"invalid monitoring status\");\nvar elapsed = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Date.parse(raw);\n  return isFinite(at) ? (nowMs - at) / 1000 : 0;\n};\nvar remaining = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Number(raw);\n  return isFinite(at) ? (at - nowMs) / 1000 : 0;\n};\nvar never = [];\nvar tasks = data.scheduled.tasks;\nvar names = Object.keys(tasks);\nfor (var j = 0; j < names.length; j++) {\n  var task = tasks[names[j]];\n  if (!task || typeof task !== \"object\") throw new Error(\"invalid monitoring status\");\n  var raw = task.lastSucceededAt;\n  if (raw === null || raw === undefined) never.push(names[j]);\n  task.lastSucceededAt = elapsed(raw);\n}\ndata.neverSucceededTasks = never;\ndata.scheduled.keyExpiresAt = remaining(data.scheduled.keyExpiresAt);\ndata.monitorKeyExpiresAt = remaining(data.monitorKeyExpiresAt);\ndata.deliveries.oldestDueAt = elapsed(data.deliveries.oldestDueAt);\ndata.workJobs.oldestDueAt = elapsed(data.workJobs.oldestDueAt);\ndata.integrations.oldestWaitingAt = elapsed(data.integrations.oldestWaitingAt);\nreturn JSON.stringify(data);"
+                ]
+              }
+            ],
+            "triggers": [
+              {
+                "uuid": "e83a132c76fd4c80b725364c50a5621d",
+                "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                "name": "監視の状態取得失敗",
+                "priority": "AVERAGE",
+                "description": "docs/monitoring.md「監視の状態取得失敗」\nhealth は正常ですが、状態照会が {$SURF.MONITOR.ACCESS.NODATA} 秒の間、成功していません。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "2480b7aab30c4bb7a7d89f39c28e3b13",
+            "name": "応答の基準時刻",
+            "type": "DEPENDENT",
+            "key": "surf.status.now",
+            "history": "1d",
+            "value_type": "TEXT",
+            "trends": "0",
+            "description": "応答の now。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.now"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "8013e8378d06458cbcf3a440c7832034",
+            "name": "状態の形式版",
+            "type": "DEPENDENT",
+            "key": "surf.status.schema_version",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "応答の schemaVersion。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.schemaVersion"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "92e651fca017431f9d0f4e2653c2d61a",
+            "name": "定時の鍵の残り",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.key_expires_at.remaining",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.keyExpiresAt と応答の now の差（残り秒）。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.keyExpiresAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "731ddb232d3d44d2b5cd52313b758f58",
+                "expression": "last(/SURF Monitoring/surf.status.scheduled.key_expires_at.remaining)<={$SURF.KEY.WARN} or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "min(/SURF Monitoring/surf.status.scheduled.key_expires_at.remaining,{$SURF.RECOVERY.PERIOD})>{$SURF.KEY.WARN} and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "定時の鍵の期限",
+                "priority": "WARNING",
+                "description": "docs/monitoring.md「定時の鍵の期限」\n定時の鍵の残りが {$SURF.KEY.WARN} 秒以下です。0 秒以下は期限切れです。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "711076057a0d4eaaa800f9efdc24a89f",
+            "name": "監視の鍵の残り",
+            "type": "DEPENDENT",
+            "key": "surf.status.monitor_key_expires_at.remaining",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "monitorKeyExpiresAt と応答の now の差（残り秒）。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.monitorKeyExpiresAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "c09de578a0b54027965717c4bc59cd14",
+                "expression": "last(/SURF Monitoring/surf.status.monitor_key_expires_at.remaining)<={$SURF.KEY.WARN} or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "min(/SURF Monitoring/surf.status.monitor_key_expires_at.remaining,{$SURF.RECOVERY.PERIOD})>{$SURF.KEY.WARN} and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "監視の鍵の期限",
+                "priority": "WARNING",
+                "description": "docs/monitoring.md「監視の鍵の期限」\n監視の鍵の残りが {$SURF.KEY.WARN} 秒以下です。0 秒以下は期限切れです。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "6bdc29994fba410395291e8dc0f0d8a2",
+            "name": "定時処理 sla-alerts の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.sla_alerts.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.sla-alerts.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['sla-alerts'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "7dfce366e96c4a4199dc4f79e5868420",
+                "expression": "last(/SURF Monitoring/surf.status.scheduled.sla_alerts.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.automation.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.draflow.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.schedules.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.absences.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.monthly_report.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.deliveries.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.retention.elapsed)>={$SURF.SCHEDULED.MAX.AGE} or last(/SURF Monitoring/surf.status.scheduled.never_count)>0 or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "max(/SURF Monitoring/surf.status.scheduled.sla_alerts.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.automation.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.draflow.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.schedules.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.absences.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.monthly_report.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.deliveries.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.retention.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.SCHEDULED.MAX.AGE} and max(/SURF Monitoring/surf.status.scheduled.never_count,{$SURF.RECOVERY.PERIOD})=0 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "定時の処理の停止",
+                "priority": "AVERAGE",
+                "description": "docs/monitoring.md「定時の処理の停止」\n定時の処理の最後の成功から {$SURF.SCHEDULED.MAX.AGE} 秒以上たったか、一度も成功していません。retention も同じしきい値で判定します。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "b44cc0f50ef94171a584217d2314bca3",
+            "name": "定時処理 automation の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.automation.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.automation.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['automation'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "44cdf19464394ede9d6600b443169352",
+            "name": "定時処理 draflow の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.draflow.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.draflow.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['draflow'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "9f337d93fbf949ee81fa36a26dd45488",
+            "name": "定時処理 schedules の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.schedules.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.schedules.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['schedules'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "365bcdfeb383468da05c5508e8b61dfe",
+            "name": "定時処理 absences の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.absences.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.absences.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['absences'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "3eca735864964170bd171cd0ac97fd54",
+            "name": "定時処理 monthly-report の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.monthly_report.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.monthly-report.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['monthly-report'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "c9b114b09cd84347b33a57a53867ac50",
+            "name": "定時処理 deliveries の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.deliveries.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.deliveries.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['deliveries'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "494cd08df10f41df9d2fef5c3c52f284",
+            "name": "定時処理 retention の前回成功からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.retention.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "scheduled.tasks.retention.lastSucceededAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.scheduled.tasks['retention'].lastSucceededAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "cc09457912c146558757ba35a2d6e530",
+            "name": "一度も成功していない定時処理の数",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.never_count",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "lastSucceededAt が null の定時処理の数。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JAVASCRIPT",
+                "parameters": [
+                  "var data = JSON.parse(value);\nreturn data.neverSucceededTasks ? data.neverSucceededTasks.length : 0;"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "106107e6872940708b324da3f5b21a26",
+            "name": "一度も成功していない定時処理",
+            "type": "DEPENDENT",
+            "key": "surf.status.scheduled.never_tasks",
+            "history": "1d",
+            "value_type": "TEXT",
+            "trends": "0",
+            "description": "lastSucceededAt が null の定時処理の名前（コンマ区切り）。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JAVASCRIPT",
+                "parameters": [
+                  "var data = JSON.parse(value);\nreturn data.neverSucceededTasks ? data.neverSucceededTasks.join(\",\") : \"\";"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "02f791f6c3504b8db623beea9edd5408",
+            "name": "内部エラーの集計窓",
+            "type": "DEPENDENT",
+            "key": "surf.status.errors.window_seconds",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "errors.windowSeconds。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.errors.windowSeconds"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "7d1e0a0f14de4f3a98a9b15349df9377",
+            "name": "内部エラーの件数",
+            "type": "DEPENDENT",
+            "key": "surf.status.errors.count",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "errors.count。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.errors.count"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "a26f84b35949438c9fe1332d4e06ba4e",
+                "expression": "last(/SURF Monitoring/surf.status.errors.count)>={$SURF.ERRORS.THRESHOLD} or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "max(/SURF Monitoring/surf.status.errors.count,{$SURF.RECOVERY.PERIOD})<{$SURF.ERRORS.THRESHOLD} and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "内部エラーの増加",
+                "priority": "AVERAGE",
+                "description": "docs/monitoring.md「内部エラーの増加」\n直近 5 分の内部エラーが {$SURF.ERRORS.THRESHOLD} 件以上です。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "c0ec4209737c45aea78e88fc8410602e",
+            "name": "未配送の最も古い予定からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.deliveries.oldest_due_elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "deliveries.oldestDueAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.deliveries.oldestDueAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "9c4fd7f6400249c294d7ef363049f4f8",
+            "name": "未配送の件数",
+            "type": "DEPENDENT",
+            "key": "surf.status.deliveries.due_count",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "deliveries.dueCount。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.deliveries.dueCount"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "e748976451084a42a46a041f0131c042",
+                "expression": "(last(/SURF Monitoring/surf.status.deliveries.due_count)>0 and last(/SURF Monitoring/surf.status.deliveries.oldest_due_elapsed)>={$SURF.DELIVERIES.OVERDUE}) or last(/SURF Monitoring/surf.status.deliveries.failed_last_hour)>={$SURF.DELIVERIES.FAILED.THRESHOLD} or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "max(/SURF Monitoring/surf.status.deliveries.oldest_due_elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.DELIVERIES.OVERDUE} and max(/SURF Monitoring/surf.status.deliveries.failed_last_hour,{$SURF.RECOVERY.PERIOD})<{$SURF.DELIVERIES.FAILED.THRESHOLD} and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "通知配送の滞留・失敗",
+                "priority": "AVERAGE",
+                "description": "docs/monitoring.md「通知配送の滞留・失敗」\n未配送が {$SURF.DELIVERIES.OVERDUE} 秒以上続いたか、直近 1 時間の配送失敗が {$SURF.DELIVERIES.FAILED.THRESHOLD} 件以上です。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "cb00826dfc9b4d57923997c9b7910cd3",
+            "name": "直近1時間の配送失敗",
+            "type": "DEPENDENT",
+            "key": "surf.status.deliveries.failed_last_hour",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "deliveries.failedLastHour。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.deliveries.failedLastHour"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "c5bc90418c004fd6a04b5db1c1b29301",
+            "name": "承認済み作業の最も古い予定からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.work_jobs.oldest_due_elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "workJobs.oldestDueAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.workJobs.oldestDueAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "10b0129aefd54d29946074588925d583",
+            "name": "未処理の承認済み作業",
+            "type": "DEPENDENT",
+            "key": "surf.status.work_jobs.due_count",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "workJobs.dueCount。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.workJobs.dueCount"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "a6ff0db1ff924d0bac9e4e64567f70a1",
+                "expression": "(last(/SURF Monitoring/surf.status.work_jobs.due_count)>0 and last(/SURF Monitoring/surf.status.work_jobs.oldest_due_elapsed)>={$SURF.WORKJOBS.OVERDUE}) or last(/SURF Monitoring/surf.status.work_jobs.attention)>={$SURF.WORKJOBS.ATTENTION.THRESHOLD} or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "max(/SURF Monitoring/surf.status.work_jobs.oldest_due_elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.WORKJOBS.OVERDUE} and max(/SURF Monitoring/surf.status.work_jobs.attention,{$SURF.RECOVERY.PERIOD})<{$SURF.WORKJOBS.ATTENTION.THRESHOLD} and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "承認済み作業の滞留",
+                "priority": "AVERAGE",
+                "description": "docs/monitoring.md「承認済み作業の滞留」\n承認済み作業の予定から {$SURF.WORKJOBS.OVERDUE} 秒以上たったか、要対応が {$SURF.WORKJOBS.ATTENTION.THRESHOLD} 件以上です。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "c7c889ea65464055bb43d47412364802",
+            "name": "要対応の承認済み作業",
+            "type": "DEPENDENT",
+            "key": "surf.status.work_jobs.attention",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "workJobs.attention。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.workJobs.attention"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "6a79000065fc4fe4abb22860d03d6e1d",
+            "name": "外部連携の最も古い待機からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.integrations.oldest_waiting_elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "integrations.oldestWaitingAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.integrations.oldestWaitingAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "1968f12f675e4ace84743bacf61bf497",
+            "name": "外部連携の待機件数",
+            "type": "DEPENDENT",
+            "key": "surf.status.integrations.waiting_count",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "integrations.waitingCount。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.integrations.waitingCount"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "3d67c6ae53bf47cd859d194fd8601ec9",
+                "expression": "(last(/SURF Monitoring/surf.status.integrations.waiting_count)>0 and last(/SURF Monitoring/surf.status.integrations.oldest_waiting_elapsed)>={$SURF.INTEGRATIONS.WAITING}) or last(/SURF Monitoring/surf.status.integrations.attention)>={$SURF.INTEGRATIONS.ATTENTION.THRESHOLD} or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "max(/SURF Monitoring/surf.status.integrations.oldest_waiting_elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.INTEGRATIONS.WAITING} and max(/SURF Monitoring/surf.status.integrations.attention,{$SURF.RECOVERY.PERIOD})<{$SURF.INTEGRATIONS.ATTENTION.THRESHOLD} and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "外部連携の滞留・失敗",
+                "priority": "AVERAGE",
+                "description": "docs/monitoring.md「外部連携の滞留・失敗」\n外部連携が {$SURF.INTEGRATIONS.WAITING} 秒以上待機したか、要対応が {$SURF.INTEGRATIONS.ATTENTION.THRESHOLD} 件以上です。実行中のまま 30 分動きがないものも要対応に含まれます。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "65b553800fde47258c7301e29ed773d4",
+            "name": "外部連携の要対応件数",
+            "type": "DEPENDENT",
+            "key": "surf.status.integrations.attention",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "integrations.attention。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.integrations.attention"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          }
+        ],
+        "macros": [
+          {
+            "macro": "{$SURF.URL}",
+            "value": "http://127.0.0.1:8794",
+            "description": "SURF の接続先。同じ機械の TLS リバースプロキシ https://... か、試験用の localhost / host.docker.internal。"
+          },
+          {
+            "macro": "{$SURF.HOST}",
+            "value": "127.0.0.1:8794",
+            "description": "HTTP の Host ヘッダー。{$SURF.URL} のホスト（ポートがあれば付ける）。"
+          },
+          {
+            "macro": "{$SURF.COMPANY}",
+            "value": "alpha",
+            "description": "SURF の会社ID。x-surf-runner-company に送る。"
+          },
+          {
+            "macro": "{$SURF.MONITOR.KEY}",
+            "value": "",
+            "type": "SECRET_TEXT",
+            "description": "SURF の監視の鍵。SECRET_TEXT で値を空にしておき、取り込み後に設定する。"
+          },
+          {
+            "macro": "{$SURF.POLL.INTERVAL}",
+            "value": "60s",
+            "description": "照会間隔。60秒を推奨。"
+          },
+          {
+            "macro": "{$SURF.SERVICE.FAILURES}",
+            "value": "3",
+            "description": "serviceFailures: health が続けて異常になる回数。"
+          },
+          {
+            "macro": "{$SURF.SERVICE.PERIOD}",
+            "value": "150",
+            "description": "health の失敗を数える窓（秒）。確認の間隔 ×（失敗の回数 − 1）より長く、間隔 × 回数より短くする。"
+          },
+          {
+            "macro": "{$SURF.SERVICE.NODATA}",
+            "value": "180",
+            "description": "health のデータが来ない時間（秒。serviceFailures × 60秒）。"
+          },
+          {
+            "macro": "{$SURF.MONITOR.ACCESS.NODATA}",
+            "value": "180",
+            "description": "状態のデータが来ない時間（秒。monitorAccessFailures × 60秒）。"
+          },
+          {
+            "macro": "{$SURF.RECOVERY.CHECKS}",
+            "value": "5",
+            "description": "recoveryChecks: 続けて正常になれば復旧する回数。"
+          },
+          {
+            "macro": "{$SURF.RECOVERY.PERIOD}",
+            "value": "300",
+            "description": "recoveryChecks を60秒間隔で判定する窓（秒）。"
+          },
+          {
+            "macro": "{$SURF.OBSERVATION.GAP}",
+            "value": "300",
+            "description": "observationGapMs（秒）: データが来ないとみなす長さ。"
+          },
+          {
+            "macro": "{$SURF.SCHEDULED.MAX.AGE}",
+            "value": "600",
+            "description": "scheduledMaxAgeMs（秒）: 定時の処理が成功してからの許容時間。"
+          },
+          {
+            "macro": "{$SURF.ERRORS.THRESHOLD}",
+            "value": "5",
+            "description": "errorsThreshold: 内部エラーの件数のしきい値。"
+          },
+          {
+            "macro": "{$SURF.DELIVERIES.OVERDUE}",
+            "value": "900",
+            "description": "deliveriesOverdueMs（秒）: 配送予定から未配送の許容時間。"
+          },
+          {
+            "macro": "{$SURF.DELIVERIES.FAILED.THRESHOLD}",
+            "value": "1",
+            "description": "deliveriesFailedThreshold: 直近1時間の配送失敗のしきい値。"
+          },
+          {
+            "macro": "{$SURF.WORKJOBS.OVERDUE}",
+            "value": "900",
+            "description": "workJobsOverdueMs（秒）: 承認済み作業の予定からの許容時間。"
+          },
+          {
+            "macro": "{$SURF.WORKJOBS.ATTENTION.THRESHOLD}",
+            "value": "1",
+            "description": "workJobsAttentionThreshold: 要対応の作業のしきい値。"
+          },
+          {
+            "macro": "{$SURF.INTEGRATIONS.WAITING}",
+            "value": "1800",
+            "description": "integrationsWaitingMs（秒）: 外部連携が待機してよい時間。"
+          },
+          {
+            "macro": "{$SURF.INTEGRATIONS.ATTENTION.THRESHOLD}",
+            "value": "1",
+            "description": "integrationsAttentionThreshold: 要対応の外部連携のしきい値。"
+          },
+          {
+            "macro": "{$SURF.KEY.WARN}",
+            "value": "1209600",
+            "description": "keyWarnMs（秒）: 鍵の残りがこの値以下で異常。"
+          }
+        ]
+      }
+    ]
+  }
+}
