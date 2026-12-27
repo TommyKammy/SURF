@@ -286,6 +286,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `surf_request_read_releases` | 正本 | 外部参照の対応と閲覧保留 | 外部照会の保留解除の判断記録（申請・クライアント・閲覧者・範囲・認可版・イベントID）。 |
 | `surf_restore_pending` | それ以外 | — | 一時の状態: 復元後に権限の控えを適用するまで起動を止める復元待ちのマーカー。 |
 | `surf_routing_resets` | それ以外 | — | 履歴: ディレクトリ変更で承認待ち申請を差し戻し・再経路にした記録。 |
+| `surf_scheduled_runs` | それ以外 | — | 実行の記録: 定時の処理のタスクごとの最後に成功した時刻と使った鍵の期限。監視の状態照会が読む。 |
 | `surf_scim_gates` | それ以外 | — | 一時の状態: SCIM 更新・削除の同一トランザクション内の排他制御行。 |
 | `surf_scim_group_members` | ほかから受け取った写し | — | SCIM グループと SCIM 利用者のメンバー対応。`memberships` には写さない。 |
 | `surf_scim_groups` | ほかから受け取った写し | — | SCIM 2.0 のグループ資源（displayName・externalId）。SURF の担当グループとは別。 |

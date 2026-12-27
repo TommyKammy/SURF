@@ -5,7 +5,7 @@ export const marker = 'surf-organization-v1';
 const validId = /^[a-z][a-z0-9-]{1,31}$/;
 
 export function companyOptions({ id, mode = 'locked', approvers = [], managerAlternates = [], entraLinks = {}, contractorDemo = false, reportClient, reportClients, caseClients,
-  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput, scim: scimInput, scheduler: schedulerInput, oktaProvisioning: oktaProvisioningInput } = {}) {
+  requestDrafts, proposals = 'off', intake = false, channelDemo = false, noticeTemplates = {}, proxies = {}, catalogProxies = {}, catalogOwners = {}, priorities, contacts = {}, classificationTree, oidc: oidcInput, scim: scimInput, scheduler: schedulerInput, monitor: monitorInput, oktaProvisioning: oktaProvisioningInput } = {}) {
   if (typeof id !== 'string' || !validId.test(id) || !['demo', 'locked'].includes(mode)) {
     throw new Error('Invalid SURF company or mode');
   }
@@ -110,12 +110,16 @@ export function companyOptions({ id, mode = 'locked', approvers = [], managerAlt
   const oidc = oidcInput === undefined ? undefined : oidcOptions(oidcInput, mode);
   const scim = scimInput === undefined ? undefined : scimOptions(scimInput, oidc);
   const scheduler = schedulerInput === undefined ? undefined : schedulerOptions(schedulerInput);
+  const monitor = monitorInput === undefined ? undefined : monitorOptions(monitorInput, scheduler);
+  if (scheduler && monitor && monitor.keys.some((key) => scheduler.keys.some((other) => other.digest === key.digest))) {
+    throw new Error('Invalid SURF monitor settings: SURF_MONITOR and SURF_SCHEDULER keys must differ');
+  }
   const oktaProvisioning = oktaProvisioningInput === undefined ? undefined : oktaProvisioningOptions(oktaProvisioningInput);
-  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), ...(scim ? { scim } : {}), ...(scheduler ? { scheduler } : {}), ...(oktaProvisioning ? { oktaProvisioning } : {}), run: randomUUID() };
+  return { id, mode, proposals, requestDrafts:draftPolicies(machineClients,requestDrafts), caseClients:machineClients, approvers, managerAlternates, entraLinks, contractorDemo, clients, intake, channelDemo, noticeTemplates, proxies, catalogProxies, catalogOwners, priorities, contacts, classificationTree, classificationVersion, ...(oidc ? { oidc } : {}), ...(scim ? { scim } : {}), ...(scheduler ? { scheduler } : {}), ...(monitor ? { monitor } : {}), ...(oktaProvisioning ? { oktaProvisioning } : {}), run: randomUUID() };
 }
 
-function schedulerOptions(input) {
-  const invalid = () => { throw new Error('Invalid SURF scheduler settings'); };
+function keySetOptions(input, errorMessage) {
+  const invalid = () => { throw new Error(errorMessage); };
   if (!input || typeof input !== 'object' || Array.isArray(input)
       || Object.keys(input).some(key => key !== 'keys')) invalid();
   const { keys } = input;
@@ -131,6 +135,16 @@ function schedulerOptions(input) {
     return { digest, expiresAt };
   });
   return { keys: normalizedKeys };
+}
+
+function schedulerOptions(input) {
+  return keySetOptions(input, 'Invalid SURF scheduler settings');
+}
+
+function monitorOptions(input, scheduler) {
+  const normalized = keySetOptions(input, 'Invalid SURF monitor settings');
+  if (!scheduler) throw new Error('Invalid SURF monitor settings: SURF_SCHEDULER is required');
+  return normalized;
 }
 
 const scimFields = new Set(['provider','keys','perMinute','linkOidc','allowReactivation']);

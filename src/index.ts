@@ -43,6 +43,7 @@ import { externalProposals, proposalDesk } from './incident-proposals.js';
 import { pairViewer } from './case-viewers.js';
 import { externalDrafts, personalDrafts } from './request-drafts.js';
 import { companyGate, draftPath, proposalPath, externalCasePath, externalSummary, restrictCompanyAccess, scimPath, scheduledPath, type Company } from './company.js';
+import { monitoringRoute, healthRoute } from './monitoring.js';
 import { scheduledRoute } from './scheduled.js';
 import { oidcLogout, oidcRoute } from './oidc.js';
 import { scimRoute } from './scim.js';
@@ -309,6 +310,29 @@ export default {
         schemaVersion: 1, code: 'FORBIDDEN', message: 'この操作を実行できません。', correlationId: correlation,
       }, 403));
     }
+    // A monitoring credential belongs only to the exact status entrypoint.
+    // Refuse it everywhere else, including static files and health.
+    if (/^Bearer\s+surf_mon_v1_/i.test(request.headers.get('authorization') ?? '')
+        && !(request.method === 'GET' && url.pathname === '/api/v1/monitoring/status')) {
+      const correlation = crypto.randomUUID();
+      const access = describeAccess(request.method, url.pathname);
+      try {
+        const db = env.DB.withSession('first-primary');
+        await recordRejectedAccess({
+          db, correlation, actorId: null, action: access.action, operation: access.operation,
+          request, reasonCode: 'FORBIDDEN', targetId: access.targetId, targetTable: access.targetTable,
+          authenticated: false,
+        });
+      } catch {
+        // The refusal is fixed and must not expose database details.
+      }
+      return harden(json({
+        schemaVersion: 1, code: 'FORBIDDEN', message: 'この操作を実行できません。', correlationId: correlation,
+      }, 403));
+    }
+    if (request.method === 'GET' && url.pathname === '/api/v1/health') {
+      return harden(await healthRoute(env));
+    }
     if (url.pathname.startsWith('/policy-ocr/')) {
       if (!env.POLICY_OCR_ASSETS || !['GET','HEAD'].includes(request.method)) return harden(new Response(null, {status:404}));
       // Never forward cookies, request bodies or query strings to the local file service.
@@ -328,6 +352,9 @@ export default {
       if (company) await companyGate(db, company, url.pathname);
       if (scheduledPath.test(url.pathname)) {
         return harden(await scheduledRoute(request, db, company, url, correlation));
+      }
+      if (request.method === 'GET' && url.pathname === '/api/v1/monitoring/status') {
+        return harden(await monitoringRoute(request, db, company, url, correlation));
       }
       if (entry) {
         if (!company || url.pathname !== '/company/' + company.id || url.search) missing();

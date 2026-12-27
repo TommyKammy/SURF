@@ -35,6 +35,10 @@ export interface SchedulerConfig {
   keys: { digest: string; expiresAt: number }[];
 }
 
+export interface MonitorConfig {
+  keys: { digest: string; expiresAt: number }[];
+}
+
 export interface OktaProvisioningConfig {
   baseUrl: string;
   apiToken: string;
@@ -52,6 +56,7 @@ export interface Company {
   oidc?: OidcConfig;
   scim?: ScimConfig;
   scheduler?: SchedulerConfig;
+  monitor?: MonitorConfig;
   oktaProvisioning?: OktaProvisioningConfig;
   approvers: string[];
   managerAlternates?: string[];
@@ -89,6 +94,7 @@ export const proposalPath = /^\/api\/v1\/external\/incident-proposals(?:\/([^/]+
 export const externalCasePath = /^\/api\/v1\/external\/(incidents|requests)(?:\/([^/]+))?$/;
 export const scimPath = /^\/api\/v1\/scim\/v2(?:\/.*)?$/;
 export const scheduledPath = /^\/api\/v1\/scheduled(?:\/|$)/;
+export const monitoringPath = '/api/v1/monitoring/status';
 
 // Only the launcher's server-side binding selects a site. Neither a URL
 // parameter nor the browser's session determines which persistence is mounted.
@@ -99,6 +105,10 @@ export async function companyGate(db: D1DatabaseSession, company: Company, path:
   }
   if (scheduledPath.test(path)) {
     if (!company.scheduler) missing();
+    return;
+  }
+  if (path === monitoringPath) {
+    if (!company.monitor) missing();
     return;
   }
   if (scimPath.test(path)) {

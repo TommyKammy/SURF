@@ -41,6 +41,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `GET /policy-ocr/{rest}` | 照会 | 誰でも（ローカルOCR資産がある時） | `src/index.ts` の `fetch` |
 | `HEAD /policy-ocr/{rest}` | 照会 | 誰でも（ローカルOCR資産がある時） | `src/index.ts` の `fetch` |
 | `GET /company/{company}` | 照会 | 誰でも（会社IDが一致する時だけ転送） | `src/index.ts` の `fetch` |
+| `GET /api/v1/health` | 照会 | 誰でも（稼働確認。記録を残さない） | `src/monitoring.ts` の `healthRoute` |
 
 ### 開発用ログイン（ログイン前）（`local-login`）
 
@@ -484,6 +485,17 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/scheduled/monthly-report` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
 | `POST /api/v1/scheduled/deliveries` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
 
+### 監視の鍵（`monitor-key`）
+
+会社の監視設定がある時だけ使える、見張り役が状態を読む専用の入口です。Bearer の鍵と会社ヘッダーを毎回照合し、画面のログインや Cookie は使えません。認証失敗は60秒に10件まで数えます。
+
+- 使える環境: 会社に `SURF_SCHEDULER` と `SURF_MONITOR` を設定した①②③と本番の設定（④⑤は未提供）
+- 共通の確認: 会社に `SURF_MONITOR` と `SURF_SCHEDULER` があること、`Authorization: Bearer surf_mon_v1_...`、`x-surf-runner-company` が会社IDと一致すること、Cookie がないこと、GET のみ、照会パラメーターなし。成功時は業務データも監査も書かない。ほかの経路へ同じ鍵を付けた要求は403。
+
+| METHOD 経路 | できること | 誰が使えるか | 権限を確かめる場所 |
+|---|---|---|---|
+| `GET /api/v1/monitoring/status` | 照会 | 会社の監視の鍵を持つ見張り役（①②③、本番の設定） | `src/monitoring.ts` の `monitoringRoute` |
+
 ### 集計用の鍵（`report-key`）
 
 会社の集計クライアント設定がある時に、状態別件数の集計だけを返します。
@@ -697,6 +709,9 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/contractor-demo.mjs` | 委託者ID発行・解除の合成デモ（`--catalog` でカタログ込み） | 開発者 | 一時メモリの会社 DB | なし | ②（模擬委託者） |
 | `local/delivery-runner.mjs` | 定時の走査・配送・作業を同じ HTTP 経路で実行する | 開発者・ローカル起動 | サーバー経由で業務データを書く | `--once` は1回で終了、失敗で終了コード1。localhost 限定。鍵ファイルの権限を検証 | ①②③と会社の `SURF_SCHEDULER` を設定した本番の設定 |
 | `local/first-admin.mjs` | 本番用データの最初の管理者を計画・適用する（`plan` / `apply --confirm`） | 運用者 | DB の users・operations・監査を書く | `apply` は `--confirm` に計画 SHA-256 が必要。復元保留や未適用マイグレーションは拒否、DB ロック中は拒否 | ④⑤（承認後。今は未提供） |
+| `local/monitor-key.mjs` | 監視の鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（既存は拒否、0600） | 会社・期限（未来から366日以内）を検証、`wx` | ①②③と本番の設定作業 |
+| `local/monitor-receiver.mjs` | 監視通知の試験用受け口（127.0.0.1 限定） | 開発者・試験 | 新しい JSONL ファイルに受信時刻と本文を書く | `--port` と `--out` を検証。既存ファイルは拒否 | ①（ローカル試験） |
+| `local/monitor.mjs` | SURF と定時の状態を見張り、試験用の宛先へ通知する | 運用者・開発者・試験 | 状態ファイルと排他ファイルを書く。通知を送る | 設定・状態・宛先を検証。`--once` は異常や送信失敗で終了コード1。`--test` は試験通知1件 | ①②③の開発検証と、承認された本番の設定（外部の宛先は承認後） |
 | `local/policies-demo.mjs` | 規程の合成デモ（`--search`/`--ocr`） | 開発者 | 一時メモリの DB | なし | ① |
 | `local/policy-auto-demo.mjs` | 規程の自動返信の合成デモ・評価（`--demo` で起動を保持） | 開発者 | 一時メモリの DB | なし。評価失敗で終了コード1 | ① |
 | `local/policy-comparison-demo.mjs` | 規程の比較表示の合成デモ | 開発者 | 一時メモリの DB | なし | ① |

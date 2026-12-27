@@ -34,7 +34,7 @@ export const ACCESS_ROUTE_WORDS = Object.freeze({
     'notification-destinations', 'deliveries', 'support-proposals', 'work-jobs', 'catalog-designer',
     'inbox', 'approval-delegations', 'delegations', 'automation', 'reply-templates',
     'fulfillment-templates', 'licenses', 'outages', 'schedules', 'absences', 'oncall', 'sla',
-    'policy-ocr', 'scheduled',
+    'policy-ocr', 'scheduled', 'health', 'monitoring',
   ]),
   words: Object.freeze([
     'revision', 'views', 'copilot', 'assist', 'policy-question', 'knowledge', 'outcome', 'dialog',

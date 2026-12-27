@@ -1893,6 +1893,16 @@ export async function scimRoute(
   } catch (error) {
     if (error instanceof ScimError) return scimErrorResponse(error);
     console.error(JSON.stringify({ correlation, code: 'SCIM_INTERNAL_ERROR' }));
+    try {
+      const access = describeAccess(request.method, new URL(request.url).pathname);
+      await recordRejectedAccess({
+        db, correlation, actorId: null, action: access.action, operation: access.operation,
+        request, reasonCode: 'SCIM_INTERNAL_ERROR', targetId: access.targetId, targetTable: null,
+        uuidOnly: true, scim: true, authenticated: false,
+      });
+    } catch {
+      // Keeping the original 500 response is more important than the audit write.
+    }
     return scimErrorResponse(new ScimError(500, undefined, 'Internal SCIM error'));
   }
 }
