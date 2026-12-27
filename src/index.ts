@@ -42,7 +42,8 @@ import { externalCases } from './external-cases.js';
 import { externalProposals, proposalDesk } from './incident-proposals.js';
 import { pairViewer } from './case-viewers.js';
 import { externalDrafts, personalDrafts } from './request-drafts.js';
-import { companyGate, draftPath, proposalPath, externalCasePath, externalSummary, restrictCompanyAccess, scimPath, type Company } from './company.js';
+import { companyGate, draftPath, proposalPath, externalCasePath, externalSummary, restrictCompanyAccess, scimPath, scheduledPath, type Company } from './company.js';
+import { scheduledRoute } from './scheduled.js';
 import { oidcLogout, oidcRoute } from './oidc.js';
 import { scimRoute } from './scim.js';
 import { teamsCases } from './channel-demo.js';
@@ -291,6 +292,23 @@ export default {
     if (developmentSettings(env).length > 0) {
       return harden(json({ code: 'ENVIRONMENT_NOT_ALLOWED', message: 'この環境では起動できない設定です。' }, 503));
     }
+    // A scheduled-work credential is a machine boundary: it is refused on
+    // every route except the dedicated scheduled paths, before any static,
+    // login, SCIM or external handler can treat it as another identity.
+    if (/^Bearer\s+surf_job_v1_/i.test(request.headers.get('authorization') ?? '')
+        && !url.pathname.startsWith('/api/v1/scheduled/')) {
+      const db = env.DB.withSession('first-primary');
+      const correlation = crypto.randomUUID();
+      const access = describeAccess(request.method, url.pathname);
+      await recordRejectedAccess({
+        db, correlation, actorId: null, action: access.action, operation: access.operation,
+        request, reasonCode: 'FORBIDDEN', targetId: access.targetId, targetTable: access.targetTable,
+        authenticated: false,
+      });
+      return harden(json({
+        schemaVersion: 1, code: 'FORBIDDEN', message: 'この操作を実行できません。', correlationId: correlation,
+      }, 403));
+    }
     if (url.pathname.startsWith('/policy-ocr/')) {
       if (!env.POLICY_OCR_ASSETS || !['GET','HEAD'].includes(request.method)) return harden(new Response(null, {status:404}));
       // Never forward cookies, request bodies or query strings to the local file service.
@@ -308,6 +326,9 @@ export default {
     try {
       const company: Company | undefined = env.SURF_COMPANY ? JSON.parse(env.SURF_COMPANY) : undefined;
       if (company) await companyGate(db, company, url.pathname);
+      if (scheduledPath.test(url.pathname)) {
+        return harden(await scheduledRoute(request, db, company, url, correlation));
+      }
       if (entry) {
         if (!company || url.pathname !== '/company/' + company.id || url.search) missing();
         return harden(new Response(null,{status:303,headers:{location:'/', 'cache-control':'no-store'}}));

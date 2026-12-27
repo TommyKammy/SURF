@@ -12,6 +12,13 @@ export interface Context {
   correlation: string;
   session: string;
   /**
+   * Set only for the dedicated scheduled-work entrypoints (src/scheduled.ts).
+   * The actor is the protected system-scheduler row. Writes instead require,
+   * in the same batch, that the company run matches, this key expiry has not
+   * passed, and the system-scheduler row still exists.
+   */
+  scheduler?: { expiresAt: number };
+  /**
    * Set only for a signed chat event (src/integrations/chat.ts). The actor has
    * no sign-in session there; commit() instead requires, in the same batch,
    * that the actor still owns this active chat delivery address and that the
@@ -23,6 +30,18 @@ export interface Context {
 }
 
 export const activeActor = 'u.id = ? AND u.active = 1';
+
+// The regular screen/API request reads the actor's own row. Scheduled work uses
+// the protected row projected as an active administrator in the same SQL so
+// every existing visibility rule stays in one condition. Regular requests keep
+// the exact "users u" source they used before.
+export function actorSource(ctx: Context) {
+  return ctx.scheduler
+    ? `(SELECT id,issuer,subject,name,'admin' AS role,department,1 AS active,email,job_title,
+        manager_id,language,version,updated_at,authz_version
+       FROM users WHERE id = 'system-scheduler') u`
+    : 'users u';
+}
 
 // One shared definition keeps the ticket authorization rule identical across
 // list, detail, desk, KB and merge reads. The alias form is used where a query
@@ -133,17 +152,22 @@ export async function commit(ctx: Context, command: {
   const hash = await requestHash(command.action, command.input);
   const event = crypto.randomUUID();
   const now = new Date().toISOString();
-  const principal = ctx.chat
-    ? `SELECT 1 FROM delivery_destinations d JOIN users viewer ON viewer.id = d.user_id
-      JOIN integration_connections c ON c.source = d.channel AND c.status = 'available'
-      WHERE d.channel = ? AND d.address = ? AND d.active = 1 AND d.user_id = ?
-      AND viewer.active = 1 AND viewer.authz_version = ?`
-    : `SELECT 1 FROM local_sessions s JOIN users viewer ON viewer.id = s.user_id
-      WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
-      AND viewer.active = 1 AND viewer.authz_version = ?`;
-  const principalArgs: Value[] = ctx.chat
-    ? [ctx.chat.source, ctx.chat.address, ctx.actor.id, ctx.actor.authz_version]
-    : [ctx.session, ctx.actor.id, ctx.actor.authz_version];
+  const principal = ctx.scheduler
+    ? `SELECT 1 FROM surf_company c JOIN users su ON su.id = 'system-scheduler'
+      WHERE c.singleton = 1 AND c.company = ? AND c.run = ? AND ? > CAST(unixepoch('subsec') * 1000 AS INTEGER)`
+    : ctx.chat
+      ? `SELECT 1 FROM delivery_destinations d JOIN users viewer ON viewer.id = d.user_id
+        JOIN integration_connections c ON c.source = d.channel AND c.status = 'available'
+        WHERE d.channel = ? AND d.address = ? AND d.active = 1 AND d.user_id = ?
+        AND viewer.active = 1 AND viewer.authz_version = ?`
+      : `SELECT 1 FROM local_sessions s JOIN users viewer ON viewer.id = s.user_id
+        WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
+        AND viewer.active = 1 AND viewer.authz_version = ?`;
+  const principalArgs: Value[] = ctx.scheduler
+    ? [ctx.company?.id ?? '', ctx.company?.run ?? '', ctx.scheduler.expiresAt]
+    : ctx.chat
+      ? [ctx.chat.source, ctx.chat.address, ctx.actor.id, ctx.actor.authz_version]
+      : [ctx.session, ctx.actor.id, ctx.actor.authz_version];
   const audit = statement(ctx, `INSERT INTO operations
     (event_id, actor_id, operation_id, action, target_id, request_hash, correlation_id, occurred_at, detail)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${command.detail ?? "'{}'"}

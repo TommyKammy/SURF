@@ -25,7 +25,7 @@ import { dueReminders, enqueueReminders, reminderCurrent, reminderPrefix, replyA
 import { dueFollowups, followupCurrent, followupPrefix, recordFollowups, waitCutoff } from './incident-closure.js';
 import { recentSurveyAlerts, surveyAlertPrefix, surveyDays } from './surveys.js';
 import {
-  activeActor, commit, committed, replayed, rows, statement, staffTicket, visibleTicket,
+  activeActor, actorSource, commit, committed, replayed, rows, statement, staffTicket, visibleTicket,
   type Context, type Value,
 } from './store.js';
 import { reasonRecorded } from './audit-notes.js';
@@ -1820,6 +1820,12 @@ export async function deliveryEventRetry(ctx: Context, eventId: string) {
 // snapshot was read earlier in the request; without this check a demoted or
 // revoked session could still drain work through the empty or replay branch.
 async function currentAdmin(ctx: Context) {
+  if (ctx.scheduler) {
+    return Boolean(await statement(ctx, `SELECT 1 FROM surf_company c
+      JOIN users su ON su.id = 'system-scheduler'
+      WHERE c.singleton = 1 AND c.company = ? AND c.run = ? AND ? > CAST(unixepoch('subsec') * 1000 AS INTEGER)`,
+    ctx.company?.id ?? '', ctx.company?.run ?? '', ctx.scheduler.expiresAt).first());
+  }
   return Boolean(await statement(ctx, `SELECT 1 FROM users u
     JOIN local_sessions s ON s.user_id = u.id
     WHERE ${activeActor} AND u.role = 'admin' AND s.token = ?
@@ -1862,7 +1868,7 @@ export async function deliveryProcess(ctx: Context, now = new Date().toISOString
   // operation id instead of being executed under the old permission.
   const replay = await replayed(ctx, 'delivery.process', [limit]);
   if (replay) return json(replay);
-  const consumer = `admin-${ctx.actor.id}`;
+  const consumer = ctx.scheduler ? `scheduler-${ctx.correlation}` : `admin-${ctx.actor.id}`;
   const [reminders,followups,expiry,review] = await Promise.all([
     dueReminders(ctx,now),dueFollowups(ctx,now,limit),expiryCandidates(ctx,now,limit),dueReview(ctx,now,limit),
   ]);
@@ -1884,7 +1890,7 @@ export async function deliveryProcess(ctx: Context, now = new Date().toISOString
   }
   const result = await commit(ctx, {
     action: 'delivery.process', target: 'delivery:queue', input: [limit],
-    gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
+    gate: `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
     detail: '?',
     detailArgs: [JSON.stringify({limit,reminderDay:reminders?.day,

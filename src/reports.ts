@@ -9,7 +9,7 @@ import {
   type BusinessCalendar, type SlaPolicyTable,
 } from './sla-calendar.js';
 import {
-  activeActor, rows, statement, visibleTicket, type Context, type Value,
+  activeActor, actorSource, rows, statement, visibleTicket, type Context, type Value,
 } from './store.js';
 
 const categories = ['account', 'device', 'network', 'software', 'other'] as const;
@@ -329,14 +329,14 @@ export async function buildReport(ctx: Context, options: {
       FROM ticket_sla s JOIN tickets t ON t.id = s.ticket_id
       JOIN support_groups g ON g.id = t.group_id
       LEFT JOIN users assignee ON assignee.id = t.assignee_id
-      JOIN users u ON ${activeActor}
+      JOIN ${actorSource(ctx)} ON ${activeActor}
       WHERE ${whereSql}
       ORDER BY s.created_at,t.number`, ...(pastWindow ? [asOf,asOf,asOf] : []), ...args).all<ReportTicketRow>(),
     statement(ctx, `SELECT p.ticket_id,p.started_at,p.ended_at
       FROM ticket_sla_pauses p
       JOIN ticket_sla s ON s.ticket_id = p.ticket_id
       JOIN tickets t ON t.id = s.ticket_id
-      JOIN users u ON ${activeActor}
+      JOIN ${actorSource(ctx)} ON ${activeActor}
       WHERE ${whereSql}
       ORDER BY p.ticket_id,p.started_at`, ...args).all<PauseRow>(),
     statement(ctx, `SELECT revision,business_days,start_time,end_time,holidays,year_end_closure

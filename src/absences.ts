@@ -15,7 +15,7 @@
 
 import { ticketParticipant } from './company.js';
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
-import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
+import { activeActor, actorSource, commit, committed, replayed, rows, statement, type Context } from './store.js';
 
 const DAY = 86_400_000;
 const JST = 9 * 3_600_000;
@@ -346,7 +346,7 @@ export async function absenceScan(ctx: Context) {
   }
   const result = await commit(ctx, {
     action: 'absence.scan', target: 'absences:scan', input: [],
-    gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
+    gate: `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
     detail: `json_object('handover',json(?),'return',json(?))`,
     detailArgs: [JSON.stringify(starts), JSON.stringify(ends)],

@@ -20,7 +20,7 @@ import { conflict, forbidden, HttpError, integer, invalid, json, jsonInput, miss
 import { reportCsv, type ReportLine } from './report-csv.js';
 import { buildReport, resolutionAt } from './reports.js';
 import {
-  activeActor, commit, committed, replayed, rows, staffTicket, statement, visibleTicket,
+  activeActor, actorSource, commit, committed, replayed, rows, staffTicket, statement, visibleTicket,
   type Context, type Value,
 } from './store.js';
 
@@ -213,7 +213,7 @@ export async function monthFigures(ctx: Context, month: string): Promise<MonthFi
       // survey population, including tickets created in earlier months.
       statement(ctx, `WITH scoped AS MATERIALIZED (
           SELECT t.id,t.category,t.parent_ticket_id,${resolutionAt('t.resolved_at')} AS at_end
-          FROM tickets t JOIN users u ON ${activeActor}
+          FROM tickets t JOIN ${actorSource(ctx)} ON ${activeActor}
           WHERE t.created_at <= ? AND t.merged_into_id IS NULL AND ${visibleTicket}
         )
         SELECT category, count(*) FILTER (WHERE at_end >= ?) AS n,
@@ -223,11 +223,11 @@ export async function monthFigures(ctx: Context, month: string): Promise<MonthFi
             (SELECT 1 FROM ticket_surveys sv WHERE sv.ticket_id=scoped.id
               ${ctx.company ? 'AND sv.resolved_at=scoped.at_end AND sv.answered_at <= ?' : ''})) AS answered
         FROM scoped GROUP BY category`, to,to,ctx.actor.id,to,from,from,from,...(ctx.company ? [to] : [])),
-      visible(`SELECT t.category, COUNT(*) AS n FROM tickets t JOIN users u ON ${activeActor}
+      visible(`SELECT t.category, COUNT(*) AS n FROM tickets t JOIN ${actorSource(ctx)} ON ${activeActor}
         WHERE t.created_at >= ? AND t.created_at <= ? AND t.merged_into_id IS NULL AND ${visibleTicket}
         GROUP BY t.category`, from, to),
       visible(`SELECT sv.rating, COUNT(*) AS n FROM ticket_surveys sv JOIN tickets t ON t.id = sv.ticket_id
-        JOIN users u ON ${activeActor}
+        JOIN ${actorSource(ctx)} ON ${activeActor}
         WHERE sv.answered_at >= ? AND sv.answered_at <= ? AND ${ctx.company ? staffTicket : visibleTicket}
           ${ctx.company ? 'AND t.merged_into_id IS NULL' : ''} GROUP BY sv.rating`, from, to),
     ]),
@@ -328,7 +328,7 @@ async function fixMonth(ctx: Context, month: string, automatic: boolean) {
   const mail = reportMail(report);
   return commit(ctx, {
     action: 'report.monthly', target: `monthly-report:${month}`, input: [month],
-    gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'
+    gate: `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role = 'admin'
       AND NOT EXISTS (SELECT 1 FROM monthly_reports WHERE month = ?)`,
     gateArgs: [ctx.actor.id, month],
     detail: `json_object('month',?,'mailed',?,'skipped',?,'automatic',json(?))`,

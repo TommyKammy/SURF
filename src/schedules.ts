@@ -13,7 +13,7 @@
 
 import { categories } from './domain.js';
 import { choice, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, conflict } from './http.js';
-import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
+import { activeActor, actorSource, commit, committed, replayed, rows, statement, type Context } from './store.js';
 import {
   dueOccurrence, fillTemplate, frequencies, isCalendarDate, isTimeOfDay, jstDate, maxEvery, occurrenceAfter,
   occurrenceValues, upcoming, type Frequency, type Recurrence,
@@ -183,9 +183,9 @@ const scheduleColumns = `s.id,s.name,s.kind,s.title,s.description,s.category,s.t
   (SELECT r.outcome FROM ticket_schedule_runs r WHERE r.schedule_id = s.id ORDER BY r.ran_at DESC, r.id DESC LIMIT 1) AS last_outcome,
   (SELECT count(*) FROM ticket_schedule_runs r WHERE r.schedule_id = s.id AND r.outcome = 'created') AS created_count,
   ${manage} AS can_manage`;
-const scheduleFrom = `FROM ticket_schedules s JOIN support_groups g ON g.id = s.group_id
+const scheduleFrom = (ctx: Context) => `FROM ticket_schedules s JOIN support_groups g ON g.id = s.group_id
   LEFT JOIN users assignee ON assignee.id = s.assignee_id JOIN users requester ON requester.id = s.requester_id
-  JOIN users u ON ${activeActor}`;
+  JOIN ${actorSource(ctx)} ON ${activeActor}`;
 
 function rule(row: Pick<ScheduleRow, 'frequency' | 'every' | 'weekdays' | 'month_day' | 'month_week' | 'month_weekday' | 'at_time' | 'starts_on'>): Recurrence | null {
   if (!row.frequency || !row.at_time || !row.starts_on) return null;
@@ -219,14 +219,14 @@ function scheduleView(row: ScheduleRow) {
 }
 
 async function scheduleRow(ctx: Context, id: string) {
-  return statement(ctx, `SELECT ${scheduleColumns} ${scheduleFrom} WHERE s.id = ?`, ctx.actor.id, id).first<ScheduleRow>();
+  return statement(ctx, `SELECT ${scheduleColumns} ${scheduleFrom(ctx)} WHERE s.id = ?`, ctx.actor.id, id).first<ScheduleRow>();
 }
 
 export async function scheduleList(ctx: Context, url: URL) {
   requireStaff(ctx);
   const view = url.searchParams.get('view') ?? 'active';
   if (view !== 'active' && view !== 'inactive') return invalid('表示の種類を確認してください。');
-  const found = await rows<ScheduleRow>(statement(ctx, `SELECT ${scheduleColumns} ${scheduleFrom}
+  const found = await rows<ScheduleRow>(statement(ctx, `SELECT ${scheduleColumns} ${scheduleFrom(ctx)}
     WHERE s.active = ? ORDER BY s.next_run_at IS NULL, s.next_run_at, s.name, s.id LIMIT ?`,
   ctx.actor.id, view === 'active' ? 1 : 0, listLimit + 1));
   return json({ schedules: found.slice(0, listLimit).map(scheduleView), truncated: found.length > listLimit });
@@ -458,7 +458,7 @@ export async function scheduleScan(ctx: Context) {
   const nowIso = new Date(nowMs).toISOString();
   const today = jstDate(nowMs);
   const [due, renewals] = await Promise.all([
-    rows<ScheduleRow>(statement(ctx, `SELECT ${scheduleColumns} ${scheduleFrom}
+    rows<ScheduleRow>(statement(ctx, `SELECT ${scheduleColumns} ${scheduleFrom(ctx)}
       WHERE s.active = 1 AND s.kind = 'recurring' AND s.next_run_at <= ? ORDER BY s.next_run_at, s.id LIMIT ?`,
     ctx.actor.id, nowIso, scanLimit)),
     rows<RenewalRow>(statement(ctx, `SELECT * FROM (
@@ -500,7 +500,7 @@ export async function scheduleScan(ctx: Context) {
   let eventId = '';
   const result = await commit(ctx, {
     action: 'schedule.scan', target: 'schedules:scan', input: [],
-    gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
+    gate: `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
     detail: "json_object('runs',json(?))",
     detailArgs: [JSON.stringify(items.map((item) => ({ schedule: item.scheduleId, occurrence: item.occurrence, missed: item.missed })))],

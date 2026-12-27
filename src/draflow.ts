@@ -4,9 +4,9 @@ import { incidentContract, validateDefinition } from './draflow-catalog.js';
 import { scanDraflow } from './draflow-runner.js';
 import { auditorGrantFor } from './governance.js';
 import { conflict, forbidden, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
-import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
+import { activeActor, actorSource, commit, committed, replayed, rows, statement, type Context } from './store.js';
 
-const admin = `SELECT 1 FROM users u WHERE ${activeActor} AND u.role='admin' AND ${contractAuditorClear}`;
+const admin = (ctx: Context) => `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role='admin' AND ${contractAuditorClear}`;
 type Draft = {id:string; version:number; draft:string; published:number; enabled:number; restored_from:number|null};
 
 function canonicalValue(value: unknown): string {
@@ -75,7 +75,7 @@ async function read(ctx:Context) {
   const jobs = await rows(statement(ctx,`SELECT j.revision,t.number,j.status,j.reason,j.due,j.occurred
     FROM surf_df_jobs j JOIN tickets t ON t.id=j.ticket_id WHERE j.automation=?
     ORDER BY j.occurred DESC,j.rowid DESC LIMIT 30`,draft.id));
-  if (!await statement(ctx,admin,ctx.actor.id).first()) return forbidden();
+  if (!await statement(ctx,admin(ctx),ctx.actor.id).first()) return forbidden();
   return json({...await incidentContract(),list,draft,version:row?.version ?? 0,
     enabled:!!row?.enabled,restoredFrom:row?.restored_from,published,jobs});
 }
@@ -107,7 +107,7 @@ async function change(ctx:Context,kind:string) {
 
   return json(await commit(ctx,{
     action,target:id,input:body,
-    gate:`${admin} AND coalesce((SELECT version FROM surf_df_drafts WHERE id=?),0)=?`,
+    gate:`${admin(ctx)} AND coalesce((SELECT version FROM surf_df_drafts WHERE id=?),0)=?`,
     gateArgs:[ctx.actor.id,id,version],
     detail:"json_object('revision',?,'restoredFrom',?,'version',?)",
     detailArgs:[kind==='pause' ? published : revision,from,version+1],

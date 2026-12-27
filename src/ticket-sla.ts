@@ -26,6 +26,7 @@ import {
 } from './sla-calendar.js';
 import {
   activeActor,
+  actorSource,
   commit,
   committed,
   replayed,
@@ -176,8 +177,8 @@ export interface SlaScanOptions {
   manual?: boolean;
 }
 
-const ticketSlaFrom = `FROM ticket_sla s JOIN tickets t ON t.id = s.ticket_id
-  JOIN users u ON ${activeActor}`;
+const ticketSlaFrom = (ctx: Context) => `FROM ticket_sla s JOIN tickets t ON t.id = s.ticket_id
+  JOIN ${actorSource(ctx)} ON ${activeActor}`;
 const ticketSlaColumns = `s.ticket_id,t.number,t.status,s.priority,t.group_id,t.assignee_id,t.requester_id,
   s.policy_revision,s.first_response_minutes,s.resolution_minutes,s.calendar_revision,
   s.alert_lead_minutes,s.escalation_after_minutes,s.escalation_group_id,s.first_response_at,s.first_response_waived,s.resolved_at,
@@ -279,7 +280,7 @@ function viewFrom(
 
 export async function readTicketSla(ctx: Context, id: string, now?: string): Promise<TicketSlaView> {
   const [row, runtime] = await Promise.all([
-    statement(ctx, `SELECT ${ticketSlaColumns} ${ticketSlaFrom}
+    statement(ctx, `SELECT ${ticketSlaColumns} ${ticketSlaFrom(ctx)}
       WHERE s.ticket_id = ? AND ${visibleTicket}`, ctx.actor.id, id).first<TicketSlaRow>(),
     loadRuntime(ctx),
   ]);
@@ -333,7 +334,7 @@ export async function readTicketSlaBatch(
     const batch = ids.slice(offset, offset + factBatchSize);
     const marks = placeholders(batch.length);
     const [ticketRows, pauseRows] = await Promise.all([
-      rows<TicketSlaRow>(statement(ctx, `SELECT ${ticketSlaColumns} ${ticketSlaFrom}
+      rows<TicketSlaRow>(statement(ctx, `SELECT ${ticketSlaColumns} ${ticketSlaFrom(ctx)}
         WHERE s.ticket_id IN (${marks}) AND ${visibleTicket}`, ctx.actor.id, ...batch)),
       rows<PauseRow & { ticket_id: string }>(statement(ctx, `SELECT ticket_id,started_at,ended_at
         FROM ticket_sla_pauses WHERE ticket_id IN (${marks})
@@ -598,6 +599,13 @@ async function ticketFacts(ctx: Context, ticketIds: readonly string[]) {
 // and replay paths. The request's actor snapshot is not enough: a role change or
 // a session revoked after sign-in must not let an old permission scan or replay.
 async function currentStaff(ctx: Context): Promise<string | null> {
+  if (ctx.scheduler) {
+    const row = await statement(ctx, `SELECT 'admin' AS role FROM surf_company c
+      JOIN users su ON su.id = 'system-scheduler'
+      WHERE c.singleton = 1 AND c.company = ? AND c.run = ? AND ? > CAST(unixepoch('subsec') * 1000 AS INTEGER)`,
+    ctx.company?.id ?? '', ctx.company?.run ?? '', ctx.scheduler.expiresAt).first<{ role: string }>();
+    return row?.role ?? null;
+  }
   const row = await statement(ctx, `SELECT u.role AS role FROM users u
     JOIN local_sessions s ON s.user_id = u.id
     WHERE ${activeActor} AND u.role IN ('agent','admin') AND s.token = ?
@@ -638,7 +646,7 @@ export async function scanTicketSlaAlerts(ctx: Context, options: SlaScanOptions 
     args.push(cursor.updated_at, cursor.updated_at, cursor.ticket_id);
   }
   args.push(limit);
-  const ticketRows = await rows<TicketSlaRow>(statement(ctx, `SELECT ${ticketSlaColumns} ${ticketSlaFrom}
+  const ticketRows = await rows<TicketSlaRow>(statement(ctx, `SELECT ${ticketSlaColumns} ${ticketSlaFrom(ctx)}
     WHERE ${filters.join(' AND ')}
     ORDER BY t.updated_at,s.ticket_id LIMIT ?`, ...args));
   if (ticketId !== null && ticketRows.length === 0) return missing();
@@ -691,7 +699,7 @@ export async function scanTicketSlaAlerts(ctx: Context, options: SlaScanOptions 
     action: 'sla.alert.scan',
     target: ticketId ?? 'sla:alerts',
     input: scanInput,
-    gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role IN ('agent','admin') ${gateTicket}`,
+    gate: `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role IN ('agent','admin') ${gateTicket}`,
     gateArgs: ticketId === null ? [ctx.actor.id] : [ctx.actor.id, ticketId],
     detail: "json_object('candidates',?,'ticketId',?,'skipped',?)",
     detailArgs: [candidates.length, ticketId, skipped.length],

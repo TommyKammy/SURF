@@ -22,6 +22,7 @@ export type EntrypointAuth =
   | 'oidc'
   | 'session'
   | 'scim-key'
+  | 'scheduler-key'
   | 'report-key'
   | 'external-key'
   | 'chat-signature'
@@ -40,6 +41,7 @@ export const AUTH_LABELS: Readonly<Record<EntrypointAuth, string>> = Object.free
   oidc: 'OIDC（ログイン前）',
   session: '画面のセッション',
   'scim-key': 'SCIMの鍵',
+  'scheduler-key': '定時の鍵',
   'report-key': '集計用の鍵',
   'external-key': '外部クライアントの鍵',
   'chat-signature': '署名付きWebhook',
@@ -94,6 +96,15 @@ export const ENTRYPOINTS: readonly Entrypoint[] = Object.freeze([
   e('PUT', '/api/v1/scim/v2/Groups/{scim}', 'scim-key'),
   e('PATCH', '/api/v1/scim/v2/Groups/{scim}', 'scim-key'),
   e('DELETE', '/api/v1/scim/v2/Groups/{scim}', 'scim-key'),
+
+  // Scheduled work with a dedicated company key.
+  e('POST', '/api/v1/scheduled/sla-alerts', 'scheduler-key'),
+  e('POST', '/api/v1/scheduled/automation', 'scheduler-key'),
+  e('POST', '/api/v1/scheduled/draflow', 'scheduler-key'),
+  e('POST', '/api/v1/scheduled/schedules', 'scheduler-key'),
+  e('POST', '/api/v1/scheduled/absences', 'scheduler-key'),
+  e('POST', '/api/v1/scheduled/monthly-report', 'scheduler-key'),
+  e('POST', '/api/v1/scheduled/deliveries', 'scheduler-key'),
 
   // Outbound summary API key.
   e('GET', '/api/v1/external/summary', 'report-key'),
