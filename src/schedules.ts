@@ -303,8 +303,8 @@ export async function scheduleCreate(ctx: Context) {
     action: 'schedule.create', target: id, input,
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND ${staff} AND ${groupManageable} AND ${assigneeAllowed}`,
     gateArgs: [ctx.actor.id, input.groupId, input.assigneeId, input.assigneeId, input.groupId],
-    detail: "json_object('name',?,'kind',?,'group',?,'nextRunAt',?)",
-    detailArgs: [input.name, input.kind, input.groupId, next],
+    detail: "json_object('kind',?,'group',?,'nextRunAt',?)",
+    detailArgs: [input.kind, input.groupId, next],
     write: (event, now) => [statement(ctx, `INSERT INTO ticket_schedules (id,name,kind,title,description,category,
         ticket_kind,impact,urgency,group_id,assignee_id,frequency,every,weekdays,month_day,month_week,month_weekday,
         at_time,starts_on,skip_if_open,source,lead_days,active,requester_id,next_run_at,created_by,created_at,updated_at)

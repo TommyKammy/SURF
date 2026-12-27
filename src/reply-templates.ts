@@ -180,8 +180,8 @@ export async function replyTemplateCreate(ctx: Context) {
     action: 'reply_template.create', target: id, input: commandInput.slice(1),
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND ${mayCreate}`,
     gateArgs: [ctx.actor.id, scope, scope, groupId, groupId, scope],
-    detail: "json_object('scope',?,'groupId',?,'title',?)",
-    detailArgs: [scope, groupId, input.title],
+    detail: "json_object('scope',?,'groupId',?)",
+    detailArgs: [scope, groupId],
     write: (event, now) => [statement(ctx, `INSERT INTO reply_templates
       (id,scope,owner_id,group_id,title,body,next_status,article_id,article_version,
        created_by,created_at,updated_by,updated_at)
@@ -217,8 +217,8 @@ export async function replyTemplateUpdate(ctx: Context, id: string) {
     gate: `SELECT 1 FROM reply_templates rt JOIN users u ON ${activeActor}
       WHERE rt.id = ? AND rt.version = ? AND ${editable}`,
     gateArgs: [ctx.actor.id, id, version],
-    detail: "json_object('fromVersion',?,'title',?)",
-    detailArgs: [version, input?.title ?? null],
+    detail: "json_object('fromVersion',?)",
+    detailArgs: [version],
     write: (event, now) => [input
       ? statement(ctx, `UPDATE reply_templates SET title = ?,body = ?,next_status = ?,article_id = ?,
           article_version = ?,version = version + 1,updated_by = ?,updated_at = ?

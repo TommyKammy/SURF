@@ -678,6 +678,20 @@ function mergeUpdate(current: AssetRow, patch: UpdatePatch): AssetInput {
   return input;
 }
 
+// Audit detail keeps values only for fixed choices, IDs and dates. Other
+// changed fields retain only their name through {changed:true}.
+const auditAssetChoiceFields = new Set([
+  'category', 'status', 'groupId', 'assignedUserId', 'criticality',
+  'businessOwnerId', 'warrantyEnd',
+]);
+function auditAssetChanges(changes: Record<string, { from: unknown; to: unknown }>) {
+  const audit: Record<string, unknown> = {};
+  for (const [key, change] of Object.entries(changes)) {
+    audit[key] = auditAssetChoiceFields.has(key) ? change : { changed: true };
+  }
+  return audit;
+}
+
 function changesFor(current: AssetRow, input: AssetInput) {
   const changes: Record<string, { from: unknown; to: unknown }> = {};
   const before: Record<string, unknown> = {
@@ -832,9 +846,9 @@ export async function assetCreate(ctx: Context) {
     gateArgs: [ctx.actor.id, input.groupId, input.groupId, input.assetTag,
       input.assignedUserId, input.assignedUserId,
       input.businessOwnerId, input.businessOwnerId],
-    detail: `json_object('assetTag',?,'name',?,'status',?,'group',?,'assignee',?${equipment ? ",'equipment',json(?)" : ''})`,
-    detailArgs: [input.assetTag, input.name, input.status, input.groupId, input.assignedUserId,
-      ...(equipment ? [JSON.stringify(equipment)] : [])],
+    detail: `json_object('status',?,'group',?,'assignee',?${equipment ? ",'equipment',json_object('kind',?)" : ''})`,
+    detailArgs: [input.status, input.groupId, input.assignedUserId,
+      ...(equipment ? [equipment.kind] : [])],
     write: (event, now) => [
       statement(ctx, `INSERT INTO assets
         (id,asset_tag,name,category,status,group_id,assigned_user_id,serial_number,location,notes,
@@ -945,7 +959,7 @@ export async function assetUpdate(ctx: Context, id: string) {
       input.assignedUserId, input.assignedUserId,
       ownerChanged ? 1 : 0, input.businessOwnerId, input.businessOwnerId],
     detail: "json_object('version',?,'changes',json(?),'fingerprint','patch-v1')",
-    detailArgs: [nextVersion, JSON.stringify(changes)],
+    detailArgs: [nextVersion, JSON.stringify(auditAssetChanges(changes))],
     write: (event, now) => {
       if (!changed) return [];
       const writes = [statement(ctx, `UPDATE assets SET name = ?, category = ?, status = ?, group_id = ?,

@@ -2,7 +2,7 @@ import { keywordIn, protectedReason, type Ticket } from './assist-common.js';
 import { searchTerms } from './assist-search.js';
 import { validLinks } from './article-policy-links.js';
 import { auditorGrantFor } from './governance.js';
-import { applicationNames } from './incident-intake.js';
+import { applicationNames, ticketIntakeJsonSql } from './incident-intake.js';
 import { splitClauses } from './policy-clauses.js';
 import { eligible, hash, status as policyStatus } from './policy-access.js';
 import { forbidden, invalid, json, missing, uuid } from './http.js';
@@ -78,14 +78,12 @@ function truncate(value: unknown, max: number) {
 }
 
 const applicationExpr = (ctx: Context, alias: string) => ctx.company
-  ? `(SELECT CASE WHEN json_extract(o.detail,'$.intake.topic')='teams' THEN 'Teams'
-      ELSE json_extract(o.detail,'$.intake.application') END
-      FROM operations o WHERE o.target_id=${alias}.id AND o.action='ticket.create' LIMIT 1)`
+  ? `(SELECT CASE WHEN json_extract(${ticketIntakeJsonSql(alias)},'$.topic')='teams' THEN 'Teams'
+      ELSE json_extract(${ticketIntakeJsonSql(alias)},'$.application') END)`
   : 'NULL';
 
 const channelExpr = (ctx: Context) => ctx.company
-  ? `(SELECT coalesce(json_extract(o.detail,'$.intake.channel'),'portal')
-      FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create' LIMIT 1)`
+  ? `(SELECT coalesce(json_extract(${ticketIntakeJsonSql('t')},'$.channel'),'portal'))`
   : `'portal'`;
 
 function scoreArticle(row: ArticleRow, terms: Weight[]) {

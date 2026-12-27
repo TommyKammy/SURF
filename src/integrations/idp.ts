@@ -57,8 +57,8 @@ export async function idpIssueAssertion(ctx: Context) {
     input: [idpIssuer, subject, email, displayName, audience, nonce, redirectUri, expiresAt],
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
-    detail: "json_object('issuer',?,'subject',?,'audience',?,'redirectUri',?,'expiresAt',?)",
-    detailArgs: [idpIssuer, subject, audience, redirectUri, expiresAt],
+    detail: "json_object('issuer',?,'expiresAt',?)",
+    detailArgs: [idpIssuer, expiresAt],
     write: (event) => [
       statement(ctx, `INSERT INTO integration_idp_assertions
         (id,issuer,subject,audience,nonce,redirect_uri,email,display_name,expires_at,created_at)

@@ -415,13 +415,10 @@ function buildStatements(db, plan, ctx) {
     mode: plan.mode,
     ...(plan.mode === 'promote' ? { before: plan.target.role } : {}),
     after: {
-      name: plan.target.name,
-      email: plan.target.email,
       role: 'admin',
       active: true,
     },
-    executor: plan.executor,
-    approver: plan.approver,
+    ...(plan.mode === 'create' ? { changedFields: ['name', 'email'] } : {}),
     reasonRecorded: true,
   };
   const statements = [];
@@ -450,8 +447,13 @@ function buildStatements(db, plan, ctx) {
     JSON.stringify(detail), plan.plan_sha256, nowText,
   ));
   statements.push(db.prepare(`INSERT INTO operation_notes(event_id,note,created_at)
-    VALUES (?,?,?)`).bind(eventId, plan.reason, nowText));
+    VALUES (?,?,?)`).bind(eventId, applicationNote(plan), nowText));
   return { statements, userId, eventId, nowText };
+}
+
+// The names stay with the reason, outside the append-only audit detail.
+function applicationNote(plan) {
+  return `${plan.reason}\n実行者: ${plan.executor}\n承認者: ${plan.approver}`;
 }
 
 function verifyApplied(db, plan, built) {
@@ -476,17 +478,17 @@ function verifyApplied(db, plan, built) {
     }
     let detail;
     try { detail = JSON.parse(op.detail); } catch { failVerify(); }
-    if (detail?.mode !== plan.mode || detail?.after?.name !== plan.target.name ||
-        String(detail?.after?.email ?? '').toLowerCase() !== plan.target.email.toLowerCase() ||
+    if (detail?.mode !== plan.mode ||
         detail?.after?.role !== 'admin' || detail?.after?.active !== true ||
-        detail?.executor !== plan.executor || detail?.approver !== plan.approver ||
         detail?.reasonRecorded !== true ||
-        (plan.mode === 'promote' && detail?.before !== plan.target.role)) {
+        (plan.mode === 'promote' && detail?.before !== plan.target.role) ||
+        (plan.mode === 'create' && (!Array.isArray(detail?.changedFields) ||
+          detail.changedFields.join(',') !== 'name,email'))) {
       failVerify();
     }
     const note = await db.prepare('SELECT note FROM operation_notes WHERE event_id=?')
       .bind(built.eventId).first();
-    if (!note || note.note !== plan.reason) failVerify();
+    if (!note || note.note !== applicationNote(plan)) failVerify();
   })();
 }
 

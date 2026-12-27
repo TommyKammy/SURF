@@ -4,7 +4,7 @@ import { prepareQuestion } from './assist-policy-question.js';
 import { validLinks } from './article-policy-links.js';
 import { livePolicy, matchPolicy, policyAdvice, type PolicyCitation, type PolicyMatch } from './assist-regulations.js';
 import { localAdvice } from './assist-local.js';
-import { applicationNames } from './incident-intake.js';
+import { applicationNames, ticketIntakeJsonSql } from './incident-intake.js';
 import { softwareTargets } from '../public/intake-guidance.js';
 import { assistPaused, AssistPausedError, blockedConflict, isAssistPaused, metered } from './assist-usage.js';
 import { approvedProviders, externalApproved, ExternalNotApprovedError, isExternalApproved, type ExternalPurpose } from './assist-external.js';
@@ -30,9 +30,9 @@ type Run = {
 // Only company databases have intake receipts and their partial index.
 const structured = (ctx: Context) => ctx.company ? `EXISTS (SELECT 1 FROM operations o WHERE o.target_id=t.id
   AND o.action='ticket.create' AND json_extract(o.detail,'$.intake') IS NOT NULL)` : '0';
-const application = (ctx: Context) => ctx.company ? `(SELECT CASE WHEN json_extract(o.detail,'$.intake.topic')='teams'
-  THEN 'Teams' ELSE json_extract(o.detail,'$.intake.application') END
-  FROM operations o WHERE o.target_id=t.id AND o.action='ticket.create' LIMIT 1)` : 'NULL';
+const application = (ctx: Context) => ctx.company ? `(SELECT CASE
+  WHEN json_extract(${ticketIntakeJsonSql('t')},'$.topic')='teams' THEN 'Teams'
+  ELSE json_extract(${ticketIntakeJsonSql('t')},'$.application') END)` : 'NULL';
 // Older assigned drafts could mistake a vendor or alias for a symptom.
 const staffModel = 'local-staff-v5';
 const currentModel = `(s.provider<>'local' OR s.model='${staffModel}' OR s.article_id IS NULL

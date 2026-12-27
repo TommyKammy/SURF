@@ -462,16 +462,15 @@ test('create registers the first admin and records audit detail and a separate r
   const detail = JSON.parse(operation.detail);
   assert.equal(detail.mode, 'create');
   assert.equal('before' in detail, false);
-  assert.deepEqual(detail.after, {
-    name: args.name, email: args.email, role: 'admin', active: true,
-  });
-  assert.equal(detail.executor, args.executor);
-  assert.equal(detail.approver, args.approver);
+  assert.deepEqual(detail.after, { role: 'admin', active: true });
+  assert.deepEqual(detail.changedFields, ['name', 'email']);
+  assert.equal('executor' in detail, false);
+  assert.equal('approver' in detail, false);
   assert.equal(detail.reasonRecorded, true);
   assert.equal('reason' in detail, false);
   const note = after.notes.find((row) => row.event_id === result.event_id);
   assert.ok(note);
-  assert.equal(note.note, args.reason);
+  assert.equal(note.note, `${args.reason}\n実行者: ${args.executor}\n承認者: ${args.approver}`);
   assert.equal(note.created_at, result.applied_at);
 });
 
@@ -524,12 +523,15 @@ test('promote upgrades a SCIM-created user without changing its name or user cou
   const detail = JSON.parse(operation.detail);
   assert.equal(detail.mode, 'promote');
   assert.equal(detail.before, 'requester');
-  assert.deepEqual(detail.after, {
-    name: target.name, email: target.email, role: 'admin', active: true,
-  });
+  assert.deepEqual(detail.after, { role: 'admin', active: true });
   assert.equal(detail.reasonRecorded, true);
+  assert.equal('changedFields' in detail, false);
+  assert.equal('executor' in detail, false);
+  assert.equal('approver' in detail, false);
+  assert.equal(JSON.stringify(detail).includes('花子 管理者'), false);
+  assert.equal(JSON.stringify(detail).includes('admin@example.test'), false);
   const note = after.notes.find((row) => row.event_id === result.event_id);
-  assert.equal(note.note, args.reason);
+  assert.equal(note.note, `${args.reason}\n実行者: ${args.executor}\n承認者: ${args.approver}`);
 });
 
 test('registered admin logs in through OIDC, reads audit, and promotes a second SCIM user via the user API', async (t) => {

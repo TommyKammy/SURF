@@ -129,10 +129,15 @@ export async function moveEquipment(ctx:Context,id:string) {
              "a.status='in_stock' AND a.assigned_user_id IS NULL"}`}`,
     gateArgs:[ctx.actor.id,id,kind,version,line.state,line.method,line.status,line.requester_id,asset.id,asset.version],
     detail:`json_object('assetId',?,'kind',?,'from',?,'to',?,
-      'previousLocation',(SELECT location FROM assets WHERE id=?),'location',?,
-      'previousDepartment',(SELECT department FROM surf_equipment WHERE asset_id=?),
+      'locationChanged',json(CASE WHEN ? IS NOT NULL AND (SELECT location FROM assets WHERE id=?) IS NOT ?
+        THEN 'true' ELSE 'false' END),
+      'departmentChanged',json(CASE WHEN ? = 1
+        AND coalesce((SELECT department FROM surf_equipment WHERE asset_id=?),'')
+          IS NOT coalesce((SELECT department FROM users WHERE id=?),'')
+        THEN 'true' ELSE 'false' END),
       'assignedDepartment',(SELECT department FROM users WHERE id=?)${reasonRecorded(reason ?? '')})`,
-    detailArgs:[asset.id,kind,line.state,to,asset.id,location,asset.id,assignee],
+    detailArgs:[asset.id,kind,line.state,to,location,asset.id,location,
+      mode==='receive'?1:0,asset.id,assignee,assignee],
     write:(event,at)=>[
       statement(ctx,`UPDATE surf_loans SET state=?,asset_id=?,version=version+1,last_event=?,updated_at=?
         WHERE parent=? AND kind=? AND ${committed}`,to,released?null:asset.id,event,at,id,kind,event),

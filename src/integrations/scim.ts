@@ -259,8 +259,8 @@ export async function scimSync(ctx: Context, source: string) {
     input: [source, normalizedInput],
     gate: `SELECT 1 FROM users u WHERE ${activeActor} AND u.role = 'admin'`,
     gateArgs: [ctx.actor.id],
-    detail: 'json_object(?,?)',
-    detailArgs: ['summary', JSON.stringify(summary)],
+    detail: "json_object('source',?,'created',?,'updated',?,'unchanged',?,'deactivated',?,'rejected',?,'warnings',?)",
+    detailArgs: [source, created, updated, unchanged, deactivated, rejected.length, warnings.length],
     write: (event, now) => {
       const statements: D1PreparedStatement[] = [];
       for (const [title, id] of departmentCreates) {

@@ -43,7 +43,13 @@ async function decide(ctx:Context) {
   const {asset,before_values,proposed}=move;
   ctx.auditTargetId = asset;
   const before=JSON.parse(before_values),p=JSON.parse(proposed);
+  const auditBefore: Record<string, unknown> = { ...before };
+  for (const key of ['tag','location','product','serial','department']) delete auditBefore[key];
+  const auditProposal: Record<string, unknown> = { ...p };
+  delete auditProposal.location;
   const apply=mode==='apply';
+  const locationChanged = apply && before.location !== p.location;
+  const departmentChanged = apply && before.department !== p.department;
   if(apply && (!p.active || !p.department?.trim() || !p.location?.trim()))invalid('有効な使用者、確定した部署・場所が必要です。');
   // Never rewrite an active request's beneficiary or its responsible team.
   return json(await commit(ctx,{
@@ -60,7 +66,11 @@ async function decide(ctx:Context) {
             AND (l.state<>'received' OR person.id IS NOT a.assigned_user_id OR g.id<>a.group_id)))`:''}`,
     gateArgs:[ctx.actor.id,id,asset,proposed,before_values,...(apply?[p.holder,p.department,p.holderVersion,p.group,
       before.version,before.holder,before.department]:[])],
-    detail:`json_object('move',?,'before',json(?),'proposal',json(?)${reasonRecorded(reason)})`,detailArgs:[id,before_values,proposed],
+    detail:`json_object('move',?,'before',json(?),'proposal',json(?),
+      'tagChanged',json('false'),'locationChanged',json(?),'departmentChanged',json(?),
+      'productChanged',json('false'),'serialChanged',json('false')${reasonRecorded(reason)})`,
+    detailArgs:[id,JSON.stringify(auditBefore),JSON.stringify(auditProposal),
+      locationChanged?'true':'false',departmentChanged?'true':'false'],
     write:(event,now)=>[
       statement(ctx,`UPDATE surf_moves SET state=?,decision=?,resolved=? WHERE id=? AND ${committed}`,
         apply?'applied':'dismissed',event,now,id,event),

@@ -7,7 +7,7 @@ import { deviceGate, deviceJob } from './device-work.js';
 import { contractJob, contractWorkRecords, contractorEnabled } from './contractor-work.js';
 import { completionGate, completionInfo } from './incident-closure.js';
 import { queueGuidance } from './incident-guidance.js';
-import { classificationPath, intakeFields, readIntake } from './incident-intake.js';
+import { auditIntakeSnapshot, classificationPath, intakeFields, readIntake, ticketIntakeJsonSql } from './incident-intake.js';
 import { changeIncident, incidentLevels, incidentStates, incidentStatus, startIncident } from './incident-workflow.js';
 import { followupColumn, followupEvidence } from './assist-followup.js';
 import { hasPolicyGrant, policyReplyIntake } from './policy-auto-reply.js';
@@ -1165,8 +1165,7 @@ export async function viewTicket(ctx: Context, id: string, env?: Env) {
     ${ctx.company ? `(SELECT json_object('since',since,'matrix',json(matrix),'impact',impact,'urgency',urgency,
         'classification',json(classification),'guided',guidance_message IS NOT NULL)
       FROM surf_incidents WHERE ticket_id=t.id) AS workflow,` : ''}
-    ${ctx.company ? `(SELECT json_extract(o.detail,'$.intake') FROM operations o
-      WHERE o.target_id=t.id AND o.action='ticket.create' LIMIT 1) AS intake,` : ''}
+    ${ctx.company ? `(SELECT ${ticketIntakeJsonSql('t')}) AS intake,` : ''}
     t.assignee_id, t.requester_id, t.created_at, t.version, t.resolved_at, t.merged_at, requester.name AS requester,
     t.parent_ticket_id, EXISTS (SELECT 1 FROM tickets child WHERE child.parent_ticket_id = t.id) AS has_tasks,
     (SELECT ot.outage_id FROM outage_tickets ot JOIN outages linked ON linked.id = ot.outage_id
@@ -1462,13 +1461,17 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
       LEFT JOIN sla_category_routes r ON r.category = ? AND r.active = 1
         AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = r.group_id AND g.active = 1))`,
     detailArgs: intake ? [JSON.stringify({status:'open',group:intake.group,routingSource:'category',kind,
-      intake:intake.snapshot, requesterId:target?.id ?? ctx.actor.id,
+      intake:auditIntakeSnapshot(intake.snapshot as unknown as Record<string, unknown>), requesterId:target?.id ?? ctx.actor.id,
       ...(proposal ? {proposalId:proposal.id,reviewId:proposal.reviewId,inputHash:proposal.hash} : {}),
       ...(matrix ? {impact,urgency,priorities:matrix,slaProfile:'incident-v1'} : {})})] : [kind, category],
-    write: (event, now) => [insertTicket(ctx, event, now, {
-      id, requester: target?.id ?? ctx.actor.id, title, description, category, impact:storedImpact, urgency:storedUrgency,
-      group: intake?.group ?? 'helpdesk', kind, autoRoute: !intake, routingSource:'category',
-    }), ...(intake?.event ? [intake.event.record(event,id)] : []), ...automationStatements(ctx, automation, {
+    write: (event, now) => [
+      insertTicket(ctx, event, now, {
+        id, requester: target?.id ?? ctx.actor.id, title, description, category, impact:storedImpact, urgency:storedUrgency,
+        group: intake?.group ?? 'helpdesk', kind, autoRoute: !intake, routingSource:'category',
+      }),
+      ...(intake ? [statement(ctx, `INSERT INTO ticket_intakes(ticket_id,snapshot_json,created_at)
+        SELECT ?,?,? WHERE ${committed}`, id, JSON.stringify(intake.snapshot), now, event)] : []),
+      ...(intake?.event ? [intake.event.record(event,id)] : []), ...automationStatements(ctx, automation, {
       event, now, ticketId: id, trigger: 'ticket.created',
       facts: { category, kind, text: `${title}\n${description}`, department: target ? target.department : ctx.actor.department },
     }), ...(intake ? startIncident(ctx,event,id,now,impact,urgency) : []),
