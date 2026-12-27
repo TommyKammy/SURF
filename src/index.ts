@@ -58,8 +58,7 @@ import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 import { developmentSettings } from './environment.js';
 import { describeAccess, recordRejectedAccess } from './access-audit.js';
-
-const staticFile = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|css|svg|png|ico|webmanifest|json|woff2?)$/;
+import { findEntrypoint, hasEntrypointPath, staticFile } from './entrypoints.js';
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () => Promise<void>) => void) {
@@ -67,6 +66,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   // attachment and module mounts. Sign-in and sign-out are handled outside
   // route(), so those stay available to an auditor.
   await auditorReadOnlyGate(ctx);
+  if (!findEntrypoint(ctx.request.method, url.pathname)) missing();
   // attachmentRoute is async and owns only its exact paths. Awaiting it before
   // the existing dispatch keeps the current session/RBAC and hardening flow.
   const attachment = await attachmentRoute(ctx, env, url);
@@ -323,11 +323,14 @@ export default {
       }
       if (scimPath.test(url.pathname)) {
         if (!company?.scim) missing();
-        return harden(await scimRoute(request, db, company, url, correlation));
+        return harden(await scimRoute(request, db, company, url, correlation, {
+          find: findEntrypoint, hasPath: hasEntrypointPath,
+        }));
       }
       if (request.headers.has('x-surf-viewer') && !externalCasePath.test(url.pathname)) forbidden();
       if (url.pathname === '/api/v1/external/summary') {
-        return harden(await externalSummary(db, company, request, correlation));
+        return harden(await externalSummary(db, company, request, correlation,
+          (method, pathname) => Boolean(findEntrypoint(method, pathname))));
       }
       const draft = draftPath.exec(url.pathname);
       if (draft) {
@@ -350,30 +353,32 @@ export default {
       const name = company ? 'surf_session_' + company.id : 'surf_session';
       // A signed Slack / Teams mock event carries no cookie and no Origin; its
       // signature is checked before anything else is read.
-      const chat = await chatEventRoute(request, env, db, url, correlation);
+      const listed = findEntrypoint(request.method, url.pathname);
+      if (url.pathname.startsWith('/api/v1/auth/sso/') && !listed) missing();
+      const chat = listed ? await chatEventRoute(request, env, db, url, correlation) : undefined;
       if (chat !== undefined) return harden(chat);
-      const oidc = await oidcRoute(request, db, company, url, correlation);
+      const oidc = listed ? await oidcRoute(request, db, company, url, correlation) : undefined;
       if (oidc !== undefined) return harden(oidc);
       if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
         throw new HttpError(403, 'ORIGIN_DENIED', '同じオリジンから送信してください。');
       }
-      if (url.pathname === '/api/v1/local/login' && request.method === 'POST') return harden(await login(request, db, name));
-      if (url.pathname === '/api/v1/local/accounts' && request.method === 'GET') return harden(await localAccounts(db));
+      if (listed && url.pathname === '/api/v1/local/login' && request.method === 'POST') return harden(await login(request, db, name));
+      if (listed && url.pathname === '/api/v1/local/accounts' && request.method === 'GET') return harden(await localAccounts(db));
       // The IdP callback/session boundary never reads or creates a core
       // surf_session. Keeping it before actor resolution prevents an
       // integration token from becoming a business-API login.
-      const integrationAnonymous = await integrationAnonymousRoute(request, db, url);
+      const integrationAnonymous = listed ? await integrationAnonymousRoute(request, db, url) : undefined;
       if (integrationAnonymous !== undefined) return harden(integrationAnonymous);
       const session = await digest(cookie(request, name));
       actor = await actorFor(db, session);
       if (!actor) throw unauthenticated();
-      if (url.pathname === '/api/v1/local/logout' && request.method === 'POST') {
+      if (listed && url.pathname === '/api/v1/local/logout' && request.method === 'POST') {
         await db.prepare('DELETE FROM local_sessions WHERE token = ?').bind(session).run();
         const response = json({ ok: true });
         response.headers.set('set-cookie', name + '=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
         return harden(response);
       }
-      if (url.pathname === '/api/v1/auth/sso/logout' && request.method === 'POST') {
+      if (listed && url.pathname === '/api/v1/auth/sso/logout' && request.method === 'POST') {
         return harden(await oidcLogout(db, company!, session, actor.id, correlation));
       }
       let postIntake: (() => Promise<void>) | undefined;

@@ -1,5 +1,6 @@
 import { admitCase, clock, live, reserved, rejected, emptyLookup } from './external-intake.js';
 import type { Company, DraftPolicy } from './company.js';
+import { findEntrypoint } from './entrypoints.js';
 import { authenticateExternal } from './external-auth.js';
 import { caseQuery, externalReference, ingressKeys, permits, type Grant } from './external-contract.js';
 import { selection, project } from './external-cases.js';
@@ -185,9 +186,11 @@ export async function externalDrafts(db:D1DatabaseSession,company:Company,reques
     const url=new URL(request.url);
     if (scope==='draft.create') {
       if (id || url.search) forbidden();
+      if (!findEntrypoint(request.method, url.pathname)) missing();
       return await create(db,company,grant,policy,request,correlation);
     }
     if (request.method!=='GET') forbidden();
+    if (!findEntrypoint(request.method, url.pathname)) missing();
     if (scope==='catalog.read') {
       if (id!==policy.itemId || url.search) missing();
       return await catalog(db,company,grant,policy,correlation);

@@ -16,7 +16,7 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const UUID_SHAPE = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
 const DIRECTORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const ITEM_ID = /^[a-z][a-z-]{1,39}$/;
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
+export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const NUMERIC = /^\d+$/;
 
 /**

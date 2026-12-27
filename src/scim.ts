@@ -1783,14 +1783,24 @@ function listResponse(resources: unknown[]) {
   });
 }
 
+export interface ScimRouteLookup {
+  find(method: string, pathname: string): unknown;
+  hasPath(pathname: string): boolean;
+}
+
 async function dispatch(
   request: Request,
   db: D1DatabaseSession,
   company: Company,
   url: URL,
   correlation: string,
+  routes?: ScimRouteLookup,
 ): Promise<Response> {
   const method = request.method;
+  if (routes && !routes.find(method, url.pathname)) {
+    if (routes.hasPath(url.pathname)) throw new ScimError(405, undefined, 'Method not allowed');
+    notFound();
+  }
   if (!url.pathname.startsWith(BASE)) notFound();
   const path = url.pathname.slice(BASE.length);
   const origin = url.origin;
@@ -1872,13 +1882,14 @@ export async function scimRoute(
   company: Company,
   url: URL,
   correlation: string,
+  routes?: ScimRouteLookup,
 ): Promise<Response> {
   try {
     const scim = company.scim;
     if (!scim) throw new ScimError(404, undefined, 'SCIM is not configured');
     await authenticate(db, company, request, correlation);
     await limitRequests(db, scim);
-    return await dispatch(request, db, company, url, correlation);
+    return await dispatch(request, db, company, url, correlation, routes);
   } catch (error) {
     if (error instanceof ScimError) return scimErrorResponse(error);
     console.error(JSON.stringify({ correlation, code: 'SCIM_INTERNAL_ERROR' }));

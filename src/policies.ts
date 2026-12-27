@@ -11,6 +11,8 @@ import { choice, field, forbidden, invalid, json, jsonInput, missing, uuid } fro
 import { commit, committed, replayed, rows, statement, type Context, type Value } from './store.js';
 import { auditorGrantFor } from './governance.js';
 
+export const clauseNumberPattern = /^[1-9]\d{0,5}$/;
+
 const summary = `v.id,v.code,v.title,v.revision,v.edition,v.owner,v.effective,v.expires,v.classification,
   v.audience,coalesce(dept.title,sg.name) AS scope,${status} AS status`;
 
@@ -233,7 +235,7 @@ export async function policies(ctx: Context, bucket: R2Bucket, path: string[], u
   if (path.length===2 && id==='links' && method==='GET') return policyLinkList(ctx,url);
   if (!uuid.test(id)) return missing();
   if (path.length===3 && action==='auto-reply' && method==='POST') return setClauseReply(ctx,id);
-  if (path.length===4 && action==='clauses' && method==='GET' && /^[1-9]\d{0,5}$/.test(path[3])) {
+  if (path.length===4 && action==='clauses' && method==='GET' && clauseNumberPattern.test(path[3] ?? '')) {
     return detail(ctx,id,Number(path[3]));
   }
   if (path.length===2 && method==='GET') return detail(ctx,id);

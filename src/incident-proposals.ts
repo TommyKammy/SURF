@@ -1,5 +1,6 @@
 import { admitCase, clock, run, live, reserved, rejected, emptyLookup } from './external-intake.js';
 import { ticketParticipant, type Company } from './company.js';
+import { findEntrypoint } from './entrypoints.js';
 import { authenticateExternal } from './external-auth.js';
 import { caseQuery, externalReference, ingressKeys, permits, type Grant } from './external-contract.js';
 import { selection } from './external-cases.js';
@@ -172,6 +173,7 @@ export async function externalProposals(db:D1DatabaseSession,company:Company,req
     const url = new URL(request.url);
     if ((create ? id || url.search : request.method!=='GET') ||
       !permits(grant,create?'proposal.create':'proposal.read',company.id,null,Date.now())) forbidden();
+    if (!findEntrypoint(request.method, url.pathname)) missing();
     return create ? await submitProposal(db,company,grant,request,correlation)
       : await lookup(db,company,grant,url,correlation,id);
   } catch (err) {
