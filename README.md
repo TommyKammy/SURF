@@ -1049,11 +1049,13 @@ npm run chat:drill
 
 拒否された要求は `access_events` に1件ずつ残ります。
 
-- 記録する項目は、実行者（未ログインならNULL）、`action`（機能）、`operation`（操作の種類）、`target_id`（主な対象のID）、`reason_code`、相関ID、時刻です。
+- 記録する項目は、実行者（未ログインならNULL）、`action`（機能）、`operation`（操作の種類）、`target_id`（主な対象のID）、`request_targets`（本文とクエリ、URLの2つ目以降のUUIDで指定された対象IDの配列）、`reason_code`、相関ID、時刻です。
 - `operation` の先頭は `read`（閲覧）、`create`（新規）、`update`（変更）、`delete`（削除）、`submit`（返信や承認など、対象への操作）、`other` のいずれかです。後ろに操作の名前が最大2つ付きます（例: `submit.replies`、`submit.decision`、`read.attachments`）。添付の `download` や取込の `preview` のように内容を読むだけのPOSTは `read` です。
 - URL、クエリ文字列、本文の値はそのまま入れません。決まった一覧にない語は `unknown` とします。
-- チケットや申請などのUUIDは、対象が存在しなくても残します。利用者・担当グループ・部署・カタログ品目などのIDは、実在する時だけ残します。
-- 追加前の行の `operation` と `target_id` はNULLのままです。
+- `request_targets` は `[{"field":"targetId","id":"…"}]` の形で、`field` は固定の対応表の項目名だけです。本文とクエリで指定した対象IDと、URLの2つ目以降のUUID（`field` は `"path"`）を、同じ `field` と `id` の重複を除いて要求の順に残します。該当がなければNULLです。対象の項目・残せない項目と理由の一覧は [docs/denied-request-targets.md](docs/denied-request-targets.md) を参照してください。
+- チケットや申請などのUUIDは、対象が存在しなくても残します。利用者・担当グループ・部署・カタログ品目・ラベルなどのIDは、対応表が表を指す場合は実在する時だけ残します。SCIM認証失敗と外部クライアント認証失敗の行は従来どおりUUIDだけを残し、表の確認はしません。メールアドレスや資産番号、外部参照ID、メッセージID、トークン、版、ハッシュ、自由な文字列は残しません。
+- 本文がまだ読まれていない拒否では、`application/json`（SCIMは `application/scim+json` も）の本文だけを上限（ログイン済みは8 MiB、未ログイン・認証失敗は48 KiB）と2秒の時間内で読みます。拒否の状態・本文・ヘッダーは変わりません。監査の書き込みに失敗しても拒否のままです。
+- 追加前の行の `operation` と `target_id` はNULLのままです。`request_targets` もNULLのままです。
 
 管理者の「ローカル連携」では、受信メールの模擬起票、SCIMの模擬同期、接続先ごとの動作試験ができます。結果はローカルD1に保存します。
 

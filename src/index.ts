@@ -57,7 +57,7 @@ import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 import { developmentSettings } from './environment.js';
-import { describeAccess, targetExists } from './access-audit.js';
+import { describeAccess, recordRejectedAccess } from './access-audit.js';
 
 const staticFile = /^\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.(?:js|css|svg|png|ico|webmanifest|json|woff2?)$/;
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -397,15 +397,13 @@ export default {
       if ([401,403,404,409,429,500].includes(error.status)) {
         const access = describeAccess(request.method, url.pathname);
         const target = ctx?.auditTargetId;
-        const kept = targetExists(target ? null : access.targetTable, '?5');
-        try {
-          await db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,operation,target_id,reason_code,occurred_at)
-            SELECT ?1,?2,?3,?4,CASE WHEN ${kept} THEN ?5 END,?6,?7`)
-            .bind(correlation, actor?.id ?? null, access.action, access.operation,
-              target ?? access.targetId, error.code, new Date().toISOString()).run();
-        } catch {
-          console.error(JSON.stringify({ correlation, code: 'AUDIT_WRITE_FAILED' }));
-        }
+        await recordRejectedAccess({
+          db, correlation, actorId: actor?.id ?? null, action: access.action,
+          operation: access.operation, request, reasonCode: error.code,
+          targetId: target ?? access.targetId,
+          targetTable: target ? null : access.targetTable,
+          authenticated: actor !== null && error.status !== 401,
+        });
       }
       if (error.status === 500) console.error(JSON.stringify({ correlation, code: error.code, errorType: err instanceof Error ? err.name : 'Unknown' }));
       const response = json({

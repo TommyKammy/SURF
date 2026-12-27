@@ -1,3 +1,5 @@
+import { rememberParsedRequestBody } from './access-audit.js';
+
 export class HttpError extends Error {
   constructor(public status: number, public code: string, message: string, public details?: Record<string, unknown>) {
     super(message);
@@ -48,6 +50,7 @@ export async function jsonInput(request: Request, keys: string[], limit = 48 * 1
   } catch {
     return invalid('有効な JSON を入力してください。');
   }
+  rememberParsedRequestBody(request, value);
   if (value === null || typeof value !== 'object' || Array.isArray(value) ||
       Object.keys(value).some((key) => !keys.includes(key))) {
     return invalid('入力項目を確認してください。');

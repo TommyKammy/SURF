@@ -40,7 +40,7 @@ SURF_ENVIRONMENT=development node local/start.mjs
 
 - すべての SCIM エンドポイントで `Authorization: Bearer <token>` が必須。トークンは 16〜256 文字の印字可能 ASCII（空白不可）。`Cookie` ヘッダ付きのリクエストは常に 401（ブラウザセッションと混在させない）。
 - 全 `keys` を `crypto.subtle.timingSafeEqual` で定数時間照合し、一致かつ期限内の鍵だけを受け付ける（2 キーによるローテーション対応）。
-- 認証失敗は `access_events` に `action = 'scim.auth'`、`reason_code = 'SCIM_AUTH_INVALID' | 'SCIM_AUTH_LIMIT'` で記録する。直近 60 秒の失敗が 10 件を超えると 429 + `Retry-After: 60`（SCIM Error スキーマ）。
+- 認証失敗は `access_events` に `action = 'scim.auth'`、`reason_code = 'SCIM_AUTH_INVALID' | 'SCIM_AUTH_LIMIT'` で記録する。直近 60 秒の失敗が 10 件を超えると 429 + `Retry-After: 60`（SCIM Error スキーマ）。認証失敗の `request_targets` はUUIDだけを残し、表の存在確認はしない（`members[].value`、`manager.value`、PatchOp の `value` と `members[value eq "<UUID>"]` のパスを含む）。
 - 認証成功後は `surf_scim_requests` に記録し、直近 60 秒が `perMinute` 以上なら 429 + `Retry-After: 60`。
 - 応答（204 以外）は常に `Content-Type: application/scim+json; charset=utf-8` と `Cache-Control: no-store`。POST / PUT / PATCH の要求は `application/scim+json` または `application/json`（パラメータ許容）のみで、それ以外は 415。JSON ボディは 64 KiB 上限（超過 413）、不正 JSON は 400 `invalidSyntax`。
 
