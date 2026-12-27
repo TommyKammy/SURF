@@ -419,6 +419,10 @@ SURF_COMPANY_ID=alpha SURF_SCHEDULER_KEY_FILE=.local/scheduler/alpha.key \
 
 会社別構成は既定の模擬宛先だけを会社別のローカル配送先に変換する。例として alpha の agent は `agent@alpha.example.test` になる。登録先が任意のメールアドレスに変更された場合は配送を止め、月報であればスキップする。旧版からの更新で宛先表記が一致しない待機中の通知も抑止される。メール、Slack、Teamsへの実送信は行わない。
 
+### 監視と通知
+
+停止、エラーの増加、滞留を見張るには、`SURF_SCHEDULER` とセットで `SURF_MONITOR` を設定し、`local/monitor.mjs` を別に起動する。`local/start.mjs` からは起動しない。設定、しきい値、通知ごとの手順は [監視と通知](../docs/monitoring.md) を参照。
+
 ## 集計API v1
 
 起動環境の `SURF_REPORT_CLIENTS` に次の形式のJSONオブジェクトの配列を設定する。検証用の上限は1社32件。未設定・空配列なら404。旧設定 `SURF_REPORT_CLIENT` は単一オブジェクトをID `default` として受け付ける。両方の同時指定は起動エラー。

@@ -4,9 +4,8 @@
  * functions under the protected system-scheduler actor. They are never mixed
  * with a browser session, an Origin check or the screen API flow.
  */
-import { describeAccess, recordRejectedAccess } from './access-audit.js';
-import type { Company } from './company.js';
 import { missing, forbidden, HttpError, integer, json, jsonInput, uuid } from './http.js';
+import { authenticateCredential } from './credential-auth.js';
 import { findEntrypoint } from './entrypoints.js';
 import { absenceScan } from './absences.js';
 import { automationScan } from './automation.js';
@@ -15,49 +14,38 @@ import { deliveryProcess } from './delivery.js';
 import { scanTicketSlaAlerts } from './ticket-sla.js';
 import { scheduleScan } from './schedules.js';
 import { monthlyScan } from './surveys.js';
+import type { Company } from './company.js';
 import type { Context } from './store.js';
 
-const failure = async (
-  db: D1DatabaseSession, correlation: string, request: Request,
-) => {
-  const access = describeAccess(request.method, new URL(request.url).pathname);
-  const result = await recordRejectedAccess({
-    db, correlation, actorId: null, action: 'scheduler.auth', operation: access.operation,
-    request, reasonCode: 'SCHEDULER_AUTH_INVALID', targetId: null, targetTable: null,
-    uuidOnly: true, authenticated: false,
-    rateLimit: { invalidCode: 'SCHEDULER_AUTH_INVALID', limitCode: 'SCHEDULER_AUTH_LIMIT' },
-  });
-  const limited = result.limited;
-  const response = json({
-    schemaVersion: 1, correlationId: correlation,
-    code: limited ? 'SCHEDULER_AUTH_LIMIT' : 'SCHEDULER_AUTH_INVALID',
-    message: limited ? '認証の試行上限に達しました。' : '定時の処理の認証を確認してください。',
-  }, limited ? 429 : 401);
-  if (limited) response.headers.set('retry-after', '60');
-  return response;
-};
+export type ScheduledTask =
+  | 'sla-alerts' | 'automation' | 'draflow' | 'schedules'
+  | 'absences' | 'monthly-report' | 'deliveries';
 
-async function authenticate(
-  db: D1DatabaseSession, company: Company, request: Request, correlation: string,
-): Promise<{ ok: true; expiresAt: number } | { ok: false; response: Response }> {
-  const reject = async () => ({ ok: false as const, response: await failure(db, correlation, request) });
-  if (request.headers.has('cookie')) return reject();
-  const authorization = request.headers.get('authorization') ?? '';
-  const scheme = /^Bearer\s+([\x21-\x7E]+)$/i.exec(authorization);
-  const supplied = scheme && /^surf_job_v1_[a-f0-9]{64}$/.test(scheme[1]!) ? scheme[1]! : '';
-  if (!supplied) return reject();
-  const hash = await crypto.subtle.digest(
-    'SHA-256', new TextEncoder().encode(company.id + ':' + supplied),
-  );
-  const subtle = crypto.subtle as SubtleCrypto & { timingSafeEqual(a: ArrayBuffer, b: Uint8Array): boolean };
-  const now = Date.now();
-  let expiresAt: number | null = null;
-  for (const key of company.scheduler!.keys) {
-    const expected = Uint8Array.from(key.digest.match(/../g)!, (pair) => parseInt(pair, 16));
-    if (subtle.timingSafeEqual(hash, expected) && key.expiresAt > now) expiresAt = key.expiresAt;
+export const SCHEDULED_TASK_BY_PATH: Readonly<Record<string, ScheduledTask>> = Object.freeze({
+  '/api/v1/scheduled/sla-alerts': 'sla-alerts',
+  '/api/v1/scheduled/automation': 'automation',
+  '/api/v1/scheduled/draflow': 'draflow',
+  '/api/v1/scheduled/schedules': 'schedules',
+  '/api/v1/scheduled/absences': 'absences',
+  '/api/v1/scheduled/monthly-report': 'monthly-report',
+  '/api/v1/scheduled/deliveries': 'deliveries',
+});
+
+async function recordScheduledRun(
+  db: D1DatabaseSession, task: ScheduledTask, succeededAt: string, keyExpiresAt: number,
+) {
+  try {
+    await db.prepare(`INSERT INTO surf_scheduled_runs(task,succeeded_at,key_expires_at)
+      VALUES(?,?,?)
+      ON CONFLICT(task) DO UPDATE SET
+        key_expires_at = CASE WHEN excluded.succeeded_at >= surf_scheduled_runs.succeeded_at
+          THEN excluded.key_expires_at ELSE surf_scheduled_runs.key_expires_at END,
+        succeeded_at = max(surf_scheduled_runs.succeeded_at, excluded.succeeded_at)`)
+      .bind(task, succeededAt, keyExpiresAt).run();
+  } catch {
+    // The completed processing response must not depend on this marker.
+    console.error(JSON.stringify({ code: 'SCHEDULED_RUN_UPDATE_FAILED' }));
   }
-  if (expiresAt === null || request.headers.get('x-surf-runner-company') !== company.id) return reject();
-  return { ok: true, expiresAt };
 }
 
 export async function scheduledRoute(
@@ -67,8 +55,17 @@ export async function scheduledRoute(
   if (!company?.scheduler) missing();
   const entry = findEntrypoint(request.method, url.pathname);
   if (!entry || entry.auth !== 'scheduler-key') missing();
-  const auth = await authenticate(db, company, request, correlation);
+  const auth = await authenticateCredential(db, company, request, correlation, {
+    keys: company.scheduler.keys,
+    tokenPattern: /^surf_job_v1_[a-f0-9]{64}$/,
+    action: 'scheduler.auth',
+    invalidCode: 'SCHEDULER_AUTH_INVALID',
+    limitCode: 'SCHEDULER_AUTH_LIMIT',
+    invalidMessage: '定時の処理の認証を確認してください。',
+    limitMessage: '認証の試行上限に達しました。',
+  });
   if (!auth.ok) return auth.response;
+  const succeededAt = new Date().toISOString();
   const operation = request.headers.get('idempotency-key');
   if (!operation || !uuid.test(operation)) {
     throw new HttpError(400, 'OPERATION_ID_REQUIRED', '有効な操作IDが必要です。');
@@ -106,22 +103,35 @@ export async function scheduledRoute(
     company,
     scheduler: { expiresAt: auth.expiresAt },
   };
+  const task = SCHEDULED_TASK_BY_PATH[entry.path];
+  let response: Response;
   switch (entry.path) {
     case '/api/v1/scheduled/sla-alerts':
-      return json(await scanTicketSlaAlerts(ctx, { manual: false }));
+      response = json(await scanTicketSlaAlerts(ctx, { manual: false }));
+      break;
     case '/api/v1/scheduled/automation':
-      return await automationScan(ctx);
+      response = await automationScan(ctx);
+      break;
     case '/api/v1/scheduled/draflow':
-      return json(company.intake ? await scanDraflow(ctx, company.id) : { processed: 0 });
+      response = json(company.intake ? await scanDraflow(ctx, company.id) : { processed: 0 });
+      break;
     case '/api/v1/scheduled/schedules':
-      return await scheduleScan(ctx);
+      response = await scheduleScan(ctx);
+      break;
     case '/api/v1/scheduled/absences':
-      return await absenceScan(ctx);
+      response = await absenceScan(ctx);
+      break;
     case '/api/v1/scheduled/monthly-report':
-      return await monthlyScan(ctx);
+      response = await monthlyScan(ctx);
+      break;
     case '/api/v1/scheduled/deliveries':
-      return await deliveryProcess(ctx);
+      response = await deliveryProcess(ctx);
+      break;
     default:
       throw forbidden();
   }
+  if (task && response.ok) {
+    await recordScheduledRun(db, task, succeededAt, auth.expiresAt);
+  }
+  return response;
 }

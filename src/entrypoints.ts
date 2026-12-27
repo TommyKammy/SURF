@@ -23,6 +23,7 @@ export type EntrypointAuth =
   | 'session'
   | 'scim-key'
   | 'scheduler-key'
+  | 'monitor-key'
   | 'report-key'
   | 'external-key'
   | 'chat-signature'
@@ -42,6 +43,7 @@ export const AUTH_LABELS: Readonly<Record<EntrypointAuth, string>> = Object.free
   session: '画面のセッション',
   'scim-key': 'SCIMの鍵',
   'scheduler-key': '定時の鍵',
+  'monitor-key': '監視の鍵',
   'report-key': '集計用の鍵',
   'external-key': '外部クライアントの鍵',
   'chat-signature': '署名付きWebhook',
@@ -60,6 +62,7 @@ export const ENTRYPOINTS: readonly Entrypoint[] = Object.freeze([
   e('GET', '/policy-ocr/{rest}', 'none'),
   e('HEAD', '/policy-ocr/{rest}', 'none'),
   e('GET', '/company/{company}', 'none'),
+  e('GET', '/api/v1/health', 'none'),
 
   // Development login before a session exists.
   e('POST', '/api/v1/local/login', 'local-login'),
@@ -105,6 +108,9 @@ export const ENTRYPOINTS: readonly Entrypoint[] = Object.freeze([
   e('POST', '/api/v1/scheduled/absences', 'scheduler-key'),
   e('POST', '/api/v1/scheduled/monthly-report', 'scheduler-key'),
   e('POST', '/api/v1/scheduled/deliveries', 'scheduler-key'),
+
+  // Monitoring status with a dedicated company key.
+  e('GET', '/api/v1/monitoring/status', 'monitor-key'),
 
   // Outbound summary API key.
   e('GET', '/api/v1/external/summary', 'report-key'),

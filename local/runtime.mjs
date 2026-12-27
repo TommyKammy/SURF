@@ -182,6 +182,7 @@ export async function start({
         if (!await db.prepare("SELECT 1 FROM users WHERE id = 'system-scheduler'").first()) {
           throw new Error('system-scheduler の行を確認できません。定時の処理の行を確認してください。');
         }
+        await apply(db, new URL('./monitoring.sql', import.meta.url), 'local-monitoring-v1');
       }
       if (!await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='surf_oidc_sessions'").first()) {
         await db.prepare('CREATE TABLE surf_oidc_sessions (token TEXT PRIMARY KEY NOT NULL)').run();

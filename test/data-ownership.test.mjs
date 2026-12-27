@@ -370,6 +370,7 @@ before(async () => {
         recipients: [{ ref: 'r1', userId: 'requester', department: '総務' }],
       }],
       reportClients: [{ company: 'alpha', id: 'report-a', perMinute: 30, digest: 'b'.repeat(64), expiresAt }],
+      scheduler: { keys: [{ digest: 'd'.repeat(64), expiresAt }] },
       scim: { provider: 'scim', keys: [{ digest: 'c'.repeat(64), expiresAt }] },
       contacts: { '営業管理': { email: 'sales@example.test', owner: 'agent' } },
       noticeTemplates: { 'ticket.created': { subject: '受付', body: '{title}\n{link}' } },
