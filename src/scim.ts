@@ -1,6 +1,5 @@
 import type { Company, ScimConfig } from './company.js';
-import { describeAccess } from './access-audit.js';
-import { uuid } from './http.js';
+import { describeAccess, recordRejectedAccess } from './access-audit.js';
 
 const SCHEMA_USER = 'urn:ietf:params:scim:schemas:core:2.0:User';
 const SCHEMA_ENTERPRISE = 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User';
@@ -136,17 +135,13 @@ async function readScimBody(request: Request): Promise<Record<string, unknown>> 
 
 async function auditFailure(db: D1DatabaseSession, correlation: string, request: Request) {
   const access = describeAccess(request.method, new URL(request.url).pathname);
-  const targetId = access.targetId && uuid.test(access.targetId) ? access.targetId : null;
-  const result = await db.prepare(`INSERT INTO access_events(correlation_id,actor_id,action,operation,target_id,reason_code,occurred_at)
-    SELECT ?,NULL,'scim.auth',?,?,
-      CASE WHEN n < 10 THEN 'SCIM_AUTH_INVALID' ELSE 'SCIM_AUTH_LIMIT' END,
-      strftime('%Y-%m-%dT%H:%M:%fZ','now')
-    FROM (SELECT count(*) AS n FROM access_events WHERE action='scim.auth'
-      AND reason_code IN ('SCIM_AUTH_INVALID','SCIM_AUTH_LIMIT')
-      AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))
-    WHERE n <= 10 RETURNING reason_code`)
-    .bind(correlation, access.operation, targetId).first<{ reason_code: string }>();
-  const limited = result?.reason_code !== 'SCIM_AUTH_INVALID';
+  const result = await recordRejectedAccess({
+    db, correlation, actorId: null, action: 'scim.auth', operation: access.operation,
+    request, reasonCode: 'SCIM_AUTH_INVALID', targetId: access.targetId, targetTable: null,
+    uuidOnly: true, scim: true, authenticated: false,
+    rateLimit: { invalidCode: 'SCIM_AUTH_INVALID', limitCode: 'SCIM_AUTH_LIMIT' },
+  });
+  const limited = result.limited;
   throw new ScimError(
     limited ? 429 : 401,
     undefined,

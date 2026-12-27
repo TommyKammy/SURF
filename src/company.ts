@@ -2,7 +2,7 @@ import { live, requireLive } from './external-intake.js';
 import type { ExternalClient } from './external-auth.js';
 import { forbidden, HttpError, json, missing, uuid } from './http.js';
 import type { Actor } from './identity.js';
-import { describeAccess } from './access-audit.js';
+import { describeAccess, recordRejectedAccess } from './access-audit.js';
 
 export interface DraftPolicy {
   client:string; itemId:string; mode:'open'|'paused'; fields:string[];
@@ -152,16 +152,13 @@ async function reportClient(company: Company, request: Request) {
 // any authenticated client's allowance. Keep one overflow receipt per window.
 async function failedAuthentication(db: D1DatabaseSession, correlation: string, request: Request) {
   const access = describeAccess(request.method, new URL(request.url).pathname);
-  const targetId = access.targetId && uuid.test(access.targetId) ? access.targetId : null;
-  const result = await db.prepare(`INSERT INTO access_events(correlation_id,action,operation,target_id,reason_code,occurred_at)
-    SELECT ?,'external',?,?,CASE WHEN n < 10 THEN 'CLIENT_INVALID' ELSE 'CLIENT_LIMIT' END,
-      strftime('%Y-%m-%dT%H:%M:%fZ','now')
-    FROM (SELECT count(*) AS n FROM access_events WHERE action='external'
-      AND reason_code IN ('CLIENT_INVALID','CLIENT_LIMIT')
-      AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))
-    WHERE n <= 10 RETURNING reason_code`)
-    .bind(correlation, access.operation, targetId).first<{reason_code:string}>();
-  const limited = result?.reason_code !== 'CLIENT_INVALID';
+  const result = await recordRejectedAccess({
+    db, correlation, actorId: null, action: 'external', operation: access.operation,
+    request, reasonCode: 'CLIENT_INVALID', targetId: access.targetId, targetTable: null,
+    uuidOnly: true, authenticated: false,
+    rateLimit: { invalidCode: 'CLIENT_INVALID', limitCode: 'CLIENT_LIMIT' },
+  });
+  const limited = result.limited;
   const response = json({schemaVersion:1, correlationId:correlation,
     code:limited ? 'CLIENT_LIMIT' : 'CLIENT_INVALID',
     message:limited ? '認証の試行上限に達しました。' : '連携用の認証を確認してください。'}, limited ? 429 : 401);

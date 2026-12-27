@@ -273,3 +273,467 @@ export function describeAccess(method: unknown, pathname: unknown): AccessDescri
   }
   return build(action, finalKind, words, unknown, targetId, targetTable);
 }
+
+/** Fixed request field to target kind mapping. `uuid` keeps any valid UUID.
+ * Other values name a fixed table whose row must exist in the same INSERT. */
+export const REQUEST_TARGET_FIELDS: Readonly<Record<string, string>> = Object.freeze({
+  // users
+  userId: 'users', user_id: 'users', userIds: 'users', user_ids: 'users',
+  assignedUserId: 'users', businessOwnerId: 'users', ownerId: 'users',
+  approverId: 'users', approver_id: 'users', reviewerId: 'users', reviewer: 'users',
+  delegateId: 'users', delegate_id: 'users', assigneeId: 'users', assignee_id: 'users',
+  assignee: 'users', standInId: 'users', memberIds: 'users', member_ids: 'users',
+  members: 'users', add_member_ids: 'users', remove_member_ids: 'users',
+  manager: 'users', managerId: 'users', manager_id: 'users',
+  successorId: 'users', successor_id: 'users', supervisorId: 'users', supervisor_id: 'users',
+  head: 'users', headId: 'users', head_user_id: 'users',
+  requesterId: 'users', requester_id: 'users', onBehalfOf: 'users',
+  holder: 'users', owner: 'users', user: 'users',
+  // support_groups
+  groupId: 'support_groups', group_id: 'support_groups',
+  groupIds: 'support_groups', group_ids: 'support_groups', group: 'support_groups',
+  fulfillmentGroupId: 'support_groups', fulfillment_group_id: 'support_groups',
+  defaultGroupId: 'support_groups', escalationGroupId: 'support_groups',
+  // departments
+  department_id: 'departments', parent: 'departments', parentId: 'departments',
+  parent_id: 'departments', scope: 'departments_or_support_groups',
+  // catalog_items
+  itemId: 'catalog_items', item_id: 'catalog_items', item: 'catalog_items',
+  // ticket_labels
+  labelIds: 'ticket_labels', addLabelIds: 'ticket_labels', label: 'ticket_labels',
+  // UUID-only targets
+  ticketId: 'uuid', sourceTicketId: 'uuid', replyId: 'uuid', linkId: 'uuid',
+  assistId: 'uuid', articleId: 'uuid', article: 'uuid', templateId: 'uuid',
+  asset: 'uuid', assetId: 'uuid', assetIds: 'uuid', campaign: 'uuid',
+  approvalId: 'uuid', conflictIds: 'uuid', policyRunId: 'uuid', suggestionId: 'uuid',
+  reviewId: 'uuid', reportId: 'uuid', report_id: 'uuid', subjectId: 'uuid',
+  subject_id: 'uuid', targetId: 'uuid', target: 'uuid', id: 'uuid',
+  excludeId: 'uuid', focus: 'uuid', caseId: 'uuid', previousId: 'uuid',
+});
+
+/** Containers whose keys are chosen by the user or are fixed non-ID payloads. */
+const SKIPPED_CONTAINERS = new Set([
+  'answers', 'payload', 'definition', 'mapping', 'fields', 'users', 'items',
+  'preferences', 'equipment', 'newLabels', 'canvas',
+]);
+const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_TARGET_DEPTH = 8;
+// More than any accepted body can name (48 KiB of UUIDs); bounds one audit row.
+const MAX_TARGETS = 2000;
+const SAFE_TABLE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
+const PARSED_REQUEST_BODIES = new WeakMap<Request, unknown>();
+
+/** Remember a successfully parsed jsonInput body without copying the Request. */
+export function rememberParsedRequestBody(request: Request, value: unknown) {
+  PARSED_REQUEST_BODIES.set(request, value);
+}
+
+interface CollectedTarget {
+  field: string;
+  id: string;
+  kind: string;
+}
+
+interface TargetCollector {
+  items: CollectedTarget[];
+  seen: Set<string>;
+  uuidOnly: boolean;
+}
+
+function collectTarget(collector: TargetCollector, field: string, value: unknown, kind: string) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 80) return;
+  let resolved = kind;
+  if (collector.uuidOnly) {
+    if (!UUID.test(value)) return;
+    resolved = 'uuid';
+  } else if (resolved === 'uuid') {
+    if (!UUID.test(value)) return;
+  } else if (!SAFE_TABLE_ID.test(value)) {
+    return;
+  }
+  const key = `${field}\u0000${value}`;
+  if (collector.seen.has(key) || collector.items.length >= MAX_TARGETS) return;
+  collector.seen.add(key);
+  collector.items.push({ field, id: value, kind: resolved });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function collectJsonTargets(value: unknown, collector: TargetCollector, depth = 0) {
+  if (depth > MAX_TARGET_DEPTH || value === null || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (entry !== null && typeof entry === 'object') collectJsonTargets(entry, collector, depth + 1);
+    }
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (BLOCKED_KEYS.has(key) || SKIPPED_CONTAINERS.has(key)) continue;
+    const child = record[key];
+    const kind = Object.hasOwn(REQUEST_TARGET_FIELDS, key) ? REQUEST_TARGET_FIELDS[key]! : null;
+    if (kind) {
+      if (typeof child === 'string') {
+        collectTarget(collector, key, child, kind);
+      } else if (Array.isArray(child)) {
+        for (const entry of child) {
+          if (typeof entry === 'string') collectTarget(collector, key, entry, kind);
+          else if (entry !== null && typeof entry === 'object') {
+            collectJsonTargets(entry, collector, depth + 1);
+          }
+        }
+      } else if (child !== null && typeof child === 'object') {
+        collectJsonTargets(child, collector, depth + 1);
+      }
+    } else if (child !== null && typeof child === 'object') {
+      collectJsonTargets(child, collector, depth + 1);
+    }
+  }
+}
+
+const SCIM_MEMBER_FILTER = /^members\[\s*value\s+eq\s+"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\s*\]$/;
+
+function collectScimMembers(value: unknown, collector: TargetCollector, field: string, depth: number) {
+  if (depth > MAX_TARGET_DEPTH) return;
+  if (typeof value === 'string') {
+    collectTarget(collector, field, value, 'uuid');
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) collectScimMembers(entry, collector, field, depth + 1);
+    return;
+  }
+  if (!isPlainObject(value)) return;
+  if (typeof value.value === 'string') {
+    collectTarget(collector, field, value.value, 'uuid');
+    return;
+  }
+  if (Object.hasOwn(value, 'members')) {
+    collectScimMembers(value.members, collector, field, depth + 1);
+  }
+}
+
+function collectScimManager(value: unknown, collector: TargetCollector, depth: number) {
+  if (depth > MAX_TARGET_DEPTH) return;
+  if (typeof value === 'string') {
+    collectTarget(collector, 'manager', value, 'uuid');
+    return;
+  }
+  if (isPlainObject(value) && typeof value.value === 'string') {
+    collectTarget(collector, 'manager', value.value, 'uuid');
+  }
+}
+
+function scimPathField(path: string): { field: string; filterId?: string } | null {
+  const trimmed = path.trim();
+  const filter = SCIM_MEMBER_FILTER.exec(trimmed);
+  if (filter) return { field: 'members', filterId: filter[1]! };
+  const lower = trimmed.toLowerCase();
+  if (lower === 'members') return { field: 'members' };
+  if (lower === 'groups') return { field: 'group' };
+  if (lower === 'manager' || lower === 'manager.value'
+    || lower.endsWith('.manager') || lower.endsWith('.manager.value')
+    || lower.endsWith(':manager') || lower.endsWith(':manager.value')) {
+    return { field: 'manager' };
+  }
+  return null;
+}
+
+function collectScimPatchValue(value: unknown, collector: TargetCollector, depth: number,
+  hint: string | null) {
+  if (depth > MAX_TARGET_DEPTH || value === null || typeof value !== 'object') return;
+  if (hint === 'members' || hint === 'group') {
+    collectScimMembers(value, collector, hint, depth);
+    return;
+  }
+  if (hint === 'manager') {
+    collectScimManager(value, collector, depth);
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const entry of value) {
+      if (isPlainObject(entry) && typeof entry.value === 'string') {
+        collectTarget(collector, 'members', entry.value, 'uuid');
+      } else {
+        collectScimPatchValue(entry, collector, depth + 1, null);
+      }
+    }
+    return;
+  }
+  if (!isPlainObject(value)) return;
+  for (const key of Object.keys(value)) {
+    if (BLOCKED_KEYS.has(key)) continue;
+    const lower = key.toLowerCase();
+    const child = value[key];
+    if (lower === 'members') collectScimMembers(child, collector, 'members', depth + 1);
+    else if (lower === 'groups') collectScimMembers(child, collector, 'group', depth + 1);
+    else if (lower === 'manager') collectScimManager(child, collector, depth + 1);
+    else if (lower === 'value' && typeof child === 'string') {
+      collectTarget(collector, 'members', child, 'uuid');
+    } else if (lower === 'operations') collectScimOperations(child, collector, depth + 1);
+    else if (child !== null && typeof child === 'object') {
+      collectScimPatchValue(child, collector, depth + 1, null);
+    }
+  }
+}
+
+function collectScimOperations(value: unknown, collector: TargetCollector, depth: number) {
+  if (depth > MAX_TARGET_DEPTH || !Array.isArray(value)) return;
+  for (const raw of value) {
+    if (!isPlainObject(raw)) continue;
+    const path = typeof raw.path === 'string' ? scimPathField(raw.path) : null;
+    if (path?.filterId) {
+      collectTarget(collector, path.field, path.filterId, 'uuid');
+    }
+    const hasValue = Object.hasOwn(raw, 'value');
+    if (hasValue) {
+      collectScimPatchValue(raw.value, collector, depth + 1, path?.field ?? null);
+    }
+    if (Object.hasOwn(raw, 'members')) {
+      collectScimMembers(raw.members, collector, 'members', depth + 1);
+    }
+    if (Object.hasOwn(raw, 'manager')) {
+      collectScimManager(raw.manager, collector, depth + 1);
+    }
+  }
+}
+
+function collectScimTargets(value: unknown, collector: TargetCollector, depth = 0) {
+  if (depth > MAX_TARGET_DEPTH || !isPlainObject(value)) return;
+  for (const key of Object.keys(value)) {
+    if (BLOCKED_KEYS.has(key)) continue;
+    const lower = key.toLowerCase();
+    const child = value[key];
+    if (lower === 'members') collectScimMembers(child, collector, 'members', depth + 1);
+    else if (lower === 'groups') collectScimMembers(child, collector, 'group', depth + 1);
+    else if (lower === 'manager') collectScimManager(child, collector, depth + 1);
+    else if (lower === 'operations') collectScimOperations(child, collector, depth + 1);
+    else if (lower.startsWith('urn:') && lower.includes('enterprise')) {
+      collectScimTargets(child, collector, depth + 1);
+    }
+  }
+}
+
+function collectPathTargets(pathname: string, collector: TargetCollector) {
+  const parts = pathname.split('/');
+  let seenUuid = false;
+  for (const part of parts) {
+    if (!UUID.test(part)) continue;
+    if (!seenUuid) {
+      seenUuid = true;
+      continue;
+    }
+    collectTarget(collector, 'path', part, 'uuid');
+  }
+}
+
+function collectQueryTargets(url: URL, collector: TargetCollector) {
+  for (const [key, raw] of url.searchParams) {
+    if (!Object.hasOwn(REQUEST_TARGET_FIELDS, key)) continue;
+    const kind = REQUEST_TARGET_FIELDS[key]!;
+    if (key === 'assetIds' || key === 'label') {
+      for (const part of raw.split(',')) collectTarget(collector, key, part.trim(), kind);
+    } else {
+      collectTarget(collector, key, raw, kind);
+    }
+  }
+}
+
+async function readBoundedJsonBody(request: Request, byteLimit: number, allowScim: boolean) {
+  const mediaType = (request.headers.get('content-type') ?? '').split(';')[0]!.trim().toLowerCase();
+  if (mediaType !== 'application/json' && !(allowScim && mediaType === 'application/scim+json')) return null;
+  if (request.bodyUsed) return null;
+  let reader: ReadableStreamDefaultReader<Uint8Array>;
+  try {
+    const stream = request.body;
+    if (!stream) return null;
+    reader = stream.getReader();
+  } catch {
+    return null;
+  }
+  const deadline = Date.now() + 1800;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let abandoned = false;
+  try {
+    for (;;) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        abandoned = true;
+        break;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), remaining);
+      });
+      const result = await Promise.race([
+        reader.read().then((read) => ({ kind: 'read' as const, read }),
+          () => ({ kind: 'error' as const })),
+        timeout.then(() => ({ kind: 'timeout' as const })),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+      if (result.kind !== 'read') {
+        abandoned = true;
+        break;
+      }
+      if (result.read.done) break;
+      const value = result.read.value;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > byteLimit) {
+        abandoned = true;
+        break;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    abandoned = true;
+  } finally {
+    if (abandoned) reader.cancel().catch(() => {});
+    try { reader.releaseLock(); } catch { /* cancelled or pending read */ }
+  }
+  if (abandoned) return null;
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function requestBodyValue(request: Request, scim: boolean, authenticated: boolean) {
+  if (PARSED_REQUEST_BODIES.has(request)) return PARSED_REQUEST_BODIES.get(request);
+  const byteLimit = authenticated ? 8 * 1024 * 1024 : 48 * 1024;
+  return readBoundedJsonBody(request, byteLimit, scim);
+}
+
+export interface RecordRejectedAccessInput {
+  db: D1DatabaseSession;
+  correlation: string;
+  actorId: string | null;
+  action: string;
+  operation: string;
+  request: Request;
+  reasonCode: string;
+  targetId: string | null;
+  targetTable?: string | null;
+  uuidOnly?: boolean;
+  scim?: boolean;
+  authenticated?: boolean;
+  rateLimit?: { invalidCode: string; limitCode: string };
+}
+
+const REQUEST_TARGET_PREDICATE = `CASE json_extract(candidate,'$.kind')
+  WHEN 'uuid' THEN 1
+  WHEN 'departments_or_support_groups' THEN EXISTS (
+    SELECT 1 FROM departments WHERE id = json_extract(candidate,'$.id'))
+    OR EXISTS (SELECT 1 FROM support_groups WHERE id = json_extract(candidate,'$.id'))
+  WHEN 'users' THEN EXISTS (SELECT 1 FROM users WHERE id = json_extract(candidate,'$.id'))
+  WHEN 'support_groups' THEN EXISTS (SELECT 1 FROM support_groups WHERE id = json_extract(candidate,'$.id'))
+  WHEN 'departments' THEN EXISTS (SELECT 1 FROM departments WHERE id = json_extract(candidate,'$.id'))
+  WHEN 'catalog_items' THEN EXISTS (SELECT 1 FROM catalog_items WHERE item_id = json_extract(candidate,'$.id'))
+  WHEN 'ticket_labels' THEN EXISTS (SELECT 1 FROM ticket_labels WHERE id = json_extract(candidate,'$.id'))
+  ELSE 0 END = 1`;
+
+function requestTargetsExpression(placeholder: string) {
+  return `(SELECT CASE WHEN count(*) = 0 THEN NULL ELSE
+      json_group_array(json_object('field', field, 'id', id) ORDER BY ord) END
+    FROM (
+      SELECT j.value AS candidate,
+        json_extract(j.value,'$.field') AS field,
+        json_extract(j.value,'$.id') AS id,
+        j.key AS ord
+      FROM json_each(${placeholder}) AS j
+    ) filtered
+    WHERE ${REQUEST_TARGET_PREDICATE})`;
+}
+
+export async function recordRejectedAccess(input: RecordRejectedAccessInput): Promise<{ limited: boolean }> {
+  let candidates: CollectedTarget[] = [];
+  try {
+    const url = new URL(input.request.url);
+    const collector: TargetCollector = { items: [], seen: new Set(), uuidOnly: Boolean(input.uuidOnly) };
+    collectPathTargets(url.pathname, collector);
+    collectQueryTargets(url, collector);
+    const scim = Boolean(input.scim) || url.pathname.startsWith('/api/v1/scim/v2');
+    const body = await requestBodyValue(input.request, scim, input.authenticated === true);
+    if (body !== null && body !== undefined) {
+      if (scim) collectScimTargets(body, collector);
+      else collectJsonTargets(body, collector);
+    }
+    candidates = collector.items;
+  } catch {
+    candidates = [];
+  }
+
+  let primaryId = input.targetId;
+  let primaryTable = input.targetTable ?? null;
+  if (input.uuidOnly) {
+    if (!primaryId || !UUID.test(primaryId)) primaryId = null;
+    primaryTable = null;
+  }
+
+  const write = async (targets: CollectedTarget[]) => {
+    const params: unknown[] = [];
+    const add = (value: unknown) => `?${params.push(value)}`;
+    const correlation = add(input.correlation);
+    const actor = add(input.actorId);
+    const action = add(input.action);
+    const operation = add(input.operation);
+    let primaryExpr: string;
+    if (primaryId === null) {
+      primaryExpr = 'NULL';
+    } else {
+      const target = add(primaryId);
+      primaryExpr = primaryTable === null
+        ? target
+        : `CASE WHEN ${targetExists(primaryTable, target)} THEN ${target} END`;
+    }
+    const candidateParam = add(JSON.stringify(targets));
+    const requestTargets = requestTargetsExpression(candidateParam);
+
+    if (!input.rateLimit) {
+      const reason = add(input.reasonCode);
+      const occurred = add(new Date().toISOString());
+      await input.db.prepare(`INSERT INTO access_events
+        (correlation_id,actor_id,action,operation,target_id,request_targets,reason_code,occurred_at)
+        SELECT ${correlation},${actor},${action},${operation},${primaryExpr},${requestTargets},${reason},${occurred}`)
+        .bind(...params).run();
+      return { limited: false };
+    }
+
+    const { invalidCode, limitCode } = input.rateLimit;
+    const invalid = add(invalidCode);
+    const limit = add(limitCode);
+    const result = await input.db.prepare(`INSERT INTO access_events
+      (correlation_id,actor_id,action,operation,target_id,request_targets,reason_code,occurred_at)
+      SELECT ${correlation},${actor},${action},${operation},${primaryExpr},${requestTargets},
+        CASE WHEN n < 10 THEN ${invalid} ELSE ${limit} END,
+        strftime('%Y-%m-%dT%H:%M:%fZ','now')
+      FROM (SELECT count(*) AS n FROM access_events
+        WHERE action = ${action}
+          AND reason_code IN (${invalid},${limit})
+          AND occurred_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))
+      WHERE n <= 10
+      RETURNING reason_code`).bind(...params).first<{ reason_code: string }>();
+    return { limited: result?.reason_code !== invalidCode };
+  };
+  try {
+    if (!candidates.length) return await write([]);
+    // Targets are additional evidence: never lose the rejection itself with them.
+    try { return await write(candidates); } catch { return await write([]); }
+  } catch (error) {
+    // Without a stored receipt the credential limit cannot be applied.
+    if (input.rateLimit) throw error;
+    console.error(JSON.stringify({ correlation: input.correlation, code: 'AUDIT_WRITE_FAILED' }));
+    return { limited: false };
+  }
+}
