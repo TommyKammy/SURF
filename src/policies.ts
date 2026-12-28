@@ -8,6 +8,7 @@ import { policyImpact } from './policy-impact.js';
 import { searchPolicies } from './policy-search.js';
 import { indexClauses, splitClauses } from './policy-clauses.js';
 import { choice, field, forbidden, invalid, json, jsonInput, missing, uuid } from './http.js';
+import { recordExport } from './export-audit.js';
 import { POLICY_JSON_BODY_LIMIT } from './input-limits.js';
 import { commit, committed, replayed, rows, statement, type Context, type Value } from './store.js';
 import { auditorGrantFor } from './governance.js';
@@ -76,10 +77,12 @@ async function original(ctx: Context, bucket: R2Bucket, id: string, approving=fa
 
 async function download(ctx: Context, bucket: R2Bucket, id: string) {
   const {bytes,item} = await original(ctx,bucket,id);
-  return new Response(bytes, { headers:{
+  const response = new Response(bytes, { headers:{
     'Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(item.filename).replaceAll("'","%27")}`,
     'Content-Type':'application/octet-stream', 'Cache-Control':'private, no-store',
   } });
+  await recordExport(ctx,{action:'policy.original.download',target:id,detail:{}});
+  return response;
 }
 
 function date(value: unknown) {

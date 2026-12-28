@@ -30,6 +30,9 @@ const actions = {
   'draflow.restore':'ノーコード自動化の復元','draflow.pause':'ノーコード自動化の停止','draflow.run':'ノーコード自動化の実行判定',
   'automation.apply':'自動化ルールの適用','automation.draft.update':'自動化ルールの下書き保存','automation.publish':'自動化ルールの公開','automation.scan':'自動化の時間経過評価',
   'reply_template.create':'定型返信の作成','reply_template.update':'定型返信の更新','reply_template.archive':'定型返信のアーカイブ',
+  'report.export':'集計の書き出し','report.monthly.export':'月次レポートの書き出し',
+  'inventory.export':'棚卸の書き出し','attachment.download.issue':'添付のダウンロード用URLの発行',
+  'attachment.download':'添付のダウンロード','policy.original.download':'規程の原本のダウンロード',
 };
 
 function href(value) {
@@ -172,8 +175,9 @@ function auditPanel(event) {
 export async function render() {
   const params = new URLSearchParams(state.params);
   const query = params.get('q') ?? '';
+  const kind = params.get('kind') ?? '';
   const apiParams = new URLSearchParams();
-  for (const key of ['from', 'to', 'q']) if (params.get(key)) apiParams.set(key, params.get(key));
+  for (const key of ['from', 'to', 'q', 'kind']) if (params.get(key)) apiParams.set(key, params.get(key));
   const signal = state.signal;
   const data = await api('audit' + (apiParams.size ? '?' + apiParams : ''), { signal });
   if (state.signal.aborted) return null;
@@ -201,6 +205,10 @@ export async function render() {
     `<form id="filters" class="filters">
       <label>${e(t('検索'))}<input type="search" name="q" maxlength="128" value="${e(query)}"
         placeholder="${document.documentElement.lang === 'en' ? 'Actor, action or ID' : '実行者・操作名・各種ID'}"></label>
+      <label>${e(t('種類'))}<select name="kind">
+        ${[['','すべて'],['export','書き出しだけ'],['download','ダウンロードだけ']].map(([value,label]) =>
+          `<option value="${value}" ${kind === value ? 'selected' : ''}>${e(t(label))}</option>`).join('')}
+      </select></label>
       ${['from','to'].map(key => params.has(key) ? `<input type="hidden" name="${key}" value="${e(params.get(key))}">` : '').join('')}
       <button class="button" type="submit">${e(t('検索'))}</button>
       <a href="#audit">${e(t('クリア'))}</a></form>` +

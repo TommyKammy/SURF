@@ -171,6 +171,97 @@ test('audit notes render escaped business reasons in English, dark mode and 390p
   });
 });
 
+test('audit screen shows export action labels, kind filter and URL state in Japanese and English', {
+  skip: !chromeAvailable,
+  timeout: 120_000,
+}, async (t) => {
+  const s = await site(t, 'alpha');
+  const token = `kind-${crypto.randomUUID()}`;
+  const now = new Date().toISOString();
+  const labels = {
+    'report.export': ['集計の書き出し', 'Report exported'],
+    'report.monthly.export': ['月次レポートの書き出し', 'Monthly report exported'],
+    'inventory.export': ['棚卸の書き出し', 'Inventory exported'],
+    'attachment.download.issue': ['添付のダウンロード用URLの発行', 'Attachment download URL issued'],
+    'attachment.download': ['添付のダウンロード', 'Attachment downloaded'],
+    'policy.original.download': ['規程の原本のダウンロード', 'Policy original downloaded'],
+  };
+  const eventIds = {};
+  for (const action of Object.keys(labels)) {
+    const eventId = crypto.randomUUID();
+    eventIds[action] = eventId;
+    await s.db.prepare(`INSERT INTO operations
+      (event_id,actor_id,operation_id,action,target_id,request_hash,detail,correlation_id,occurred_at)
+      VALUES (?, 'admin', ?, ?, ?, ?, '{}', ?, ?)`)
+      .bind(eventId, crypto.randomUUID(), action, `${token}-${action}`, 'a'.repeat(64),
+        crypto.randomUUID(), now).run();
+  }
+  await browser(t, async ({ cdp, evaluate, until, go }) => {
+    await cdp.send('Page.navigate', { url: s.origin });
+    await until("!!document.querySelector('[data-action=\"login\"][data-id=\"admin\"]')");
+    await evaluate("document.querySelector('[data-action=\"login\"][data-id=\"admin\"]').click()");
+    await until("location.hash==='#home' && !document.querySelector('#main').hasAttribute('aria-busy')");
+    await go(`#audit?q=${token}`);
+    await until("!!document.querySelector('.audit-list')");
+    const japaneseOptions = await evaluate(`(() => {
+      const select = document.querySelector('#filters select[name=kind]');
+      return select ? [...select.options].map((option) => [option.value, option.textContent]) : null;
+    })()`);
+    assert.deepEqual(japaneseOptions, [['', 'すべて'], ['export', '書き出しだけ'], ['download', 'ダウンロードだけ']]);
+    for (const [ja] of Object.values(labels)) {
+      await until(`document.querySelector('.audit-list')?.innerText.includes(${JSON.stringify(ja)})`);
+    }
+    const japaneseText = await evaluate("document.querySelector('.audit-list').innerText");
+    for (const [ja] of Object.values(labels)) assert.ok(japaneseText.includes(ja));
+
+    await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
+    await go('#home');
+    await go(`#audit?q=${token}`);
+    await until("!!document.querySelector('.audit-list')");
+    const englishOptions = await evaluate(`(() => {
+      const select = document.querySelector('#filters select[name=kind]');
+      return select ? [...select.options].map((option) => [option.value, option.textContent]) : null;
+    })()`);
+    assert.deepEqual(englishOptions, [['', 'All'], ['export', 'Exports only'], ['download', 'Downloads only']]);
+    const englishText = await evaluate("document.querySelector('.audit-list').innerText");
+    for (const [, en] of Object.values(labels)) assert.ok(englishText.includes(en), en);
+
+    const from = '2020-01-01T00:00:00.000Z';
+    const to = '2099-01-01T00:00:00.000Z';
+    await go(`#audit?q=${token}&kind=download&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&id=${eventIds['attachment.download']}`);
+    await until("document.querySelector('.audit-list')?.innerText.includes('Attachment downloaded')");
+    const state = await evaluate(`(() => {
+      const select = document.querySelector('#filters select[name=kind]');
+      const form = document.querySelector('#filters');
+      return {
+        kind: select?.value,
+        from: form?.querySelector('[name=from]')?.value,
+        to: form?.querySelector('[name=to]')?.value,
+        q: form?.querySelector('[name=q]')?.value,
+        text: document.querySelector('.audit-list')?.innerText ?? '',
+      };
+    })()`);
+    assert.equal(state.kind, 'download');
+    assert.equal(state.from, from);
+    assert.equal(state.to, to);
+    assert.equal(state.q, token);
+    assert.equal(state.text.includes('Report exported'), false);
+
+    await evaluate(`(() => {
+      const form = document.querySelector('#filters');
+      form.querySelector('select[name=kind]').value = 'export';
+      form.requestSubmit();
+    })()`);
+    await until(`location.hash.includes('kind=export') && !document.querySelector('#main').hasAttribute('aria-busy')`);
+    const submitted = await evaluate(`Object.fromEntries(new URLSearchParams(location.hash.split('?')[1]))`);
+    assert.deepEqual(submitted, {
+      q: token, kind: 'export', from, to,
+    });
+    await until("document.querySelector('.audit-list')?.innerText.includes('Report exported')");
+    assert.equal(await evaluate("document.querySelector('.audit-list').innerText.includes('Attachment downloaded')"), false);
+  });
+});
+
 test('audit screen shows the first admin action label in Japanese and English', {
   skip: !chromeAvailable,
   timeout: 120_000,
