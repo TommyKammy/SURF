@@ -242,7 +242,8 @@ test('creates a new service and previews both conditional branches without side 
     answers: { scope: '社内', count: 1, reason: '検証', ghost: 'x' },
   }));
   assert.equal(unknown.validation.ok, false);
-  assert.ok(unknown.validation.issues.some((entry) => entry.path === '/answers/ghost'));
+  assert.ok(unknown.validation.issues.some((entry) => entry.path === '/answers' && entry.code === 'unknown_field'));
+  assert.doesNotMatch(JSON.stringify(unknown.validation), /ghost/);
 
   assert.equal((await app.db.prepare('SELECT count(*) AS n FROM catalog_requests').first()).n, beforeRequests);
   assert.equal((await app.db.prepare('SELECT count(*) AS n FROM tickets').first()).n, beforeTickets);

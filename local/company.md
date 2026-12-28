@@ -456,7 +456,8 @@ SURF_COMPANY_ID=alpha SURF_PORT=8811 SURF_ENVIRONMENT=development node local/sta
 |---|---|
 |200|許可のたびに利用先ID・相関ID・時刻を `surf_report_reads` に追記。再送も1回と数える。|
 |401|認証なし、不一致、失効、Cookie混在を確認。期限切れの再試行は行わない。|
-|403|GET以外や検索条件を取り除く。|
+|400|未定義のクエリ名を付けた場合は `INVALID_INPUT`（`入力項目を確認してください。`）にし、`access_events.reason_code='UNDEFINED_INPUT'` に記録する。|
+|403|GETで送る。GET以外のメソッドは取り除く。|
 |404|会社とクライアント設定を確認。設定削除・再起動で失効する。|
 |429|`Retry-After` に従い60秒以上待つ。利用先の上限は `REPORT_LIMIT`、認証失敗の上限は `CLIENT_LIMIT`。|
 |503 `COMPANY_NOT_READY`|利用枠の記録時と集計の読取後に起動世代と鍵の期限を確認する。不一致なら件数を返さない。直前の成功値を維持し、会社の起動とキーの有効性を確認して再取得する。記録済みの利用枠は消費される。|
@@ -494,7 +495,7 @@ SURF_COMPANY_ID=alpha SURF_COMPANY_MODE=locked SURF_PORT=8811 SURF_ENVIRONMENT=d
 - `group` は許可グループ内の対象を照会する。範囲を絞る場合は `linked` を使う。後者は連携元と案件の対応付けも必須で、未登録のときは0件。対応付けは起票候補の確定時または申請下書きの本人提出時に登録する。照会用に個別の手動登録を求めない。
 - `incident.read` は `GET /api/v1/external/incidents` と `/{id}`。担当者が有効な対象区分のみ。グループ移管直後の未割当中は含めない。
 - `request.read` は `GET /api/v1/external/requests` と `/{id}`。承認前は申請時の履行グループ、作業票作成後はその現在の担当グループも検査する。承認済みは履行完了を意味しない。
-- 上記の機械専用キーは `mode` が `machine`。本人照会には[専用キーと本人確認](case-mcp.md)を用いる。両方式とも代理起票・代理申請は対象外。グループ、会社、利用者をクエリで指定することもできない。
+- 上記の機械専用キーは `mode` が `machine`。本人照会には[専用キーと本人確認](case-mcp.md)を用いる。両方式とも代理起票・代理申請は対象外。グループ、会社、利用者をクエリで指定することもできない。個票・候補・下書きの入口も、経路ごとに定義したクエリ名と JSON の最上位項目名だけを受け付け、未定義の名前は認証後に 400（`INVALID_INPUT`）とし、`access_events.reason_code='UNDEFINED_INPUT'` に記録する。
 - 会社別の起動時に `local-external-cases-v1`、`local-case-viewers-v1`、`local-incident-proposals-v1`、`local-request-drafts-v1`、`local-request-read-holds-v1`、`local-external-returns-v1` を一度だけ適用する。既存の操作記録や集計履歴は変更しない。機能停止には設定の無効化を使い、追加テーブルと監査記録は保持する。
 - 個票・候補・下書きのクライアントには `grant.purpose` が必須。許可値は `user-support`（利用者本人への状況の案内）、`desk-support`（担当者の対応の支援）、`monitoring`（監視）、`reporting`（集計・報告）、`intake`（起票・申請の受付）。欠落・未知の値は起動を止め、対象クライアントと不足内容を日本語で示す（鍵・ダイジェストは出さない）。
 

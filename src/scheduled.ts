@@ -6,6 +6,7 @@
  */
 import { missing, forbidden, HttpError, integer, json, jsonInput, uuid } from './http.js';
 import { authenticateCredential } from './credential-auth.js';
+import { checkEntrypointInput } from './entrypoint-input.js';
 import { findEntrypoint } from './entrypoints.js';
 import { absenceScan } from './absences.js';
 import { automationScan } from './automation.js';
@@ -67,6 +68,7 @@ export async function scheduledRoute(
     limitMessage: '認証の試行上限に達しました。',
   });
   if (!auth.ok) return auth.response;
+  await checkEntrypointInput(entry, request, url);
   const succeededAt = new Date().toISOString();
   const operation = request.headers.get('idempotency-key');
   if (!operation || !uuid.test(operation)) {

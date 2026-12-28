@@ -8,6 +8,7 @@ import { policyImpact } from './policy-impact.js';
 import { searchPolicies } from './policy-search.js';
 import { indexClauses, splitClauses } from './policy-clauses.js';
 import { choice, field, forbidden, invalid, json, jsonInput, missing, uuid } from './http.js';
+import { POLICY_JSON_BODY_LIMIT } from './input-limits.js';
 import { commit, committed, replayed, rows, statement, type Context, type Value } from './store.js';
 import { auditorGrantFor } from './governance.js';
 
@@ -127,7 +128,7 @@ function unpack(input: Record<string,unknown>) {
 async function submitVersion(ctx: Context, bucket: R2Bucket) {
   if (ctx.actor.role!=='admin') return forbidden();
   const data = await jsonInput(ctx.request, ['code','previousId','edition','title','owner','effective','expires',
-    'classification','audience','scope','reviewer','ai','external','reply','filename','bytes','body'], 8*1024*1024);
+    'classification','audience','scope','reviewer','ai','external','reply','filename','bytes','body'], POLICY_JSON_BODY_LIMIT);
   const code = field(data.code,'規程番号',48).normalize('NFKC').toUpperCase();
   if (!/^[\p{L}\d][\p{L}\d._-]{0,47}$/u.test(code)) return invalid('規程番号を確認してください。');
   const previous = data.previousId===undefined ? null : field(data.previousId,'直前の版',36);

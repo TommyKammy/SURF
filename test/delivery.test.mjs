@@ -506,7 +506,7 @@ test('deferred proposal actions re-authorize against the current server permissi
 test('executes only approved work once, retries simulated failure and links results to ticket and audit', async () => {
   const created = await createTicket('作業実行の確認');
   const ticketId = created.targetId;
-  const payload = { kind: 'account_provision', summary: 'アカウント発行を模擬', payload: { team: 'IT' } };
+  const payload = { kind: 'account_provision', summary: 'アカウント発行を模擬', payload: { failOnce: false } };
   const first = await json(await call('tickets/' + ticketId + '/work-jobs', agent, payload));
   assert.equal(first.job.state, 'pending_approval');
   assert.equal((await call('work-jobs/' + first.job.id + '/approve', agent, {

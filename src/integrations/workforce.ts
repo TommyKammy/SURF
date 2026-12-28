@@ -1,6 +1,6 @@
-import { choice, conflict, field, HttpError, integer, invalid, json, jsonInput } from '../http.js';
+import { choice, conflict, field, HttpError, integer, invalid, json, jsonInput, onlyDeclaredKeys } from '../http.js';
 import { activeActor, commit, committed, rows, statement, type Context } from '../store.js';
-import { isWorkforceSource, jobKinds, localContract } from './contracts.js';
+import { isJobKind, isWorkforceSource, jobKinds, jobPayloadKeys, localContract } from './contracts.js';
 import {
   appendJobEvent, connectionFor, digest, nowIso, objectInput, openConflict, optionalText,
   parseObject, resolveConflicts, requireConnection, type Db,
@@ -63,7 +63,7 @@ export async function integrationJobCreate(ctx: Context, source: string) {
   const body = await jsonInput(ctx.request, ['operationKey', 'kind', 'payload', 'externalId', 'maxAttempts']);
   const operationKey = field(body.operationKey, '操作キー', 160);
   const kind = choice(body.kind, jobKinds);
-  const payload = objectInput(body.payload, 'ジョブ入力');
+  const payload = onlyDeclaredKeys(objectInput(body.payload, 'ジョブ入力'), jobPayloadKeys[kind]);
   const externalId = optionalText(body.externalId, '外部ID', 160);
   const maxAttempts = body.maxAttempts === undefined ? 3 : integer(body.maxAttempts, 1, 10);
   const requestHash = await digest(JSON.stringify([source, kind, operationKey, payload, externalId, maxAttempts]));
@@ -392,7 +392,8 @@ export async function integrationJobRetry(ctx: Context, id: string) {
   const current = await jobById(ctx.db, id);
   if (!current) throw new HttpError(404, 'NOT_FOUND', 'ジョブを表示できません。');
   if (!['retry', 'failed', 'manual_required'].includes(current.state)) return conflict();
-  const payload = body.payload === undefined ? current.payload : JSON.stringify(objectInput(body.payload, 'ジョブ入力'));
+  const payload = body.payload === undefined ? current.payload : JSON.stringify(onlyDeclaredKeys(
+    objectInput(body.payload, 'ジョブ入力'), isJobKind(current.kind) ? jobPayloadKeys[current.kind] : []));
   const now = nowIso();
   const result = await commit(ctx, {
     action: 'integration.job.requeue',

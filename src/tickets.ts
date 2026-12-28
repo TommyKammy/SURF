@@ -1404,15 +1404,18 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
   const reply = body.autoReply === undefined ? null : choice(body.autoReply, ['local', ...providers] as const);
   if (reply && (!web || (reply !== 'local' && !web.providers.includes(reply)))) return invalid('自動返信の設定を確認してください。');
   const dialogue = body.dialogue === true;
-  if (body.dialogue !== undefined && (!dialogue || !reply || shadow || ctx.actor.role !== 'requester'))
+  if (body.dialogue !== undefined && ctx.actor.role !== 'requester') return forbidden();
+  if (body.dialogue !== undefined && (!dialogue || !reply || shadow))
     return invalid('自動返信の設定を確認してください。');
   const auto = body.autoEscalation === undefined ? null : choice(body.autoEscalation, providers);
   if (auto && !web?.providers.includes(auto)) return invalid('自動転送のプロバイダーを確認してください。');
   const clarify=body.policyQuestion===true;
-  if(body.policyQuestion!==undefined && (!clarify || !web || ctx.actor.role!=='requester' || reply || auto || limited || shadow))
+  if(body.policyQuestion!==undefined && ctx.actor.role!=='requester') return forbidden();
+  if(body.policyQuestion!==undefined && (!clarify || !web || reply || auto || limited || shadow))
     return invalid('規程の確認質問の設定を確認してください。');
   const direct=body.policyAutoReply===true;
-  if(body.policyAutoReply!==undefined && (!direct || !web || ctx.actor.role!=='requester' || clarify || reply || auto || limited || shadow))
+  if(body.policyAutoReply!==undefined && ctx.actor.role!=='requester') return forbidden();
+  if(body.policyAutoReply!==undefined && (!direct || !web || clarify || reply || auto || limited || shadow))
     return invalid('規程の自動返信の設定を確認してください。');
   const consent = body.externalAssist === undefined ? [] : body.externalAssist;
   const policyConsent = body.policyAssist===true;

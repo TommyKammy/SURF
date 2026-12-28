@@ -328,7 +328,7 @@ async function extractStaticTables() {
 
 async function readEntrypointsFromSource() {
   const source = await readFile(join(root, 'src/entrypoints.ts'), 'utf8');
-  const entries = [...source.matchAll(/e\('([A-Z]+)', '([^']+)', '([^']+)'\)/g)];
+  const entries = [...source.matchAll(/e\('([A-Z]+)', '([^']+)', '([^']+)'[,)]/g)];
   return {
     pairs: new Set(entries.map(([, method, path]) => `${method} ${path}`)),
     paths: new Set(entries.map(([, , path]) => path)),

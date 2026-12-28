@@ -3,7 +3,7 @@ import { cancelHeld, queueList } from './manager-routing.js';
 import { approvalInitial, approvalTransition, decisions, type RequestState } from './approval-state.js';
 import { normalizeCatalogAnswers, parseCatalogFields } from './catalog-schema.js';
 import { fulfillmentDetail, fulfillmentPlan, fulfillmentStatements } from './fulfillment.js';
-import { choice, conflict, field, HttpError, integer, json, jsonInput, missing } from './http.js';
+import { choice, conflict, field, forbidden, HttpError, integer, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, rows, statement, visibleTicket, type Context } from './store.js';
 import { insertTicket } from './tickets.js';
 import {
@@ -301,7 +301,10 @@ export async function requestCreate(ctx: Context) {
   // Extended publications are fail-closed on the runtime path. They never fall
   // back to approval-state.ts, which only understands workflow revision 1.
   if (isRuntimeRevision(row)) return runtimeRequestCreate(ctx, input);
-  if ('onBehalfOf' in input) throw new HttpError(400,'INVALID_INPUT','この申請では代理申請を利用できません。');
+  if ('onBehalfOf' in input) {
+    if (ctx.actor.role === 'requester') forbidden();
+    throw new HttpError(400,'INVALID_INPUT','この申請では代理申請を利用できません。');
+  }
   const state = approvalInitial(row.workflow_revision);
   const answers = normalizeCatalogAnswers(input.answers, form(row));
   const id = crypto.randomUUID();

@@ -922,8 +922,9 @@ export function normalizeCatalogSubmission(
     return { ok: false, answers, visible, hidden, issues };
   }
   const known = new Set(fields.map((entry) => entry.key));
-  for (const key of Object.keys(input)) {
-    if (!known.has(key)) issue(issues, `/answers/${key}`, 'unknown_field', '申請フォームにない項目が含まれています。');
+  // The submitted name is not a form field, so it must not come back in the response.
+  if (Object.keys(input).some((key) => !known.has(key))) {
+    issue(issues, '/answers', 'unknown_field', '申請フォームにない項目が含まれています。');
   }
   for (const entry of fields) {
     if (!fieldIsVisible(entry, answers)) {

@@ -237,7 +237,7 @@ test('browser harness helpers handle delayed screens, aborted work, traces and l
       await load(s.origin);
       await signIn('agent');
       const status = await evaluate(`(async () => {
-        const response = await fetch('/api/v1/tickets?secretQuery=${queryMarker}');
+        const response = await fetch('/api/v1/tickets?q=${queryMarker}');
         const input = document.createElement('input');
         input.id = 'trace-input';
         input.name = 'trace-note';
@@ -268,7 +268,7 @@ test('browser harness helpers handle delayed screens, aborted work, traces and l
       assert.match(message, /net-response/);
       assert.match(message, /click-ignored/);
       assert.match(message, /disabled=true/);
-      assert.match(message, /keys=secretQuery/);
+      assert.match(message, /keys=q\b/);
       assert.equal(message.includes(inputMarker), false);
       assert.equal(message.includes(queryMarker), false);
       const previous = process.env.SURF_UNTIL_TIMEOUT_MS;

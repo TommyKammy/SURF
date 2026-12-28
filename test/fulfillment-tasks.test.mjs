@@ -143,7 +143,7 @@ test('offboarding: one approval creates the tasks, hides them from the requester
   assert.equal(recallTicket.resolution_block.code, 'ASSETS_OUTSTANDING');
 
   // The requester sees the parent with each task's title, state and due date only.
-  const list = await call('requester', 'tickets?limit=100');
+  const list = await call('requester', 'tickets');
   const listed = new Set(list.tickets.map((ticket) => ticket.id));
   assert.ok(listed.has(parentId));
   for (const task of tasks) assert.ok(!listed.has(task.ticket_id));

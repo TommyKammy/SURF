@@ -41,7 +41,7 @@ test('publication alone, article consent, clarification and staff draft consent 
   }
   for(const fields of [{policyQuestion:true},{autoReply:'local'},{autoEscalation:'openai'},{policyAutoReply:'yes'}])
     assert.equal((await request('requester','tickets',{...inquiry,...fields})).status,400);
-  assert.equal((await request('agent','tickets',inquiry)).status,400);
+  assert.equal((await request('agent','tickets',inquiry)).status,403);
   await toggle(api,await api('admin','policies/'+p.id),false);
   assert.equal((await api('requester','assist/providers')).policyAutoReply,undefined);
   assert.equal((await request('admin',url(p),grant(p))).status,409);

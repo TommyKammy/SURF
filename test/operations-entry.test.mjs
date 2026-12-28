@@ -164,7 +164,7 @@ test('service operations, D1 outbox and work jobs run through the normal entry',
 
   const job = await json(await call(`tickets/${serviceTicketId}/work-jobs`, cookies.agent, {
     kind: 'local_notice', summary: '中央HTTP受入のローカル模擬通知',
-    payload: { note: 'local only' },
+    payload: {},
   }));
   const approved = await json(await call(`work-jobs/${job.targetId}/approve`, cookies.admin, {
     version: job.job.version, decision: 'approve', reason: '通常入口の独立承認',

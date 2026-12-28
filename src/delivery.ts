@@ -14,7 +14,7 @@
 import { notDecided, notSubmitter } from './request-access.js';
 import { ticketParticipant } from './company.js';
 import {
-  choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid,
+  choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, onlyDeclaredKeys, uuid,
 } from './http.js';
 import { catalogEffectiveApproverSql as sharedEffectiveApproverSql } from './catalog-approver.js';
 import { oncallAt } from './absences.js';
@@ -49,6 +49,8 @@ export type DeliveryChannel = typeof deliveryChannels[number];
 
 export const workJobKinds = ['account_provision', 'device_prepare', 'access_grant', 'local_notice'] as const;
 export type WorkJobKind = typeof workJobKinds[number];
+// The local mock reads only this switch; the work itself is described in `summary`.
+const workJobPayloadKeys = ['failOnce'] as const;
 export const workJobLabels: Record<WorkJobKind, string> = {
   account_provision: 'アカウント発行（ローカル模擬）',
   device_prepare: '端末準備（ローカル模擬）',
@@ -2220,7 +2222,7 @@ export async function workJobCreate(ctx: Context, ticketId: string) {
   const body = await jsonInput(ctx.request, ['kind', 'summary', 'payload']);
   const kind = choice(body.kind, workJobKinds);
   const summary = field(body.summary, '作業内容', 500);
-  const payload = objectInput(body.payload, '作業入力', 6000);
+  const payload = onlyDeclaredKeys(objectInput(body.payload, '作業入力', 6000), workJobPayloadKeys);
   const current = await statement(ctx, `SELECT t.id,t.requester_id,${staffTicket} AS can_manage
     FROM tickets t JOIN users u ON ${activeActor} WHERE t.id = ? AND ${visibleTicket}`,
   ctx.actor.id, ticketId).first<{ id: string; requester_id: string; can_manage: number }>();

@@ -458,7 +458,7 @@ test('each dedicated scheduled endpoint changes data as system-scheduler', async
     assert.equal(created.status, 201);
     const ticketId = (await created.json()).targetId;
     const jobResponse = await s.call(`tickets/${ticketId}/work-jobs`, agent, {
-      kind: 'local_notice', summary: '定時の承認済み作業', payload: { note: 'local only' },
+      kind: 'local_notice', summary: '定時の承認済み作業', payload: {},
     });
     assert.equal(jobResponse.status, 201, await jobResponse.clone().text());
     const jobId = (await jobResponse.json()).job.id;

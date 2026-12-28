@@ -35,7 +35,7 @@ import { departmentCreate, departmentList, departmentRead, departmentUpdate, dir
   groupCreate, groupImpact, groupList, groupRead, groupUpdate, localAccounts, meLanguage, meProfile,
   meRead, meUpdate, userCreate, userIdentityUpdate, userImpact, userList, userRead, userUpdate } from './directory.js';
 import { auditorGrantFor, auditorReadOnlyGate, governanceRoute } from './governance.js';
-import { choice, forbidden, HttpError, json, jsonInput, missing, uuid, field } from './http.js';
+import { choice, forbidden, HttpError, json, jsonInput, missing, uuid, field, UndefinedInputError } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
 import { withReadReview, decideReadReview } from './request-read-holds.js';
 import { externalCases } from './external-cases.js';
@@ -62,6 +62,7 @@ import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, tick
 import { developmentSettings } from './environment.js';
 import { cookieHeader, relaxDevelopmentCookies } from './cookies.js';
 import { describeAccess, recordRejectedAccess } from './access-audit.js';
+import { checkEntrypointInput } from './entrypoint-input.js';
 import { findEntrypoint, hasEntrypointPath, staticFile } from './entrypoints.js';
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
@@ -70,7 +71,9 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   // attachment and module mounts. Sign-in and sign-out are handled outside
   // route(), so those stay available to an auditor.
   await auditorReadOnlyGate(ctx);
-  if (!findEntrypoint(ctx.request.method, url.pathname)) missing();
+  const listedEntry = findEntrypoint(ctx.request.method, url.pathname);
+  if (!listedEntry) missing();
+  await checkEntrypointInput(listedEntry, ctx.request, url);
   // attachmentRoute is async and owns only its exact paths. Awaiting it before
   // the existing dispatch keeps the current session/RBAC and hardening flow.
   const attachment = await attachmentRoute(ctx, env, url);
@@ -393,7 +396,11 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
     if (request.headers.has('x-surf-viewer') && !externalCasePath.test(url.pathname)) forbidden();
     if (url.pathname === '/api/v1/external/summary') {
       return harden(await externalSummary(db, company, request, correlation,
-        (method, pathname) => Boolean(findEntrypoint(method, pathname))));
+        (method, pathname) => Boolean(findEntrypoint(method, pathname)),
+        async (inputRequest, inputUrl) => {
+          const entry = findEntrypoint(inputRequest.method, inputUrl.pathname);
+          if (entry) await checkEntrypointInput(entry, inputRequest, inputUrl);
+        }));
     }
     const draft = draftPath.exec(url.pathname);
     if (draft) {
@@ -418,24 +425,31 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
     // signature is checked before anything else is read.
     const listed = findEntrypoint(request.method, url.pathname);
     if (url.pathname.startsWith('/api/v1/auth/sso/') && !listed) missing();
-    const chat = listed ? await chatEventRoute(request, env, db, url, correlation) : undefined;
+    const chat = listed ? await chatEventRoute(request, env, db, url, correlation, listed) : undefined;
     if (chat !== undefined) return harden(chat);
     const oidc = listed ? await oidcRoute(request, db, company, url, correlation) : undefined;
     if (oidc !== undefined) return harden(oidc);
     if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
       throw new HttpError(403, 'ORIGIN_DENIED', '同じオリジンから送信してください。');
     }
-    if (listed && url.pathname === '/api/v1/local/login' && request.method === 'POST') return harden(await login(request, db, name));
-    if (listed && url.pathname === '/api/v1/local/accounts' && request.method === 'GET') return harden(await localAccounts(db));
+    if (listed && url.pathname === '/api/v1/local/login' && request.method === 'POST') {
+      await checkEntrypointInput(listed, request, url);
+      return harden(await login(request, db, name));
+    }
+    if (listed && url.pathname === '/api/v1/local/accounts' && request.method === 'GET') {
+      await checkEntrypointInput(listed, request, url);
+      return harden(await localAccounts(db));
+    }
     // The IdP callback/session boundary never reads or creates a core
     // surf_session. Keeping it before actor resolution prevents an
     // integration token from becoming a business-API login.
-    const integrationAnonymous = listed ? await integrationAnonymousRoute(request, db, url) : undefined;
+    const integrationAnonymous = listed ? await integrationAnonymousRoute(request, db, url, listed) : undefined;
     if (integrationAnonymous !== undefined) return harden(integrationAnonymous);
     const session = await digest(cookie(request, name));
     actor = await actorFor(db, session);
     if (!actor) throw unauthenticated();
     if (listed && url.pathname === '/api/v1/local/logout' && request.method === 'POST') {
+      await checkEntrypointInput(listed, request, url);
       await db.prepare('DELETE FROM local_sessions WHERE token = ?').bind(session).run();
       const response = json({ ok: true });
       response.headers.set('set-cookie', cookieHeader({
@@ -444,6 +458,7 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
       return harden(response);
     }
     if (listed && url.pathname === '/api/v1/auth/sso/logout' && request.method === 'POST') {
+      await checkEntrypointInput(listed, request, url);
       return harden(await oidcLogout(db, company!, session, actor.id, correlation));
     }
     let postIntake: (() => Promise<void>) | undefined;
@@ -464,12 +479,14 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
       : err instanceof AssistPausedError ? new HttpError(err.status, err.code, err.message)
       : err instanceof ExternalNotApprovedError ? new HttpError(err.status, err.code, err.message)
       : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
-    if ([401,403,404,409,429,500].includes(error.status)) {
+    const undefinedInput = err instanceof UndefinedInputError;
+    if (undefinedInput || [401,403,404,409,429,500].includes(error.status)) {
       const access = describeAccess(request.method, url.pathname);
       const target = ctx?.auditTargetId;
       await recordRejectedAccess({
         db, correlation, actorId: actor?.id ?? null, action: access.action,
-        operation: access.operation, request, reasonCode: error.code,
+        operation: access.operation, request,
+        reasonCode: undefinedInput ? 'UNDEFINED_INPUT' : error.code,
         targetId: target ?? access.targetId,
         targetTable: target ? null : access.targetTable,
         authenticated: actor !== null && error.status !== 401,

@@ -11,17 +11,53 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 - HTTP の表は認証の方法ごとの節に分けています。`auth` の値は `src/entrypoints.ts` の固定値と同じです。
 - 「照会」は業務データを書かない要求、「更新」は業務データや設定を書く要求です。閲覧・アクセス記録、再計算できる期限キャッシュ（`ticket_sla_due`）、OIDC や連携セッションの一時状態だけを書く GET も「照会」と書いています。
 - 「権限を確かめる場所」は、その入口の認証の後に権限・対象を確認しているファイルと関数です。入口の認証そのものは `src/index.ts` の `fetch` と `route`、SCIM は `src/scim.ts` の `scimRoute`、定時の処理は `src/scheduled.ts` の `scheduledRoute`、外部 API は各 `external*` 関数が確認します。
+- 対象の入口は、`src/entrypoints.ts` で URL のクエリ名の一覧（`query`）と JSON 本文の最上位の項目名の一覧（`body`）を持ちます。開発用ログインも対象です。
+- GET/HEAD の `body` は空です。添付ファイルのアップロードだけは本体を JSON として読まず `bytes` です。
+- 一覧にないクエリ名や本文の項目名を含む要求は、入口の確認で 400（`INVALID_INPUT`、`入力項目を確認してください。`）にし、`access_events.reason_code='UNDEFINED_INPUT'` に記録します。
+- 本文の項目の中がさらに項目に分かれる場合（申請の回答、自動化のルール、連携ジョブの `payload` など）は、その項目を扱う処理が、使える名前を決めて確かめます。決めていない名前が1つでもあれば、要求全体を 400 にします。応答に、送られた名前は入れません。
+- 権限によって使えるか変わる項目は、権限のない利用者に 403 を返し、`access_events.reason_code='FORBIDDEN'` に記録します。項目の一覧は下の「権限で変わる項目」にあります。
+- 本文の上限は既定 48 KiB、`POST /api/v1/policies` は 8 MiB、`POST /api/v1/asset-review/import` は 6 MiB、署名付きチャット Webhook は 64 KiB です。既定値と個別の上限は `src/input-limits.ts` にまとめています。壊れた JSON や上限超過の応答は既存の `jsonInput` と同じです。添付ファイルのアップロードはファイル本体の既存上限に従います。
+- `none`・`oidc`・`scim-key` の入口はこの一覧の対象外です。理由は `src/entrypoints.ts` の `INPUT_AUDIT_EXCLUSIONS` に、認証なしは業務入力を受け取らないこと、OIDC はログイン設定と認証結果だけを扱うこと、SCIM は SCIM 2.0 の形式と専用鍵で扱うこととして記録しています。
 - 経路の `{uuid}` は小文字の UUID、`{directory}` は利用者・グループ・部署の ID、`{item}` はカタログ品目 ID、`{source}` は連携元、`{category}` は分類、`{number}` は数字、`{anyId}` は形式を受け側の処理で確かめる ID（形式が違う時は 400 を返す）、`{uuid36}` は既存の36文字の ID 形式、`{clause}` と `{slaPolicy}` はそれぞれの番号、`{safeId}` は英数字と `._:-` の ID、`{eventId}` は配送イベント ID、`{scim}` は SCIM の1区画、`{scimRest}` は SCIM の残り、`{rest}` は残りの経路、`{company}` は会社 ID、`{chatSource}` は `slack` か `teams` です。
 - 会社の設定で使えない入口は、コード上も到達しません。未設定の会社では会社の設定を確認する入口が 404 になり、会社のロック（`locked`）ではローカルログインなどが 404 になります。
 - 古い経路や未知の経路は、ログイン前はログインの確認（401）、ログイン後は 404 になります。ただし `/api/v1/auth/sso/` の一覧にないメソッド・経路は、ログインや Origin の確認より前に 404 になります。監査者の書き込みは一覧の確認より前に拒否されます。
 
 ## 更新の手順
 
-1. 新しい入口を足す時は `src/entrypoints.ts` の `ENTRYPOINTS` に `{ method, path, auth }` を足し、実際の振り分けでも同じ経路を処理する。
-2. この文書の同じ認証の節の表に1行足し、できること・誰が使えるか・権限を確かめる場所をコードで確かめて書く。表の行を足さないと `test/entrypoints.test.mjs` が落ちる。
+1. 新しい入口を足す時は `src/entrypoints.ts` の `ENTRYPOINTS` に `e(method, path, auth, query, body)` でクエリ名と本文の項目名を足し、実際の振り分けでも同じ経路を処理する。GET/HEAD は `body` を省略でき `[]` になる。それ以外のメソッドは必ず `body` を指定する。`query` と更新の `body` の書き忘れ、および理由のない `none`・`oidc`・`scim-key` は起動時の確認で見つける。`none`・`oidc`・`scim-key` は理由を確認して3引数で足す。
+2. この文書の同じ認証の節の表に1行足し、できること・誰が使えるか・権限を確かめる場所をコードで確かめて書く。表の行を足さないと `test/entrypoints.test.mjs` が落ちる。権限で使える役割が変わる項目を足す時は「権限で変わる項目」の表にも1行足し、`test/entrypoint-http-input.test.mjs` の対応する試験を追加する。
 3. 新しいデータの種類や表を足す時は `docs/data-ownership.md` の表1〜表3を直し、この文書の「更新の手順」と同じく、確かめた版（`main` の元のコミットにこの変更を加えた版）と確かめた日を直す。
-4. `npm run ci:verify`、`test/entrypoints.test.mjs`、`test/data-ownership.test.mjs` を実行する。起動を伴う試験は `SURF_ENVIRONMENT=development` を付ける。
+4. `npm run ci:verify`、`test/entrypoints.test.mjs`、`test/entrypoint-input.test.mjs`、`test/entrypoint-http-input.test.mjs`、`test/data-ownership.test.mjs` を実行する。起動を伴う試験は `SURF_ENVIRONMENT=development` を付ける。
 5. 新しいコマンドや MCP の道具を足した時は、この文書の該当する表にも名前を足す。
+
+## 権限で変わる項目
+
+同じ入口でも、役割や対象の権限によって使える項目と使えない項目があります。使えない役割が送った場合は 403（`FORBIDDEN`）にし、`access_events.reason_code='FORBIDDEN'` に記録して、業務データを変えません。入口全体を使える役割が決まっているもの（管理者だけの入口など）は、下の入口ごとの表の「誰が使えるか」にあります。グループや対象の指定の権限も、この表には含みません。
+
+| 入口 | 項目 | 使える役割 | 使えない時の応答 |
+|---|---|---|---|
+| `POST /api/v1/tickets` | `dialogue` | 依頼者（`requester`） | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets` | `policyQuestion` | 依頼者（`requester`） | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets` | `policyAutoReply` | 依頼者（`requester`） | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets` | `onBehalfOf` | 代理起票の許可がある管理者・担当者 | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets` | `channel`（`email`/`teams`）, `channelCompany`, `messageId` | 依頼者（チャネル設定と宛先がある会社） | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets` | `channel`（`phone`/`chat`/`visit`） | 代理起票の許可がある管理者・担当者 | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets/{uuid}/replies` | `visibility: private` | チケットを管理できる担当者・管理者 | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets/{uuid}/replies` | `templateId` | 依頼者以外の担当者・管理者 | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets/{uuid}/replies` | `assistId` | チケットを管理できる担当者・管理者（`visibility: public`） | 403 `FORBIDDEN` |
+| `POST /api/v1/tickets/{uuid}/attachments` | `visibility: private` | チケットを管理できる担当者・管理者 | 403 `FORBIDDEN` |
+| `POST /api/v1/requests/{uuid}/attachments` | `visibility: private` | 申請を管理できる担当者・管理者 | 403 `FORBIDDEN` |
+| `POST /api/v1/reply-templates` | `scope: global` | 管理者 | 403 `FORBIDDEN` |
+| `POST /api/v1/absences` | `userId`（本人以外） | 管理者（本人だけなら担当者も可） | 403 `FORBIDDEN` |
+| `GET /api/v1/changes/inbox` | `assignee`（本人以外） | 管理者（本人だけなら担当者も可） | 403 `FORBIDDEN` |
+| `GET /api/v1/assets` | `stock` | 管理者・担当者 | 403 `FORBIDDEN` |
+| `GET /api/v1/assets` | `equipmentKind` | 管理者・担当者 | 403 `FORBIDDEN` |
+| `GET /api/v1/assets` | `ledger` | 管理者・担当者 | 403 `FORBIDDEN` |
+| `GET /api/v1/assets/suggest` | `assignable` | 管理者 | 403 `FORBIDDEN` |
+| `POST /api/v1/requests` | `onBehalfOf` | 代理申請の許可がある管理者・担当者 | 403 `FORBIDDEN` |
+| `GET /api/v1/approval-delegations` | `userId` | 管理者 | 403 `FORBIDDEN` |
+| `GET /api/v1/articles` | `mode`（`edit`） | 管理者 | 403 `FORBIDDEN` |
+| `GET /api/v1/articles/{uuid}` | `mode`（`edit`） | 管理者 | 403 `FORBIDDEN` |
 
 ## HTTP の入口
 
@@ -492,7 +528,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 会社の監視設定がある時だけ使える、外部の監視ツールが状態を読む専用の入口です。Bearer の鍵と会社ヘッダーを毎回照合し、画面のログインや Cookie は使えません。認証失敗は60秒に10件まで数えます。
 
 - 使える環境: 会社に `SURF_SCHEDULER` と `SURF_MONITOR` を設定した①②③と本番の設定（④⑤は未提供）
-- 共通の確認: 会社に `SURF_MONITOR` と `SURF_SCHEDULER` があること、`Authorization: Bearer surf_mon_v1_...`、`x-surf-runner-company` が会社IDと一致すること、Cookie がないこと、GET のみ、照会パラメーターなし。成功時は業務データも監査も書かない。ほかの経路へ同じ鍵を付けた要求は403。
+- 共通の確認: 会社に `SURF_MONITOR` と `SURF_SCHEDULER` があること、`Authorization: Bearer surf_mon_v1_...`、`x-surf-runner-company` が会社IDと一致すること、Cookie がないこと、GET のみ、照会パラメーターなし（定義外のクエリ名は 400 `INVALID_INPUT` にし、`access_events.reason_code='UNDEFINED_INPUT'` を記録する）。成功時は業務データも監査も書かない。ほかの経路へ同じ鍵を付けた要求は403。
 
 | METHOD 経路 | できること | 誰が使えるか | 権限を確かめる場所 |
 |---|---|---|---|
