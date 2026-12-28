@@ -1,5 +1,5 @@
 628b0fbed0b58901c8032af787bb39772fb6f7630ccbea81e41aacfb71e08db6  ./LICENSE
-af325337c8a0cfbbb07cd1952e5103bb6778453bf25b6e7f974c3e64758ddb00  ./packages/core/package.json
+26110e3f94bacb2a4ca881b44cfe834f22e9551986741baa7598b2cf6676d456  ./packages/core/package.json
 18906ce949d013be417b1f130cdea262fff88fbedb07ed2322fa26b80f0f2777  ./packages/core/src/block-merge.ts
 34f7f4c2b4b9c13d4d843e69d9bff882bd7cb4f455ce8d73e3813bf4759533ce  ./packages/core/src/collab-runtime.ts
 3eeb1018d15dd157ad829b7675b1a0145d8c454f8e15ee013353a1c28ceaa71c  ./packages/core/src/collab.ts
@@ -26,7 +26,7 @@ dde8be458f03d75290e29d35ab78c3ebd99bf8e28c27084ce1c1922e57e34460  ./packages/cor
 930dfa365812298f18bbf1facca26584e72e44b9bf674e7993b00497c7f003cd  ./packages/core/src/types.ts
 7cf9c73afeffb856e8704e7ee13f465f17418bfbcb17704058b1ec9365dbd663  ./packages/core/src/url.ts
 dae5e57ade8fef0d36a44639fa63e848e1bdae04f7bbc4f71b1f427d819452b3  ./packages/core/src/workspace.ts
-cbf5a7107d6e5d1442780655aa6bc451dd7a5d7c7a2d89afca422d78c444cd00  ./packages/element/package.json
+cb24bfdd6bb570c7c2f9f26c3c07f1fd1149ec51c4d93b660346d2062b9c0d56  ./packages/element/package.json
 aa27e59fa26db51d9cd69bd95b758c1f1c59e5a2017975eee0304b50cc12eb9e  ./packages/element/src/base-styles.ts
 e61d5b56d49107ead6c8361f0aa56ac5337d15be32cc3114dd5a508070d133d7  ./packages/element/src/block-drag.ts
 a616f69f5474d6b339cd3d40b6f7dee8f121ad27eddf4d54119336e30146c4c9  ./packages/element/src/block-view.ts
@@ -64,7 +64,7 @@ e148c0e66fde0aa56493d85b4a14067f36c39ec2ff138ca668d6cd6211f045f8  ./packages/ele
 515192b06d8c9b78793782192e4324c06ea6c249d3943fed40f0fc9c913dce29  ./packages/element/src/menu-items.ts
 c2e8a5c9b1df20898c18bf394b0b4cbdd6902245941e63016d54c0245d865e60  ./packages/element/src/menu.ts
 eeaa5d5d90909c0c022ad485f1eceace9c698990cc1182db063baf6b8aca6938  ./packages/element/src/popover.ts
-d6cd6e7dd1a27333a077e572bf37b3ea2f4dd8061b835097c0e801f02f5e8651  ./packages/element/src/selection.ts
+42d406640944d0acf7a771b048dba552b1b1145f65d311bd38f79724290f3e54  ./packages/element/src/selection.ts
 14d5817ee14dc44b8e0042c68087050adc00cb80f4d6315bc8f17fd721b6ddc9  ./packages/element/src/styles.ts
 1e61823bfdd666688e9452dfe5bf383fc42901d4f75bf6e1b3a266464d42f2d6  ./packages/element/src/table-of-contents.ts
 a3f0f79dce0465c05a79b91dc350aaa1392fb9c48ea32fe8f9856dd4f1dbff20  ./packages/element/src/table-styles.ts

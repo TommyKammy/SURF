@@ -1,6 +1,6 @@
 {
   "name": "@nobita/element",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Embeddable Notion-like block editor as a zero-dependency web component.",
   "type": "module",
   "license": "MIT",

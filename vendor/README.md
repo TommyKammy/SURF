@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | TimelineKit | [v0.5.1](https://github.com/TommyKammy/TimelineKit/releases/tag/v0.5.1) | [Ticket conversation timeline](timelinekit/README.md) |
 | Draflow | [v0.1.0 Developer Preview](https://github.com/TommyKammy/Draflow/releases/tag/v0.1.0) | [Approval canvas](draflow-editor/README.md), approval rules, [automation editor and runtime](draflow-automation/README.md) |
-| Nobita | [v0.1.0](https://github.com/TommyKammy/Nobita/releases/tag/v0.1.0) | [Knowledge editor](nobita/README.md) |
+| Nobita | [v0.1.1](https://github.com/TommyKammy/Nobita/releases/tag/v0.1.1) | [Knowledge editor](nobita/README.md) |
 
 ## Draflow Rules distribution
 

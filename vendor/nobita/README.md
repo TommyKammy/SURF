@@ -6,11 +6,11 @@ existing Markdown `body`; Nobita is not added to the server or D1 schema.
 
 ## Origin
 
-Release: [v0.1.0](https://github.com/TommyKammy/Nobita/releases/tag/v0.1.0)
+Release: [v0.1.1](https://github.com/TommyKammy/Nobita/releases/tag/v0.1.1)
 
 - Upstream: <https://github.com/TommyKammy/Nobita>
-- Commit: `a834d3b4c73e804751e0531b3e4a947e0310b5f4`
-- Packages: `@nobita/core@0.1.0`, `@nobita/element@0.1.0`
+- Commit: `58eb31e06dc51e198a4ad2416c9128f37bb935e0`
+- Packages: `@nobita/core@0.1.1`, `@nobita/element@0.1.1`
 - License: MIT, Copyright (c) 2026 Tomoaki Kawada
 - License text: [`LICENSE`](./LICENSE), also embedded in the built bundle banner.
 - Upstream source snapshot: [`upstream/`](./upstream)
@@ -40,7 +40,7 @@ To refresh the snapshot from a clean upstream checkout:
 
 ```sh
 git clone https://github.com/TommyKammy/Nobita.git /tmp/Nobita-vendor
-git -C /tmp/Nobita-vendor checkout a834d3b4c73e804751e0531b3e4a947e0310b5f4
+git -C /tmp/Nobita-vendor checkout 58eb31e06dc51e198a4ad2416c9128f37bb935e0
 rm -rf vendor/nobita/upstream
 mkdir -p vendor/nobita/upstream/packages/core vendor/nobita/upstream/packages/element
 cp -a /tmp/Nobita-vendor/packages/core/src vendor/nobita/upstream/packages/core/
