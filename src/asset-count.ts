@@ -1,6 +1,7 @@
 import {parseCsv} from './assets.js';
 import {contractAuditorClear} from './asset-contracts.js';
 import {ticketParticipant} from './company.js';
+import {recordExport} from './export-audit.js';
 import {choice,field,forbidden,integer,invalid,json,jsonInput,missing} from './http.js';
 import {ASSET_REVIEW_IMPORT_JSON_BODY_LIMIT} from './input-limits.js';
 import {activeActor,commit,committed,replayed,rows,statement,type Context} from './store.js';
@@ -104,9 +105,14 @@ export async function exportCount(ctx:Context,url:URL) {
     return [id,x.tag,row.revision,b.holder,b.department,b.location,b.group,x.holder,x.department,
       x.location,x.group,x.status,x.kind,x.product,x.serial,row.state,row.note,'',''].map(cell).join(',');
   });
-  return new Response('\uFEFF'+columns.join(',')+'\r\n'+lines.join('\r\n')+'\r\n',{headers:{
+  const response=new Response('\uFEFF'+columns.join(',')+'\r\n'+lines.join('\r\n')+'\r\n',{headers:{
     'content-type':'text/csv;charset=utf-8','content-disposition':'attachment; filename="inventory.csv"','cache-control':'no-store',
   }});
+  await recordExport(ctx,{
+    action:'inventory.export',target:id,
+    detail:{format:'csv',rows:data.length},
+  });
+  return response;
 }
 
 // Normal inspection imports cannot write the register. Filling previously

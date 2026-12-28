@@ -1172,7 +1172,7 @@ test('operations writes never add free-text keys (static)', async () => {
   // (department is kept for the read-hold trigger; see README).
   const known = new Set(`
     action active actorId added after alertLeadMinutes answer approvalId approverId articleId articles
-    assetCount assetId assets assignedDepartment assignee attachmentId attachments attempt attempts
+    assetCount assetId assets assignedDepartment assignee assigneeId attachmentId attachments attempt attempts
     authority automatic automation backoutId baseRevision baseVersion before billing body_sha256
     businessDays byteSize campaign candidates catalogRevision category certificatesVerified changeId changed
     changedFields changes channel checkCount checksum citedReplies client color conflictCount conflictIds
@@ -1181,23 +1181,23 @@ test('operations writes never add free-text keys (static)', async () => {
     delegateId delegatedFrom delegatorId department departmentChanged disabled draftId draftReview
     draftVersion effort enabled end endpoint endsAt escalationAfterMinutes escalationGroupId eventId
     expiresAt external externalChanges fault feedback fields finding fingerprint followUp followupCandidates
-    from fromActive fromAssignee fromBilling fromCostPerSeat fromDraftVersion fromGroup fromPublished
+    format from fromActive fromAssignee fromBilling fromCostPerSeat fromDraftVersion fromGroup fromPublished
     fromRenewsOn fromRevision fromSeats fromState fromStatus fromVersion fulfillment grantId group groupId
     groups hadError handover hash head_user_id holder holidays impact inputHash installed intake invalid
-    issuer item job jobId kind labels language lastTicket limit locationChanged logFrom logTo mailed
+    issueEventId issuer item job jobId kind labels language lastTicket limit locationChanged logFrom logTo mailed
     maxAttempts memberIds mode model month move nextRunAt occurrence operation ordinal otherAssetId outageId
     outcome owner parent_id passed periodFrom periodTo policyFollowUp previous previousLink previousStatus
     priorities priority privateAttachments privateNote privateReplies productChanged proposal proposalId
     provider public publicReplies publication published publisher rating reason refreshed rejected relatedId
     reminderDay removed renewsOn replied replies replyId reportId requestId requesterId resolved
     restoredFrom result resultChecksum resultId resultSha256 return reviewId reviewer reviewerId revision
-    routeDigest routeVersion routingSource rules runs scope seatId seats sequence serialChanged sha sha256
+    routeDigest routeVersion routingSource rows rules runs scope seatId seats sequence serialChanged sha sha256
     shiftDays skipped slaProfile snapshotHash source sourceId sourceNumber sourceTicketId sources stage
     stagingKey standInId start started startedAt startsAt state status step stepIndex stepKey steps
     subjectCount subjectId suggestionId summaryHash supervisorId tagChanged tagsChanged targetId
     targetNumber targetType tasks ticketId ticketNumber titleChanged to total transition type unchanged
-    update updateId updated urgency userId verdict version viewer visibility warnings withheld workTicketId
-    workflowDigest workflowRevision workflowState yearEndClosure
+    unknownAssignee unknownGroup update updateId updated urgency userId verdict version viewer visibility
+    warnings withheld workTicketId workflowDigest workflowRevision workflowState yearEndClosure
   `.trim().split(/\s+/));
   const seenKnown = new Set();
   // Literal exceptions are keyed by file, action (when static), key and reason.
@@ -1266,6 +1266,7 @@ test('operations writes never add free-text keys (static)', async () => {
   const seenDynamic = new Set();
   const seenExceptions = new Set();
   let writes = 0;
+  let exportWrites = 0;
   const directInserts = [];
   let mailWrites = 0;
   const problems = [];
@@ -1391,6 +1392,32 @@ test('operations writes never add free-text keys (static)', async () => {
         recordDynamic(relative, action, detail, detailArgs);
       }
     }
+    const exportPattern = /\brecordExport\s*\(/g;
+    let exportMatch;
+    while ((exportMatch = exportPattern.exec(source))) {
+      const before = source.slice(Math.max(0, exportMatch.index - 30), exportMatch.index);
+      if (/\bfunction\s+$/.test(before)) continue;
+      const open = exportMatch.index + exportMatch[0].lastIndexOf('(');
+      const end = scanBalanced(source, open, '(', ')');
+      const args = splitTopLevel(source.slice(open + 1, end - 1));
+      if (args.length < 2) continue;
+      const command = objectProperties(args[1]);
+      if (!command) { problems.push(`${relative}: unreadable recordExport call`); continue; }
+      const actionRaw = command.get('action') ?? '';
+      const actionMatch = /^['"`]([^'"`$]+)['"`]$/.exec(actionRaw);
+      const action = actionMatch ? actionMatch[1] : actionRaw;
+      const detailRaw = command.get('detail');
+      if (detailRaw === undefined) continue;
+      const detail = detailRaw.trim();
+      if (!detail.startsWith('{')) {
+        problems.push(`${relative} ${action}: unreadable recordExport detail ${detail.slice(0, 80)}`);
+        continue;
+      }
+      const keys = [];
+      objectLiteralKeys(detail, keys);
+      inspectKeys(relative, action, keys);
+      exportWrites += 1;
+    }
   }
   for (const key of known) {
     if (!seenKnown.has(key)) problems.push(`stale known audit key: ${key}`);
@@ -1415,6 +1442,7 @@ test('operations writes never add free-text keys (static)', async () => {
     { file: 'src/delivery.ts', reason: 'fixed jobId/ticketId/checksum/boolean/mode only; covered by test/delivery.test.mjs' },
     { file: 'local/first-admin.mjs', reason: 'plan detail without name/email/executor; covered by test/first-admin.test.mjs' },
     { file: 'local/restore-access.mjs', reason: 'fixed counts, digests, backup ids and purposes; covered by test/restore-access.test.mjs' },
+    { file: 'src/export-audit.ts', reason: 'single export audit writer; fixed detail keys are checked above and covered by test/export-audit.test.mjs' },
   ];
   const directFiles = new Set(directInserts.map((entry) => entry.file));
   for (const file of directFiles) {
@@ -1427,6 +1455,7 @@ test('operations writes never add free-text keys (static)', async () => {
   }
   assert.equal(mailWrites, 2);
   assert.ok(writes > 20, `expected many operations writes, found ${writes}`);
+  assert.ok(exportWrites >= 6, `expected export operations writes, found ${exportWrites}`);
   assert.equal(directInserts.length >= 4, true, 'expected direct operations inserts');
   assert.deepEqual([...new Set(problems)], []);
 });

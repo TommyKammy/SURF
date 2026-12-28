@@ -15,6 +15,7 @@
  * - signed URLs are short-lived and bound to the current session.
  */
 import { conflict, forbidden, HttpError, invalid, json, missing, uuid } from './http.js';
+import { recordExport } from './export-audit.js';
 import { requestAccessSql } from './request-access.js';
 import {
   activeActor, commit, committed, rows, staffTicket, statement, visibleTicket,
@@ -120,6 +121,7 @@ interface TokenPayload {
   u: string;
   s: string;
   e: number;
+  issueEventId: string;
 }
 
 const signingKeys = new Map<string, Promise<CryptoKey>>();
@@ -708,7 +710,8 @@ async function verifyToken(env: AttachmentEnv, token: string, now: number) {
   if (!payload || payload.v !== 1 || typeof payload.a !== 'string' ||
     (payload.t !== 'ticket' && payload.t !== 'request') || typeof payload.i !== 'string' ||
     typeof payload.u !== 'string' || typeof payload.s !== 'string' ||
-    !Number.isSafeInteger(payload.e)) {
+    !Number.isSafeInteger(payload.e) || typeof payload.issueEventId !== 'string' ||
+    !uuid.test(payload.issueEventId)) {
     throw new HttpError(403, 'DOWNLOAD_TOKEN_INVALID', 'ダウンロードリンクが無効です。');
   }
   if (payload.e <= Math.floor(now / 1000)) {
@@ -738,14 +741,22 @@ export async function attachmentSign(
   const now = options.now ?? Date.now();
   const ttl = clampTtl(options.ttlSeconds);
   const expires = Math.floor(now / 1000) + ttl;
+  await signingKey(env);
+  const binding = await sessionBinding(ctx);
+  const issueEventId = await recordExport(ctx, {
+    action: 'attachment.download.issue',
+    target: row.id,
+    detail: { targetType: type, targetId },
+  });
   const token = await signToken(env, {
     v: 1,
     a: row.id,
     t: type,
     i: targetId,
     u: ctx.actor.id,
-    s: await sessionBinding(ctx),
+    s: binding,
     e: expires,
+    issueEventId,
   });
   return json({
     download: {
@@ -840,7 +851,7 @@ export async function attachmentDownload(
     throw new HttpError(409, 'ATTACHMENT_CORRUPTED', 'ファイルのハッシュが記録と一致しません。');
   }
 
-  return new Response(bytes, {
+  const response = new Response(bytes, {
     status: 200,
     headers: {
       'content-type': row.content_type,
@@ -852,4 +863,10 @@ export async function attachmentDownload(
       'x-attachment-sha256': row.sha256,
     },
   });
+  await recordExport(ctx, {
+    action: 'attachment.download',
+    target: row.id,
+    detail: { targetType: type, targetId, issueEventId: payload.issueEventId },
+  });
+  return response;
 }

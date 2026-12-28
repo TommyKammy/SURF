@@ -16,6 +16,7 @@
 
 import { auditorGrantFor } from './governance.js';
 import { categories } from './domain.js';
+import { recordExport } from './export-audit.js';
 import { conflict, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { reportCsv, type ReportLine } from './report-csv.js';
 import { buildReport, resolutionAt } from './reports.js';
@@ -439,7 +440,7 @@ function monthlyCsv(report: MonthReport, scope: string, fixedAt: string | null) 
       add('カテゴリ別解決', item.resolved, null, null, item.category);
     }
   }
-  return reportCsv(`monthly-${report.month}`, lines);
+  return { response: reportCsv(`monthly-${report.month}`, lines), rows: lines.length - 1 };
 }
 
 // Company agents always receive a fresh calculation under current permissions.
@@ -478,7 +479,13 @@ export async function monthlyRead(ctx: Context, url: URL) {
   const scope = snapshot ? 'organization' : 'visible';
   const report = snapshot ? JSON.parse(snapshot.data) as MonthReport : await monthReport(ctx, month);
   if (ctx.company && url.searchParams.get('format') === 'csv') {
-    return monthlyCsv(report, scope, snapshot?.generated_at ?? null);
+    const csv = monthlyCsv(report, scope, snapshot?.generated_at ?? null);
+    await recordExport(ctx, {
+      action: 'report.monthly.export',
+      target: `monthly-report:${month}`,
+      detail: { format: 'csv', rows: csv.rows, month, scope },
+    });
+    return csv.response;
   }
   return json({
     month, current, dueMonth: dueMonth(now),
