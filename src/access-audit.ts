@@ -635,6 +635,7 @@ export interface RecordRejectedAccessInput {
   scim?: boolean;
   authenticated?: boolean;
   rateLimit?: { invalidCode: string; limitCode: string };
+  targets?: readonly { field: string; id: string }[];
 }
 
 const REQUEST_TARGET_PREDICATE = `CASE json_extract(candidate,'$.kind')
@@ -663,10 +664,19 @@ function requestTargetsExpression(placeholder: string) {
 }
 
 export async function recordRejectedAccess(input: RecordRejectedAccessInput): Promise<{ limited: boolean }> {
-  let candidates: CollectedTarget[] = [];
+  const collector: TargetCollector = { items: [], seen: new Set(), uuidOnly: Boolean(input.uuidOnly) };
+  // Server-determined targets come first, so request content cannot displace them.
+  for (const target of input.targets ?? []) {
+    if (typeof target.field !== 'string' || typeof target.id !== 'string') continue;
+    if (!SAFE_TABLE_ID.test(target.field)) continue;
+    if (target.id.length === 0 || target.id.length > 80 || !SAFE_TABLE_ID.test(target.id)) continue;
+    const key = `${target.field}\u0000${target.id}`;
+    if (collector.seen.has(key) || collector.items.length >= MAX_TARGETS) continue;
+    collector.seen.add(key);
+    collector.items.push({ field: target.field, id: target.id, kind: 'users' });
+  }
   try {
     const url = new URL(input.request.url);
-    const collector: TargetCollector = { items: [], seen: new Set(), uuidOnly: Boolean(input.uuidOnly) };
     collectPathTargets(url.pathname, collector);
     collectQueryTargets(url, collector);
     const scim = Boolean(input.scim) || url.pathname.startsWith('/api/v1/scim/v2');
@@ -675,10 +685,10 @@ export async function recordRejectedAccess(input: RecordRejectedAccessInput): Pr
       if (scim) collectScimTargets(body, collector);
       else collectJsonTargets(body, collector);
     }
-    candidates = collector.items;
   } catch {
-    candidates = [];
+    // Request-derived targets are optional; server-determined targets remain.
   }
+  const candidates = collector.items;
 
   let primaryId = input.targetId;
   let primaryTable = input.targetTable ?? null;

@@ -219,6 +219,7 @@ export default {
   'この申請の承認を終了します。': 'This ends the approval of the request.',
   '申請の表示': 'Request view',
   '申請の進捗と承認依頼を確認できます。': 'Track requests and approval tasks.',
+  'いまの承認者は、この申請の別の段階の判断か申請に関わっているため、承認できません。管理者が承認者を変更するか、申請者が取り消して申請し直すと進みます。': 'The current approver cannot approve because they were involved in this request or another approval step. To continue, an administrator can change the approver, or the requester can cancel and submit a new request.',
   '必要なサービスを選択して申請してください。': 'Choose a service to request.',
 
   // Workflow / reports / misc

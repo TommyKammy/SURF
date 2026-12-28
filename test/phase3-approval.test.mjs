@@ -267,6 +267,32 @@ test('previous decision maker can read history but cannot act or receive another
   assert.ok((await s.read(id)).ticket);
 });
 
+test('proxy submitter cannot approve as actor or delegator',async t=>{
+  const s=await setup(t);
+  const deny=async(cookie,path,code='SELF_APPROVAL')=>{
+    const response=await s.call(path+'/decision',cookie,approve);
+    assert.equal(response.status,403);
+    assert.equal((await response.json()).code,code);
+    assert.equal((await s.db.prepare('SELECT count(*) n FROM catalog_request_steps WHERE request_id=?')
+      .bind(path.split('/')[1]).first('n')),0);
+  };
+  const handover=(id,successor)=>s.db.prepare(`INSERT INTO catalog_approver_handovers
+    (request_id,content_version,step_index,old_user_id,successor_id,occurred_at)
+    VALUES (?,1,0,'manager',?,?)`).bind(id,successor,new Date().toISOString()).run();
+  const cancel=(delegator,created)=>s.call('approval-delegations/'+created.targetId+'/cancel',delegator,
+    {version:created.delegation.version,reason:'done'}).then(ok);
+
+  // The proxy submitter acts as a delegate and as the effective approver.
+  const proxyId=await s.submit(proxy,s.desk),proxyPath='requests/'+proxyId;
+  const first=await delegate(s,s.boss,'agent');
+  await deny(s.desk,proxyPath);
+  await cancel(s.boss,first);
+  await handover(proxyId,'agent');
+  const second=await delegate(s,s.desk,'platform-agent');
+  await deny(s.platform,proxyPath);
+  await cancel(s.desk,second);
+});
+
 test('regrant invalidates both queued and delivered mail, then sends one usable replacement',async t=>{
   const s=await setup(t);
   const first=await delegate(s,s.boss,'agent');

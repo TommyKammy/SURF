@@ -201,7 +201,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `GET /api/v1/requests` | 照会 | 申請の依頼者本人・管理者・その申請の現在または過去の承認者（上長・品目オーナー・代理承認者） | `src/catalog.ts` の `requestList` |
 | `POST /api/v1/requests` | 更新 | ログイン利用者本人（代理申請は許可された担当者・管理者） | `src/catalog.ts` の `requestCreate` |
 | `GET /api/v1/requests/{uuid}` | 照会 | 申請の依頼者本人・管理者・その申請の現在または過去の承認者（上長・品目オーナー・固定承認者・代理承認者） | `src/catalog.ts` の `requestRead` |
-| `POST /api/v1/requests/{uuid}/decision` | 更新 | その申請の現在の承認者（上長・品目オーナー・固定承認者）または有効な代理承認者（申請者本人・送信者・既決者を除く担当者・管理者） | `src/catalog.ts` の `requestAction` |
+| `POST /api/v1/requests/{uuid}/decision` | 更新 | その申請の現在の承認者（上長・品目オーナー・固定承認者・引継ぎ後を含む）または有効な代理承認者（申請者本人・代理提出者・同じ内容版の別の段階を判断した人やその判断を任せた人を除く担当者・管理者。操作した人と任せた人の両方を確認） | `src/catalog.ts` の `requestAction` |
 | `POST /api/v1/requests/{uuid}/resubmit` | 更新 | 申請者本人（差戻し状態のとき） | `src/catalog.ts` の `requestAction` |
 | `POST /api/v1/requests/{uuid}/cancel` | 更新 | 申請者本人（上長・品目オーナー・差戻し待ちのとき。保留中は回付待ちのとき） | `src/catalog.ts` の `requestAction` |
 | `POST /api/v1/requests/{uuid}/route` | 更新 | 会社別環境の helpdesk 担当者（申請者・承認専任者・監査者を除く）または管理者（監査者を除く） | `src/workflow-runtime.ts` の `assignManager` |

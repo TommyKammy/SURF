@@ -490,6 +490,7 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
         targetId: target ?? access.targetId,
         targetTable: target ? null : access.targetTable,
         authenticated: actor !== null && error.status !== 401,
+        targets: ctx?.auditTargets,
       });
     }
     if (error.status === 500) console.error(JSON.stringify({ correlation, code: error.code, errorType: err instanceof Error ? err.name : 'Unknown' }));

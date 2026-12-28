@@ -22,7 +22,7 @@ import { validateStateDefinition, type StateDefinition } from '@draflow/rules/st
 import { loanLines } from './equipment-loans.js';
 import { contractBinding, contractInput } from './contractor-work.js';
 import { proxyTargets } from './incident-intake.js';
-import { notDecided, notSubmitter } from './request-access.js';
+import { approvalIndependent, notPriorDecision, notRequestParty } from './request-access.js';
 import { deskOperator, holdRequest, holdReturned, submissionInput, noManager, queueEntry, routingChoices, type QueueEntry } from './manager-routing.js';
 import { catalogEffectiveApproverSql } from './catalog-approver.js';
 import {
@@ -480,7 +480,7 @@ async function runtimeVisible(ctx: Context, row: RuntimeRequestRow, route: Route
 
 async function decisionActor(ctx: Context, row: RuntimeRequestRow, route: RouteSnapshot):
   Promise<DecisionActor | null> {
-  if (row.requester_id === ctx.actor.id || !['agent', 'admin'].includes(ctx.actor.role)) return null;
+  if (!['agent', 'admin'].includes(ctx.actor.role)) return null;
   if (row.step_index === null || !row.workflow_state?.startsWith('step-')) return null;
   const direct = await effectiveApprover(ctx, row, route);
   if (!direct) return null;
@@ -595,7 +595,7 @@ export async function heldRequestRead(ctx:Context,id:string) {
     requester_name:entry.requester_name,updated_at:entry.updated_at,own_request:own,
     fields:own?definition.fields.filter(f=>fieldIsVisible(f,answers)):[],answers,
     held:true,can_route:!!entry.can_route,alternates:choices.map(({id,name})=>({id,name})),
-    can_decide:false,can_cancel:own && entry.state==='routing',ticket:null,
+    can_decide:false,approver_change_needed:false,can_cancel:own && entry.state==='routing',ticket:null,
   },history});
 }
 
@@ -698,7 +698,7 @@ async function startApproval(ctx:SubmissionContext,row:RevisionRow,definition:Pa
 export async function runtimeRequestListData(ctx: Context, url: URL) {
   const mode = choice(url.searchParams.get('mode') ?? 'mine', modeChoices);
   const delegated = delegationSql('c.approver_id', 'u');
-  const independent=`${notSubmitter('c.id','u.id')} AND ${notDecided('c','u.id')}`;
+  const independent = approvalIndependent('c', 'u.id', 'c.approver_id');
   const sql = `WITH candidate AS (
       SELECT r.id,r.item_id,r.requester_id,r.state,r.workflow_state,r.step_index,r.content_version,
         r.updated_at,${effectiveApproverSql('r')} AS approver_id,
@@ -878,6 +878,11 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
   const submitted=await submittedBy(ctx,id);
   const proxy=submitted && submitted.actor_id!==row.requester_id ? submitted : null;
   if (proxy?.actor_id===ctx.actor.id && ctx.actor.role!=='admin') return missing();
+  const independence = await statement(ctx, `SELECT
+      ${approvalIndependent('r','viewer.id',effectiveApproverSql('r'))} AS viewer_ok,
+      ${approvalIndependent('r',effectiveApproverSql('r'),effectiveApproverSql('r'))} AS approver_ok
+    FROM catalog_requests r JOIN users viewer ON viewer.id = ? AND viewer.active = 1
+    WHERE r.id = ?`, ctx.actor.id, id).first<{ viewer_ok: number | null; approver_ok: number | null }>();
   const visible = row.requester_id === ctx.actor.id || ctx.actor.role === 'admin' ||
     pastActor || Boolean(delegated) || effective?.approver_id === ctx.actor.id;
   if (!visible) return missing();
@@ -885,11 +890,12 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
   const visibleKeys = new Set(definition.fields.filter((entry) => fieldIsVisible(entry, answers))
     .map((entry) => entry.key));
   const visibleFields = definition.fields.filter((entry) => visibleKeys.has(entry.key));
-  const alreadyDecided = history.some(entry => entry.content_version === row.content_version &&
-    entry.actor_id === ctx.actor.id);
-  const canDecide = !alreadyDecided && proxy?.actor_id!==ctx.actor.id && row.requester_id !== ctx.actor.id && ['agent', 'admin'].includes(ctx.actor.role) &&
-    (Boolean(delegated) || (effective?.approver_id === ctx.actor.id &&
-      row.workflow_state?.startsWith('step-')));
+  const pending = Boolean(row.workflow_state?.startsWith('step-'));
+  const canDecide = pending && Number(independence?.viewer_ok) === 1 &&
+    ['agent', 'admin'].includes(ctx.actor.role) &&
+    (Boolean(delegated) || effective?.approver_id === ctx.actor.id);
+  // Nobody can decide this step while its approver is involved elsewhere.
+  const approverChangeNeeded = pending && Boolean(effective) && Number(independence?.approver_ok) !== 1;
   const mail=new URL(ctx.request.url).searchParams.get('mail');
   if (mail!==null) {
     if (!canDecide) forbidden();
@@ -943,6 +949,7 @@ export async function runtimeRequestRead(ctx: Context, id: string) {
       ...(assignment ? {manual_route:ctx.actor.role==='admin'?assignment:
         {approver:assignment.approver,at:assignment.at}} : {}),
       can_decide: canDecide,
+      approver_change_needed: approverChangeNeeded,
       can_cancel: canCancel,
       can_resubmit: canResubmit,
       own_request: row.requester_id === ctx.actor.id,
@@ -1009,6 +1016,16 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
   const route = await verifiedRoute(row);
   const definition = await parseDefinition(row);
   if (!await runtimeVisible(ctx, row, route)) return missing();
+  let actor: DecisionActor | null = null;
+  if (action === 'decision') {
+    actor = await decisionActor(ctx, row, route);
+    if (actor?.delegated_from) {
+      const targets = ctx.auditTargets ?? [];
+      if (!targets.some((entry) => entry.field === 'delegatedFrom' && entry.id === actor!.delegated_from)) {
+        ctx.auditTargets = [...targets, { field: 'delegatedFrom', id: actor.delegated_from }];
+      }
+    }
+  }
   const own = row.requester_id === ctx.actor.id;
   if (row.version !== version) conflict();
 
@@ -1016,22 +1033,26 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
   let nextRoute = route;
   let nextRouteJson = row.route_json!;
   let nextRouteDigest = row.route_digest!;
-  let actor: DecisionActor | null = null;
   let fixedSubject=false;
   let resubmitManager: string | null | undefined;
 
   if (action === 'decision') {
-    if ((await submittedBy(ctx,id))?.actor_id===ctx.actor.id) forbidden();
-    if (await statement(ctx, `SELECT 1 FROM catalog_request_steps
-      WHERE request_id=? AND content_version=? AND actor_id=?`, id, row.content_version, ctx.actor.id).first()) forbidden();
-    actor = await decisionActor(ctx, row, route);
     if (!actor) forbidden();
+    const independence = await statement(ctx, `SELECT
+        ${notRequestParty('r','viewer.id',effectiveApproverSql('r'))} AS party_ok,
+        ${notPriorDecision('r','viewer.id',effectiveApproverSql('r'))} AS prior_ok
+      FROM catalog_requests r JOIN users viewer ON viewer.id = ? AND viewer.active = 1
+      WHERE r.id = ?`, ctx.actor.id, id).first<{ party_ok: number | null; prior_ok: number | null }>();
+    if (Number(independence?.party_ok) !== 1) {
+      throw new HttpError(403, 'SELF_APPROVAL',
+        '申請者または代理で提出した人が関わる承認はできません。承認者の変更を管理者に依頼してください。');
+    }
+    if (Number(independence?.prior_ok) !== 1) {
+      throw new HttpError(403, 'APPROVER_NOT_INDEPENDENT',
+        'この申請のほかの段階の判断に関わった人は、代理の場合も承認できません。承認者の変更を管理者に依頼してください。');
+    }
     if (row.step_index === null || row.step_index < 0 || row.step_index >= route.steps.length ||
         row.workflow_state !== `step-${row.step_index}`) conflict();
-    const step = route.steps[row.step_index]!;
-    if (step.approver_id === row.requester_id) {
-      throw new HttpError(403, 'SELF_APPROVAL', '申請者本人は承認できません。');
-    }
   } else {
     if (!own) forbidden();
     if (action === 'cancel' && !['manager', 'owner', 'returned'].includes(row.state)) conflict();
@@ -1119,7 +1140,7 @@ export async function runtimeRequestAction(ctx: Context, id: string, action: 'de
   const gate = action === 'decision'
     ? `${gateBase}
       AND r.step_index = ? AND r.requester_id != viewer.id AND viewer.role IN ('agent','admin')
-      AND ${notSubmitter('r.id','viewer.id')} AND ${notDecided('r','viewer.id')}
+      AND ${approvalIndependent('r', 'viewer.id', effectiveApproverSql('r'))}
       ${mail ? `AND EXISTS (SELECT 1 FROM surf_current_approval_mail m
         WHERE m.id=? AND m.target_id=r.id AND m.recipient_user_id=viewer.id)` : ''}
       AND (${effectiveApproverSql('r')} = viewer.id OR ${delegationSql(effectiveApproverSql('r'), 'viewer')})`

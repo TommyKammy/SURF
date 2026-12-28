@@ -17,6 +17,7 @@
 import { choice, field, HttpError, integer, invalid, json, jsonInput, missing, pageNumber, pageWindow, uuid } from './http.js';
 import { reviewInbox } from './policy-reviews.js';
 import { catalogEffectiveApproverSql } from './catalog-approver.js';
+import { approvalIndependent } from './request-access.js';
 import {
   createBusinessCalendar,
   createSlaPolicies,
@@ -449,7 +450,8 @@ async function runtimeCatalogItems(ctx: Context, reads: ReadMap, home: boolean) 
     WHERE (c.workflow_state LIKE 'step-%' OR (c.requester_id = u.id AND c.state IN ('returned','routing')))
       AND (c.requester_id = u.id OR (u.role IN ('agent','admin')
         AND c.requester_id != u.id AND c.workflow_state LIKE 'step-%'
-        AND (c.approver_id = u.id OR ${runtimeDelegationSql('c.approver_id', 'u')})))
+        AND (c.approver_id = u.id OR ${runtimeDelegationSql('c.approver_id', 'u')})
+        AND ${approvalIndependent('c', 'u.id', 'c.approver_id')}))
     ORDER BY c.updated_at DESC,c.id`, ...(routing ? [ctx.actor.id] : []), ctx.actor.id));
   return result.map((row): InboxItem => {
     const work = row.work === 'own_request' ? 'own_request' : 'approval';

@@ -239,7 +239,7 @@ async function legacyRequestRead(ctx: Context, id: string) {
     id: row.id, item_id: row.item_id, revision: row.revision, title: row.title,
     state: row.state, version: row.version, content_version: row.content_version, updated_at: row.updated_at,
     requester_name: row.requester_name, answers: JSON.parse(row.answers_json), fields: form(row),
-    can_decide: Boolean(row.can_decide), own_request: Boolean(row.own_request),
+    can_decide: Boolean(row.can_decide), approver_change_needed: false, own_request: Boolean(row.own_request),
     ticket: row.visible_ticket_id ? { id: row.visible_ticket_id, number: row.visible_ticket_number } : null,
   }, history });
 }

@@ -204,6 +204,7 @@ function requestBody(request, history) {
       ${routingPanel(request)}
       ${readReviewPanel(request.readReview)}
       ${request.submitted_by ? `<p>申請者　${e(request.requester_name)}　代理提出者　${e(request.submitted_by)}</p>` : ''}
+      ${request.approver_change_needed ? `<p class="muted" role="status">${e(t('いまの承認者は、この申請の別の段階の判断か申請に関わっているため、承認できません。管理者が承認者を変更するか、申請者が取り消して申請し直すと進みます。'))}</p>` : ''}
       ${request.mail ? '<p>模擬メールからの決裁です。申請内容を確認して判断を確定してください。</p>' : ''}
       <section class="card padded">
         ${request.held?`<p>${e(t('受付番号'))} <span class="mono">${e(request.id)}</span></p>`:''}
