@@ -447,8 +447,14 @@ test('unauthenticated HTTP entrypoints answer according to their documented auth
   const reportQuery = await call(companyOrigin, '/api/v1/external/summary?x=1', {
     headers: { authorization: 'Bearer ' + reportKey },
   });
-  assert.equal(reportQuery.status, 403);
-  assert.equal((await reportQuery.json()).code, 'FORBIDDEN');
+  assert.equal(reportQuery.status, 400);
+  const reportQueryBody = await reportQuery.json();
+  assert.equal(reportQueryBody.code, 'INVALID_INPUT');
+  assert.equal(reportQueryBody.message, '入力項目を確認してください。');
+  const reportQueryAudit = await companyApp.db.prepare(
+    `SELECT reason_code FROM access_events WHERE correlation_id = ?`,
+  ).bind(reportQueryBody.correlationId).first();
+  assert.equal(reportQueryAudit?.reason_code, 'UNDEFINED_INPUT');
 
   const missingIncident = '00000000-0000-4000-8000-000000000999';
   const incidentList = await call(companyOrigin, '/api/v1/external/incidents', {

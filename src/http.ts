@@ -1,8 +1,16 @@
-import { rememberParsedRequestBody } from './access-audit.js';
+import { recallParsedRequestBody, rememberParsedRequestBody } from './access-audit.js';
+import { DEFAULT_JSON_BODY_LIMIT } from './input-limits.js';
 
 export class HttpError extends Error {
   constructor(public status: number, public code: string, message: string, public details?: Record<string, unknown>) {
     super(message);
+  }
+}
+
+/** A request named a top-level field outside the fixed input allowlist. */
+export class UndefinedInputError extends HttpError {
+  constructor() {
+    super(400, 'INVALID_INPUT', '入力項目を確認してください。');
   }
 }
 
@@ -22,40 +30,48 @@ export function conflict(): never {
   throw new HttpError(409, 'CONFLICT', '内容が更新されたか、操作が競合しました。最新の状態を確認してください。');
 }
 
-export async function jsonInput(request: Request, keys: string[], limit = 48 * 1024) {
+export async function jsonInput(request: Request, keys: string[], limit = DEFAULT_JSON_BODY_LIMIT) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     throw new HttpError(415, 'UNSUPPORTED_FORMAT', 'JSON 形式で送信してください。');
   }
-  const reader = request.body?.getReader();
-  if (!reader) return invalid('入力がありません。');
-  const bytes = new Uint8Array(limit);
-  let length = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (length + value.length > limit) {
-        await reader.cancel().catch(() => {});
-        throw new HttpError(413, 'BODY_TOO_LARGE', '入力サイズの上限を超えました。');
+  let value = recallParsedRequestBody(request);
+  if (value === undefined) {
+    const reader = request.body?.getReader();
+    if (!reader) return invalid('入力がありません。');
+    const bytes = new Uint8Array(limit);
+    let length = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (length + value.length > limit) {
+          await reader.cancel().catch(() => {});
+          throw new HttpError(413, 'BODY_TOO_LARGE', '入力サイズの上限を超えました。');
+        }
+        bytes.set(value, length);
+        length += value.length;
       }
-      bytes.set(value, length);
-      length += value.length;
+    } finally {
+      reader.releaseLock();
     }
-  } finally {
-    reader.releaseLock();
+    try {
+      value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length)));
+    } catch {
+      return invalid('有効な JSON を入力してください。');
+    }
+    rememberParsedRequestBody(request, value);
   }
-  let value: unknown;
-  try {
-    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length)));
-  } catch {
-    return invalid('有効な JSON を入力してください。');
-  }
-  rememberParsedRequestBody(request, value);
-  if (value === null || typeof value !== 'object' || Array.isArray(value) ||
-      Object.keys(value).some((key) => !keys.includes(key))) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return invalid('入力項目を確認してください。');
   }
+  if (Object.keys(value).some((key) => !keys.includes(key))) throw new UndefinedInputError();
   return value as Record<string, unknown>;
+}
+
+/** Nested objects follow the same rule as the top level: one undeclared name refuses the whole request. */
+export function onlyDeclaredKeys<T extends Record<string, unknown>>(value: T, allowed: readonly string[]): T {
+  if (Object.keys(value).some((key) => !allowed.includes(key))) throw new UndefinedInputError();
+  return value;
 }
 
 export function field(value: unknown, label: string, max: number, min = 1): string {

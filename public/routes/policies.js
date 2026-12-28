@@ -30,7 +30,10 @@ export async function render() {
   if (view==='impact' || view==='corrections' || view==='links' || view==='reviews') {
     if(user.role==='requester') return null;
     if(view==='links') params.set('stale','1');
-    const [report,calendar]=await Promise.all([api('policies/'+view+'?'+params,{signal}),
+    const keys=view==='impact'?['page','summary']:view==='corrections'?['page','history']:view==='links'?['page','stale','q']:['focus','page','summary','due'];
+    const query=new URLSearchParams();
+    for(const key of keys) if(params.get(key)) query.set(key,params.get(key));
+    const [report,calendar]=await Promise.all([api('policies/'+view+(query.size?'?'+query:''),{signal}),
       view==='reviews'?import('../views/policy-reviews.js'):null]);
     if(signal.aborted) return;
     state.current=report;
@@ -38,7 +41,10 @@ export async function render() {
   }
   const searching=params.get('view')==='search';
   const q=params.get('q')?.trim();
-  const data=searching && !q ? {items:[],more:false} : await api((searching?'policies/search?':'policies?')+params);
+  const keys=searching?['mode','q','page']:['view','page','code'];
+  const query=new URLSearchParams();
+  for(const key of keys) if(params.get(key)) query.set(key,params.get(key));
+  const data=searching && !q ? {items:[],more:false} : await api((searching?'policies/search':'policies')+(query.size?'?'+query:''));
   return catalogue(data,params,user.role);
 }
 

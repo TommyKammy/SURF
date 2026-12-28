@@ -2,6 +2,7 @@ import {parseCsv} from './assets.js';
 import {contractAuditorClear} from './asset-contracts.js';
 import {ticketParticipant} from './company.js';
 import {choice,field,forbidden,integer,invalid,json,jsonInput,missing} from './http.js';
+import {ASSET_REVIEW_IMPORT_JSON_BODY_LIMIT} from './input-limits.js';
 import {activeActor,commit,committed,replayed,rows,statement,type Context} from './store.js';
 import {noteWrite,reasonRecorded} from './audit-notes.js';
 
@@ -112,7 +113,7 @@ export async function exportCount(ctx:Context,url:URL) {
 // unregistered devices is a separate, explicit operation with a new count
 // revision required before confirmation.
 export async function importCount(ctx:Context) {
-  const body=await jsonInput(ctx.request,['campaign','csv'],6*1024*1024);
+  const body=await jsonInput(ctx.request,['campaign','csv'],ASSET_REVIEW_IMPORT_JSON_BODY_LIMIT);
   const id=field(body.campaign,'棚卸',40);
   if(typeof body.csv!=='string' || body.csv.includes('\0'))invalid('棚卸CSVを確認してください。');
   const [header,...data]=parseCsv(body.csv);

@@ -371,7 +371,14 @@ test('monitor status counts every boundary, excludes suppressed deliveries, hide
 
   const withQuery = await statusCall(s, { query: '?x=1' });
   assert.equal(withQuery.status, 400);
-  assert.equal(await count(s.db, 'SELECT count(*) AS n FROM access_events'), beforeEvents);
+  const withQueryBody = await withQuery.json();
+  assert.equal(withQueryBody.code, 'INVALID_INPUT');
+  assert.equal(withQueryBody.message, '入力項目を確認してください。');
+  assert.equal(await count(s.db, 'SELECT count(*) AS n FROM access_events'), beforeEvents + 1);
+  const queryEvent = await s.db.prepare(
+    'SELECT reason_code FROM access_events WHERE correlation_id = ?',
+  ).bind(withQueryBody.correlationId).first();
+  assert.equal(queryEvent?.reason_code, 'UNDEFINED_INPUT');
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM operations'), beforeOps);
 
   const marker = 'MARKER_FREE_TEXT_' + randomUUID();
@@ -544,7 +551,7 @@ test('monitor status counts every boundary, excludes suppressed deliveries, hide
   assert.equal(full.integrations.waitingCount, 2);
   assert.equal(full.integrations.oldestWaitingAt, iso(now - 40 * SECOND));
   assert.equal(full.integrations.attention, 7);
-  assert.equal(await count(s.db, 'SELECT count(*) AS n FROM access_events'), beforeEvents + 4);
+  assert.equal(await count(s.db, 'SELECT count(*) AS n FROM access_events'), beforeEvents + 5);
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM operations'), beforeOps);
 
   // The partial index and existing queue indexes are used instead of full scans.

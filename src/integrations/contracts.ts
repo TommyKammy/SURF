@@ -98,6 +98,21 @@ export type ChatSource = typeof chatSources[number];
 export type WorkforceSource = typeof workforceSources[number];
 export type JobKind = typeof jobKinds[number];
 
+// `fail` and `simulateFailure` only make the local mock fail.
+const mockFailureKeys = ['fail', 'simulateFailure'] as const;
+const userJobKeys = ['localUserId', 'externalId', ...mockFailureKeys] as const;
+const assetJobKeys = [
+  'externalId', 'assetId', 'assetTag', 'name', 'category', 'status', 'groupId', 'serialNumber',
+  'location', 'notes', 'assignedUserEmail', ...mockFailureKeys,
+] as const;
+export const jobPayloadKeys: Record<JobKind, readonly string[]> = {
+  'user.provision': userJobKeys,
+  'user.deactivate': userJobKeys,
+  'group.assign': [...userJobKeys, 'groupId'],
+  'asset.sync': assetJobKeys,
+  'device.sync': assetJobKeys,
+};
+
 // Every read model repeats these values so the UI cannot accidentally present
 // a local mock contract as a verified external connection.
 export const localContract = {

@@ -1,3 +1,4 @@
+import type { Entrypoint } from '../entrypoints.js';
 import { uuid } from '../http.js';
 import type { Context } from '../store.js';
 import { aiPreferencesRead, aiPreferencesUpdate, aiSearch } from './ai.js';
@@ -127,7 +128,7 @@ export function integrationRoute(ctx: Context, url: URL): Response | Promise<Res
  * routed without the existing surf_session actor. They never create or read a
  * core session, so an IdP callback cannot become a business-API login.
  */
-export async function integrationAnonymousRoute(request: Request, db: Db, url: URL) {
+export async function integrationAnonymousRoute(request: Request, db: Db, url: URL, entry?: Entrypoint) {
   if (!url.pathname.startsWith(prefix)) return undefined;
   const rest = url.pathname.slice(prefix.length);
   if (rest !== '' && !rest.startsWith('/')) return undefined;
@@ -136,9 +137,9 @@ export async function integrationAnonymousRoute(request: Request, db: Db, url: U
   if (parts.length !== 2 || parts[0] !== 'idp') return undefined;
   if (parts[1] === 'exchange' && method === 'POST') {
     // Exchange has no core actor and cannot call fromRoute's session lookup.
-    return idpExchange(request, db);
+    return idpExchange(request, db, entry);
   }
-  if (parts[1] === 'session' && method === 'GET') return idpReadSession(request, db);
-  if (parts[1] === 'revoke' && method === 'POST') return idpRevoke(request, db);
+  if (parts[1] === 'session' && method === 'GET') return idpReadSession(request, db, entry);
+  if (parts[1] === 'revoke' && method === 'POST') return idpRevoke(request, db, entry);
   return undefined;
 }

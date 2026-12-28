@@ -23,6 +23,9 @@ import { chatArticleSuggestions } from '../articles.js';
 import {
   catalogContext, catalogDelegates, catalogEffectiveApprover, catalogStageScope,
 } from '../delivery.js';
+import { checkEntrypointInput } from '../entrypoint-input.js';
+import type { Entrypoint } from '../entrypoints.js';
+import { CHAT_EVENT_BODY_LIMIT } from '../input-limits.js';
 import { conflict, field, HttpError, invalid, json } from '../http.js';
 import type { Actor, Env } from '../identity.js';
 import type { Context } from '../store.js';
@@ -39,7 +42,7 @@ type Db = D1DatabaseSession;
 export const chatSourcePattern = /^(?:slack|teams)$/;
 const eventPath = /^\/api\/v1\/integrations\/(slack|teams)\/events$/;
 const maxSkewSeconds = 5 * 60;
-const maxBodyBytes = 64 * 1024;
+const maxBodyBytes = CHAT_EVENT_BODY_LIMIT;
 const actionIds: readonly ChatAction[] = ['create_ticket', 'dismiss', 'approve', 'return'];
 
 export const chatSignatureHeaders: Record<ChatSource, { signature: string; timestamp: string }> = {
@@ -642,6 +645,7 @@ async function decide(turn: Turn, decision: 'approve' | 'return') {
  */
 export async function chatEventRoute(
   request: Request, env: Pick<Env, 'CHAT_SIGNING_SECRET'>, db: Db, url: URL, correlation: string,
+  entry?: Entrypoint,
 ) {
   const match = eventPath.exec(url.pathname);
   if (!match || request.method !== 'POST') return undefined;
@@ -656,13 +660,19 @@ export async function chatEventRoute(
     return invalid('本文を読み取れません。');
   }
   await verifySignature(request, source, raw, secret);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return invalid('JSON 形式で送信してください。');
+  let body: Record<string, unknown>;
+  const checked = entry ? await checkEntrypointInput(entry, request, url, { rawBody: raw }) : undefined;
+  if (checked) {
+    body = checked;
+  } else {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return invalid('JSON 形式で送信してください。');
+    }
+    body = object(parsed, 'イベント');
   }
-  const body = object(parsed, 'イベント');
   const event = source === 'slack' ? slackEvent(body) : teamsEvent(body);
   if ('challenge' in event) return json({ challenge: event.challenge });
   if ('ignored' in event) return json({ ...localContract, source, status: 'ignored', type: event.ignored });

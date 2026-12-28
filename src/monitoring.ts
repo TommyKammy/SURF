@@ -8,6 +8,8 @@
  */
 import type { Company } from './company.js';
 import { authenticateCredential } from './credential-auth.js';
+import { checkEntrypointInput } from './entrypoint-input.js';
+import { findEntrypoint } from './entrypoints.js';
 import { HttpError, json, missing } from './http.js';
 import type { Env } from './identity.js';
 
@@ -101,6 +103,8 @@ export async function monitoringRoute(
     limitMessage: '認証の試行上限に達しました。',
   });
   if (!auth.ok) return auth.response;
+  const entry = findEntrypoint(request.method, url.pathname);
+  if (entry) await checkEntrypointInput(entry, request, url);
   if (url.search) {
     throw new HttpError(400, 'INVALID_INPUT', '照会パラメーターは指定できません。');
   }

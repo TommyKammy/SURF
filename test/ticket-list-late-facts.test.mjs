@@ -168,7 +168,7 @@ test('rows that cannot be evaluated are listed last without a deadline and never
     assert.equal((await s.pages({ due: 'any', dueWithin: '525600' })).some((ticket) => bad.has(ticket.id)), false);
     const updated = await s.pages({});
     for (const id of bad) assert.equal(updated.find((ticket) => ticket.id === id).due, undefined);
-    const { queue } = await s.get('home/today?groupId=helpdesk');
+    const { queue } = await s.get('home/today');
     assert.equal(queue.total, counts.mine + counts.unassigned);
     assert.equal(queue.tickets.some((ticket) => bad.has(ticket.id)), false);
   }
@@ -180,7 +180,7 @@ test('rows that cannot be evaluated are listed last without a deadline and never
   assert.deepEqual(straddling, [...others.slice(0, 98), ...live]);
   // With nothing else to do, home still offers them.
   await s.db.prepare(`UPDATE tickets SET status = 'closed' WHERE id NOT IN (?,?,?,?,?,?)`).bind(...live).run();
-  const { queue } = await s.get('home/today?groupId=helpdesk');
+  const { queue } = await s.get('home/today');
   assert.deepEqual(queue.tickets.map((ticket) => [ticket.id, ticket.due]), live.map((id) => [id, undefined]));
   assert.equal(queue.overdue, 0);
 });

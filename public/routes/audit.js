@@ -172,15 +172,17 @@ function auditPanel(event) {
 export async function render() {
   const params = new URLSearchParams(state.params);
   const query = params.get('q') ?? '';
-  params.delete('id');
+  const apiParams = new URLSearchParams();
+  for (const key of ['from', 'to', 'q']) if (params.get(key)) apiParams.set(key, params.get(key));
   const signal = state.signal;
-  const data = await api('audit?' + params, { signal });
+  const data = await api('audit' + (apiParams.size ? '?' + apiParams : ''), { signal });
   if (state.signal.aborted) return null;
   const events = data.events ?? [];
   const id = state.params.get('id');
   if (id && !events.some(entry => entry.event_id === id)) {
-    params.set('id',id);
-    const match = await api('audit?' + params, { signal });
+    const matchParams = new URLSearchParams(apiParams);
+    matchParams.set('id', id);
+    const match = await api('audit?' + matchParams, { signal });
     if (signal.aborted) return null;
     if (match.events?.length) events.push(match.events[0]);
   }

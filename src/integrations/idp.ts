@@ -1,4 +1,6 @@
 import { cookieHeader } from '../cookies.js';
+import { checkEntrypointInput } from '../entrypoint-input.js';
+import type { Entrypoint } from '../entrypoints.js';
 import { field, HttpError, integer, invalid, json, jsonInput } from '../http.js';
 import { unauthenticated } from '../identity.js';
 import { activeActor, commit, committed, statement, type Context } from '../store.js';
@@ -91,7 +93,8 @@ export interface AssertionRow {
   consumed_at: string | null;
 }
 
-export async function idpExchange(request: Request, db: Db) {
+export async function idpExchange(request: Request, db: Db, entry?: Entrypoint) {
+  if (entry) await checkEntrypointInput(entry, request, new URL(request.url));
   const body = await jsonInput(request, ['assertion', 'nonce', 'redirectUri', 'audience']);
   const assertion = field(body.assertion, 'アサーション', 200);
   const nonce = field(body.nonce, 'nonce', 200, 8);
@@ -150,7 +153,7 @@ export async function idpExchange(request: Request, db: Db) {
   }, token, 28_800);
 }
 
-export async function idpReadSession(request: Request, db: Db) {
+export async function idpReadSession(request: Request, db: Db, entry?: Entrypoint) {
   const token = sessionToken(request);
   if (!token) throw unauthenticated();
   const tokenHash = await digest(token);
@@ -169,6 +172,7 @@ export async function idpReadSession(request: Request, db: Db) {
       .bind(nowIso(), tokenHash).run();
     throw unauthenticated();
   }
+  if (entry) await checkEntrypointInput(entry, request, new URL(request.url));
   return json({
     authenticated: true,
     ...localContract,
@@ -191,9 +195,10 @@ export async function idpReadSession(request: Request, db: Db) {
   });
 }
 
-export async function idpRevoke(request: Request, db: Db) {
+export async function idpRevoke(request: Request, db: Db, entry?: Entrypoint) {
   const token = sessionToken(request);
   if (!token) throw unauthenticated();
+  if (entry) await checkEntrypointInput(entry, request, new URL(request.url));
   const tokenHash = await digest(token);
   await db.prepare(`UPDATE integration_idp_sessions SET revoked_at = ?
     WHERE token_hash = ? AND revoked_at IS NULL`).bind(nowIso(), tokenHash).run();

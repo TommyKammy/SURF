@@ -329,6 +329,11 @@ export function rememberParsedRequestBody(request: Request, value: unknown) {
   PARSED_REQUEST_BODIES.set(request, value);
 }
 
+/** Return a previously parsed body, if the request body was consumed once. */
+export function recallParsedRequestBody(request: Request): unknown {
+  return PARSED_REQUEST_BODIES.get(request);
+}
+
 interface CollectedTarget {
   field: string;
   id: string;

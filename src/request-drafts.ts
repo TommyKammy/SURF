@@ -1,5 +1,6 @@
 import { admitCase, clock, live, reserved, rejected, emptyLookup } from './external-intake.js';
 import type { Company, DraftPolicy } from './company.js';
+import { checkEntrypointInput } from './entrypoint-input.js';
 import { findEntrypoint } from './entrypoints.js';
 import { authenticateExternal } from './external-auth.js';
 import { caseQuery, externalReference, ingressKeys, permits, type Grant } from './external-contract.js';
@@ -184,13 +185,17 @@ export async function externalDrafts(db:D1DatabaseSession,company:Company,reques
     const policy=company.requestDrafts?.find(p=>p.client===grant.client);
     if (!policy || !permits(grant,scope,company.id,null,Date.now())) forbidden();
     const url=new URL(request.url);
+    const entry=findEntrypoint(request.method, url.pathname);
     if (scope==='draft.create') {
-      if (id || url.search) forbidden();
-      if (!findEntrypoint(request.method, url.pathname)) missing();
+      if (id) forbidden();
+      if (entry) await checkEntrypointInput(entry, request, url);
+      if (url.search) forbidden();
+      if (!entry) missing();
       return await create(db,company,grant,policy,request,correlation);
     }
     if (request.method!=='GET') forbidden();
-    if (!findEntrypoint(request.method, url.pathname)) missing();
+    if (!entry) missing();
+    await checkEntrypointInput(entry, request, url);
     if (scope==='catalog.read') {
       if (id!==policy.itemId || url.search) missing();
       return await catalog(db,company,grant,policy,correlation);

@@ -368,7 +368,7 @@ test('human reasons are kept in business records and never in the audit stream',
     const ticketId = await createTicket(s, s.requester, '作業票の監査確認');
     const summaryMarker = marker('work-summary');
     const created = await postOk(s, `tickets/${ticketId}/work-jobs`, s.agent, {
-      kind: 'local_notice', summary: summaryMarker, payload: { note: '確認' },
+      kind: 'local_notice', summary: summaryMarker, payload: {},
     });
     const jobId = created.job.id;
     const approveMarker = marker('work-approve');

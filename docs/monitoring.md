@@ -87,7 +87,7 @@ SURF は、稼働の確認と監視の指標を HTTP で返します。監視と
    - 認証は要りません。応答コードが `200` で、本文の JSON が `{"status":"ok"}` なら正常です。
    - `200` 以外、本文が違う、つながらない、時間切れの時は異常です。3 回続けて異常なら通知し、5 回続けて正常なら復旧とします。
 2. `GET <SURF の URL>/api/v1/monitoring/status`
-   - ヘッダーに `Authorization: Bearer <監視の鍵>` と `x-surf-runner-company: <会社ID>` を付けます。照会パラメーターは付けません。
+   - ヘッダーに `Authorization: Bearer <監視の鍵>` と `x-surf-runner-company: <会社ID>` を付けます。照会パラメーターは付けません。定義外のクエリ名を付けると 400（`INVALID_INPUT`）になり、`access_events.reason_code='UNDEFINED_INPUT'` を記録します。
    - 応答の JSON を「監視の指標」の表に従って読みます。時刻は応答の `now` との差にし、監視ツールの時計を使いません。`null` は 0 秒とし、定時の処理の `lastSucceededAt` が `null` の時は「一度も成功していない」と分かるようにします。
    - 3 回続けて読めない時は異常、5 回続けて読めた時は復旧とします。SURF が止まっている時の異常は health の側で検知します。
 

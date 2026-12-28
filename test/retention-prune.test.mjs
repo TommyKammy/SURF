@@ -16,7 +16,8 @@ import { BackupError } from '../local/backup-common.mjs';
 import { PRUNE_RESIDUE_MARKER } from '../local/prune-common.mjs';
 
 const DAY = 86_400_000;
-const NOW = Date.UTC(2026, 11, 27, 3, 0, 0);
+// The CLI runs use the real clock, so a fixed date would stop being "now".
+const NOW = Date.now();
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 async function workDir(t, prefix) {

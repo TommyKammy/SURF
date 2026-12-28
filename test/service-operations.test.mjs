@@ -340,7 +340,7 @@ test('reuses requester reply pending release, SLA resume, SLA scan and delivery 
 
 test('runs approved work jobs and support proposals through the mounted operations router', async () => {
   const job = await json(await call(`tickets/${fallbackTicketId}/work-jobs`, agent, {
-    kind: 'local_notice', summary: '統合確認のローカル模擬通知', payload: { note: 'local only' },
+    kind: 'local_notice', summary: '統合確認のローカル模擬通知', payload: {},
   }));
   const jobId = job.targetId;
   assert.equal(job.job.state, 'pending_approval');
@@ -420,7 +420,7 @@ test('empty scheduler ticks add no audit/outbox and restart resumes queued work 
   assert.equal(work.response.status, 201);
   const workTicketId = (await json(work.response)).targetId;
   const job = await json(await call(`tickets/${workTicketId}/work-jobs`, agent, {
-    kind: 'local_notice', summary: '再起動後の単一実行確認', payload: { note: 'restart' },
+    kind: 'local_notice', summary: '再起動後の単一実行確認', payload: {},
   }));
   const approvedJob = await json(await call(`work-jobs/${job.targetId}/approve`, admin, {
     version: job.job.version, decision: 'approve', reason: '再起動前の独立承認',

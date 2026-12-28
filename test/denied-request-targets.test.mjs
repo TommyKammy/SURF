@@ -475,9 +475,12 @@ test('malformed values, free-text, containers and deep nesting never enter acces
   for (const body of variants) {
     const response = await app.call('users', requester, body, 'POST');
     const data = await response.json();
-    assert.equal(response.status, 403, JSON.stringify(data));
+    assert.equal(response.status, 400, JSON.stringify(data));
+    assert.equal(data.code, 'INVALID_INPUT');
+    assert.equal(data.message, '入力項目を確認してください。');
     const row = await app.event(data.correlationId);
     assert.ok(row);
+    assert.equal(row.reason_code, 'UNDEFINED_INPUT');
     const serialized = JSON.stringify(row);
     for (const marker of markers.slice(0, 9)) assert.equal(serialized.includes(marker), false, marker);
     const actual = targets(row);
@@ -497,9 +500,11 @@ test('malformed values, free-text, containers and deep nesting never enter acces
   for (const raw of [literalRaw, valuesRaw]) {
     const response = await app.call('users', requester, undefined, 'POST', { rawBody: raw });
     const data = await response.json();
-    assert.equal(response.status, 403, JSON.stringify(data));
+    assert.equal(response.status, 400, JSON.stringify(data));
+    assert.equal(data.code, 'INVALID_INPUT');
     const row = await app.event(data.correlationId);
     assert.ok(row);
+    assert.equal(row.reason_code, 'UNDEFINED_INPUT');
     const rowJson = JSON.stringify(row);
     assert.equal(rowJson.includes(prototypeMarker), false);
     assert.equal(rowJson.includes('__proto__'), false);
@@ -517,9 +522,11 @@ test('malformed values, free-text, containers and deep nesting never enter acces
   deepBody.policyLinks = [{ id: GOOD_UUID }];
   const deepResponse = await app.call('users', requester, deepBody, 'POST');
   const deepData = await deepResponse.json();
-  assert.equal(deepResponse.status, 403);
+  assert.equal(deepResponse.status, 400);
+  assert.equal(deepData.code, 'INVALID_INPUT');
   const deepRow = await app.event(deepData.correlationId);
   assert.ok(deepRow);
+  assert.equal(deepRow.reason_code, 'UNDEFINED_INPUT');
   assert.equal(JSON.stringify(deepRow).includes(DEEP_UUID), false);
   assert.ok(targets(deepRow).some((entry) => entry.field === 'id' && entry.id === GOOD_UUID));
 
@@ -536,9 +543,11 @@ test('malformed values, free-text, containers and deep nesting never enter acces
   };
   const containerResponse = await app.call('users', requester, containerBody, 'POST');
   const containerData = await containerResponse.json();
-  assert.equal(containerResponse.status, 403);
+  assert.equal(containerResponse.status, 400);
+  assert.equal(containerData.code, 'INVALID_INPUT');
   const containerRow = await app.event(containerData.correlationId);
   assert.ok(containerRow);
+  assert.equal(containerRow.reason_code, 'UNDEFINED_INPUT');
   const containerTargets = targets(containerRow);
   assert.equal(containerTargets.some((entry) => entry.id === skippedUUID), false);
   assert.ok(containerTargets.some((entry) => entry.field === 'group_id' && entry.id === 'helpdesk'));
@@ -551,9 +560,12 @@ test('malformed values, free-text, containers and deep nesting never enter acces
   query.append('targetId', GOOD_UUID);
   const queryResponse = await app.call('audit?' + query.toString(), requester);
   const queryData = await queryResponse.json();
-  assert.equal(queryResponse.status, 403, JSON.stringify(queryData));
+  assert.equal(queryResponse.status, 400, JSON.stringify(queryData));
+  assert.equal(queryData.code, 'INVALID_INPUT');
+  assert.equal(queryData.message, '入力項目を確認してください。');
   const queryRow = await app.event(queryData.correlationId);
   assert.ok(queryRow);
+  assert.equal(queryRow.reason_code, 'UNDEFINED_INPUT');
   assert.equal(JSON.stringify(queryRow).includes('MARKER_NAME_山田 太郎'), false);
   assert.ok(targets(queryRow).some((entry) => entry.field === 'targetId' && entry.id === GOOD_UUID));
 
@@ -561,9 +573,11 @@ test('malformed values, free-text, containers and deep nesting never enter acces
   const splitResponse = await app.call(
     `changes/conflicts?assetIds=${CHECK_UUID},${GOOD_UUID}&label=network,access`, requester);
   const splitData = await splitResponse.json();
-  assert.equal(splitResponse.status, 403, JSON.stringify(splitData));
+  assert.equal(splitResponse.status, 400, JSON.stringify(splitData));
+  assert.equal(splitData.code, 'INVALID_INPUT');
   const splitRow = await app.event(splitData.correlationId);
   assert.ok(splitRow);
+  assert.equal(splitRow.reason_code, 'UNDEFINED_INPUT');
   const splitTargets = targets(splitRow);
   assert.ok(splitTargets.filter((entry) => entry.field === 'assetIds').length === 2);
   assert.ok(splitTargets.filter((entry) => entry.field === 'label').length === 2);
@@ -594,10 +608,9 @@ test('unread body limits, content types, malformed JSON, already-read bodies and
     groupId: 'helpdesk', pad: 'x'.repeat(60 * 1024),
   }, 'POST');
   const loggedInLargeData = await loggedInLarge.json();
-  assert.equal(loggedInLarge.status, 403);
-  const loggedInLargeRow = await app.event(loggedInLargeData.correlationId);
-  assert.ok(loggedInLargeRow);
-  assert.ok(targets(loggedInLargeRow).some((entry) => entry.field === 'groupId' && entry.id === 'helpdesk'));
+  assert.equal(loggedInLarge.status, 413);
+  assert.equal(loggedInLargeData.code, 'BODY_TOO_LARGE');
+  assert.equal(await app.event(loggedInLargeData.correlationId), null);
 
   const badJson = await app.call('tickets', null, undefined, 'POST', { rawBody: '{not-json' });
   const badJsonData = await badJson.json();
@@ -655,7 +668,7 @@ test('unread body limits, content types, malformed JSON, already-read bodies and
   assert.ok(targets(staleRow).some((entry) => entry.field === 'groupId' && entry.id === 'helpdesk'));
   assert.ok(targets(staleRow).some((entry) => entry.field === 'assigneeId' && entry.id === 'agent'));
 
-  // Key validation still returns 400 and does not add a new access_events row.
+  // Key validation returns 400 and records the undefined input with its target.
   const before = await app.countEvents();
   const badKey = await app.call('requests', requester, {
     itemId: 'pc-loan', revision: 1, answers: {}, onBehalfOf: 'requester', extraKey: 'x',
@@ -663,8 +676,12 @@ test('unread body limits, content types, malformed JSON, already-read bodies and
   const badKeyData = await badKey.json();
   assert.equal(badKey.status, 400);
   assert.equal(badKeyData.code, 'INVALID_INPUT');
-  assert.equal(await app.countEvents(), before);
-  assert.equal(await app.event(badKeyData.correlationId), null);
+  assert.equal(badKeyData.message, '入力項目を確認してください。');
+  assert.equal(await app.countEvents(), before + 1);
+  const badKeyRow = await app.event(badKeyData.correlationId);
+  assert.ok(badKeyRow);
+  assert.equal(badKeyRow.reason_code, 'UNDEFINED_INPUT');
+  assert.ok(targets(badKeyRow).some((entry) => entry.field === 'itemId' && entry.id === 'pc-loan'));
 });
 
 test('audit write failure keeps the rejection response and leaves business data unchanged', async (t) => {
@@ -682,7 +699,7 @@ test('audit write failure keeps the rejection response and leaves business data 
     BEGIN SELECT RAISE(ABORT, 'AUDIT_WRITE_BLOCKED'); END`).run();
   const eventsBefore = await app.countEvents();
 
-  const missing = await app.call(`tickets/${PLATFORM_TICKET}?groupId=helpdesk`, agent);
+  const missing = await app.call(`tickets/${PLATFORM_TICKET}`, agent);
   const missingData = await missing.json();
   assert.equal(missing.status, 404);
   assert.equal(missingData.code, 'NOT_FOUND');
@@ -723,13 +740,18 @@ test('a rejection is still recorded without targets when the targets cannot be s
   assert.equal(row.request_targets, null);
 });
 
-test('one audit row is bounded even when a large unread body names many IDs', async (t) => {
+test('one audit row is bounded even when a large accepted-limit body names many IDs', async (t) => {
   const app = await launch(t);
-  const requester = await app.login('requester');
+  const admin = await app.login('admin');
   const memberIds = Array.from({ length: 30_000 }, (_, index) =>
     `${index.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`);
-  const { row } = await app.rejection(
-    await app.call('users', requester, { conflictIds: memberIds, groupId: 'helpdesk' }), 403);
+  const response = await app.call('policies', admin, { conflictIds: memberIds }, 'POST');
+  const data = await response.json();
+  assert.equal(response.status, 400);
+  assert.equal(data.code, 'INVALID_INPUT');
+  const row = await app.event(data.correlationId);
+  assert.ok(row);
+  assert.equal(row.reason_code, 'UNDEFINED_INPUT');
   assert.equal(targets(row).length, 2000);
   assert.deepEqual(targets(row)[0], { field: 'conflictIds', id: memberIds[0] });
 });
@@ -737,9 +759,9 @@ test('one audit row is bounded even when a large unread body names many IDs', as
 test('rejection status, body and headers stay unchanged when targets are present', async (t) => {
   const app = await launch(t);
   const agent = await app.login('agent');
-  const without = await app.call(`tickets/${PLATFORM_TICKET}`, agent);
+  const without = await app.call('tickets?queue=group&groupId=platform', agent);
   const withTargets = await app.call(
-    `tickets/${PLATFORM_TICKET}?groupId=helpdesk&assetIds=${CHECK_UUID}`, agent);
+    'tickets?queue=group&groupId=platform&label=network', agent);
   const withoutBody = await without.clone().json();
   const withBody = await withTargets.clone().json();
   const strip = ({ correlationId, ...rest }) => rest;
@@ -749,10 +771,10 @@ test('rejection status, body and headers stay unchanged when targets are present
     [...without.headers].sort(([a], [b]) => a.localeCompare(b)),
     [...withTargets.headers].sort(([a], [b]) => a.localeCompare(b)),
   );
-  assert.ok(targets(await app.event(withBody.correlationId)).some((entry) => entry.field === 'groupId' && entry.id === 'helpdesk'));
+  assert.ok(targets(await app.event(withBody.correlationId)).some((entry) => entry.field === 'label' && entry.id === 'network'));
 
-  const anonymousWithout = await app.call(`tickets/${PLATFORM_TICKET}`, null);
-  const anonymousWith = await app.call(`tickets/${PLATFORM_TICKET}?groupId=helpdesk`, null);
+  const anonymousWithout = await app.call('tickets?groupId=helpdesk', null);
+  const anonymousWith = await app.call('tickets?groupId=helpdesk&label=network', null);
   const anonymousWithoutBody = await anonymousWithout.clone().json();
   const anonymousWithBody = await anonymousWith.clone().json();
   assert.equal(anonymousWithout.status, anonymousWith.status);

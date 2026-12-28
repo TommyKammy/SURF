@@ -22,11 +22,12 @@ export async function site(t, id, config = {}, persist = false) {
   function call(path, cookie, body, method = body ? 'POST' : 'GET', key = crypto.randomUUID()) {
     const headers = { origin };
     if (cookie) headers.cookie = cookie;
-    if (body) {
+    const hasBody = body !== undefined && body !== null;
+    if (hasBody) {
       headers['content-type'] = 'application/json';
       headers['idempotency-key'] = key;
     }
-    return fetch(origin + '/api/v1/' + path, { method, headers, body: JSON.stringify(body) });
+    return fetch(origin + '/api/v1/' + path, { method, headers, body: hasBody ? JSON.stringify(body) : undefined });
   }
   async function login(persona) {
     const response = await call('local/login', null, { persona });

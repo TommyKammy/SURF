@@ -1,5 +1,6 @@
 import { admitCase, clock, run, live, reserved, rejected, emptyLookup } from './external-intake.js';
 import { ticketParticipant, type Company } from './company.js';
+import { checkEntrypointInput } from './entrypoint-input.js';
 import { findEntrypoint } from './entrypoints.js';
 import { authenticateExternal } from './external-auth.js';
 import { caseQuery, externalReference, ingressKeys, permits, type Grant } from './external-contract.js';
@@ -171,9 +172,12 @@ export async function externalProposals(db:D1DatabaseSession,company:Company,req
   try {
     await admitCase(db,company,grant,client.perMinute,correlation);
     const url = new URL(request.url);
-    if ((create ? id || url.search : request.method!=='GET') ||
+    if ((create ? id : request.method!=='GET') ||
       !permits(grant,create?'proposal.create':'proposal.read',company.id,null,Date.now())) forbidden();
-    if (!findEntrypoint(request.method, url.pathname)) missing();
+    const entry = findEntrypoint(request.method, url.pathname);
+    if (!entry) missing();
+    await checkEntrypointInput(entry, request, url);
+    if (create && url.search) forbidden();
     return create ? await submitProposal(db,company,grant,request,correlation)
       : await lookup(db,company,grant,url,correlation,id);
   } catch (err) {
