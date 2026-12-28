@@ -1,3 +1,4 @@
+import { cookieHeader } from './cookies.js';
 import { HttpError, json, missing } from './http.js';
 import type { Company, OidcConfig } from './company.js';
 
@@ -442,16 +443,26 @@ function sessionCookieName(companyId: string) {
   return `surf_session_${companyId}`;
 }
 
-function syncCookieName(companyId: string) {
+export function syncCookieName(companyId: string) {
   return `surf_sso_sync_${companyId}`;
 }
 
 function txCookie(companyId: string, value: string, maxAge: number) {
-  return `${txCookieName(companyId)}=${value}; Path=/api/v1/auth/sso; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`;
+  return cookieHeader({
+    name: txCookieName(companyId), value, path: '/api/v1/auth/sso', sameSite: 'Lax', maxAge,
+  });
 }
 
 function sessionCookie(companyId: string, value: string, maxAge: number) {
-  return `${sessionCookieName(companyId)}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
+  return cookieHeader({
+    name: sessionCookieName(companyId), value, path: '/', sameSite: 'Strict', maxAge,
+  });
+}
+
+function syncCookie(companyId: string, value: string, maxAge: number) {
+  return cookieHeader({
+    name: syncCookieName(companyId), value, path: '/', sameSite: 'Strict', maxAge,
+  });
 }
 
 function parseReturnTo(url: URL) {
@@ -573,7 +584,7 @@ async function callbackFlow(request: Request, db: D1DatabaseSession, company: Co
     });
     response.headers.append('set-cookie', sessionCookie(company.id, token, 28800));
     response.headers.append('set-cookie', clearTx);
-    response.headers.append('set-cookie', `${syncCookieName(company.id)}=1; Path=/; SameSite=Strict; Max-Age=60`);
+    response.headers.append('set-cookie', syncCookie(company.id, '1', 60));
     return response;
   } catch (error) {
     if (error instanceof HttpError) return fail(error);
@@ -628,6 +639,6 @@ export async function oidcLogout(db: D1DatabaseSession, company: Company, sessio
   }
   const response = oidcJson({ ok: true, endSessionUrl }, 200);
   response.headers.append('set-cookie', sessionCookie(company.id, '', 0));
-  response.headers.append('set-cookie', `${syncCookieName(company.id)}=; Path=/; SameSite=Strict; Max-Age=0`);
+  response.headers.append('set-cookie', syncCookie(company.id, '', 0));
   return response;
 }

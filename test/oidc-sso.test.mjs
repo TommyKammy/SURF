@@ -445,8 +445,8 @@ test('locked Okta OIDC login issues a scoped session, audits it and keeps local 
   assert.match(txClear, /Path=\/api\/v1\/auth\/sso/);
   assert.match(txClear, /SameSite=Lax/);
   const syncCookie = cookieHeader(result.callbackResponse, 'surf_sso_sync_alpha');
-  assert.equal(syncCookie, 'surf_sso_sync_alpha=1; Path=/; SameSite=Strict; Max-Age=60');
-  assert.doesNotMatch(syncCookie, /HttpOnly/);
+  assert.equal(syncCookie, 'surf_sso_sync_alpha=1; Path=/; HttpOnly; SameSite=Strict; Max-Age=60');
+  assert.match(syncCookie, /HttpOnly/);
 
   const me = await ok(await app.call('me', session));
   assert.equal(me.user.id, 'alice');
@@ -469,7 +469,7 @@ test('locked Okta OIDC login issues a scoped session, audits it and keeps local 
   assert.equal(logout.status, 200);
   const logoutBody = await logout.json();
   assert.deepEqual(logoutBody, { ok: true, endSessionUrl: stub.issuer + '/logout' });
-  assert.equal(cookieHeader(logout, 'surf_sso_sync_alpha'), 'surf_sso_sync_alpha=; Path=/; SameSite=Strict; Max-Age=0');
+  assert.equal(cookieHeader(logout, 'surf_sso_sync_alpha'), 'surf_sso_sync_alpha=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
   const logoutAudit = await app.db.prepare("SELECT actor_id,action,reason_code FROM access_events WHERE action='oidc.logout'").first();
   assert.deepEqual(logoutAudit, { actor_id: 'alice', action: 'oidc.logout', reason_code: 'OK' });
   assert.match(cookieHeader(logout, 'surf_session_alpha'), /Max-Age=0/);

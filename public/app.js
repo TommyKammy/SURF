@@ -158,15 +158,9 @@ async function loadSession() {
   state.loadingSession = true;
   const signal = state.signal;
   try {
-    let session = await api('me', { signal });
+    const session = await api('me', { signal });
     if (signal.aborted) return;
-    const syncCookie = session.user?.auth_method === 'oidc' && session.user.company ? `surf_sso_sync_${session.user.company}` : '';
-    if (syncCookie && document.cookie.split('; ').includes(`${syncCookie}=1`)) {
-      document.cookie = `${syncCookie}=; Path=/; Max-Age=0; SameSite=Strict`;
-      channel.postMessage('session-changed');
-      session = await api('me', { signal });
-      if (signal.aborted) return;
-    }
+    if (session.session_changed) channel.postMessage('session-changed');
     state.user = session.user;
     // Session boundary: load before render() replaces state.signal (reset()
     // would abort a deferred load and could hide auditor links).
