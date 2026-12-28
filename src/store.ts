@@ -113,6 +113,32 @@ function receiptResult(receipt: Receipt) {
   return { operationId: receipt.operation_id, targetId: receipt.target_id, replay: true };
 }
 
+/** The current request principal condition, shared by commit() and export records. */
+export function principalCondition(ctx: Context): { sql: string; args: Value[] } {
+  if (ctx.scheduler) {
+    return {
+      sql: `SELECT 1 FROM surf_company c JOIN users su ON su.id = 'system-scheduler'
+        WHERE c.singleton = 1 AND c.company = ? AND c.run = ? AND ? > CAST(unixepoch('subsec') * 1000 AS INTEGER)`,
+      args: [ctx.company?.id ?? '', ctx.company?.run ?? '', ctx.scheduler.expiresAt],
+    };
+  }
+  if (ctx.chat) {
+    return {
+      sql: `SELECT 1 FROM delivery_destinations d JOIN users viewer ON viewer.id = d.user_id
+        JOIN integration_connections c ON c.source = d.channel AND c.status = 'available'
+        WHERE d.channel = ? AND d.address = ? AND d.active = 1 AND d.user_id = ?
+        AND viewer.active = 1 AND viewer.authz_version = ?`,
+      args: [ctx.chat.source, ctx.chat.address, ctx.actor.id, ctx.actor.authz_version],
+    };
+  }
+  return {
+    sql: `SELECT 1 FROM local_sessions s JOIN users viewer ON viewer.id = s.user_id
+      WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
+      AND viewer.active = 1 AND viewer.authz_version = ?`,
+    args: [ctx.session, ctx.actor.id, ctx.actor.authz_version],
+  };
+}
+
 // A replay is resolved before state-dependent validation so a retried create or
 // update still succeeds after its first attempt changed the underlying rows.
 // The legacy hash keeps receipts written before generated target IDs were
@@ -156,29 +182,14 @@ export async function commit(ctx: Context, command: {
   const hash = await requestHash(command.action, command.input);
   const event = crypto.randomUUID();
   const now = command.now ?? new Date().toISOString();
-  const principal = ctx.scheduler
-    ? `SELECT 1 FROM surf_company c JOIN users su ON su.id = 'system-scheduler'
-      WHERE c.singleton = 1 AND c.company = ? AND c.run = ? AND ? > CAST(unixepoch('subsec') * 1000 AS INTEGER)`
-    : ctx.chat
-      ? `SELECT 1 FROM delivery_destinations d JOIN users viewer ON viewer.id = d.user_id
-        JOIN integration_connections c ON c.source = d.channel AND c.status = 'available'
-        WHERE d.channel = ? AND d.address = ? AND d.active = 1 AND d.user_id = ?
-        AND viewer.active = 1 AND viewer.authz_version = ?`
-      : `SELECT 1 FROM local_sessions s JOIN users viewer ON viewer.id = s.user_id
-        WHERE s.token = ? AND s.user_id = ? AND s.expires_at > unixepoch()
-        AND viewer.active = 1 AND viewer.authz_version = ?`;
-  const principalArgs: Value[] = ctx.scheduler
-    ? [ctx.company?.id ?? '', ctx.company?.run ?? '', ctx.scheduler.expiresAt]
-    : ctx.chat
-      ? [ctx.chat.source, ctx.chat.address, ctx.actor.id, ctx.actor.authz_version]
-      : [ctx.session, ctx.actor.id, ctx.actor.authz_version];
+  const principal = principalCondition(ctx);
   const audit = statement(ctx, `INSERT INTO operations
     (event_id, actor_id, operation_id, action, target_id, request_hash, correlation_id, occurred_at, detail)
     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ${command.detail ?? "'{}'"}
-    WHERE EXISTS (${command.gate}) AND EXISTS (${principal})
+    WHERE EXISTS (${command.gate}) AND EXISTS (${principal.sql})
     ON CONFLICT(actor_id, operation_id) DO NOTHING`,
   event, ctx.actor.id, operation, command.action, command.target, hash, ctx.correlation, now,
-  ...(command.detailArgs ?? []), ...command.gateArgs, ...principalArgs);
+  ...(command.detailArgs ?? []), ...command.gateArgs, ...principal.args);
 
   // Read the actor's row in the same batch as the write. Re-reading in a
   // separate query afterward could miss a later permission change and keep

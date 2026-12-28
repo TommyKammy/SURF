@@ -45,8 +45,8 @@ test('policy submission is private, idempotent and bound to a named second revie
   assert.equal((await api('requester',path)).source,null);
   assert.equal((await request('agent',path+'/original')).status,404);
   assert.equal((await api('agent','policies?view=review')).items.length,0);
-  const logs=await db.prepare("SELECT action,detail FROM operations WHERE action LIKE 'policy.%'").all();
-  assert.equal(logs.results.length,2);
+  const logs=await db.prepare("SELECT action,detail FROM operations WHERE action LIKE 'policy.%' ORDER BY action").all();
+  assert.deepEqual(logs.results.map(row=>row.action),['policy.approved','policy.original.download','policy.submit']);
   assert.doesNotMatch(JSON.stringify(logs),/IT セキュリティ標準書|貸与端末/);
   assert.doesNotMatch(JSON.stringify(await api('agent','articles?q=IT-001')),/IT セキュリティ標準書/);
 });

@@ -14,6 +14,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 - 対象の入口は、`src/entrypoints.ts` で URL のクエリ名の一覧（`query`）と JSON 本文の最上位の項目名の一覧（`body`）を持ちます。開発用ログインも対象です。
 - GET/HEAD の `body` は空です。添付ファイルのアップロードだけは本体を JSON として読まず `bytes` です。
 - 一覧にないクエリ名や本文の項目名を含む要求は、入口の確認で 400（`INVALID_INPUT`、`入力項目を確認してください。`）にし、`access_events.reason_code='UNDEFINED_INPUT'` に記録します。
+- `GET /api/v1/audit` の `kind` は `export`（書き出し）または `download`（ダウンロード）で、固定の操作の一覧に絞ります。それ以外の値は 400 にします。
 - 本文の項目の中がさらに項目に分かれる場合（申請の回答、自動化のルール、連携ジョブの `payload` など）は、その項目を扱う処理が、使える名前を決めて確かめます。決めていない名前が1つでもあれば、要求全体を 400 にします。応答に、送られた名前は入れません。
 - 権限によって使えるか変わる項目は、権限のない利用者に 403 を返し、`access_events.reason_code='FORBIDDEN'` に記録します。項目の一覧は下の「権限で変わる項目」にあります。
 - 本文の上限は既定 48 KiB、`POST /api/v1/policies` は 8 MiB、`POST /api/v1/asset-review/import` は 6 MiB、署名付きチャット Webhook は 64 KiB です。既定値と個別の上限は `src/input-limits.ts` にまとめています。壊れた JSON や上限超過の応答は既存の `jsonInput` と同じです。添付ファイルのアップロードはファイル本体の既存上限に従います。

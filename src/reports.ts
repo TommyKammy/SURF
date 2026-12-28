@@ -1,5 +1,6 @@
 import { reportCsv, type ReportLine } from './report-csv.js';
 import { choice, invalid, json, forbidden } from './http.js';
+import { exportAuditActions, recordExport, type ExportAuditKind } from './export-audit.js';
 import { redactAudit } from './audit-notes.js';
 import {
   auditorGrantFor, auditorLogWindow, auditTargetLink, recordAuditRead,
@@ -225,7 +226,26 @@ function summaryCsv(data: Awaited<ReturnType<typeof buildReport>>, from: string,
   for (const row of data.byCategory) add('カテゴリ', row.category, row.category, row);
   for (const row of data.byGroup) add('グループ', row.id, row.name, row);
   for (const row of data.byAssignee) add('担当者', row.id, row.name ?? '未割当', row);
-  return reportCsv('sla-summary', lines);
+  return { response: reportCsv('sla-summary', lines), rows: lines.length - 1 };
+}
+
+// Requested IDs are free input, so only IDs that exist are kept.
+async function recordReportExport(
+  ctx: Context, format: 'csv' | 'details', rowCount: number, window: { from: string; to: string },
+  category: string | null, group: string | null, assignee: string | null,
+) {
+  const known = await statement(ctx, `SELECT
+    EXISTS (SELECT 1 FROM support_groups WHERE id = ?) AS known_group,
+    EXISTS (SELECT 1 FROM users WHERE id = ?) AS known_assignee`, group, assignee)
+    .first<{ known_group: number; known_assignee: number }>();
+  await recordExport(ctx, {
+    action: 'report.export', target: format === 'csv' ? 'report:summary' : 'report:details',
+    detail: {
+      format, rows: rowCount, from: window.from, to: window.to, category,
+      ...(group === null || known?.known_group ? { groupId: group } : { unknownGroup: true }),
+      ...(assignee === null || known?.known_assignee ? { assigneeId: assignee } : { unknownAssignee: true }),
+    },
+  });
 }
 
 export async function report(ctx: Context) {
@@ -251,8 +271,16 @@ export async function report(ctx: Context) {
     from: window.from, to: window.to, bounded: window.bounded,
     groupId: selectedGroup, assigneeId: selectedAssignee, category, grant, details,
   });
-  if (details) return reportCsv('sla-details', details);
-  if (format === 'csv') return summaryCsv(data, window.from, String(data.filters.as_of));
+  if (details) {
+    const response = reportCsv('sla-details', details);
+    await recordReportExport(ctx, 'details', details.length - 1, window, category, selectedGroup, selectedAssignee);
+    return response;
+  }
+  if (format === 'csv') {
+    const csv = summaryCsv(data, window.from, String(data.filters.as_of));
+    await recordReportExport(ctx, 'csv', csv.rows, window, category, selectedGroup, selectedAssignee);
+    return csv.response;
+  }
   return json(data);
 }
 
@@ -513,7 +541,15 @@ export async function auditLog(ctx: Context) {
   const query = url.searchParams.get('q')?.trim() ?? '';
   const id = url.searchParams.get('id') ?? '';
   if (query.length > 128 || id.length > 128) return invalid('検索条件が長すぎます。');
-  await recordAuditRead(ctx, grant, { from: window.from, to: window.to, limit: 100, filtered:Boolean(query || id) });
+  const kindValue = url.searchParams.get('kind') ?? '';
+  const kind: ExportAuditKind | null = kindValue === 'export' || kindValue === 'download' ? kindValue : null;
+  if (kindValue !== '' && kind === null) return invalid('種類を確認してください。');
+  const kindActions = kind ? exportAuditActions[kind] : null;
+  const kindFilter = kindActions
+    ? `AND log.action IN (${kindActions.map((action) => `'${action}'`).join(', ')})` : '';
+  const searchTargetActions = [...exportAuditActions.export, ...exportAuditActions.download]
+    .map((action) => `'${action}'`).join(', ');
+  await recordAuditRead(ctx, grant, { from: window.from, to: window.to, limit: 100, filtered:Boolean(query || id || kind) });
   // Applied automation rules are listed beside the operations that caused
   // them, with "自動化" as the actor and the triggering event in the detail.
   const events = await rows<Row>(statement(ctx, `SELECT log.*,
@@ -570,7 +606,11 @@ export async function auditLog(ctx: Context) {
   AND (? = '' OR log.event_id = ?)
   AND (? = '' OR instr(lower(log.actor || char(10) || log.actor_id || char(10) || log.action || char(10) ||
     log.event_id || char(10) || log.target_id || char(10) || log.correlation_id || char(10) ||
-    coalesce(ticket.requester_id,req.requester_id,'') || char(10) || coalesce(step.delegated_from,'')), lower(?)) > 0)
+    coalesce(ticket.requester_id,req.requester_id,'') || char(10) || coalesce(step.delegated_from,'') || char(10) ||
+    coalesce(CASE WHEN log.action IN (${searchTargetActions})
+      THEN json_extract(CASE WHEN json_valid(log.detail) THEN log.detail ELSE '{}' END, '$.targetId') END,'')),
+    lower(?)) > 0)
+  ${kindFilter}
   ORDER BY log.occurred_at DESC,log.event_id DESC LIMIT 100`,
   window.from, window.to, window.from, window.to, window.from, window.to, window.from, window.to, window.from, window.to,
   ctx.actor.id, id, id, query, query));
