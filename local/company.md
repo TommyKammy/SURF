@@ -421,7 +421,7 @@ SURF_COMPANY_ID=alpha SURF_SCHEDULER_KEY_FILE=.local/scheduler/alpha.key \
 
 ### 監視と通知
 
-停止、エラーの増加、滞留を見張るには、`SURF_SCHEDULER` とセットで `SURF_MONITOR` を設定し、`local/monitor.mjs` を別に起動する。`local/start.mjs` からは起動しない。設定、しきい値、通知ごとの手順は [監視と通知](../docs/monitoring.md) を参照する。
+停止、エラーの増加、滞留を見張るには、`SURF_SCHEDULER` とセットで `SURF_MONITOR` を設定し、外部の監視ツールから `GET /api/v1/monitoring/status` を読む。`local/monitor.mjs` は開発や試験で使える任意の見本で、本番で使うことは求めない。設定、しきい値、Zabbix の設定例、通知ごとの手順は [監視と通知](../docs/monitoring.md) を参照する。
 
 ### 保持期間の設定
 
