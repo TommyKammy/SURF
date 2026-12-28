@@ -2,10 +2,10 @@
   "name": "nobita-core-element-local-vendor",
   "upstream": {
     "repository": "https://github.com/TommyKammy/Nobita",
-    "commit": "a834d3b4c73e804751e0531b3e4a947e0310b5f4",
+    "commit": "58eb31e06dc51e198a4ad2416c9128f37bb935e0",
     "packages": [
-      "@nobita/core@0.1.0",
-      "@nobita/element@0.1.0"
+      "@nobita/core@0.1.1",
+      "@nobita/element@0.1.1"
     ],
     "license": "MIT",
     "licenseFile": "vendor/nobita/LICENSE",
@@ -31,8 +31,8 @@
   },
   "artifact": {
     "path": "public/vendor/nobita/nobita.js",
-    "sha256": "f48cd8be28cb0ace759c69bebb35c20d6bd7d8f7777c22aeb3399ef196c19014",
-    "bytes": 453537,
+    "sha256": "96c4491b520dfadd1280fc72aec9f8321d40fe259db775211e2d944b3de8fb1a",
+    "bytes": 453599,
     "inputs": [
       "nobita-entry.ts",
       "upstream/packages/core/src/block-merge.ts",

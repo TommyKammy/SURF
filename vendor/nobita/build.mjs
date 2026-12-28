@@ -13,7 +13,7 @@ const cwd = path.resolve(here, '../..');
 const upstream = path.join(here, 'upstream');
 const outDir = path.join(cwd, 'public/vendor/nobita');
 const outfile = path.join(outDir, 'nobita.js');
-const commit = 'a834d3b4c73e804751e0531b3e4a947e0310b5f4';
+const commit = '58eb31e06dc51e198a4ad2416c9128f37bb935e0';
 const esbuildVersion = JSON.parse(
   await readFile(path.join(cwd, 'node_modules/esbuild/package.json'), 'utf8'),
 ).version;
@@ -68,7 +68,7 @@ const manifest = {
   upstream: {
     repository: 'https://github.com/TommyKammy/Nobita',
     commit,
-    packages: ['@nobita/core@0.1.0', '@nobita/element@0.1.0'],
+    packages: ['@nobita/core@0.1.1', '@nobita/element@0.1.1'],
     license: 'MIT',
     licenseFile: 'vendor/nobita/LICENSE',
     sourceSnapshot: 'vendor/nobita/upstream',

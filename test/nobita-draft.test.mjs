@@ -147,8 +147,16 @@ test('the local vendor is pinned to the requested MIT commit', async () => {
   const manifest = JSON.parse(await readFile(`${root}public/vendor/nobita/manifest.json`, 'utf8'));
   const license = await readFile(`${root}vendor/nobita/LICENSE`, 'utf8');
   const artifact = await readFile(`${root}public/vendor/nobita/nobita.js`);
+  const corePackage = JSON.parse(await readFile(`${root}vendor/nobita/upstream/packages/core/package.json`, 'utf8'));
+  const elementPackage = JSON.parse(await readFile(`${root}vendor/nobita/upstream/packages/element/package.json`, 'utf8'));
   const sha256 = createHash('sha256').update(artifact).digest('hex');
-  assert.equal(manifest.upstream.commit, 'a834d3b4c73e804751e0531b3e4a947e0310b5f4');
+  assert.equal(manifest.upstream.commit, '58eb31e06dc51e198a4ad2416c9128f37bb935e0');
+  assert.deepEqual(manifest.upstream.packages, [
+    '@nobita/core@0.1.1',
+    '@nobita/element@0.1.1',
+  ]);
+  assert.equal(corePackage.version, '0.1.1');
+  assert.equal(elementPackage.version, '0.1.1');
   assert.equal(manifest.upstream.license, 'MIT');
   assert.equal(manifest.artifact.sha256, sha256);
   assert.match(license, /MIT License/);
