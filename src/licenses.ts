@@ -8,7 +8,7 @@
 // exceed them. Seats held by inactive users are listed for reclaim and never
 // released automatically.
 
-import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
+import { conflict, deniedTarget, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, statement, type Context, type Value } from './store.js';
 
 const billings = ['monthly', 'annual'] as const;
@@ -281,7 +281,7 @@ const groupManageable = `EXISTS (SELECT 1 FROM support_groups target WHERE targe
 /** The license's group must be active and, for an agent, one of their own. */
 async function requireGroup(ctx: Context, groupId: string) {
   if (!(await groupsFor(ctx)).some((group) => group.id === groupId)) {
-    return invalid('担当グループは、有効で自分が所属するグループから選んでください。');
+    return deniedTarget('担当グループは、有効で自分が所属するグループから選んでください。');
   }
 }
 

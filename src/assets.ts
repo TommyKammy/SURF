@@ -1,6 +1,7 @@
 import {
-  choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid,
+  choice, conflict, deniedTarget, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid,
 } from './http.js';
+import type { AuditTarget } from './access-audit.js';
 import {
   activeActor, commit, committed, manageAsset, rows, statement, visibleAsset, visibleAssetAs,
   visibleTicket, visibleTicketAs, type Context, type Value,
@@ -1164,7 +1165,11 @@ interface PreparedImport {
   mapping: Partial<Record<ImportField, number>>;
   header: string[] | null;
   summary: { total: number; valid: number; invalid: number; create: number; update: number; unchanged: number };
+  deniedTargets: AuditTarget[];
+  denied: boolean;
 }
+
+const groupDeniedMessage = '担当グループは、有効で自分が管理できるグループを指定してください。';
 
 export function parseCsv(source: string) {
   // Spreadsheet exports often start with a UTF-8 BOM; it is not part of the
@@ -1375,7 +1380,7 @@ async function prepareImport(ctx: Context, body: Record<string, unknown>): Promi
   if (defaultGroupId !== null) {
     const group = groupById.get(defaultGroupId.toLowerCase());
     if (!group || !group.active || !manageable.has(group.id)) {
-      return invalid('既定の担当グループを確認してください。');
+      return deniedTarget('既定の担当グループを確認してください。');
     }
     defaultGroupId = group.id;
   }
@@ -1388,6 +1393,15 @@ async function prepareImport(ctx: Context, body: Record<string, unknown>): Promi
     userByName.set(key, list);
   }
   const existing = new Map(existingRows.map((row) => [row.asset_tag.toLowerCase(), row]));
+  const deniedTargets: AuditTarget[] = [];
+  const seenDenied = new Set<string>();
+  let denied = false;
+  const deny = (field: string, id: string, kind: AuditTarget['kind']) => {
+    const key = `${field}\u0000${id}`;
+    if (seenDenied.has(key)) return;
+    seenDenied.add(key);
+    deniedTargets.push({ field, id, kind });
+  };
 
   for (const row of parsed) {
     if (row.errors.length) {
@@ -1408,15 +1422,22 @@ async function prepareImport(ctx: Context, body: Record<string, unknown>): Promi
     }
     const desiredGroup = desiredGroupId ? groupById.get(desiredGroupId.toLowerCase()) : null;
     if (!desiredGroup) {
-      row.errors.push({ field: 'groupId', message: '担当グループを指定してください。' });
-    } else if (!desiredGroup.active) {
-      row.errors.push({ field: 'groupId', message: 'この担当グループは無効です。' });
-    } else if (!manageable.has(desiredGroup.id)) {
-      row.errors.push({ field: 'groupId', message: 'この担当グループに変更する権限がありません。' });
+      if (row.groupCell) {
+        row.errors.push({ field: 'groupId', message: groupDeniedMessage });
+        denied = true;
+      } else {
+        row.errors.push({ field: 'groupId', message: '担当グループを指定してください。' });
+      }
+    } else if (!desiredGroup.active || !manageable.has(desiredGroup.id)) {
+      row.errors.push({ field: 'groupId', message: groupDeniedMessage });
+      denied = true;
+      deny('groupId', desiredGroup.id, 'support_groups');
     }
     row.groupId = desiredGroup?.id ?? null;
     if (current && !current.can_manage) {
       row.errors.push({ field: 'assetTag', message: 'この資産IDは更新できません。' });
+      denied = true;
+      deny('assetId', current.id, 'uuid');
     }
 
     if (ctx.company && (current?.category==='device' || row.category==='device') &&
@@ -1511,7 +1532,7 @@ async function prepareImport(ctx: Context, body: Record<string, unknown>): Promi
     update: parsed.filter((row) => row.action === 'update').length,
     unchanged: parsed.filter((row) => row.action === 'unchanged').length,
   };
-  return { rows: parsed, writeRows, mapping, header, summary };
+  return { rows: parsed, writeRows, mapping, header, summary, deniedTargets, denied };
 }
 
 function publicImport(prepared: PreparedImport) {
@@ -1529,7 +1550,12 @@ function publicImport(prepared: PreparedImport) {
 export async function assetImportPreview(ctx: Context) {
   if (ctx.actor.role === 'requester') return forbidden();
   const body = await jsonInput(ctx.request, ['csv', 'hasHeader', 'mapping', 'defaultGroupId']);
-  return json(publicImport(await prepareImport(ctx, body)));
+  const prepared = await prepareImport(ctx, body);
+  if (prepared.denied) {
+    ctx.auditTargets = [...(ctx.auditTargets ?? []), ...prepared.deniedTargets];
+    ctx.auditDeniedTargets = true;
+  }
+  return json(publicImport(prepared));
 }
 
 async function digest(value: string) {
@@ -1605,6 +1631,10 @@ export async function assetImport(ctx: Context) {
     });
   }
   if (prepared.summary.valid === 0) {
+    if (prepared.denied) {
+      ctx.auditTargets = [...(ctx.auditTargets ?? []), ...prepared.deniedTargets];
+      return deniedTarget('取り込める行がありません。プレビューで不正な行を修正してください。');
+    }
     return invalid('取り込める行がありません。プレビューで不正な行を修正してください。');
   }
   const hashReceipt = await digest(String(body.csv));
@@ -1742,6 +1772,10 @@ export async function assetImport(ctx: Context) {
     const detail = stored ? receiptDetail(stored) : {};
     const summary = summaryFromDetail(detail) ?? prepared.summary;
     return json({ ...result, summary, skipped: summary.invalid });
+  }
+  if (prepared.denied) {
+    ctx.auditTargets = [...(ctx.auditTargets ?? []), ...prepared.deniedTargets];
+    ctx.auditDeniedTargets = true;
   }
   return json({ ...result, summary: prepared.summary, skipped: prepared.summary.invalid });
 }

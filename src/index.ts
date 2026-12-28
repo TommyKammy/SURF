@@ -35,7 +35,7 @@ import { departmentCreate, departmentList, departmentRead, departmentUpdate, dir
   groupCreate, groupImpact, groupList, groupRead, groupUpdate, localAccounts, meLanguage, meProfile,
   meRead, meUpdate, userCreate, userIdentityUpdate, userImpact, userList, userRead, userUpdate } from './directory.js';
 import { auditorGrantFor, auditorReadOnlyGate, governanceRoute } from './governance.js';
-import { choice, forbidden, HttpError, json, jsonInput, missing, uuid, field, UndefinedInputError } from './http.js';
+import { choice, DeniedTargetError, forbidden, HttpError, json, jsonInput, missing, uuid, field, UndefinedInputError } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
 import { withReadReview, decideReadReview } from './request-read-holds.js';
 import { externalCases } from './external-cases.js';
@@ -473,6 +473,17 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
       if (execution) execution.waitUntil(postIntake());
       else await postIntake();
     }
+    if (ctx.auditDeniedTargets) {
+      const access = describeAccess(request.method, url.pathname);
+      const target = ctx.auditTargetId;
+      await recordRejectedAccess({
+        db, correlation, actorId: actor.id, action: access.action,
+        operation: access.operation, request, reasonCode: 'TARGET_NOT_ALLOWED',
+        targetId: target ?? access.targetId,
+        targetTable: target ? null : access.targetTable,
+        authenticated: true, targets: ctx.auditTargets,
+      });
+    }
     return harden(response);
   } catch (err) {
     const error = err instanceof HttpError ? err
@@ -480,13 +491,14 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
       : err instanceof ExternalNotApprovedError ? new HttpError(err.status, err.code, err.message)
       : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
     const undefinedInput = err instanceof UndefinedInputError;
-    if (undefinedInput || [401,403,404,409,429,500].includes(error.status)) {
+    const deniedTarget = err instanceof DeniedTargetError;
+    if (undefinedInput || deniedTarget || [401,403,404,409,429,500].includes(error.status)) {
       const access = describeAccess(request.method, url.pathname);
       const target = ctx?.auditTargetId;
       await recordRejectedAccess({
         db, correlation, actorId: actor?.id ?? null, action: access.action,
         operation: access.operation, request,
-        reasonCode: undefinedInput ? 'UNDEFINED_INPUT' : error.code,
+        reasonCode: undefinedInput ? 'UNDEFINED_INPUT' : deniedTarget ? 'TARGET_NOT_ALLOWED' : error.code,
         targetId: target ?? access.targetId,
         targetTable: target ? null : access.targetTable,
         authenticated: actor !== null && error.status !== 401,

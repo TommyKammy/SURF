@@ -144,7 +144,10 @@ async function precheck(ctx: Context, input: ScheduleInput) {
     FROM users u WHERE ${activeActor}`,
   input.groupId, input.groupId, input.assigneeId, input.assigneeId, input.groupId, ctx.actor.id)
     .first<{ group_ok: number; group_allowed: number | null; assignee_ok: number }>();
-  if (!found?.group_ok) throw new HttpError(400, 'GROUP_NOT_FOUND', '担当グループを確認してください。');
+  if (!found?.group_ok) {
+    if (ctx.actor.role === 'admin') throw new HttpError(400, 'GROUP_NOT_FOUND', '担当グループを確認してください。');
+    forbidden();
+  }
   if (!found.group_allowed) forbidden();
   if (!found.assignee_ok) throw new HttpError(409, 'ASSIGNEE_NOT_MEMBER', '担当者は担当グループに所属する有効な担当者から選んでください。');
 }

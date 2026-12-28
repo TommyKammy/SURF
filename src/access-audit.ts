@@ -334,6 +334,12 @@ export function recallParsedRequestBody(request: Request): unknown {
   return PARSED_REQUEST_BODIES.get(request);
 }
 
+export interface AuditTarget {
+  field: string;
+  id: string;
+  kind?: 'users' | 'support_groups' | 'uuid';
+}
+
 interface CollectedTarget {
   field: string;
   id: string;
@@ -635,7 +641,7 @@ export interface RecordRejectedAccessInput {
   scim?: boolean;
   authenticated?: boolean;
   rateLimit?: { invalidCode: string; limitCode: string };
-  targets?: readonly { field: string; id: string }[];
+  targets?: readonly AuditTarget[];
 }
 
 const REQUEST_TARGET_PREDICATE = `CASE json_extract(candidate,'$.kind')
@@ -670,10 +676,12 @@ export async function recordRejectedAccess(input: RecordRejectedAccessInput): Pr
     if (typeof target.field !== 'string' || typeof target.id !== 'string') continue;
     if (!SAFE_TABLE_ID.test(target.field)) continue;
     if (target.id.length === 0 || target.id.length > 80 || !SAFE_TABLE_ID.test(target.id)) continue;
+    const kind = target.kind ?? 'users';
+    if (kind !== 'users' && kind !== 'support_groups' && kind !== 'uuid') continue;
     const key = `${target.field}\u0000${target.id}`;
     if (collector.seen.has(key) || collector.items.length >= MAX_TARGETS) continue;
     collector.seen.add(key);
-    collector.items.push({ field: target.field, id: target.id, kind: 'users' });
+    collector.items.push({ field: target.field, id: target.id, kind });
   }
   try {
     const url = new URL(input.request.url);

@@ -1,4 +1,4 @@
-import { field, forbidden, integer, invalid, json } from './http.js';
+import { deniedTarget, field, forbidden, integer, invalid, json } from './http.js';
 import { damaged, eligible, hash, staff } from './policy-access.js';
 import { clausePath, fold, splitClauses } from './policy-clauses.js';
 import { activeActor, rows, statement, type Context } from './store.js';
@@ -33,7 +33,7 @@ type Doc={id:string;code:string;revision:number;sha:string;title:string;body:str
 async function document(ctx:Context,id:string) {
   const doc=await statement(ctx,`SELECT h.*,v.body FROM policy_linkable h JOIN policy_versions v ON v.id=h.id
     JOIN users u ON ${actor} WHERE h.id=?`,ctx.actor.id,id).first<Doc>();
-  if(!doc) return invalid('現行の参照可能な条文を選び直してください。');
+  if(!doc) return deniedTarget('現行の参照可能な条文を選び直してください。');
   if(await hash(new TextEncoder().encode(doc.body))!==doc.sha) return damaged();
   return {...doc,parts:splitClauses(doc.body)};
 }
@@ -45,7 +45,8 @@ async function resolve(ctx:Context,choices:Choice[]) {
     if(!docs.has(id)) docs.set(id,await document(ctx,id));
     const doc=docs.get(id)!;
     const part=doc.parts[ordinal-1];
-    if(!part) return invalid('根拠条文を確認してください。');
+    // Same message as an unavailable policy; the policy itself is allowed here.
+    if(!part) return invalid('現行の参照可能な条文を選び直してください。');
     refs.push({id,ordinal,code:doc.code,revision:doc.revision,sha:doc.sha,article:part.article});
   }
   return JSON.stringify(refs);

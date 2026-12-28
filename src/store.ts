@@ -1,4 +1,5 @@
 import { conflict, HttpError, uuid } from './http.js';
+import type { AuditTarget } from './access-audit.js';
 import type { Actor } from './identity.js';
 import type { Company } from './company.js';
 
@@ -28,7 +29,9 @@ export interface Context {
   /** Server-determined primary target ID for a rejected request audit row. */
   auditTargetId?: string;
   /** Server-determined additional targets for a rejected request audit row. */
-  auditTargets?: Array<{ field: string; id: string }>;
+  auditTargets?: AuditTarget[];
+  /** Record the collected target refusals after a successful (partial) response. */
+  auditDeniedTargets?: boolean;
 }
 
 export const activeActor = 'u.id = ? AND u.active = 1';

@@ -132,6 +132,40 @@
 利用者が送った本文やクエリから集める対象とは別に、サーバーが決めた対象を `request_targets` に足します。
 
 - `delegatedFrom`（利用者ID）：承認の判断を断った時、操作した人に任せた人（代理元）が分かる場合に `{"field":"delegatedFrom","id":"<利用者ID>"}` として残します。利用者表にそのIDがある時だけ残し、同じ `field` と `id` は1件にまとめます。要求の本文やクエリに `delegatedFrom` を入れても、この対象としては集めません。
+- 資産のCSV取り込み（`POST /api/v1/assets/import` と `POST /api/v1/assets/import/preview`）で権限により断った行のグループと資産：`{"field":"groupId","id":"<担当グループID>"}` と `{"field":"assetId","id":"<資産ID>"}` として残します。同じグループや資産は要求ごとに1件へまとめます。CSVの行に書かれた名前で見つからないグループ値は、自由な文字なので残しません。
+
+## 入力の誤りと同じ応答で断る操作
+
+操作自体は使える利用者が、権限・所属・公開範囲のない対象を指定した要求を、入力の誤りと同じ 400 `INVALID_INPUT` などで断る操作の一覧です。応答の状態コード・`code`・文は入力の誤りと同じで、対象が存在しない・無効・権限がない場合も同じにします。拒否は `access_events` に `actor_id`、`action`、`operation`、`request_targets`、`reason_code`、更新操作では `target_id` を残します。CSVの一部の行だけを断る応答でも、要求ごとに1件記録します。操作した人が使える規程で、条番号だけが違う場合は、応答は同じですが、入力の誤りなので記録しません。
+
+| Method | Path | 対象 | 記録される項目 | 応答 |
+| --- | --- | --- | --- | --- |
+| POST | /api/v1/tickets/:id/replies | 使用できない定型返信（個人用・所属外のグループ用を含む） | `request_targets`: body.templateId (uuid); `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「この定型返信は使用できません。」 |
+| POST | /api/v1/tickets/:id/replies | 依頼者が閲覧できない記事版の公開返信への引用 | `request_targets`: body.articleId (uuid); `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「依頼者が閲覧できない記事版は公開返信に引用できません。」 |
+| POST | /api/v1/reply-templates | 参照できない記事版、所属外または無効な担当グループ | `request_targets`: body.articleId (uuid), body.groupId (support_groups); `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`（記事版または担当グループの確認メッセージ） |
+| PATCH | /api/v1/reply-templates/:id | 参照できない記事版 | `request_targets`: body.articleId (uuid); `target_id`: 定型返信ID; `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「引用する記事版が見つからないか、閲覧できません。」 |
+| POST | /api/v1/outages | 所属外または無効な担当グループ | `request_targets`: body.groupId (support_groups); `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「担当グループは、有効で自分が所属するグループから選んでください。」 |
+| PATCH | /api/v1/outages/:id | 所属外または無効な担当グループ | `request_targets`: body.groupId (support_groups); `target_id`: 障害ID; `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「担当グループは、有効で自分が所属するグループから選んでください。」 |
+| POST | /api/v1/licenses | 所属外または無効な担当グループ | `request_targets`: body.groupId (support_groups); `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「担当グループは、有効で自分が所属するグループから選んでください。」 |
+| PATCH | /api/v1/licenses/:id | 所属外または無効な担当グループ | `request_targets`: body.groupId (support_groups); `target_id`: ライセンスID; `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「担当グループは、有効で自分が所属するグループから選んでください。」 |
+| POST | /api/v1/articles | 参照できない規程の条文 | `request_targets`: body.policyLinks[].id (uuid); `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「現行の参照可能な条文を選び直してください。」 |
+| PATCH | /api/v1/articles/:id | 参照できない規程の条文 | `request_targets`: body.policyLinks[].id (uuid); `target_id`: 記事ID; `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「現行の参照可能な条文を選び直してください。」 |
+| POST | /api/v1/desk/article-drafts | 参照できない規程の条文 | `request_targets`: body.policyLinks[].id (uuid); `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「現行の参照可能な条文を選び直してください。」 |
+| PATCH | /api/v1/desk/article-drafts/:id | 参照できない規程の条文 | `request_targets`: body.policyLinks[].id (uuid); `target_id`: 下書きID; `reason_code=TARGET_NOT_ALLOWED` | 400 `INVALID_INPUT`「現行の参照可能な条文を選び直してください。」 |
+| POST | /api/v1/assets/import/preview | 所属外または無効な既定の担当グループ、各行の所属外または無効な担当グループ、管理できない資産 | `request_targets`: body.defaultGroupId (support_groups), 断った行の groupId (support_groups) / assetId (uuid); `reason_code=TARGET_NOT_ALLOWED` | 既定グループは 400 `INVALID_INPUT`「既定の担当グループを確認してください。」。行は 200 でその行だけ不正とし、行のメッセージを返す |
+| POST | /api/v1/assets/import | 所属外または無効な既定の担当グループ、各行の所属外または無効な担当グループ、管理できない資産 | `request_targets`: body.defaultGroupId (support_groups), 断った行の groupId (support_groups) / assetId (uuid); `reason_code=TARGET_NOT_ALLOWED` | 既定グループは 400 `INVALID_INPUT`「既定の担当グループを確認してください。」。取り込める行がなければ 400 `INVALID_INPUT`、それ以外は 200/201 で許された行だけを取り込む |
+| POST | /api/v1/schedules | 所属外・存在しない・無効な担当グループ | `request_targets`: body.groupId (support_groups); 担当者には 403 の `reason_code=FORBIDDEN` | 担当者には 403 `FORBIDDEN`（3つとも同じ文）。管理者の存在しない・無効なグループは 400 `GROUP_NOT_FOUND` |
+| PATCH | /api/v1/schedules/:id | 所属外・存在しない・無効な担当グループ | `request_targets`: body.groupId (support_groups); `target_id`: 定期起票ID; 担当者には 403 の `reason_code=FORBIDDEN` | 担当者には 403 `FORBIDDEN`（3つとも同じ文）。管理者の存在しない・無効なグループは 400 `GROUP_NOT_FOUND` |
+
+資産のCSVの行は、担当グループの欄が空欄で既定グループや現在の資産からも決められない時は「担当グループを指定してください。」を返し、権限による拒否として記録しません。担当グループの欄が指定されていて、存在しない・無効・権限がない時は同じ「担当グループは、有効で自分が管理できるグループを指定してください。」を返します。名前で指定されて見つからない値は `request_targets` に残しません。
+
+### 対象外にした種類と理由
+
+- 権限・所属・公開範囲と関係なく全員に同じ結果になる入力検証：必須項目の不足、形式の誤り、選択肢の外の値、無効な利用者・グループ・ラベル、業務状態や参照先の整合性。これらは `invalid()` のまま監査に残しません。
+- 管理者だけが使える操作の入力：ディレクトリ、自動化、SLA、AI 設定、カタログ設計・公開、棚卸の管理など。操作者が管理者に限られ、対象の権限で結果が変わる指定を扱いません。
+- すでに 403 `FORBIDDEN`、404 `NOT_FOUND`、409 `CONFLICT` などで断り、`access_events` に記録される拒否：閲覧できないチケット・依頼・資産・記事、管理できない障害・ライセンス・下書き、権限のない操作など。応答と理由コードはそのままです。
+- 外部クライアント、署名付きチャット、監視、定時処理の入口：専用の認証・署名・入力の確認と拒否の記録を使います。
+- 読み取り専用の案内応答（例：定型返信の挿入時に引用できない理由を 200 で返すもの）や一覧から閲覧できない行を除く応答：要求そのものを拒否せず、業務データも変更しません。
 
 ## 残さない項目と理由
 
@@ -141,7 +175,7 @@
 - `version`、`revision`、`seq`、`ordinal`、`approvalId` 以外の承認番号、`sha256`、`bodySha256`、`snapshotHash`、`sha`、ハッシュ類：版・ハッシュ・状態の比較用で、対象IDではありません。
 - 件名・詳細・本文・理由・コメント・氏名・部署名・メモ・検索語 `q` などの自由な文字列、および `email` をメール保管に使う値：対象IDではありません。
 - `answers`、`payload`、`definition`、`mapping`、`fields`、`users`（外部同期の一覧）、`items`（外部AIの送信項目）、`preferences`、`equipment`、`newLabels`、`canvas`：利用者が決めるキーを持つ、または固定の非ID項目だけを持つ入れ物です。その中にある同名のID風キーは拾いません。
-- `csv` の中の行（資産取込）や `mapping` の列対応：CSVの行値は本文の対象IDとして残しません。取込の `defaultGroupId` は残します。
+- `csv` の中の行（資産取込）や `mapping` の列対応：CSVの行値は本文の対象IDとして残しません。取込の `defaultGroupId` は残します。権限で断った行のグループIDと資産IDは、サーバーが決める対象として残します（名前で指定されて見つからないグループ値は残しません）。
 - `POST /api/v1/asset-review/decide` の `id` は行番号の数値で、文字列IDではないため残しません。
 - 添付の実ファイル、チャットの署名付きイベント本文（読み取った生の本文）、規程原本の `bytes`：既存の読み取り経路を変えず、再読込もしません。チャット連携が内部で作る `Request` はサーバー側で作ったイベント処理用の本文で、外側の拒否監査に渡されません。外側の拒否では、既に消費された署名付き本文を読み直さず対象IDも取り出しません。
 - `client`（外部クライアント設定ID）、`operationKey`、`eventKey`、`code`（規程番号・OIDCコード）、`filename`、`path`（分類パス）など：対象の表のIDではありません。
