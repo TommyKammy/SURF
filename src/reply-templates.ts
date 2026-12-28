@@ -16,7 +16,7 @@
  * reply_template_uses; nothing about the template is stored on the reply or
  * returned to the requester.
  */
-import { conflict, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
+import { conflict, deniedTarget, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
 import {
   activeActor, commit, committed, replayed, staffTicket, statement, visibleArticle, visibleTicket,
   type Context,
@@ -152,7 +152,7 @@ async function checkArticle(ctx: Context, input: TemplateInput) {
   const found = await statement(ctx, `SELECT 1 FROM articles a JOIN article_versions v
     ON v.article_id = a.id AND v.version = ? JOIN users u ON ${activeActor}
     WHERE a.id = ? AND ${visibleArticle}`, input.articleVersion, ctx.actor.id, input.articleId).first();
-  if (!found) invalid('引用する記事版が見つからないか、閲覧できません。');
+  if (!found) deniedTarget('引用する記事版が見つからないか、閲覧できません。');
 }
 
 /** POST /reply-templates */
@@ -174,7 +174,7 @@ export async function replyTemplateCreate(ctx: Context) {
   if (scope === 'group') {
     const allowed = await statement(ctx, `SELECT 1 FROM users u WHERE ${activeActor} AND ${mayCreate}`,
       ctx.actor.id, scope, scope, groupId, groupId, scope).first();
-    if (!allowed) invalid('所属している有効な担当グループを選んでください。');
+    if (!allowed) deniedTarget('所属している有効な担当グループを選んでください。');
   }
   const result = await commit(ctx, {
     action: 'reply_template.create', target: id, input: commandInput.slice(1),

@@ -25,7 +25,7 @@ import { automationFor, automationStatements } from './automation.js';
 import { catalogAssignment, equipmentGate, taskResolutionBlock, taskResolutionGate, ticketTaskDetail } from './fulfillment.js';
 import { templateReadable, templateUseStatement } from './reply-templates.js';
 import { categories, previousStatuses, statuses } from './domain.js';
-import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
+import { choice, conflict, deniedTarget, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import type { Env } from './identity.js';
 import { activeActor, commit, committed, replayed, rows, staffTicket, statement, visibleArticle, visibleTicket, visibleTicketAs, type Context, type Value } from './store.js';
 import type { SlaTargetResult } from './sla-calendar.js';
@@ -1633,7 +1633,7 @@ export async function replyCreate(ctx: Context, id: string,
   if (body.templateId !== undefined && body.templateId !== null) {
     if (ctx.actor.role === 'requester') return forbidden();
     templateId = field(body.templateId, '定型返信', 80);
-    if (!await templateReadable(ctx, templateId)) return invalid('この定型返信は使用できません。');
+    if (!await templateReadable(ctx, templateId)) return deniedTarget('この定型返信は使用できません。');
   }
   if ((body.articleId === undefined) !== (body.articleVersion === undefined)) {
     return invalid('引用する記事と版を両方指定してください。');
@@ -1655,7 +1655,7 @@ export async function replyCreate(ctx: Context, id: string,
           OR (v.visibility = 'department' AND v.department = requester.department)
           OR (v.visibility = 'staff' AND requester.role IN ('agent','admin'))
           OR requester.role = 'admin')`, citationId, citationVersion, id).first();
-      if (!requesterCanRead) return invalid('依頼者が閲覧できない記事版は公開返信に引用できません。');
+      if (!requesterCanRead) return deniedTarget('依頼者が閲覧できない記事版は公開返信に引用できません。');
     }
   }
   const assistId = body.assistId === undefined ? null : field(body.assistId, '提案', 80);

@@ -10,7 +10,7 @@
 // which creates one linked ticket per requester and outage.
 
 import { categories } from './domain.js';
-import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
+import { choice, conflict, deniedTarget, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, staffTicket, statement, type Context } from './store.js';
 import { taskResolutionGate } from './fulfillment.js';
 import { completionGate } from './incident-closure.js';
@@ -258,7 +258,7 @@ function outageInput(body: Record<string, unknown>): OutageInput {
 
 async function requireGroup(ctx: Context, groupId: string) {
   if (!(await manageableGroups(ctx)).some((group) => group.id === groupId)) {
-    invalid('担当グループは、有効で自分が所属するグループから選んでください。');
+    deniedTarget('担当グループは、有効で自分が所属するグループから選んでください。');
   }
 }
 

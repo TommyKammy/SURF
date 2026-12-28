@@ -14,8 +14,24 @@ export class UndefinedInputError extends HttpError {
   }
 }
 
+/**
+ * Use invalid() for malformed or missing input. Use deniedTarget() when the
+ * input is well formed but names a target the actor may not use or see; both
+ * return the same response, while deniedTarget() is recorded for audit.
+ */
 export function invalid(message: string): never {
   throw new HttpError(400, 'INVALID_INPUT', message);
+}
+
+/** A well-formed request was refused because its target is unavailable to the actor. */
+export class DeniedTargetError extends HttpError {
+  constructor(message: string) {
+    super(400, 'INVALID_INPUT', message);
+  }
+}
+
+export function deniedTarget(message: string): never {
+  throw new DeniedTargetError(message);
 }
 
 export function missing(): never {
