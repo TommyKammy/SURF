@@ -54,7 +54,7 @@ SURF_ENVIRONMENT=development node local/start.mjs
 - `locked` + OIDC + `intake: true` でも `security` / `app-lg` / `app-cs` の担当グループと返信ポリシーを有効にする。模擬担当ユーザー（`security-agent` / `lg-agent` / `cs-agent` / `desk-peer`）は従来どおり `demo` + `intake` のみで投入する。
 - 画面は未認証時に `/api/v1/local/accounts` が 404 の場合だけ `/api/v1/auth/sso/status` を確認し、`enabled: true` ならログインカードに「SSO でサインイン」リンク（`/api/v1/auth/sso/start`）を表示する。通常のローカルデモアカウント切替には影響しない。
 - `company.oidc` がある場合、`GET /api/v1/me` の `user.auth_method` は `oidc` または `local` になる（OIDC セッション追跡テーブルに現在のセッショントークンがあるかで判定）。画面のサインアウトは `auth_method === 'oidc'` なら `POST /api/v1/auth/sso/logout`、それ以外は `POST /api/v1/local/logout` を使う。`company.oidc` 未設定時の `me` 応答は変更しない。
-- 別タブで OIDC SSO が完了したときは callback / logout 応答の短命な非 HttpOnly Cookie `surf_sso_sync_<companyId>` を、`auth_method === 'oidc'` の `loadSession()` だけが完全一致で検知して即消去し、`BroadcastChannel` で他タブへ `session-changed` を 1 回通知し、自身も `me` を再取得して最新状態へ更新する（秘密情報・PII は含めない）。
+- 別タブで OIDC SSO が完了したときは、callback 応答で短命な `HttpOnly` Cookie `surf_sso_sync_<companyId>=1`（`Path=/; HttpOnly; SameSite=Strict; Max-Age=60; Secure`。開発環境では `Secure` を外す）を設定する。`GET /api/v1/me` は、会社に `oidc` があり現在のセッションが OIDC（`auth_method === 'oidc'`）で、要求に `surf_sso_sync_<companyId>=1` が名前と値の完全一致である時だけ、応答の先頭に `session_changed: true` を加え、同じ応答の `Set-Cookie` でこの Cookie を消去する。それ以外の `me` 応答は変えない。画面の `loadSession()` は `session_changed` が真なら `BroadcastChannel` で `session-changed` を1回通知し、その応答をそのまま使う（`me` の再取得は不要）。ほかのタブは通知を受けて `me` を取り直す。ログアウト応答でもこの Cookie を消去する（秘密情報・PII は含めない）。
 
 ## HTTP エンドポイント
 
@@ -76,7 +76,7 @@ SURF_ENVIRONMENT=development node local/start.mjs
 - `returnTo` は省略時 `#home`。指定時は `/^#[A-Za-z0-9/_?=&%-]{1,200}$/` に一致する同一オリジンのハッシュだけを許可し、外部 URL・プロトコル相対 URL・空文字・重複指定は 400（`INVALID_RETURN_TO`）で拒否する。
 - Discovery を `${issuer.replace(/\/$/, '')}/.well-known/openid-configuration` から取得する（タイムアウト 5 秒、`redirect: 'error'`、応答サイズ上限 64 KB、プロセス内キャッシュ）。`discovery.issuer === oidc.issuer`、および `authorization_endpoint`・`token_endpoint`・`jwks_uri` が `issuer` と同一オリジンの妥当な URL であることを検証する。`end_session_endpoint` も同一オリジンの場合だけ採用する。不正・通信不能は 503。
 - ランダムな `state`・`nonce`・PKCE `code_verifier`（S256）・Cookie バインディング値を作り、`surf_oidc_states` に `SHA-256(state)`、`SHA-256(binding)`、nonce、verifier、redirect_uri、returnTo、有効期限 300 秒を保存する。期限切れ行は削除する。
-- `Set-Cookie: surf_oidc_tx_<companyId>=<binding>; Path=/api/v1/auth/sso; HttpOnly; SameSite=Lax; Max-Age=300` と 302 で `authorization_endpoint` にリダイレクトする。`redirect_uri` は `${url.origin}/api/v1/auth/sso/callback` 固定。パラメータは `response_type=code`、`client_id`、`redirect_uri`、`scope`、`state`、`nonce`、`code_challenge`、`code_challenge_method=S256`。
+- `Set-Cookie: surf_oidc_tx_<companyId>=<binding>; Path=/api/v1/auth/sso; HttpOnly; SameSite=Lax; Max-Age=300; Secure`（開発環境では `Secure` を外す）と 302 で `authorization_endpoint` にリダイレクトする。`redirect_uri` は `${url.origin}/api/v1/auth/sso/callback` 固定。パラメータは `response_type=code`、`client_id`、`redirect_uri`、`scope`、`state`、`nonce`、`code_challenge`、`code_challenge_method=S256`。
 
 ### `GET /api/v1/auth/sso/callback`
 
@@ -86,11 +86,11 @@ SURF_ENVIRONMENT=development node local/start.mjs
 - `token_endpoint` に `application/x-www-form-urlencoded` で `grant_type=authorization_code`、`code`、`redirect_uri`、`client_id`、`code_verifier` を POST する。`clientSecret` があれば `Authorization: Basic ...` を付ける。タイムアウト 5 秒、`redirect: 'error'`、サイズ上限 64 KB。5xx・通信障害は 503（`OIDC_UPSTREAM_UNAVAILABLE`）、4xx・トークンエラーは 401（`OIDC_TOKEN_ERROR`）。
 - ID トークンを厳格に検証する（下表）。
 - 検証後の利用者は `users` の `(issuer, subject)` だけで照合する。未登録は 403（`OIDC_SUBJECT_UNMAPPED`）、`active !== 1` は 401（`OIDC_SUBJECT_INACTIVE`）。メールアドレスによる自動リンク・自動作成はしない。
-- 成功時は既存の会社別セッション Cookie を無効化し、新しい `local_sessions` トークン（8 時間）を発行する。同じバッチで `surf_oidc_sessions` の旧トークンを削除し、新しいトークンを `local_sessions` と同時に記録する。`access_events` に `action='oidc.login'`、`reason_code='OK'` を記録し、`surf_session_<companyId>`（`Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`）を設定し、tx Cookie を消去して 303 で `Location: /<returnTo>` にリダイレクトする。
+- 成功時は既存の会社別セッション Cookie を無効化し、新しい `local_sessions` トークン（8 時間）を発行する。同じバッチで `surf_oidc_sessions` の旧トークンを削除し、新しいトークンを `local_sessions` と同時に記録する。`access_events` に `action='oidc.login'`、`reason_code='OK'` を記録し、`surf_session_<companyId>`（`Path=/; HttpOnly; SameSite=Strict; Max-Age=28800; Secure`）、消去する tx Cookie、`surf_sso_sync_<companyId>=1`（`Path=/; HttpOnly; SameSite=Strict; Max-Age=60; Secure`）を設定し、303 で `Location: /<returnTo>` にリダイレクトする。
 
 ### `POST /api/v1/auth/sso/logout`
 
-認証済み・同一オリジン（`Origin` がリクエストのオリジンと一致）必須。`company.oidc` 未設定なら 404。現在の `local_sessions` と `surf_oidc_sessions` を削除してセッション Cookie を `Max-Age=0` で消去し、`{ "ok": true, "endSessionUrl": <discovery.end_session_endpoint または null> }` を返す。
+認証済み・同一オリジン（`Origin` がリクエストのオリジンと一致）必須。`company.oidc` 未設定なら 404。現在の `local_sessions` と `surf_oidc_sessions` を削除してセッション Cookie と `surf_sso_sync_<companyId>` を `Max-Age=0` で消去し、`{ "ok": true, "endSessionUrl": <discovery.end_session_endpoint または null> }` を返す。Cookie の3つの指定と開発環境だけの違いは [Cookie の決まり](../docs/cookies.md) を参照。
 
 ## 利用者のログインの紐付け
 
@@ -173,7 +173,7 @@ BEGIN DELETE FROM surf_oidc_sessions WHERE token=OLD.token; END;
 - `clientSecret` は会社バインディング内だけに保持し、API 応答・ログ・D1 監査に出力しない。トークンや ID トークンも保存・監査しない。
 - 利用者照合は `(issuer, subject)` の不変 ID のみ。`email` / `email_verified` はポリシー検証にだけ使い、既存利用者への自動リンクや新規作成を行わない。退職・権限変更は既存の `surf_end_session` トリガーでセッションを即時削除する。
 - `locked` では会社の画面・業務 API は OIDC セッションがある場合だけ利用でき、ローカルデモログインとアカウント一覧は 404 のまま。`/api/v1/integrations/*` も 404 のまま。
-- ブラウザと Worker はループバック（`localhost` / `127.0.0.1`）の同一オリジン前提。本番のホスト分離・TLS 終端・Cookie の `Secure` 付与は別途設計する。
+- ブラウザと Worker はループバック（`localhost` / `127.0.0.1`）の同一オリジン前提。本番のホスト分離・TLS 終端は別途設計する。Cookie は `docs/cookies.md` のとおり、すべてに `Secure`・`HttpOnly`・`SameSite` を付け、`SURF_ENVIRONMENT` がちょうど `development` の時だけ `Secure` を外す。
 
 ## 検証
 

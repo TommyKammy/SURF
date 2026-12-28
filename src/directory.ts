@@ -1,5 +1,7 @@
 import { viewerClients } from './case-viewers.js';
 import { ticketParticipant } from './company.js';
+import { cookieHeader } from './cookies.js';
+import { syncCookieName } from './oidc.js';
 import { catalogRevisionCarryStatement, prepareCatalogRevisionCarry } from './catalog-revision-carry.js';
 import { choice, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { noteWrite } from './audit-notes.js';
@@ -222,6 +224,15 @@ async function userGroups(ctx: Context, id: string) {
     JOIN support_groups g ON g.id = mb.group_id WHERE mb.user_id = ? ORDER BY g.name`, id));
 }
 
+function hasCookie(request: Request, name: string, value: string) {
+  const header = request.headers.get('cookie');
+  if (!header) return false;
+  return header.split(';').some((part) => {
+    const index = part.indexOf('=');
+    return index >= 0 && part.slice(0, index).trim() === name && part.slice(index + 1).trim() === value;
+  });
+}
+
 export async function meRead(ctx: Context) {
   const { company } = ctx;
   const row = await userRecord(ctx, ctx.actor.id);
@@ -230,7 +241,7 @@ export async function meRead(ctx: Context) {
   const authMethod = company?.oidc
     ? (await statement(ctx, 'SELECT 1 FROM surf_oidc_sessions WHERE token = ?', ctx.session).first() ? 'oidc' : 'local')
     : undefined;
-  return json({ user: { ...mapUser(row), ...(clients.length?{case_viewers:clients}:{}),
+  const body = { user: { ...mapUser(row), ...(clients.length?{case_viewers:clients}:{}),
     ...(authMethod ? { auth_method: authMethod } : {}), ...(company ? {
     company:company.id, approval_only:company.approvers.includes(ctx.actor.id),
     ...(ctx.actor.role==='requester' && company.requestDrafts?.some(p=>p.recipients.some(r=>
@@ -238,7 +249,15 @@ export async function meRead(ctx: Context) {
     ...(company.intake && company.proposals!=='off' && ctx.actor.role!=='requester'
       && !company.approvers.includes(ctx.actor.id) ? {incident_proposals:true} : {}),
     ...(company.intake ? { incident_intake:true } : {}),
-  } : {}) } });
+  } : {}) } };
+  if (!company?.oidc || authMethod !== 'oidc' || !hasCookie(ctx.request, syncCookieName(company.id), '1')) {
+    return json(body);
+  }
+  const response = json({ session_changed: true, ...body });
+  response.headers.append('set-cookie', cookieHeader({
+    name: syncCookieName(company.id), value: '', path: '/', sameSite: 'Strict', maxAge: 0,
+  }));
+  return response;
 }
 
 export async function meUpdate(ctx: Context) {

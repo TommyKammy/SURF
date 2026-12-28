@@ -1,3 +1,4 @@
+import { cookieHeader } from '../cookies.js';
 import { field, HttpError, integer, invalid, json, jsonInput } from '../http.js';
 import { unauthenticated } from '../identity.js';
 import { activeActor, commit, committed, statement, type Context } from '../store.js';
@@ -28,10 +29,9 @@ function sessionToken(request: Request) {
 
 function sessionResponse(payload: Record<string, unknown>, token: string, maxAge: number) {
   const response = json(payload);
-  response.headers.set(
-    'set-cookie',
-    `${sessionCookie}=${token}; Path=/api/v1/integrations; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`,
-  );
+  response.headers.set('set-cookie', cookieHeader({
+    name: sessionCookie, value: token, path: '/api/v1/integrations', sameSite: 'Strict', maxAge,
+  }));
   return response;
 }
 
@@ -198,6 +198,8 @@ export async function idpRevoke(request: Request, db: Db) {
   await db.prepare(`UPDATE integration_idp_sessions SET revoked_at = ?
     WHERE token_hash = ? AND revoked_at IS NULL`).bind(nowIso(), tokenHash).run();
   const response = json({ ...localContract, revoked: true, coreSession: false });
-  response.headers.set('set-cookie', `${sessionCookie}=; Path=/api/v1/integrations; HttpOnly; SameSite=Strict; Max-Age=0`);
+  response.headers.set('set-cookie', cookieHeader({
+    name: sessionCookie, value: '', path: '/api/v1/integrations', sameSite: 'Strict', maxAge: 0,
+  }));
   return response;
 }

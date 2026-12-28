@@ -60,6 +60,7 @@ import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 import { developmentSettings } from './environment.js';
+import { cookieHeader, relaxDevelopmentCookies } from './cookies.js';
 import { describeAccess, recordRejectedAccess } from './access-audit.js';
 import { findEntrypoint, hasEntrypointPath, staticFile } from './entrypoints.js';
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -270,7 +271,9 @@ async function login(request: Request, db: D1DatabaseSession, name: string) {
   ]);
   if (result[1].meta.changes !== 1) throw unauthenticated();
   const response = json({ ok: true });
-  response.headers.set('set-cookie', `${name}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`);
+  response.headers.set('set-cookie', cookieHeader({
+    name, value: token, path: '/', sameSite: 'Strict', maxAge: 28800,
+  }));
   return response;
 }
 
@@ -289,184 +292,194 @@ function harden(response: Response, shell = false) {
 
 export default {
   async fetch(request: Request, env: Env, execution: ExecutionContext): Promise<Response> {
-    const url = new URL(request.url);
-    const host = request.headers.get('host');
-    if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(url.host) ||
-      (host !== null && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host))) return new Response(null, { status: 421 });
-    if (developmentSettings(env).length > 0) {
-      return harden(json({ code: 'ENVIRONMENT_NOT_ALLOWED', message: 'この環境では起動できない設定です。' }, 503));
-    }
-    // A scheduled-work credential is a machine boundary: it is refused on
-    // every route except the dedicated scheduled paths, before any static,
-    // login, SCIM or external handler can treat it as another identity.
-    if (/^Bearer\s+surf_job_v1_/i.test(request.headers.get('authorization') ?? '')
-        && !url.pathname.startsWith('/api/v1/scheduled/')) {
+    const response = await handleFetch(request, env, execution);
+    // Development uses unencrypted http://127.0.0.1, where some browsers do
+    // not store Secure cookies. Only the exact development setting removes
+    // Secure; request URLs and forwarding headers are never consulted.
+    return env.SURF_ENVIRONMENT === 'development' ? relaxDevelopmentCookies(response) : response;
+  },
+} satisfies ExportedHandler<Env>;
+
+async function handleFetch(request: Request, env: Env, execution: ExecutionContext): Promise<Response> {
+  const url = new URL(request.url);
+  const host = request.headers.get('host');
+  if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(url.host) ||
+    (host !== null && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host))) return new Response(null, { status: 421 });
+  if (developmentSettings(env).length > 0) {
+    return harden(json({ code: 'ENVIRONMENT_NOT_ALLOWED', message: 'この環境では起動できない設定です。' }, 503));
+  }
+  // A scheduled-work credential is a machine boundary: it is refused on
+  // every route except the dedicated scheduled paths, before any static,
+  // login, SCIM or external handler can treat it as another identity.
+  if (/^Bearer\s+surf_job_v1_/i.test(request.headers.get('authorization') ?? '')
+      && !url.pathname.startsWith('/api/v1/scheduled/')) {
+    const db = env.DB.withSession('first-primary');
+    const correlation = crypto.randomUUID();
+    const access = describeAccess(request.method, url.pathname);
+    await recordRejectedAccess({
+      db, correlation, actorId: null, action: access.action, operation: access.operation,
+      request, reasonCode: 'FORBIDDEN', targetId: access.targetId, targetTable: access.targetTable,
+      authenticated: false,
+    });
+    return harden(json({
+      schemaVersion: 1, code: 'FORBIDDEN', message: 'この操作を実行できません。', correlationId: correlation,
+    }, 403));
+  }
+  // A monitoring credential belongs only to the exact status entrypoint.
+  // Refuse it everywhere else, including static files and health.
+  if (/^Bearer\s+surf_mon_v1_/i.test(request.headers.get('authorization') ?? '')
+      && !(request.method === 'GET' && url.pathname === '/api/v1/monitoring/status')) {
+    const correlation = crypto.randomUUID();
+    const access = describeAccess(request.method, url.pathname);
+    try {
       const db = env.DB.withSession('first-primary');
-      const correlation = crypto.randomUUID();
-      const access = describeAccess(request.method, url.pathname);
       await recordRejectedAccess({
         db, correlation, actorId: null, action: access.action, operation: access.operation,
         request, reasonCode: 'FORBIDDEN', targetId: access.targetId, targetTable: access.targetTable,
         authenticated: false,
       });
-      return harden(json({
-        schemaVersion: 1, code: 'FORBIDDEN', message: 'この操作を実行できません。', correlationId: correlation,
-      }, 403));
+    } catch {
+      // The refusal is fixed and must not expose database details.
     }
-    // A monitoring credential belongs only to the exact status entrypoint.
-    // Refuse it everywhere else, including static files and health.
-    if (/^Bearer\s+surf_mon_v1_/i.test(request.headers.get('authorization') ?? '')
-        && !(request.method === 'GET' && url.pathname === '/api/v1/monitoring/status')) {
-      const correlation = crypto.randomUUID();
+    return harden(json({
+      schemaVersion: 1, code: 'FORBIDDEN', message: 'この操作を実行できません。', correlationId: correlation,
+    }, 403));
+  }
+  if (request.method === 'GET' && url.pathname === '/api/v1/health') {
+    return harden(await healthRoute(env));
+  }
+  if (url.pathname.startsWith('/policy-ocr/')) {
+    if (!env.POLICY_OCR_ASSETS || !['GET','HEAD'].includes(request.method)) return harden(new Response(null, {status:404}));
+    // Never forward cookies, request bodies or query strings to the local file service.
+    return harden(await env.POLICY_OCR_ASSETS.fetch(url.origin + url.pathname, { method:request.method }));
+  }
+  if ((url.pathname === '/' || staticFile.test(url.pathname)) && ['GET','HEAD'].includes(request.method)) {
+    return harden(await env.ASSETS.fetch(request), url.pathname === '/');
+  }
+  const entry = request.method === 'GET' && url.pathname.startsWith('/company/');
+  if (!entry && !url.pathname.startsWith('/api/v1/')) return harden(json({ code: 'NOT_FOUND' }, 404));
+  const db = env.DB.withSession('first-primary');
+  const correlation = crypto.randomUUID();
+  let actor: Actor | null = null;
+  let ctx: Context | undefined;
+  try {
+    const company: Company | undefined = env.SURF_COMPANY ? JSON.parse(env.SURF_COMPANY) : undefined;
+    if (company) await companyGate(db, company, url.pathname);
+    if (scheduledPath.test(url.pathname)) {
+      return harden(await scheduledRoute(request, db, company, url, correlation));
+    }
+    if (request.method === 'GET' && url.pathname === '/api/v1/monitoring/status') {
+      return harden(await monitoringRoute(request, db, company, url, correlation));
+    }
+    if (entry) {
+      if (!company || url.pathname !== '/company/' + company.id || url.search) missing();
+      return harden(new Response(null,{status:303,headers:{location:'/', 'cache-control':'no-store'}}));
+    }
+    const runner = request.headers.get('x-surf-runner-company');
+    if (runner !== null && runner !== (company?.id ?? '-')) {
+      throw new HttpError(403, 'RUNNER_COMPANY_MISMATCH', '自動処理の会社設定が一致しません。');
+    }
+    // The loopback listener can become reachable before launcher checks finish.
+    if (!company && env.SURF_UNSCOPED_PERSISTENCE &&
+        await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('surf_company','surf_restore_pending')").first()) {
+      return harden(json({code:'COMPANY_NOT_READY'},503));
+    }
+    if (scimPath.test(url.pathname)) {
+      if (!company?.scim) missing();
+      return harden(await scimRoute(request, db, company, url, correlation, {
+        find: findEntrypoint, hasPath: hasEntrypointPath,
+      }));
+    }
+    if (request.headers.has('x-surf-viewer') && !externalCasePath.test(url.pathname)) forbidden();
+    if (url.pathname === '/api/v1/external/summary') {
+      return harden(await externalSummary(db, company, request, correlation,
+        (method, pathname) => Boolean(findEntrypoint(method, pathname))));
+    }
+    const draft = draftPath.exec(url.pathname);
+    if (draft) {
+      if (!company?.requestDrafts?.length || !company.caseClients?.some(c=>c.grant.enabled)) missing();
+      return harden(await externalDrafts(db,company,request,correlation,draft[1],draft[2]));
+    }
+    const proposal = proposalPath.exec(url.pathname);
+    if (proposal) {
+      if (!company?.intake || company.proposals==='off' || !company.caseClients?.some(c=>c.grant.enabled)) missing();
+      return harden(await externalProposals(db,company,request,correlation,proposal[1]));
+    }
+    const casePath = externalCasePath.exec(url.pathname);
+    if (casePath) {
+      if (!company?.caseClients?.some(c=>c.grant.enabled)) missing();
+      return harden(await externalCases(db,company,request,correlation,casePath[1]==='incidents'?'incident':'request',casePath[2]));
+    }
+    // Even in demo mode a case credential cannot accompany a local login,
+    // a second identity in a cookie, or an interactive business operation.
+    if (/^Bearer\s+surf_ext_v1_/i.test(request.headers.get('authorization') ?? '')) forbidden();
+    const name = company ? 'surf_session_' + company.id : 'surf_session';
+    // A signed Slack / Teams mock event carries no cookie and no Origin; its
+    // signature is checked before anything else is read.
+    const listed = findEntrypoint(request.method, url.pathname);
+    if (url.pathname.startsWith('/api/v1/auth/sso/') && !listed) missing();
+    const chat = listed ? await chatEventRoute(request, env, db, url, correlation) : undefined;
+    if (chat !== undefined) return harden(chat);
+    const oidc = listed ? await oidcRoute(request, db, company, url, correlation) : undefined;
+    if (oidc !== undefined) return harden(oidc);
+    if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
+      throw new HttpError(403, 'ORIGIN_DENIED', '同じオリジンから送信してください。');
+    }
+    if (listed && url.pathname === '/api/v1/local/login' && request.method === 'POST') return harden(await login(request, db, name));
+    if (listed && url.pathname === '/api/v1/local/accounts' && request.method === 'GET') return harden(await localAccounts(db));
+    // The IdP callback/session boundary never reads or creates a core
+    // surf_session. Keeping it before actor resolution prevents an
+    // integration token from becoming a business-API login.
+    const integrationAnonymous = listed ? await integrationAnonymousRoute(request, db, url) : undefined;
+    if (integrationAnonymous !== undefined) return harden(integrationAnonymous);
+    const session = await digest(cookie(request, name));
+    actor = await actorFor(db, session);
+    if (!actor) throw unauthenticated();
+    if (listed && url.pathname === '/api/v1/local/logout' && request.method === 'POST') {
+      await db.prepare('DELETE FROM local_sessions WHERE token = ?').bind(session).run();
+      const response = json({ ok: true });
+      response.headers.set('set-cookie', cookieHeader({
+        name, value: '', path: '/', sameSite: 'Strict', maxAge: 0,
+      }));
+      return harden(response);
+    }
+    if (listed && url.pathname === '/api/v1/auth/sso/logout' && request.method === 'POST') {
+      return harden(await oidcLogout(db, company!, session, actor.id, correlation));
+    }
+    let postIntake: (() => Promise<void>) | undefined;
+    if (company) restrictCompanyAccess(company, actor, url, request.method);
+    ctx = { db, actor, request, correlation, session, company };
+    const response = await route(ctx, url, env, task => { postIntake = task; });
+    const current = await actorFor(db, session);
+    if (!current || current.authz_version !== actor.authz_version) throw unauthenticated();
+    // Let the receipt, detail and final auth check finish before any KB
+    // scan competes with them on the same D1 session.
+    if (postIntake) {
+      if (execution) execution.waitUntil(postIntake());
+      else await postIntake();
+    }
+    return harden(response);
+  } catch (err) {
+    const error = err instanceof HttpError ? err
+      : err instanceof AssistPausedError ? new HttpError(err.status, err.code, err.message)
+      : err instanceof ExternalNotApprovedError ? new HttpError(err.status, err.code, err.message)
+      : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
+    if ([401,403,404,409,429,500].includes(error.status)) {
       const access = describeAccess(request.method, url.pathname);
-      try {
-        const db = env.DB.withSession('first-primary');
-        await recordRejectedAccess({
-          db, correlation, actorId: null, action: access.action, operation: access.operation,
-          request, reasonCode: 'FORBIDDEN', targetId: access.targetId, targetTable: access.targetTable,
-          authenticated: false,
-        });
-      } catch {
-        // The refusal is fixed and must not expose database details.
-      }
-      return harden(json({
-        schemaVersion: 1, code: 'FORBIDDEN', message: 'この操作を実行できません。', correlationId: correlation,
-      }, 403));
+      const target = ctx?.auditTargetId;
+      await recordRejectedAccess({
+        db, correlation, actorId: actor?.id ?? null, action: access.action,
+        operation: access.operation, request, reasonCode: error.code,
+        targetId: target ?? access.targetId,
+        targetTable: target ? null : access.targetTable,
+        authenticated: actor !== null && error.status !== 401,
+      });
     }
-    if (request.method === 'GET' && url.pathname === '/api/v1/health') {
-      return harden(await healthRoute(env));
-    }
-    if (url.pathname.startsWith('/policy-ocr/')) {
-      if (!env.POLICY_OCR_ASSETS || !['GET','HEAD'].includes(request.method)) return harden(new Response(null, {status:404}));
-      // Never forward cookies, request bodies or query strings to the local file service.
-      return harden(await env.POLICY_OCR_ASSETS.fetch(url.origin + url.pathname, { method:request.method }));
-    }
-    if ((url.pathname === '/' || staticFile.test(url.pathname)) && ['GET','HEAD'].includes(request.method)) {
-      return harden(await env.ASSETS.fetch(request), url.pathname === '/');
-    }
-    const entry = request.method === 'GET' && url.pathname.startsWith('/company/');
-    if (!entry && !url.pathname.startsWith('/api/v1/')) return harden(json({ code: 'NOT_FOUND' }, 404));
-    const db = env.DB.withSession('first-primary');
-    const correlation = crypto.randomUUID();
-    let actor: Actor | null = null;
-    let ctx: Context | undefined;
-    try {
-      const company: Company | undefined = env.SURF_COMPANY ? JSON.parse(env.SURF_COMPANY) : undefined;
-      if (company) await companyGate(db, company, url.pathname);
-      if (scheduledPath.test(url.pathname)) {
-        return harden(await scheduledRoute(request, db, company, url, correlation));
-      }
-      if (request.method === 'GET' && url.pathname === '/api/v1/monitoring/status') {
-        return harden(await monitoringRoute(request, db, company, url, correlation));
-      }
-      if (entry) {
-        if (!company || url.pathname !== '/company/' + company.id || url.search) missing();
-        return harden(new Response(null,{status:303,headers:{location:'/', 'cache-control':'no-store'}}));
-      }
-      const runner = request.headers.get('x-surf-runner-company');
-      if (runner !== null && runner !== (company?.id ?? '-')) {
-        throw new HttpError(403, 'RUNNER_COMPANY_MISMATCH', '自動処理の会社設定が一致しません。');
-      }
-      // The loopback listener can become reachable before launcher checks finish.
-      if (!company && env.SURF_UNSCOPED_PERSISTENCE &&
-          await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('surf_company','surf_restore_pending')").first()) {
-        return harden(json({code:'COMPANY_NOT_READY'},503));
-      }
-      if (scimPath.test(url.pathname)) {
-        if (!company?.scim) missing();
-        return harden(await scimRoute(request, db, company, url, correlation, {
-          find: findEntrypoint, hasPath: hasEntrypointPath,
-        }));
-      }
-      if (request.headers.has('x-surf-viewer') && !externalCasePath.test(url.pathname)) forbidden();
-      if (url.pathname === '/api/v1/external/summary') {
-        return harden(await externalSummary(db, company, request, correlation,
-          (method, pathname) => Boolean(findEntrypoint(method, pathname))));
-      }
-      const draft = draftPath.exec(url.pathname);
-      if (draft) {
-        if (!company?.requestDrafts?.length || !company.caseClients?.some(c=>c.grant.enabled)) missing();
-        return harden(await externalDrafts(db,company,request,correlation,draft[1],draft[2]));
-      }
-      const proposal = proposalPath.exec(url.pathname);
-      if (proposal) {
-        if (!company?.intake || company.proposals==='off' || !company.caseClients?.some(c=>c.grant.enabled)) missing();
-        return harden(await externalProposals(db,company,request,correlation,proposal[1]));
-      }
-      const casePath = externalCasePath.exec(url.pathname);
-      if (casePath) {
-        if (!company?.caseClients?.some(c=>c.grant.enabled)) missing();
-        return harden(await externalCases(db,company,request,correlation,casePath[1]==='incidents'?'incident':'request',casePath[2]));
-      }
-      // Even in demo mode a case credential cannot accompany a local login,
-      // a second identity in a cookie, or an interactive business operation.
-      if (/^Bearer\s+surf_ext_v1_/i.test(request.headers.get('authorization') ?? '')) forbidden();
-      const name = company ? 'surf_session_' + company.id : 'surf_session';
-      // A signed Slack / Teams mock event carries no cookie and no Origin; its
-      // signature is checked before anything else is read.
-      const listed = findEntrypoint(request.method, url.pathname);
-      if (url.pathname.startsWith('/api/v1/auth/sso/') && !listed) missing();
-      const chat = listed ? await chatEventRoute(request, env, db, url, correlation) : undefined;
-      if (chat !== undefined) return harden(chat);
-      const oidc = listed ? await oidcRoute(request, db, company, url, correlation) : undefined;
-      if (oidc !== undefined) return harden(oidc);
-      if (request.method !== 'GET' && request.headers.get('origin') !== url.origin) {
-        throw new HttpError(403, 'ORIGIN_DENIED', '同じオリジンから送信してください。');
-      }
-      if (listed && url.pathname === '/api/v1/local/login' && request.method === 'POST') return harden(await login(request, db, name));
-      if (listed && url.pathname === '/api/v1/local/accounts' && request.method === 'GET') return harden(await localAccounts(db));
-      // The IdP callback/session boundary never reads or creates a core
-      // surf_session. Keeping it before actor resolution prevents an
-      // integration token from becoming a business-API login.
-      const integrationAnonymous = listed ? await integrationAnonymousRoute(request, db, url) : undefined;
-      if (integrationAnonymous !== undefined) return harden(integrationAnonymous);
-      const session = await digest(cookie(request, name));
-      actor = await actorFor(db, session);
-      if (!actor) throw unauthenticated();
-      if (listed && url.pathname === '/api/v1/local/logout' && request.method === 'POST') {
-        await db.prepare('DELETE FROM local_sessions WHERE token = ?').bind(session).run();
-        const response = json({ ok: true });
-        response.headers.set('set-cookie', name + '=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0');
-        return harden(response);
-      }
-      if (listed && url.pathname === '/api/v1/auth/sso/logout' && request.method === 'POST') {
-        return harden(await oidcLogout(db, company!, session, actor.id, correlation));
-      }
-      let postIntake: (() => Promise<void>) | undefined;
-      if (company) restrictCompanyAccess(company, actor, url, request.method);
-      ctx = { db, actor, request, correlation, session, company };
-      const response = await route(ctx, url, env, task => { postIntake = task; });
-      const current = await actorFor(db, session);
-      if (!current || current.authz_version !== actor.authz_version) throw unauthenticated();
-      // Let the receipt, detail and final auth check finish before any KB
-      // scan competes with them on the same D1 session.
-      if (postIntake) {
-        if (execution) execution.waitUntil(postIntake());
-        else await postIntake();
-      }
-      return harden(response);
-    } catch (err) {
-      const error = err instanceof HttpError ? err
-        : err instanceof AssistPausedError ? new HttpError(err.status, err.code, err.message)
-        : err instanceof ExternalNotApprovedError ? new HttpError(err.status, err.code, err.message)
-        : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
-      if ([401,403,404,409,429,500].includes(error.status)) {
-        const access = describeAccess(request.method, url.pathname);
-        const target = ctx?.auditTargetId;
-        await recordRejectedAccess({
-          db, correlation, actorId: actor?.id ?? null, action: access.action,
-          operation: access.operation, request, reasonCode: error.code,
-          targetId: target ?? access.targetId,
-          targetTable: target ? null : access.targetTable,
-          authenticated: actor !== null && error.status !== 401,
-        });
-      }
-      if (error.status === 500) console.error(JSON.stringify({ correlation, code: error.code, errorType: err instanceof Error ? err.name : 'Unknown' }));
-      const response = json({
-        schemaVersion: 1, ...(error.details ?? {}), code: error.code, message: error.message, correlationId: correlation,
-      }, error.status);
-      if (error.status === 429) response.headers.set('retry-after','60');
-      return harden(response);
-    }
-  },
-} satisfies ExportedHandler<Env>;
+    if (error.status === 500) console.error(JSON.stringify({ correlation, code: error.code, errorType: err instanceof Error ? err.name : 'Unknown' }));
+    const response = json({
+      schemaVersion: 1, ...(error.details ?? {}), code: error.code, message: error.message, correlationId: correlation,
+    }, error.status);
+    if (error.status === 429) response.headers.set('retry-after','60');
+    return harden(response);
+  }
+}

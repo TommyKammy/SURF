@@ -288,8 +288,12 @@ test('Chrome two tabs sync an OIDC login and log out from the first tab', {
     assert.equal(localMe.auth_method, 'local');
     assert.match(await evaluate("document.querySelector('#account').innerText"), /高橋/);
     await evaluate('window.__tabA = true');
-    await evaluate("document.cookie='prev_surf_sso_sync_alpha=1; Path=/'");
-    await evaluate("document.cookie='surf_sso_sync_bravo=1; Path=/'");
+    await cdp.send('Network.setCookie', {
+      name: 'prev_surf_sso_sync_alpha', value: '1', url: app.origin, path: '/',
+    });
+    await cdp.send('Network.setCookie', {
+      name: 'surf_sso_sync_bravo', value: '1', url: app.origin, path: '/',
+    });
     await evaluate(`(() => {
       window.__syncMessages = 0;
       window.__syncReceiver = new BroadcastChannel('surf-local-session');
@@ -318,14 +322,17 @@ test('Chrome two tabs sync an OIDC login and log out from the first tab', {
 
     await uiA.wait("document.querySelector('#account')?.innerText.includes('SSO デモ')");
     assert.equal(await evaluate('window.__tabA === true'), true);
-    const oidcMeA = await evaluate("fetch('/api/v1/me').then(r=>r.json()).then(d=>d.user)");
-    assert.equal(oidcMeA.id, 'sso-demo');
-    assert.equal(oidcMeA.auth_method, 'oidc');
+    const oidcMeA = await evaluate("fetch('/api/v1/me').then(r=>r.json())");
+    assert.equal(oidcMeA.user.id, 'sso-demo');
+    assert.equal(oidcMeA.user.auth_method, 'oidc');
+    assert.equal(oidcMeA.session_changed, undefined);
     await sleep(300);
-    assert.equal(await evaluate("document.cookie.split('; ').includes('surf_sso_sync_alpha=1')"), false);
-    assert.equal(await evaluateB("document.cookie.split('; ').includes('surf_sso_sync_alpha=1')"), false);
-    assert.equal(await evaluate("document.cookie.split('; ').includes('prev_surf_sso_sync_alpha=1')"), true);
-    assert.equal(await evaluate("document.cookie.split('; ').includes('surf_sso_sync_bravo=1')"), true);
+    const cookieNames = new Set(
+      (await cdp.send('Network.getCookies', { urls: [app.origin] })).cookies.map((cookie) => cookie.name),
+    );
+    assert.equal(cookieNames.has('surf_sso_sync_alpha'), false);
+    assert.equal(cookieNames.has('prev_surf_sso_sync_alpha'), true);
+    assert.equal(cookieNames.has('surf_sso_sync_bravo'), true);
     assert.equal(await evaluate('window.__syncMessages'), 1);
 
     const posts = [];
@@ -346,7 +353,7 @@ test('Chrome two tabs sync an OIDC login and log out from the first tab', {
   assert.deepEqual(audit.results, [{ actor_id: 'sso-demo', action: 'oidc.logout', reason_code: 'OK' }]);
 });
 
-test('Chrome two tabs refetch a stale OIDC me response after consuming the sync cookie', {
+test('Chrome two tabs replace a stale OIDC me response when the other tab loads', {
   skip: !chromeAvailable,
   timeout: 120_000,
 }, async t => {
@@ -371,6 +378,24 @@ test('Chrome two tabs refetch a stale OIDC me response after consuming the sync 
     await cdp.send('Page.navigate', { url: app.origin + '/api/v1/auth/sso/start' });
     await waitSignedIn(uiA, app.origin);
     assert.match(await evaluate("document.querySelector('#account').innerText"), /SSO 一人目/);
+    await cdp.send('Network.setCookie', {
+      name: 'prev_surf_sso_sync_alpha', value: '1', url: app.origin, path: '/',
+    });
+    await cdp.send('Network.setCookie', {
+      name: 'surf_sso_sync_bravo', value: '1', url: app.origin, path: '/',
+    });
+    await evaluate(`(() => {
+      window.__syncMessages = 0;
+      window.__syncReceiver = new BroadcastChannel('surf-local-session');
+      window.__syncReceiver.addEventListener('message', event => {
+        if (event.data === 'session-changed') window.__syncMessages++;
+      });
+    })()`);
+    const decoyMe = await evaluate("fetch('/api/v1/me').then(r=>r.json())");
+    assert.equal(decoyMe.session_changed, undefined);
+    assert.equal(decoyMe.user.id, 'sso-one');
+    assert.match(await evaluate("document.querySelector('#account').innerText"), /SSO 一人目/);
+    assert.equal(await evaluate('window.__syncMessages'), 0);
 
     await evaluate(`(() => {
       const originalFetch = window.fetch.bind(window);
@@ -412,36 +437,6 @@ test('Chrome two tabs refetch a stale OIDC me response after consuming the sync 
     await cdp.send('Page.enable', {}, sessionB);
     await cdp.send('Runtime.enable', {}, sessionB);
     await installTrace(cdp, sessionB);
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-      source: `(() => {
-        const originalFetch = window.fetch.bind(window);
-        window.__meCallsB = 0;
-        window.__releaseMeB = null;
-        window.fetch = (input, init) => {
-          const url = typeof input === 'string' ? input : input.url;
-          if (url.endsWith('/api/v1/me') && window.__meCallsB++ === 0) {
-            const response = originalFetch(input, init);
-            return new Promise((resolve, reject) => {
-              let settled = false;
-              const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-              const finish = (fn) => (value) => {
-                if (settled) return;
-                settled = true;
-                signal?.removeEventListener?.('abort', onAbort);
-                fn(value);
-              };
-              const ok = finish(resolve), fail = finish(reject);
-              const onAbort = () => fail(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
-              if (signal?.aborted) onAbort();
-              else signal?.addEventListener?.('abort', onAbort, { once: true });
-              response.then(undefined, fail);
-              window.__releaseMeB = () => { response.then(ok, fail); };
-            });
-          }
-          return originalFetch(input, init);
-        };
-      })();`,
-    }, sessionB);
     await cdp.send('Page.navigate', { url: app.origin + '/api/v1/auth/sso/start' }, sessionB);
     const evaluateB = async expression => {
       const result = await cdp.send('Runtime.evaluate', {
@@ -451,20 +446,25 @@ test('Chrome two tabs refetch a stale OIDC me response after consuming the sync 
       return result.result.value;
     };
     const uiB = page(evaluateB);
-    await uiB.wait(
-      `location.origin===${JSON.stringify(app.origin)} && window.__meCallsB >= 1 && ` +
-      `typeof window.__releaseMeB === 'function'`,
-    );
-    assert.equal(await evaluate("document.cookie.split('; ').includes('surf_sso_sync_alpha=1')"), true);
+    await waitSignedIn(uiB, app.origin);
+    assert.match(await evaluateB("document.querySelector('#account').innerText"), /SSO 二人目/);
 
-    await evaluate('window.__releaseMeA()');
     await uiA.wait("document.querySelector('#account')?.innerText.includes('SSO 二人目')");
-    assert.equal(await evaluate("window.__meCallsA"), 2);
-    assert.equal(await evaluate("document.cookie.split('; ').includes('surf_sso_sync_alpha=1')"), false);
+    assert.equal(await evaluate('window.__meCallsA'), 2);
     assert.equal(await evaluate("document.querySelector('#account').innerText.includes('SSO 一人目')"), false);
-
-    await evaluateB('window.__releaseMeB()');
-    await uiB.wait("document.querySelector('#account')?.innerText.includes('SSO 二人目')");
-    assert.equal(await evaluateB("document.cookie.split('; ').includes('surf_sso_sync_alpha=1')"), false);
+    assert.equal(await evaluate('window.__syncMessages'), 1);
+    await evaluate('window.__releaseMeA()');
+    await sleep(200);
+    assert.match(await evaluate("document.querySelector('#account').innerText"), /SSO 二人目/);
+    const meAfter = await evaluate("fetch('/api/v1/me').then(r=>r.json())");
+    assert.equal(meAfter.user.id, 'sso-two');
+    assert.equal(meAfter.session_changed, undefined);
+    assert.equal(await evaluateB("fetch('/api/v1/me').then(r=>r.json()).then(d=>d.session_changed===true)"), false);
+    const cookieNames = new Set(
+      (await cdp.send('Network.getCookies', { urls: [app.origin] })).cookies.map((cookie) => cookie.name),
+    );
+    assert.equal(cookieNames.has('surf_sso_sync_alpha'), false);
+    assert.equal(cookieNames.has('prev_surf_sso_sync_alpha'), true);
+    assert.equal(cookieNames.has('surf_sso_sync_bravo'), true);
   });
 });
