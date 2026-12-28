@@ -11,7 +11,7 @@
  * before the existing generic ticket/request routes. Scheduled integration: call
  * processDeliveryCycle(env.DB, ...) or deliveryScheduled(env.DB, ...).
  */
-import { notDecided, notSubmitter } from './request-access.js';
+import { approvalIndependent } from './request-access.js';
 import { ticketParticipant } from './company.js';
 import {
   choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, onlyDeclaredKeys, uuid,
@@ -751,17 +751,19 @@ async function eventRecipients(db: Db, event: EventRow, scoped:boolean, now:stri
       const request = await catalogContext(db, event.aggregate_id);
       if (!request) break;
       const effective = await catalogEffectiveApprover(db, request);
-      const submission=await db.prepare("SELECT actor_id FROM operations WHERE target_id=? AND action='catalog.submit'")
-        .bind(request.id).first<{actor_id:string}>();
-      const prior=await rows<{actor_id:string}>(db.prepare(`SELECT actor_id FROM catalog_request_steps
-        WHERE request_id=? AND content_version=?`).bind(request.id,request.content_version));
-      const eligible=(id:string)=>id!==request.requester_id && id!==submission?.actor_id &&
-        !prior.some(step=>step.actor_id===id);
+      const eligible = async (id: string) => {
+        const rule = await db.prepare(`SELECT ${approvalIndependent('r', 'candidate.id', catalogEffectiveApproverSql('r'))} AS ok
+          FROM catalog_requests r JOIN users candidate ON candidate.id = ?
+          WHERE r.id = ?`).bind(id, request.id).first<{ ok: number | null }>();
+        return Number(rule?.ok) === 1;
+      };
       const grant = event.id.startsWith('grant:') ? payload.grantId : null;
-      if (!grant && effective && eligible(effective.approver_id)) await add(effective.approver_id, 'approval_request');
+      if (!grant && effective && await eligible(effective.approver_id)) {
+        await add(effective.approver_id, 'approval_request');
+      }
       if (effective) {
         for (const delegate of await catalogDelegates(db, effective.approver_id, event.created_at)) {
-          if ((!grant || grant===delegate.grant_id) && eligible(delegate.delegate_id)) {
+          if ((!grant || grant===delegate.grant_id) && await eligible(delegate.delegate_id)) {
             await add(delegate.delegate_id, 'approval_request', false, delegate.grant_id);
           }
         }
@@ -1072,8 +1074,7 @@ function messageAuthorizationSql(message: MessageRow, alias: string, at: string,
       JOIN users approver ON approver.id = (${approver})
         AND approver.active = 1 AND approver.role IN ('agent','admin')
       WHERE r.id = ${alias}.target_id AND r.requester_id<>${alias}.recipient_user_id
-        AND ${notSubmitter('r.id',alias+'.recipient_user_id')}
-        AND ${notDecided('r',alias+'.recipient_user_id')}
+        AND ${approvalIndependent('r', `${alias}.recipient_user_id`, approver)}
         ${scoped ? `AND (r.route_json IS NULL OR ${alias}.channel<>'email' OR EXISTS (
           SELECT 1 FROM surf_valid_approval_messages valid WHERE valid.id=${alias}.id))
           AND (r.route_json IS NULL OR instr(${alias}.dedupe_key,

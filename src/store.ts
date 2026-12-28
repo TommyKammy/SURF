@@ -27,6 +27,8 @@ export interface Context {
   chat?: { source: 'slack' | 'teams'; address: string };
   /** Server-determined primary target ID for a rejected request audit row. */
   auditTargetId?: string;
+  /** Server-determined additional targets for a rejected request audit row. */
+  auditTargets?: Array<{ field: string; id: string }>;
 }
 
 export const activeActor = 'u.id = ? AND u.active = 1';

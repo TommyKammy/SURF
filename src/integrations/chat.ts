@@ -19,6 +19,7 @@
  * earlier operation instead of repeating it.
  */
 import { requestAction } from '../catalog.js';
+import { describeAccess, recordRejectedAccess } from '../access-audit.js';
 import { chatArticleSuggestions } from '../articles.js';
 import {
   catalogContext, catalogDelegates, catalogEffectiveApprover, catalogStageScope,
@@ -615,11 +616,24 @@ async function decide(turn: Turn, decision: 'approve' | 'return') {
     } else if (!effective || effective.approver_id !== sender.id) {
       return refuse('APPROVER_CHANGED', '通知の後に承認者が変わったため、この通知からは判断できません。');
     }
-    const decided = await handled(() => requestAction(
-      asSender(turn, key, { version: current.version, decision, reason: turn.event.reason }),
-      notice.target_id, 'decision',
-    ));
-    if (!decided.ok) return refuse(decided.error.code, `判断を記録できませんでした。${decided.error.message}`);
+    const decisionContext = asSender(
+      turn, key, { version: current.version, decision, reason: turn.event.reason },
+    );
+    const decided = await handled(() => requestAction(decisionContext, notice.target_id, 'decision'));
+    if (!decided.ok) {
+      // The same refusals that the screen and API record in src/index.ts.
+      if ([401,403,404,409,429].includes(decided.error.status)) {
+        const access = describeAccess('POST', `/api/v1/requests/${notice.target_id}/decision`);
+        await recordRejectedAccess({
+          db: turn.db, correlation: turn.correlation, actorId: sender.id,
+          action: access.action, operation: access.operation, request: decisionContext.request,
+          reasonCode: decided.error.code, targetId: access.targetId,
+          targetTable: access.targetTable, targets: decisionContext.auditTargets,
+          authenticated: true,
+        });
+      }
+      return refuse(decided.error.code, `判断を記録できませんでした。${decided.error.message}`);
+    }
   }
   const after = await turn.db.prepare('SELECT state FROM catalog_requests WHERE id = ?')
     .bind(notice.target_id).first<{ state: string }>();

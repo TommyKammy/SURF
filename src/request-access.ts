@@ -28,16 +28,33 @@ export function requestDelegationSql(approver: string, actor = 'u') {
       AND d.starts_at <= ${requestNowExpression} AND d.ends_at >= ${requestNowExpression})`;
 }
 
-// A delegate acts under their own identity. Resubmission starts a new history.
-export function notDecided(request:string, user:string) {
-  return `NOT EXISTS (SELECT 1 FROM catalog_request_steps prior
-    WHERE prior.request_id=${request}.id AND prior.content_version=${request}.content_version
-      AND prior.actor_id=${user})`;
-}
-
 export function notSubmitter(request:string, user:string) {
   return `NOT EXISTS (SELECT 1 FROM operations submitted
     WHERE submitted.action='catalog.submit' AND submitted.target_id=${request} AND submitted.actor_id=${user})`;
+}
+
+function bothApprovers(actor:string, approver:string, rule:(person:string)=>string) {
+  return `(${rule(actor)} AND ${rule(approver)})`;
+}
+
+// Neither the actor nor the delegator may be the requester or proxy submitter.
+export function notRequestParty(request:string, actor:string, approver:string) {
+  const party = (person:string) => `(${request}.requester_id <> ${person}
+    AND ${notSubmitter(`${request}.id`, person)})`;
+  return bothApprovers(actor, approver, party);
+}
+
+// Neither the actor nor the delegator may have decided or delegated a step of
+// the same content version. A delegate acts under their own identity.
+export function notPriorDecision(request:string, actor:string, approver:string) {
+  const prior = (person:string) => `NOT EXISTS (SELECT 1 FROM catalog_request_steps decided
+    WHERE decided.request_id=${request}.id AND decided.content_version=${request}.content_version
+      AND (decided.actor_id=${person} OR decided.delegated_from=${person}))`;
+  return bothApprovers(actor, approver, prior);
+}
+
+export function approvalIndependent(request:string, actor:string, approver:string) {
+  return `(${notRequestParty(request, actor, approver)} AND ${notPriorDecision(request, actor, approver)})`;
 }
 
 export function requestAccessSql() {

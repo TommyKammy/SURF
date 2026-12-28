@@ -127,6 +127,12 @@
 | PATCH | /api/v1/scim/v2/Users/:id | body.manager.value → manager (uuid) |
 | PATCH | /api/v1/scim/v2/Groups/:id | body.members[].value → members (uuid); body.Operations[].path → members (uuid); body.Operations[].value[].value → members (uuid) |
 
+## サーバーが決める対象
+
+利用者が送った本文やクエリから集める対象とは別に、サーバーが決めた対象を `request_targets` に足します。
+
+- `delegatedFrom`（利用者ID）：承認の判断を断った時、操作した人に任せた人（代理元）が分かる場合に `{"field":"delegatedFrom","id":"<利用者ID>"}` として残します。利用者表にそのIDがある時だけ残し、同じ `field` と `id` は1件にまとめます。要求の本文やクエリに `delegatedFrom` を入れても、この対象としては集めません。
+
 ## 残さない項目と理由
 
 - メールアドレス（`email`、`from`）：利用者をメールで指定する操作（例: `POST /api/v1/licenses/:id/seats` の `email`）は、メールアドレス自体を対象IDとして残せません。利用者IDではありません。
