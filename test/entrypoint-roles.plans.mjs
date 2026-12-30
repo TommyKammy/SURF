@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { KEYS, digestOf, requestViaHttp, sha256 } from './entrypoint-roles.support.mjs';
 import { additionalForms } from '../local/phase3-catalog.mjs';
 
+// Fixture time policy: random choices are replaced by fixed counters/free
+// windows and monthly reports pick unused months in a fixed order. Clock-based
+// timestamps remain only for row metadata and flows whose contract compares
+// against the current time (planned change times, review day, conflict range).
+
 // Static value used by overrides; the asset fixture ID is fixed in both worlds.
 const ASSET_ID = 'daea0000-0000-4000-8000-000000000001';
 const DRAFT_ANSWERS = Object.freeze({
@@ -206,7 +211,7 @@ async function freshProposalWithKey(world) {
   return JSON.parse(response.text).id;
 }
 
-async function freshTicket(world, {
+export async function freshTicket(world, {
   requester = 'requester', group = 'helpdesk', assignee = 'agent', status = 'open',
   category = 'other', kind = 'incident', version = 1, title = 'fixture ticket',
   incident = false, resolved = false, impact = 2, urgency = 2,
@@ -226,7 +231,7 @@ async function freshTicket(world, {
   return id;
 }
 
-async function freshAsset(world, group = 'helpdesk') {
+export async function freshAsset(world, group = 'helpdesk') {
   const tag = 'ROLE-' + randomUUID().slice(0, 8);
   const created = await apiJson(world, 'admin', 'POST', '/api/v1/assets', {
     assetTag: tag, name: 'role fixture asset', category: 'device', status: 'in_stock', groupId: group,
@@ -297,6 +302,66 @@ async function freshChange(world, targetState = 'draft', options = {}) {
   return { id, approvalId: current.current_approval_id, snapshotHash: current.snapshot_hash, version: current.version };
 }
 
+const fixtureCache = new WeakMap();
+function cacheFor(world) {
+  let cache = fixtureCache.get(world);
+  if (!cache) {
+    cache = new Map();
+    fixtureCache.set(world, cache);
+  }
+  return cache;
+}
+
+async function cachedFreshChange(world, targetState = 'draft', options = {}) {
+  const key = `change:${targetState}:${options.approverId ?? ''}:${options.reviewerId ?? ''}`;
+  const cache = cacheFor(world);
+  if (!cache.has(key)) cache.set(key, await freshChange(world, targetState, options));
+  return cache.get(key);
+}
+
+async function cachedFreshMergePair(world) {
+  const cache = cacheFor(world);
+  const key = 'merge-pair';
+  if (!cache.has(key)) {
+    const source = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: 'agent', version: 1 });
+    const target = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: 'agent', version: 1 });
+    cache.set(key, { source, target });
+  }
+  return cache.get(key);
+}
+
+async function freshActiveDelegation(world, delegator = 'agent') {
+  const delegateId = delegator === 'admin' ? 'agent' : 'admin';
+  const window = await freeDelegationWindow(world, world.userIds[delegator] ?? delegator);
+  const created = await apiJson(world, delegator, 'POST', '/api/v1/approval-delegations', {
+    delegateId, ...window, reason: 'fixture',
+  });
+  if (created.status !== 201) throw new Error(`fresh delegation: ${created.status} ${created.text}`);
+  return created.data.targetId;
+}
+
+async function freshReviewedProposal(world, actor = 'agent') {
+  const id = await freshProposalWithKey(world);
+  const reviewed = await apiJson(world, actor, 'POST', `/api/v1/incident-proposals/${id}/review`, { version: 1 });
+  if (reviewed.status !== 200) throw new Error(`proposal review: ${reviewed.status} ${reviewed.text}`);
+  return { id, version: reviewed.data.version ?? 1, reviewId: reviewed.data.reviewId };
+}
+
+async function freshArticleDraft(world, actor = 'agent', submitted = false) {
+  const created = await apiJson(world, actor, 'POST', '/api/v1/desk/article-drafts', {
+    title: 'fixture draft ' + randomUUID().slice(0, 8), category: 'IT', body: 'fixture body',
+    visibility: 'company', policyLinks: [],
+  });
+  if (created.status !== 201) throw new Error(`fresh article draft: ${created.status} ${created.text}`);
+  const id = created.data.targetId ?? created.data.draft?.id ?? created.data.id;
+  if (!submitted) return { id, version: 1 };
+  const submittedResult = await apiJson(world, actor, 'POST', `/api/v1/desk/article-drafts/${id}/submit`, {
+    version: 1, reviewerId: 'admin', note: '',
+  });
+  if (submittedResult.status !== 200) throw new Error(`fresh review submit: ${submittedResult.status} ${submittedResult.text}`);
+  return { id, version: submittedResult.data.draft?.version ?? 2 };
+}
+
 async function freshWorkJob(world, state = 'pending_approval', createdBy = 'admin') {
   const id = randomUUID();
   const now = new Date().toISOString();
@@ -335,17 +400,15 @@ async function freshSchedule(world, group = 'helpdesk') {
 }
 
 async function freshAbsence(world, userId = 'agent', standInId = 'platform-agent') {
+  const window = await freeAbsenceWindow(world, userId, standInId);
   const created = await apiJson(world, 'admin', 'POST', '/api/v1/absences', {
-    userId, standInId,
-    startsAt: new Date(Date.now() + 3_600_000).toISOString(),
-    endsAt: new Date(Date.now() + 86_400_000).toISOString(),
-    reason: 'fixture', handover: false,
+    userId, standInId, ...window, reason: 'fixture', handover: false,
   });
   if (created.status !== 201) throw new Error(`fresh absence: ${created.status} ${created.text}`);
   return created.data.targetId;
 }
 
-async function freshPolicyDraft(world, { reviewer = 'agent', code = null } = {}) {
+export async function freshPolicyDraft(world, { reviewer = 'agent', code = null } = {}) {
   const bodyText = '第11条（返納場所）\nビデオカメラの返納場所は映像室とする。';
   const bytes = Buffer.from(bodyText);
   const created = await apiJson(world, 'admin', 'POST', '/api/v1/policies', {
@@ -504,7 +567,7 @@ async function freshContractFixture(world) {
   return parent;
 }
 
-async function freshAcceptFixture(world) {
+export async function freshAcceptFixture(world) {
   const ticketId = await freshTicket(world, {
     requester: 'requester', group: 'platform', assignee: 'platform-agent', status: 'open', version: 1,
   });
@@ -528,7 +591,7 @@ async function freshAcceptFixture(world) {
   return ticketId;
 }
 
-async function freshFeedbackFixture(world) {
+export async function freshFeedbackFixture(world) {
   const ticketId = await freshTicket(world, {
     requester: 'requester', group: 'helpdesk', assignee: null, status: 'open', impact: 1, urgency: 1, version: 1,
   });
@@ -542,7 +605,7 @@ async function freshFeedbackFixture(world) {
   return { ticketId, runId };
 }
 
-async function freshPolicyQuestionFixture(world) {
+export async function freshPolicyQuestionFixture(world) {
   const fresh = await freshPolicyDraft(world, { code: 'PQ-' + randomUUID().slice(0, 8) });
   const approved = await apiJson(world, 'agent', 'POST', `/api/v1/policies/${fresh.id}/decision`, {
     outcome: 'approved', reason: '', sha256: sha256(fresh.bytes), bodySha256: sha256(fresh.body),
@@ -575,6 +638,77 @@ async function freshPolicyQuestionFixture(world) {
     VALUES (?,?,1,'local','local-extractive-v2','[]','ready',?,?,'escalate','[]','[]',1,'other','empty',?,0,0)`).bind(
     runId, ticketId, now, now, question).run();
   return { ticketId, token, answer: 'human' };
+}
+
+export async function freshCorrectionFixture(world) {
+  const slug = randomUUID().slice(0, 8);
+  const oldBody = '第11条（返納場所）\nビデオカメラの返納場所は映像室とする。';
+  const newBody = '第11条（返納場所）\nビデオカメラの返納場所は放送室とする。';
+  const publish = async (body, extra = {}) => {
+    const bytes = Buffer.from(body);
+    const created = await apiJson(world, 'admin', 'POST', '/api/v1/policies', {
+      code: 'CORR-' + slug, edition: extra.edition ?? '1.0', title: '訂正試験規程', owner: '総務',
+      effective: '2026-01-01', classification: 'internal', audience: 'company',
+      reviewer: 'agent', ai: true, external: false, reply: true,
+      filename: 'reg.txt', bytes: bytes.toString('base64'),
+      ...(extra.previousId ? { previousId: extra.previousId } : {}),
+    });
+    if (created.status !== 200) throw new Error(`correction policy: ${created.status} ${created.text}`);
+    const id = created.data.targetId;
+    const decided = await apiJson(world, 'agent', 'POST', `/api/v1/policies/${id}/decision`, {
+      outcome: 'approved', reason: '', sha256: sha256(bytes), bodySha256: sha256(body),
+    });
+    if (decided.status !== 200) throw new Error(`correction policy decision: ${decided.status} ${decided.text}`);
+    return id;
+  };
+  const first = await publish(oldBody);
+  await publish(newBody, { previousId: first, edition: '2.0' });
+  const article = await apiJson(world, 'admin', 'POST', '/api/v1/articles', {
+    title: '訂正試験記事 ' + slug, category: 'IT', body: oldBody,
+    visibility: 'company', publication: 'publish', policyLinks: [],
+  });
+  if (article.status !== 201) throw new Error(`correction article: ${article.status} ${article.text}`);
+  const articleId = article.data.targetId;
+  const ticketId = await freshTicket(world, {
+    requester: 'requester', group: 'helpdesk', assignee: 'agent', status: 'open',
+    version: 1, title: 'correction ticket ' + slug,
+  });
+  const now = new Date().toISOString();
+  await world.companyApp.db.prepare(`INSERT OR IGNORE INTO users
+    (id,issuer,subject,name,role,active,department)
+    VALUES ('surf-assist','urn:surf:system','surf-assist','SURF Assist','requester',0,NULL)`).run();
+  const runId = await freshSeedOperation(world, 'requester', 'fixture.assist', ticketId);
+  await world.companyApp.db.prepare(`INSERT INTO ticket_assist_runs
+    (id,ticket_id,ticket_version,provider,model,consent,state,created_at,finished_at,decision,
+     evidence,knowledge_consent,mode_version,intake_category,search_status,policy_consent,source_blocked)
+    VALUES (?,?,1,'local','local-staff-v5','[]','ready',?,?,'answer','[]','[]',1,'other','found',0,0)`).bind(
+    runId, ticketId, now, now).run();
+  const replyId = randomUUID();
+  await world.companyApp.db.batch([
+    world.companyApp.db.prepare(`INSERT INTO assist_reply_jobs
+      (ticket_id,run_id,policy_version,provider,state,model,started_at,finished_at,article_id,article_version,reply_id)
+      VALUES (?,?,1,'local','answered','local-extractive-v2',?,?,?,1,?)`).bind(
+      ticketId, runId, now, now, articleId, replyId),
+    world.companyApp.db.prepare(`INSERT INTO replies
+      (id,ticket_id,author_id,visibility,body,created_at,article_id,article_version)
+      VALUES (?,?,'surf-assist','public',?,?,?,1)`).bind(
+      replyId, ticketId, oldBody, now, articleId),
+  ]);
+  const list = await apiJson(world, 'agent', 'GET', '/api/v1/policies/corrections');
+  const item = list.data?.items?.find((entry) => entry.id === replyId);
+  if (list.status !== 200 || !item) throw new Error(`correction fixture missing: ${list.status} ${list.text.slice(0, 160)}`);
+  return { ticketId, replyId, token: item.token };
+}
+
+async function unusedMonth(world) {
+  for (let year = 2000; year < 2100; year += 1) {
+    for (let month = 1; month <= 12; month += 1) {
+      const value = `${year}-${String(month).padStart(2, '0')}`;
+      const exists = await dbFirst(world, 'SELECT 1 AS x FROM monthly_reports WHERE month=?', value);
+      if (!exists) return value;
+    }
+  }
+  throw new Error('no unused monthly report month');
 }
 
 async function freshDeliveryMessage(world, status = 'failed') {
@@ -612,7 +746,6 @@ export const OVERRIDES = {
       assetIds: world.ids.asset,
     },
   }),
-  'GET /api/v1/tickets/{uuid}/merge': (world) => ({ query: { targetId: world.ids.ticket2 } }),
   'POST /api/v1/tickets/{uuid}/merge': (world) => ({
     body: {
       targetId: world.ids.ticket2,
@@ -651,9 +784,27 @@ export const OVERRIDES = {
   'POST /api/v1/directory-sync/entra': json({ company: 'alpha', revision: 1, users: [], dryRun: true, preview: true }),
   'POST /api/v1/policies': json({}),
   'GET /api/v1/policies/impact': { query: {} },
-  'POST /api/v1/policies/impact': json({ id: '1', token: 'x' }),
+  'POST /api/v1/policies/impact': json({ id: '00000000-0000-4000-8000-000000000001', token: 'a'.repeat(64) }),
   'GET /api/v1/policies/corrections': { query: {} },
-  'POST /api/v1/policies/corrections': json({ id: '00000000-0000-4000-8000-000000000001', token: 'a'.repeat(64), decision: 'send', text: 'fixture correction', approved: true }),
+  'POST /api/v1/policies/corrections': async (world, entry, who) => {
+    if (['agent', 'admin', 'outsider'].includes(who)) {
+      const fixture = await freshCorrectionFixture(world);
+      return {
+        path: '/api/v1/policies/corrections',
+        body: {
+          id: fixture.replyId, token: fixture.token, decision: 'skip',
+          text: 'fixture skip reason', approved: true,
+        },
+      };
+    }
+    return {
+      path: '/api/v1/policies/corrections',
+      body: {
+        id: world.ids.genericUuid, token: 'a'.repeat(64), decision: 'skip',
+        text: 'fixture skip reason', approved: true,
+      },
+    };
+  },
   'POST /api/v1/policies/reviews': async (world, entry, who, { prepare }) => {
     if (!prepare) {
       const day = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
@@ -678,11 +829,11 @@ export const OVERRIDES = {
   'GET /api/v1/reports/reply-quality': { query: {} },
   'GET /api/v1/reports/monitor': { query: {} },
   'GET /api/v1/reports/shadow': { query: {} },
-  'PUT /api/v1/assist/reply-evaluation': json({ replyId: '1', preview: true, verdict: 'useful' }),
-  'PUT /api/v1/assist/reply-review': json({ ticketId: 'c0000000-0000-4000-8000-000000000001', version: 1, replyId: 'r001', replyCount: 1, stage: 'first', finding: 'good' }),
-  'PUT /api/v1/assist/review-stop': json({ version: 1, cause: 'test' }),
+  'PUT /api/v1/assist/reply-evaluation': json({ replyId: 'f0000000-0000-4000-8000-000000000001', preview: 'a'.repeat(64), verdict: 'better' }),
+  'PUT /api/v1/assist/reply-review': json({ ticketId: 'c0000000-0000-4000-8000-000000000001', version: 1, replyId: 'f0000000-0000-4000-8000-000000000001', replyCount: 1, stage: 'pending', finding: 'content' }),
+  'PUT /api/v1/assist/review-stop': json({ version: 1, cause: 'knowledge' }),
   'PUT /api/v1/assist/wrong-route': json({ version: 1, ticketId: 'c0000000-0000-4000-8000-000000000001' }),
-  'PUT /api/v1/assist/scope': json({ version: 1, operation: 'reply', caseId: 'c0000000-0000-4000-8000-000000000001', dialogue: false }),
+  'PUT /api/v1/assist/scope': json({ version: 1, operation: 'approve', caseId: 'c0000000-0000-4000-8000-000000000001' }),
   'PUT /api/v1/assist/mode': json({ version: 1, mode: 'shadow' }),
   'PUT /api/v1/assist/external': json({ version: 1, provider: 'openai', purposes: [], items: {} }),
   'POST /api/v1/assist/auto-reply-trial': json({ title: 'x', description: 'y', kind: 'incident', category: 'other', priority: 4, articles: [] }),
@@ -766,27 +917,25 @@ Object.assign(OVERRIDES, {
   },
   'POST /api/v1/incident-proposals/{uuid}/accept': async (world, entry, who, { prepare }) => {
     if (!prepare) {
+      const fixture = await freshReviewedProposal(world, 'agent');
       return {
-        path: `/api/v1/incident-proposals/${world.ids.proposal}/accept`,
-        body: { version: 1, reviewId: world.ids.genericUuid },
+        path: `/api/v1/incident-proposals/${fixture.id}/accept`,
+        body: { version: fixture.version, reviewId: fixture.reviewId },
       };
     }
-    const id = await freshProposalWithKey(world);
-    const reviewed = await apiJson(world, who, 'POST', `/api/v1/incident-proposals/${id}/review`, { version: 1 });
-    if (reviewed.status !== 200) throw new Error(`proposal review: ${reviewed.status} ${reviewed.text}`);
-    return { path: `/api/v1/incident-proposals/${id}/accept`, body: { version: reviewed.data.version ?? 1, reviewId: reviewed.data.reviewId } };
+    const fixture = await freshReviewedProposal(world, who);
+    return { path: `/api/v1/incident-proposals/${fixture.id}/accept`, body: { version: fixture.version, reviewId: fixture.reviewId } };
   },
   'POST /api/v1/incident-proposals/{uuid}/reject': async (world, entry, who, { prepare }) => {
     if (!prepare) {
+      const fixture = await freshReviewedProposal(world, 'agent');
       return {
-        path: `/api/v1/incident-proposals/${world.ids.proposal}/reject`,
-        body: { version: 1, reviewId: world.ids.genericUuid },
+        path: `/api/v1/incident-proposals/${fixture.id}/reject`,
+        body: { version: fixture.version, reviewId: fixture.reviewId },
       };
     }
-    const id = await freshProposalWithKey(world);
-    const reviewed = await apiJson(world, who, 'POST', `/api/v1/incident-proposals/${id}/review`, { version: 1 });
-    if (reviewed.status !== 200) throw new Error(`proposal review: ${reviewed.status} ${reviewed.text}`);
-    return { path: `/api/v1/incident-proposals/${id}/reject`, body: { version: reviewed.data.version ?? 1, reviewId: reviewed.data.reviewId } };
+    const fixture = await freshReviewedProposal(world, who);
+    return { path: `/api/v1/incident-proposals/${fixture.id}/reject`, body: { version: fixture.version, reviewId: fixture.reviewId } };
   },
   'POST /api/v1/asset-review/open': async (world, entry, who, { prepare }) => {
     if (!prepare) return { body: { title: 'fixture count' } };
@@ -1058,7 +1207,7 @@ Object.assign(OVERRIDES, {
   },
 });
 
-async function freshUser(world, fields = {}) {
+export async function freshUser(world, fields = {}) {
   const id = 'fixture-' + randomUUID().slice(0, 12);
   const created = await apiJson(world, 'admin', 'POST', '/api/v1/users', {
     name: 'Fixture ' + id, email: id + '@example.test', role: 'requester',
@@ -1183,7 +1332,18 @@ Object.assign(OVERRIDES, {
     };
   },
   'POST /api/v1/assets/{uuid}/relations': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { targetId: world.ids.asset2, type: 'depends_on' } };
+    if (!prepare && who === 'owner') {
+      return { body: { targetId: world.ids.asset2, type: 'depends_on' } };
+    }
+    if (!prepare) {
+      const cache = cacheFor(world);
+      const key = 'asset-relation-pair';
+      if (!cache.has(key)) {
+        cache.set(key, { source: await freshAsset(world, 'helpdesk'), target: await freshAsset(world, 'helpdesk') });
+      }
+      const pair = cache.get(key);
+      return { path: `/api/v1/assets/${pair.source}/relations`, body: { targetId: pair.target, type: 'depends_on' } };
+    }
     const group = who === 'outsider' ? 'platform' : 'helpdesk';
     const source = await freshAsset(world, group);
     const target = await freshAsset(world, group);
@@ -1206,11 +1366,11 @@ Object.assign(OVERRIDES, {
     return { path: `/api/v1/assets/${source}/relations/unlink`, body: { targetId: target, type: 'depends_on' } };
   },
   'POST /api/v1/assets/{uuid}/assign': async (world, entry, who, { prepare }) => {
-    const id = prepare ? await freshAsset(world) : world.ids.asset;
+    const id = (!prepare && who === 'owner') ? world.ids.asset : await freshAsset(world);
     return { path: `/api/v1/assets/${id}/assign`, body: { version: 1, userId: 'requester' } };
   },
   'POST /api/v1/assets/{uuid}/assignment': async (world, entry, who, { prepare }) => {
-    const id = prepare ? await freshAsset(world) : world.ids.asset;
+    const id = (!prepare && who === 'owner') ? world.ids.asset : await freshAsset(world);
     return { path: `/api/v1/assets/${id}/assignment`, body: { version: 1, userId: 'requester' } };
   },
   'POST /api/v1/assets/{uuid}/tickets': async (world, entry, who, { prepare }) => {
@@ -1441,62 +1601,64 @@ Object.assign(OVERRIDES, {
   'POST /api/v1/support-proposals/{safeId}/approve': async (world, entry, who, { prepare }) => {
     if (!prepare) return { body: { version: 2, decision: 'approve', reason: 'fixture' } };
     const ticket = await freshSupportTicket(world);
+    const id = `support:${ticket}`;
     const adopter = who === 'admin' ? 'agent' : 'admin';
-    await world.companyApp.db.prepare(`UPDATE ticket_support_proposals SET state='adopted', adopted_by=?,
-      adopted_at=?, version=2, updated_at=? WHERE id=?`).bind(
-      adopter, new Date().toISOString(), new Date().toISOString(), `support:${ticket}`).run();
+    const adopted = await apiJson(world, adopter, 'POST', `/api/v1/support-proposals/${id}/adopt`, {
+      version: 1, reason: 'fixture adopt',
+    });
+    if (adopted.status !== 200) throw new Error(`support proposal adopt: ${adopted.status} ${adopted.text}`);
+    const version = adopted.data?.proposal?.version ?? 2;
     return {
-      path: `/api/v1/support-proposals/support:${ticket}/approve`,
-      body: { version: 2, decision: 'approve', reason: 'fixture' },
+      path: `/api/v1/support-proposals/${id}/approve`,
+      body: { version, decision: 'approve', reason: 'fixture' },
     };
   },
   'POST /api/v1/support-proposals/{safeId}/execute': async (world, entry, who, { prepare }) => {
     if (!prepare) return { body: { version: 3 } };
     const ticket = await freshSupportTicket(world);
-    const approver = who === 'admin' ? 'agent' : 'admin';
-    await world.companyApp.db.prepare(`UPDATE ticket_support_proposals SET state='approved', adopted_by='admin',
-      adopted_at=?, approved_by=?, approved_at=?, version=3, updated_at=? WHERE id=?`).bind(
-      new Date().toISOString(), approver, new Date().toISOString(), new Date().toISOString(), `support:${ticket}`).run();
-    return { path: `/api/v1/support-proposals/support:${ticket}/execute`, body: { version: 3 } };
+    const id = `support:${ticket}`;
+    const adopter = who === 'admin' ? 'agent' : 'admin';
+    const adopted = await apiJson(world, adopter, 'POST', `/api/v1/support-proposals/${id}/adopt`, {
+      version: 1, reason: 'fixture adopt',
+    });
+    if (adopted.status !== 200) throw new Error(`support proposal adopt: ${adopted.status} ${adopted.text}`);
+    const approved = await apiJson(world, who, 'POST', `/api/v1/support-proposals/${id}/approve`, {
+      version: adopted.data?.proposal?.version ?? 2, decision: 'approve', reason: 'fixture approve',
+    });
+    if (approved.status !== 200) throw new Error(`support proposal approve: ${approved.status} ${approved.text}`);
+    const version = approved.data?.proposal?.version ?? 3;
+    return { path: `/api/v1/support-proposals/${id}/execute`, body: { version } };
   },
   'POST /api/v1/tickets/{anyId}/work-jobs': {
     body: { kind: 'local_notice', summary: 'fixture job ' + randomUUID(), payload: {} },
   },
   'POST /api/v1/work-jobs/{uuid}/approve': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, decision: 'approve', reason: '' } };
+    if (!prepare && !['other', 'outsider'].includes(who)) return { body: { version: 1, decision: 'approve', reason: '' } };
     const id = await freshWorkJob(world, 'pending_approval', 'admin');
     return { path: `/api/v1/work-jobs/${id}/approve`, body: { version: 1, decision: 'approve', reason: '' } };
   },
   'POST /api/v1/work-jobs/{anyId}/execute': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 2 } };
+    if (!prepare && !['other', 'outsider'].includes(who)) return { body: { version: 2 } };
     const id = await freshWorkJob(world, 'approved', 'admin');
     return { path: `/api/v1/work-jobs/${id}/execute`, body: { version: 2 } };
   },
   'POST /api/v1/work-jobs/{uuid}/retry': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 2 } };
+    if (!prepare && !['other', 'outsider'].includes(who)) return { body: { version: 2 } };
     const id = await freshWorkJob(world, 'retry', 'admin');
     return { path: `/api/v1/work-jobs/${id}/retry`, body: { version: 2 } };
   },
   'PATCH /api/v1/changes/{uuid}': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, title: 'fixture changed' } };
-    const change = await freshChange(world, 'draft');
+    const change = prepare ? await freshChange(world, 'draft') : await cachedFreshChange(world, 'draft');
     return { path: `/api/v1/changes/${change.id}`, body: { version: change.version, title: 'fixture changed' } };
   },
   'POST /api/v1/changes/{uuid}/submit': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1 } };
-    const change = await freshChange(world, 'draft');
+    const change = prepare ? await freshChange(world, 'draft') : await cachedFreshChange(world, 'draft');
     return { path: `/api/v1/changes/${change.id}/submit`, body: { version: change.version } };
   },
   'POST /api/v1/changes/{uuid}/decision': async (world, entry, who, { prepare }) => {
-    if (!prepare) {
-      return {
-        path: who === 'agent'
-          ? `/api/v1/changes/${world.ids.changeReview ?? world.ids.change}/decision`
-          : undefined,
-        body: { version: 2, decision: 'approve', reason: '', approvalId: world.ids.genericUuid, snapshotHash: 'a'.repeat(64) },
-      };
-    }
-    const change = await freshChange(world, 'review', { approverId: 'admin' });
+    const change = prepare
+      ? await freshChange(world, 'review', { approverId: 'admin' })
+      : await cachedFreshChange(world, 'review', { approverId: 'admin' });
     return {
       path: `/api/v1/changes/${change.id}/decision`,
       body: {
@@ -1506,29 +1668,27 @@ Object.assign(OVERRIDES, {
     };
   },
   'POST /api/v1/changes/{uuid}/schedule': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 3, approvalId: world.ids.genericUuid, snapshotHash: 'a'.repeat(64), conflictIds: [] } };
-    const change = await freshChange(world, 'approved');
+    const change = prepare
+      ? await freshChange(world, 'approved')
+      : await cachedFreshChange(world, 'approved');
     return {
       path: `/api/v1/changes/${change.id}/schedule`,
       body: { version: change.version, approvalId: change.approvalId, snapshotHash: change.snapshotHash, conflictIds: [] },
     };
   },
   'POST /api/v1/changes/{uuid}/start': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 4, approvalId: world.ids.genericUuid, snapshotHash: 'a'.repeat(64) } };
-    const change = await freshChange(world, 'scheduled');
+    const change = prepare
+      ? await freshChange(world, 'scheduled')
+      : await cachedFreshChange(world, 'scheduled');
     return {
       path: `/api/v1/changes/${change.id}/start`,
       body: { version: change.version, approvalId: change.approvalId, snapshotHash: change.snapshotHash },
     };
   },
   'POST /api/v1/changes/{uuid}/result': async (world, entry, who, { prepare }) => {
-    if (!prepare) return {
-      body: {
-        version: 5, approvalId: world.ids.genericUuid, snapshotHash: 'a'.repeat(64),
-        outcome: 'completed', summary: 'done', testResults: 'ok', backoutSummary: '', externalChanges: 0,
-      },
-    };
-    const change = await freshChange(world, 'in_progress');
+    const change = prepare
+      ? await freshChange(world, 'in_progress')
+      : await cachedFreshChange(world, 'in_progress');
     return {
       path: `/api/v1/changes/${change.id}/result`,
       body: {
@@ -1538,29 +1698,25 @@ Object.assign(OVERRIDES, {
     };
   },
   'POST /api/v1/changes/{uuid}/backout': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 6, status: 'completed', summary: 'fixture' } };
-    const change = await freshChange(world, 'completed');
+    const change = prepare
+      ? await freshChange(world, 'completed')
+      : await cachedFreshChange(world, 'completed');
     return {
       path: `/api/v1/changes/${change.id}/backout`,
       body: { version: change.version, status: 'completed', summary: 'fixture' },
     };
   },
   'POST /api/v1/changes/{uuid}/review': async (world, entry, who, { prepare }) => {
-    if (!prepare) return {
-      path: who === 'agent'
-        ? `/api/v1/changes/${world.ids.changeCompleted ?? world.ids.change}/review`
-        : undefined,
-      body: { version: 6, decision: 'accepted', rootCause: 'x', lessons: 'x', prevention: 'x' },
-    };
-    const change = await freshChange(world, 'completed', { reviewerId: 'admin' });
+    const change = prepare
+      ? await freshChange(world, 'completed', { reviewerId: 'admin' })
+      : await cachedFreshChange(world, 'completed', { reviewerId: 'admin' });
     return {
       path: `/api/v1/changes/${change.id}/review`,
       body: { version: change.version, decision: 'accepted', rootCause: 'x', lessons: 'x', prevention: 'x' },
     };
   },
   'POST /api/v1/changes/{uuid}/cancel': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, reason: 'fixture' } };
-    const change = await freshChange(world, 'draft');
+    const change = prepare ? await freshChange(world, 'draft') : await cachedFreshChange(world, 'draft');
     return { path: `/api/v1/changes/${change.id}/cancel`, body: { version: change.version, reason: 'fixture' } };
   },
   'POST /api/v1/changes': () => ({
@@ -1761,16 +1917,18 @@ async function freshOncallGroup(world) {
 }
 
 function freeWindow(world, rows, people, daysMin = 5, daysMax = 340) {
-  for (let attempt = 0; attempt < 500; attempt += 1) {
-    const day = daysMin + Math.floor(Math.random() * (daysMax - daysMin + 1));
-    const startMs = Date.now() + day * 86_400_000 + Math.floor(Math.random() * 24) * 3_600_000;
-    const endMs = startMs + 2 * 3_600_000 + Math.floor(Math.random() * 2) * 3_600_000;
-    const clash = rows.some((row) => Date.parse(row.ends_at ?? row.endsAt) > startMs
-      && Date.parse(row.starts_at ?? row.startsAt) < endMs
-      && (row.user_id === undefined
-        ? people.includes(row.delegator_id)
-        : people.includes(row.user_id) || people.includes(row.stand_in_id)));
-    if (!clash) return { startsAt: new Date(startMs).toISOString(), endsAt: new Date(endMs).toISOString() };
+  const base = Date.UTC(2099, 0, 1);
+  for (let day = daysMin; day <= daysMax; day += 1) {
+    for (let hour = 0; hour < 24; hour += 1) {
+      const startMs = base + day * 86_400_000 + hour * 3_600_000;
+      const endMs = startMs + 2 * 3_600_000;
+      const clash = rows.some((row) => Date.parse(row.ends_at ?? row.endsAt) > startMs
+        && Date.parse(row.starts_at ?? row.startsAt) < endMs
+        && (row.user_id === undefined
+          ? people.includes(row.delegator_id)
+          : people.includes(row.user_id) || people.includes(row.stand_in_id)));
+      if (!clash) return { startsAt: new Date(startMs).toISOString(), endsAt: new Date(endMs).toISOString() };
+    }
   }
   throw new Error('no free fixture window');
 }
@@ -1792,10 +1950,17 @@ async function freeDelegationWindow(world, delegatorId) {
   return { startsAt, endsAt };
 }
 
+let catalogFormCounter = 0;
 function freshCatalogForm() {
   const base = additionalForms().find((form) => form.itemId === 'trial-laptop');
   if (!base) throw new Error('trial-laptop form missing');
-  const suffix = Array.from({ length: 8 }, () => String.fromCharCode(97 + Math.floor(Math.random() * 26))).join('');
+  catalogFormCounter += 1;
+  let number = catalogFormCounter;
+  let suffix = '';
+  for (let index = 0; index < 8; index += 1) {
+    suffix = String.fromCharCode(97 + (number % 26)) + suffix;
+    number = Math.floor(number / 26);
+  }
   return { ...base, itemId: 'fixture-' + suffix };
 }
 
@@ -1897,15 +2062,7 @@ async function freshRuntimeRequest(world, requester = 'requester') {
 }
 
 Object.assign(OVERRIDES, {
-  'POST /api/v1/channel-replies': async (world, entry, who, { prepare }) => {
-    if (!prepare) {
-      return {
-        body: {
-          body: 'fixture channel reply', channel: 'teams', channelCompany: 'alpha',
-          messageId: 'fixture-' + randomUUID(), inReplyTo: 'in:' + randomUUID(),
-        },
-      };
-    }
+  'POST /api/v1/channel-replies': async (world) => {
     const ticket = await freshTicket(world, {
       requester: 'requester', group: 'helpdesk', assignee: null, status: 'open', incident: true, version: 1,
     });
@@ -1916,8 +2073,7 @@ Object.assign(OVERRIDES, {
       },
     };
   },
-  'POST /api/v1/tickets/{uuid}/route': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { path: `/api/v1/tickets/${world.ids.ticket}/route`, body: {} };
+  'POST /api/v1/tickets/{uuid}/route': async (world) => {
     const ticket = await freshTicket(world, {
       requester: 'requester', group: 'helpdesk', assignee: 'agent', status: 'open', category: 'network',
     });
@@ -1955,17 +2111,13 @@ Object.assign(OVERRIDES, {
   },
   'POST /api/v1/approval-delegations/{uuid}/cancel': async (world, entry, who, { prepare }) => {
     if (!prepare) {
-      return { path: `/api/v1/approval-delegations/${world.ids.genericUuid}/cancel`, body: { version: 1, reason: 'fixture' } };
+      const id = await freshActiveDelegation(world, 'agent');
+      return { path: `/api/v1/approval-delegations/${id}/cancel`, body: { version: 1, reason: 'fixture' } };
     }
-    const delegate = who === 'admin' ? 'agent' : 'admin';
-    const window = await freeDelegationWindow(world, world.userIds[who]);
-    const created = await apiJson(world, who, 'POST', '/api/v1/approval-delegations', {
-      delegateId: delegate, ...window, reason: 'fixture',
-    });
-    if (created.status !== 201) throw new Error(`fresh delegation: ${created.status} ${created.text}`);
+    const id = await freshActiveDelegation(world, who);
     return {
-      path: `/api/v1/approval-delegations/${created.data.targetId}/cancel`,
-      body: { version: created.data.delegation?.version ?? 1, reason: 'fixture' },
+      path: `/api/v1/approval-delegations/${id}/cancel`,
+      body: { version: 1, reason: 'fixture' },
     };
   },
   'POST /api/v1/absences': async (world, entry, who) => {
@@ -1996,13 +2148,7 @@ Object.assign(OVERRIDES, {
     };
   },
   'POST /api/v1/reports/monthly': async (world) => {
-    const months = ['2020-01','2021-02','2022-03','2023-04','2024-05','2025-06'];
-    for (const month of months) {
-      const exists = await dbFirst(world, 'SELECT 1 AS x FROM monthly_reports WHERE month=?', month);
-      if (!exists) return { body: { month } };
-    }
-    const month = `${2020 + Math.floor(Math.random() * 5)}-${String(1 + Math.floor(Math.random() * 12)).padStart(2, '0')}`;
-    await deleteTestRows(world.companyApp, 'monthly_reports', 'month=?', month);
+    const month = await unusedMonth(world);
     return { body: { month } };
   },
   'POST /api/v1/reports/monthly/retry': async (world, entry, who, { prepare }) => {
@@ -2010,7 +2156,7 @@ Object.assign(OVERRIDES, {
     const user = await freshUser(world);
     const email = user + '@example.test';
     const now = new Date().toISOString();
-    const month = `${2020 + Math.floor(Math.random() * 5)}-${String(1 + Math.floor(Math.random() * 12)).padStart(2, '0')}`;
+    const month = await unusedMonth(world);
     await world.companyApp.db.prepare(`INSERT INTO report_recipients
       (user_id,active,version,updated_by,created_at,updated_at) VALUES (?,1,1,'admin',?,?)`)
       .bind(user, now, now).run();
@@ -2163,71 +2309,37 @@ Object.assign(OVERRIDES, {
     },
   }),
   'PATCH /api/v1/desk/article-drafts/{uuid}': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, title: 'fixture updated', body: 'fixture updated', category: 'IT', visibility: 'company', policyLinks: [] } };
-    const created = await apiJson(world, who, 'POST', '/api/v1/desk/article-drafts', {
-      title: 'fixture draft ' + randomUUID().slice(0, 8), category: 'IT', body: 'fixture body',
-      visibility: 'company', policyLinks: [],
-    });
-    if (created.status !== 201) throw new Error(`fresh article draft: ${created.status} ${created.text}`);
-    const id = created.data.targetId ?? created.data.draft?.id ?? created.data.id;
+    const fixture = await freshArticleDraft(world, prepare ? who : 'agent', false);
     return {
-      path: `/api/v1/desk/article-drafts/${id}`,
-      body: { version: 1, title: 'fixture updated', body: 'fixture updated body', category: 'IT', visibility: 'company', policyLinks: [] },
+      path: `/api/v1/desk/article-drafts/${fixture.id}`,
+      body: { version: fixture.version, title: 'fixture updated', body: 'fixture updated body', category: 'IT', visibility: 'company', policyLinks: [] },
     };
   },
   'POST /api/v1/desk/article-drafts/{uuid}/submit': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, reviewerId: 'admin', note: '' } };
-    const created = await apiJson(world, who, 'POST', '/api/v1/desk/article-drafts', {
-      title: 'fixture draft ' + randomUUID().slice(0, 8), category: 'IT', body: 'fixture body',
-      visibility: 'company', policyLinks: [],
-    });
-    if (created.status !== 201) throw new Error(`fresh article draft: ${created.status} ${created.text}`);
-    const id = created.data.targetId ?? created.data.draft?.id ?? created.data.id;
-    return { path: `/api/v1/desk/article-drafts/${id}/submit`, body: { version: 1, reviewerId: 'admin', note: '' } };
+    const fixture = await freshArticleDraft(world, prepare ? who : 'agent', false);
+    return { path: `/api/v1/desk/article-drafts/${fixture.id}/submit`, body: { version: fixture.version, reviewerId: 'admin', note: '' } };
   },
-  'POST /api/v1/desk/article-drafts/{uuid}/review': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, decision: 'approve', note: '', visibility: 'company' } };
-    const created = await apiJson(world, 'agent', 'POST', '/api/v1/desk/article-drafts', {
-      title: 'fixture draft ' + randomUUID().slice(0, 8), category: 'IT', body: 'fixture body',
-      visibility: 'company', policyLinks: [],
-    });
-    if (created.status !== 201) throw new Error(`fresh review draft: ${created.status} ${created.text}`);
-    const id = created.data.targetId ?? created.data.draft?.id ?? created.data.id;
-    const submitted = await apiJson(world, 'agent', 'POST', `/api/v1/desk/article-drafts/${id}/submit`, {
-      version: 1, reviewerId: 'admin', note: '',
-    });
-    if (submitted.status !== 200) throw new Error(`fresh review submit: ${submitted.status} ${submitted.text}`);
+  'POST /api/v1/desk/article-drafts/{uuid}/review': async (world) => {
+    const fixture = await freshArticleDraft(world, 'agent', true);
     return {
-      path: `/api/v1/desk/article-drafts/${id}/review`,
-      body: { version: submitted.data.draft?.version ?? 2, decision: 'approve', note: '', visibility: 'company' },
+      path: `/api/v1/desk/article-drafts/${fixture.id}/review`,
+      body: { version: fixture.version, decision: 'approve', note: '', visibility: 'company' },
     };
   },
-  'POST /api/v1/desk/article-reviews/{uuid}': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, decision: 'approve', note: '', visibility: 'company' } };
-    const created = await apiJson(world, 'agent', 'POST', '/api/v1/desk/article-drafts', {
-      title: 'fixture draft ' + randomUUID().slice(0, 8), category: 'IT', body: 'fixture body',
-      visibility: 'company', policyLinks: [],
-    });
-    if (created.status !== 201) throw new Error(`fresh review draft: ${created.status} ${created.text}`);
-    const id = created.data.targetId ?? created.data.draft?.id ?? created.data.id;
-    const submitted = await apiJson(world, 'agent', 'POST', `/api/v1/desk/article-drafts/${id}/submit`, {
-      version: 1, reviewerId: 'admin', note: '',
-    });
-    if (submitted.status !== 200) throw new Error(`fresh review submit: ${submitted.status} ${submitted.text}`);
+  'POST /api/v1/desk/article-reviews/{uuid}': async (world) => {
+    const fixture = await freshArticleDraft(world, 'agent', true);
     return {
-      path: `/api/v1/desk/article-reviews/${id}`,
-      body: { version: submitted.data.draft?.version ?? 2, decision: 'approve', note: '', visibility: 'company' },
+      path: `/api/v1/desk/article-reviews/${fixture.id}`,
+      body: { version: fixture.version, decision: 'approve', note: '', visibility: 'company' },
     };
   },
-  'POST /api/v1/tickets/{uuid}/handover': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { version: 1, groupId: 'platform', assigneeId: null, note: '' } };
+  'POST /api/v1/tickets/{uuid}/handover': async (world) => {
     const ticket = await freshTicket(world, {
       requester: 'requester', group: 'helpdesk', assignee: 'agent', status: 'open', incident: true, version: 1,
     });
     return { path: `/api/v1/tickets/${ticket}/handover`, body: { version: 1, groupId: 'platform', assigneeId: null, note: 'fixture' } };
   },
-  'POST /api/v1/tickets/{uuid}/related': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { ticketId: world.ids.ticket2, version: 1, relatedVersion: 1 } };
+  'POST /api/v1/tickets/{uuid}/related': async (world) => {
     const source = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: 'agent', version: 1 });
     const target = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: 'agent', version: 1 });
     return { path: `/api/v1/tickets/${source}/related`, body: { ticketId: target, version: 1, relatedVersion: 1 } };
@@ -2250,13 +2362,11 @@ Object.assign(OVERRIDES, {
       body: { ticketId: target, version: 1, relatedVersion: 1, linkId: row.event_id },
     };
   },
-  'POST /api/v1/tickets/{uuid}/accept': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: {} };
+  'POST /api/v1/tickets/{uuid}/accept': async (world) => {
     const ticket = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: null, status: 'open', version: 1 });
     return { path: `/api/v1/tickets/${ticket}/accept`, body: {} };
   },
-  'POST /api/v1/tickets/{uuid}/resolution': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { action: 'confirm', version: 1 } };
+  'POST /api/v1/tickets/{uuid}/resolution': async (world) => {
     const ticket = await freshTicket(world, {
       requester: 'requester', group: 'helpdesk', assignee: 'agent', status: 'resolved', resolved: true, version: 1,
     });
@@ -2267,8 +2377,21 @@ Object.assign(OVERRIDES, {
     const ticket = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: 'agent', version: 1 });
     return { path: `/api/v1/tickets/${ticket}/labels`, body: { version: 1, labelIds: [] } };
   },
+  'GET /api/v1/tickets/{uuid}/merge': async (world) => {
+    const pair = await cachedFreshMergePair(world);
+    return {
+      path: `/api/v1/tickets/${pair.source}/merge`,
+      query: { targetId: pair.target },
+    };
+  },
   'POST /api/v1/tickets/{uuid}/merge': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { targetId: world.ids.ticket2, sourceVersion: 1, targetVersion: 1, reason: 'fixture' } };
+    if (!prepare) {
+      const pair = await cachedFreshMergePair(world);
+      return {
+        path: `/api/v1/tickets/${pair.source}/merge`,
+        body: { targetId: pair.target, sourceVersion: 1, targetVersion: 1, reason: 'fixture' },
+      };
+    }
     const source = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: 'agent', version: 1 });
     const target = await freshTicket(world, { requester: 'requester', group: 'helpdesk', assignee: 'agent', version: 1 });
     return {
@@ -2276,15 +2399,13 @@ Object.assign(OVERRIDES, {
       body: { targetId: target, sourceVersion: 1, targetVersion: 1, reason: 'fixture' },
     };
   },
-  'POST /api/v1/tickets/{uuid}/article-draft': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: {} };
+  'POST /api/v1/tickets/{uuid}/article-draft': async (world) => {
     const ticket = await freshTicket(world, {
       requester: 'requester', group: 'helpdesk', assignee: 'agent', status: 'resolved', resolved: true, version: 1,
     });
     return { path: `/api/v1/tickets/${ticket}/article-draft`, body: {} };
   },
-  'POST /api/v1/tickets/{uuid}/survey': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { rating: 5, comment: '' } };
+  'POST /api/v1/tickets/{uuid}/survey': async (world) => {
     const ticket = await freshTicket(world, {
       requester: 'requester', group: 'helpdesk', assignee: 'agent', status: 'resolved', resolved: true, version: 1,
     });
@@ -2340,8 +2461,7 @@ Object.assign(OVERRIDES, {
       },
     };
   },
-  'POST /api/v1/assets/{uuid}/lifecycle': async (world, entry, who, { prepare }) => {
-    if (!prepare) return { body: { mode: 'restock', version: 1, reason: 'fixture', location: '東京' } };
+  'POST /api/v1/assets/{uuid}/lifecycle': async (world) => {
     const asset = await freshCountAsset(world, { status: 'maintenance' });
     return { path: `/api/v1/assets/${asset.id}/lifecycle`, body: { mode: 'restock', version: 1, reason: 'fixture', location: '東京' } };
   },
@@ -2374,11 +2494,15 @@ Object.assign(OVERRIDES, {
     return { path: `/api/v1/requests/${id}/route`, body: { version: 1, approverId: 'manager', reason: 'fixture' } };
   },
   'POST /api/v1/tickets/{uuid}/equipment': async (world, entry, who, { prepare }) => {
-    if (!prepare) {
+    if (!prepare && !['other', 'outsider'].includes(who)) {
       return { body: { kind: 'pc', mode: 'receive', version: 1, location: 'fixture' } };
     }
     if (!['owner', 'agent', 'admin'].includes(who)) {
-      return { body: { kind: 'pc', mode: 'receive', version: 1, location: 'fixture' } };
+      const fixture = await freshLoanFixture(world, 'owner');
+      return {
+        path: `/api/v1/tickets/${fixture.parent}/equipment`,
+        body: { kind: 'pc', mode: 'receive', version: 1, location: 'fixture location' },
+      };
     }
     const fixture = await freshLoanFixture(world, who);
     return who === 'owner'
@@ -2393,13 +2517,13 @@ Object.assign(OVERRIDES, {
   },
   'POST /api/v1/tickets/{uuid}/device-work': async (world, entry, who, { prepare }) => {
     const body = { version: 1, mode: 'inspect', fault: 'none' };
-    if (!prepare || !['agent', 'admin'].includes(who)) return { body };
+    if ((!prepare && who !== 'outsider') || (prepare && !['agent', 'admin'].includes(who))) return { body };
     const ticket = await freshDeviceFixture(world);
     return { path: `/api/v1/tickets/${ticket}/device-work`, body };
   },
   'POST /api/v1/tickets/{uuid}/contract-work': async (world, entry, who, { prepare }) => {
     const body = { version: 1, mode: 'execute', fault: 'none', reason: '' };
-    if (!prepare || !['outsider', 'admin'].includes(who)) return { body };
+    if ((!prepare && who !== 'agent') || (prepare && !['outsider', 'admin'].includes(who))) return { body };
     const ticket = await freshContractFixture(world);
     return { path: `/api/v1/tickets/${ticket}/contract-work`, body };
   },
@@ -2426,8 +2550,8 @@ Object.assign(OVERRIDES, {
     };
   },
   'POST /api/v1/tickets/{uuid}/assist': { body: { provider: 'local' } },
-  'POST /api/v1/tickets/{uuid}/assist/policy-question': async (world, entry, who, { prepare }) => {
-    if (!prepare || who !== 'owner') {
+  'POST /api/v1/tickets/{uuid}/assist/policy-question': async (world, entry, who) => {
+    if (!['owner', 'other'].includes(who)) {
       return { body: { token: 'a0000000-0000-4000-8000-000000000001', answer: 'human' } };
     }
     const fixture = await freshPolicyQuestionFixture(world);
@@ -2445,11 +2569,11 @@ Object.assign(OVERRIDES, {
   'POST /api/v1/tickets/{uuid}/assist/outcome': {
     body: { version: 1, replyId: 'f0000000-0000-4000-8000-000000000001', outcome: 'unresolved' },
   },
-  'POST /api/v1/tickets/{uuid}/assist/dialog': (world, entry, who) => ({
-    body: who === 'owner' ? {} : { version: 1, step: 1, action: 'human', answer: '', tried: '' },
+  'POST /api/v1/tickets/{uuid}/assist/dialog': () => ({
+    body: { version: 1, step: 1, action: 'human', answer: '', tried: '' },
   }),
-  'POST /api/v1/tickets/{uuid}/assist/feedback': async (world, entry, who, { prepare }) => {
-    if (!prepare || !['agent', 'admin'].includes(who)) {
+  'POST /api/v1/tickets/{uuid}/assist/feedback': async (world, entry, who) => {
+    if (!['agent', 'admin', 'outsider'].includes(who)) {
       return { body: { suggestionId: 'a0000000-0000-4000-8000-000000000001', feedback: 'helpful' } };
     }
     const fixture = await freshFeedbackFixture(world);

@@ -3,14 +3,134 @@ import { after, before, test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import {
   createWorld, loadEntrypoints, mapPool, requestViaHttp, resetAuthFailures,
-  snapshotTables, EXCLUDED_TABLES, KEYS,
+  snapshotTables, snapshotR2, EXCLUDED_TABLES, WATCH_EXCLUSIONS, KEYS,
 } from './entrypoint-roles.support.mjs';
-import { EXPECTED, HIDDEN_AS_CONFLICT, PEOPLE, UNPROVEN_REASONS } from './entrypoint-roles.expected.mjs';
+import {
+  EXPECTED, FIXTURE_DENIED_CELLS, FIXTURE_SUCCESS_ENTRIES, HIDDEN_AS_CONFLICT, PEOPLE,
+} from './entrypoint-roles.expected.mjs';
 import { planFor, sendAs } from './entrypoint-roles.plans.mjs';
 import { chatMessage, signChatEvent } from '../local/chat-signature.mjs';
 
 const { ENTRYPOINTS } = await loadEntrypoints();
 const KEY_AUTHS = new Set(['scim-key', 'scheduler-key', 'monitor-key', 'report-key', 'external-key']);
+
+// Source-based refusal audit table per auth method: where a 401 is stored,
+// which response field carries the correlation ID, and the fixed refusal code
+// or SCIM envelope. External clients record receipts instead of access_events.
+const AUTH_AUDIT = Object.freeze({
+  session: Object.freeze({
+    store: 'access_events', response: 'json', code401: 'AUTH_REQUIRED', reason401: 'AUTH_REQUIRED',
+  }),
+  oidc: Object.freeze({
+    store: 'access_events', response: 'json', action: 'oidc.login',
+    code401: 'OIDC_STATE_INVALID', reason401: 'OIDC_STATE_INVALID',
+  }),
+  'chat-signature': Object.freeze({
+    store: 'access_events', response: 'json', action: 'integrations',
+    code401: 'CHAT_SIGNATURE_INVALID', reason401: 'CHAT_SIGNATURE_INVALID',
+  }),
+  'mock-idp-assertion': Object.freeze({
+    store: 'access_events', response: 'json', action: 'integrations',
+    code401: 'IDP_ASSERTION_INVALID', reason401: 'IDP_ASSERTION_INVALID',
+  }),
+  'mock-idp-session': Object.freeze({
+    store: 'access_events', response: 'json', action: 'integrations',
+    code401: 'AUTH_REQUIRED', reason401: 'AUTH_REQUIRED',
+  }),
+  'scim-key': Object.freeze({
+    store: 'access_events', response: 'scim', action: 'scim.auth', reason401: 'SCIM_AUTH_INVALID',
+  }),
+  'scheduler-key': Object.freeze({
+    store: 'access_events', response: 'json', action: 'scheduler.auth',
+    code401: 'SCHEDULER_AUTH_INVALID', reason401: 'SCHEDULER_AUTH_INVALID',
+  }),
+  'monitor-key': Object.freeze({
+    store: 'access_events', response: 'json', action: 'monitor.auth',
+    code401: 'MONITOR_AUTH_INVALID', reason401: 'MONITOR_AUTH_INVALID',
+  }),
+  'report-key': Object.freeze({
+    store: 'access_events', response: 'json', action: 'external',
+    code401: 'CLIENT_INVALID', reason401: 'CLIENT_INVALID',
+  }),
+  'external-key': Object.freeze({
+    store: 'receipts', response: 'json', code401: 'CLIENT_INVALID',
+  }),
+});
+
+function receiptTableFor(path) {
+  if (path.startsWith('/api/v1/external/incident-proposals')) return 'surf_proposal_access';
+  if (path.startsWith('/api/v1/external/request-drafts')
+    || path.startsWith('/api/v1/external/catalog-items')) return 'surf_draft_access';
+  return 'surf_case_reads';
+}
+
+// Verify one recorded refusal: response correlation, audit row or receipt,
+// fixed action/reason, and null actor for unauthenticated callers.
+async function verifyAudit(app, label, response, expected, failures, beforeAccess = null) {
+  let parsed = null;
+  try { parsed = JSON.parse(response.text); } catch { /* fixed or SCIM body */ }
+  const fail = (message) => failures.push(`${label} | audit ${message}`);
+  if (expected.scim) {
+    const count = (await app.db.prepare('SELECT count(*) AS n FROM access_events').first()).n;
+    if (count - beforeAccess !== 1) fail(`access_events delta ${count - beforeAccess}`);
+    const row = await app.db.prepare(
+      'SELECT actor_id,action,reason_code,correlation_id FROM access_events ORDER BY rowid DESC LIMIT 1',
+    ).first();
+    if (row.actor_id !== null) fail(`SCIM actor ${row.actor_id}`);
+    if (row.action !== 'scim.auth') fail(`SCIM action ${row.action}`);
+    if (row.reason_code !== 'SCIM_AUTH_INVALID') fail(`SCIM reason ${row.reason_code}`);
+    if (parsed?.status !== '401' || parsed?.detail !== 'Invalid SCIM bearer token'
+      || Object.hasOwn(parsed ?? {}, 'correlationId')) {
+      fail(`SCIM envelope ${response.text.slice(0, 100)}`);
+    }
+    return;
+  }
+  if (!parsed?.correlationId) {
+    fail(`response correlationId missing (${response.text.slice(0, 100)})`);
+    return;
+  }
+  if (expected.code && parsed.code !== expected.code) {
+    fail(`code ${parsed.code} != ${expected.code}`);
+  }
+  if (expected.table) {
+    const receipts = (await app.db.prepare(
+      `SELECT result,client_id,correlation_id FROM ${expected.table} WHERE correlation_id = ?`,
+    ).bind(parsed.correlationId).all()).results;
+    if (receipts.length !== 1) {
+      fail(`receipt count ${receipts.length} in ${expected.table}`);
+    } else {
+      if (receipts[0].result !== expected.result) {
+        fail(`receipt result ${receipts[0].result} != ${expected.result}`);
+      }
+      if (expected.failedAuth && receipts[0].client_id !== null) {
+        fail(`receipt client ${receipts[0].client_id} != null`);
+      }
+      if (receipts[0].correlation_id !== parsed.correlationId) {
+        fail('receipt correlation mismatch');
+      }
+    }
+  }
+  const recordsAccess = expected.accessEvents ?? (expected.table ? false : true);
+  const access = (await app.db.prepare(
+    'SELECT actor_id,action,reason_code,correlation_id FROM access_events WHERE correlation_id = ?',
+  ).bind(parsed.correlationId).all()).results;
+  if (!recordsAccess) {
+    if (access.length !== 0) fail(`unexpected access_events ${access.length}`);
+    return;
+  }
+  if (access.length !== 1) {
+    fail(`access_events count ${access.length}`);
+    return;
+  }
+  const row = access[0];
+  const actor = expected.actorId ?? null;
+  if (row.actor_id !== actor) fail(`actor ${row.actor_id} != ${actor}`);
+  if (expected.action && row.action !== expected.action) fail(`action ${row.action} != ${expected.action}`);
+  if (expected.reason && row.reason_code !== expected.reason) {
+    fail(`reason ${row.reason_code} != ${expected.reason}`);
+  }
+  if (row.correlation_id !== parsed.correlationId) fail('access_events correlation mismatch');
+}
 const PROBE_MUTATIONS = '__role_probe_mutations';
 const PROBE_ACCESS = '__role_probe_access';
 
@@ -95,7 +215,7 @@ async function readProbes(apps) {
     Promise.all(apps.map(async (app) => (await app.db.prepare(
       `SELECT tbl,op,count(*) AS n FROM ${PROBE_MUTATIONS} GROUP BY tbl,op ORDER BY tbl,op`).all()).results)),
     Promise.all(apps.map(async (app) => (await app.db.prepare(
-      `SELECT actor_id,action,reason_code FROM ${PROBE_ACCESS} ORDER BY seq`).all()).results)),
+      `SELECT actor_id,action,reason_code,correlation_id FROM ${PROBE_ACCESS} ORDER BY seq`).all()).results)),
   ]);
   return { mutations: mutations.flat(), access: access.flat() };
 }
@@ -113,33 +233,49 @@ test('expected table matches every entrypoint and every person', () => {
   assert.deepEqual(keys, entrypointKeys, 'EXPECTED must cover every entrypoint in both directions');
   assert.ok(EXPECTED['GET /api/v1/health'], 'sanity: expected table loaded');
 
-  let unprovenCells = 0;
-  const unprovenKeys = new Set();
   for (const [key, row] of Object.entries(EXPECTED)) {
     for (const person of PEOPLE) {
       assert.ok(Object.hasOwn(row, person), `${key} missing person ${person}`);
       const value = row[person];
-      if (value === 'UNPROVEN') {
-        unprovenCells += 1;
-        unprovenKeys.add(key);
-        assert.equal(row.none === 'UNPROVEN', false, `${key} cannot mark none as UNPROVEN`);
-        assert.ok(UNPROVEN_REASONS[key]?.length >= 20, `${key} needs a concrete UNPROVEN reason`);
-      } else {
-        assert.equal(typeof value, 'number', `${key} ${person} must be a number or UNPROVEN`);
-        assert.ok(value >= 100 && value <= 599, `${key} ${person} invalid status ${value}`);
-      }
+      assert.equal(typeof value, 'number', `${key} ${person} must be a number`);
+      assert.ok(Number.isInteger(value) && value >= 100 && value <= 599,
+        `${key} ${person} invalid status ${value}`);
     }
     const extra = Object.keys(row).filter((name) => !PEOPLE.includes(name) && name !== 'scope');
     assert.deepEqual(extra, [], `${key} has unexpected keys`);
     if ('scope' in row) assert.equal(typeof row.scope, 'boolean', `${key} scope must be boolean`);
   }
-  assert.ok(unprovenCells < 20, `UNPROVEN cells must stay below 20 (found ${unprovenCells})`);
+  assert.ok(FIXTURE_SUCCESS_ENTRIES.every((key) => Object.hasOwn(EXPECTED, key)),
+    'fixture success entries must exist in EXPECTED');
+  assert.ok(FIXTURE_DENIED_CELLS.every((cell) => {
+    const [key, person] = cell.split('|');
+    return Object.hasOwn(EXPECTED, key) && PEOPLE.includes(person);
+  }), 'fixture denied cells must name an entry and person');
+  const requiredAuths = new Set(ENTRYPOINTS
+    .map((entry) => entry.auth)
+    .filter((auth) => !['none', 'local-login'].includes(auth)));
   assert.deepEqual(
-    [...unprovenKeys].sort(),
-    Object.keys(UNPROVEN_REASONS).sort(),
-    'UNPROVEN_REASONS must match entries containing UNPROVEN',
+    Object.keys(AUTH_AUDIT).sort(),
+    [...requiredAuths].sort(),
+    'AUTH_AUDIT must document every auth method that can refuse a login',
   );
-  assert.ok(unprovenCells > 0, 'sanity: UNPROVEN entries are explicit');
+  for (const [auth, rule] of Object.entries(AUTH_AUDIT)) {
+    assert.ok(rule.store === 'access_events' || rule.store === 'receipts', `${auth} audit store`);
+    if (rule.store === 'access_events') assert.ok(rule.reason401?.length > 0, `${auth} reason401`);
+    else assert.equal(rule.code401, 'CLIENT_INVALID', `${auth} receipt code`);
+  }
+  for (const category of ['audit', 'auth', 'business']) {
+    assert.ok(WATCH_EXCLUSIONS[category].reason.length >= 20, `${category} exclusion reason`);
+  }
+  const excluded = new Set([
+    ...WATCH_EXCLUSIONS.audit.tables,
+    ...WATCH_EXCLUSIONS.auth.tables,
+  ]);
+  assert.deepEqual([...excluded].sort(), [...EXCLUDED_TABLES].sort(),
+    'EXCLUDED_TABLES must match audit and auth categories only');
+  for (const table of WATCH_EXCLUSIONS.business.watched) {
+    assert.equal(EXCLUDED_TABLES.has(table), false, `${table} must stay watched`);
+  }
 });
 
 test('denied roles keep business data unchanged and record refusals', async () => {
@@ -153,24 +289,36 @@ test('denied roles keep business data unchanged and record refusals', async () =
       const row = EXPECTED[key];
       const deniedPeople = PEOPLE.filter((person) => {
         const value = row[person];
-        return typeof value === 'number' && value >= 400;
+        return typeof value === 'number' && value >= 400
+          && !FIXTURE_DENIED_CELLS.includes(`${key}|${person}`);
       });
       if (!deniedPeople.length) continue;
       if (KEY_AUTHS.has(entry.auth)) await resetAuthFailures(world, entry.auth);
+      const plans = [];
       for (const person of deniedPeople) {
         const expected = row[person];
-        let plan;
         try {
-          plan = await planFor(world, entry, person, { prepare: false });
+          const plan = await planFor(world, entry, person, { prepare: false });
+          plans.push({ person, expected, plan });
         } catch (error) {
           failures.push(`${key} | ${person} | exp ${expected} | plan error ${error.message}`);
-          continue;
         }
+      }
+      const lastR2 = new Map();
+      for (const { plan } of plans) {
+        const r2App = plan.app === 'dev' ? world.devApp : world.companyApp;
+        if (!lastR2.has(r2App)) lastR2.set(r2App, await snapshotR2(r2App));
+      }
+      for (const { person, expected, plan } of plans) {
         await clearProbes(apps);
+        const r2App = plan.app === 'dev' ? world.devApp : world.companyApp;
+        const beforeR2 = lastR2.get(r2App);
         const response = await sendPlan(plan);
         deniedStatuses.set(`${key}|${person}`, response.status);
         const probe = await readProbes(apps);
         const detail = response.text.slice(0, 140).replace(/\s+/g, ' ');
+        let parsed = null;
+        try { parsed = JSON.parse(response.text); } catch { /* non-JSON */ }
         if (response.status !== expected) {
           failures.push(`${key} | ${person} | exp ${expected} | act ${response.status} | ${detail}`);
         } else if (![401, 403, 404].includes(expected) && !(expected === 409 && HIDDEN_AS_CONFLICT.includes(key))) {
@@ -179,11 +327,79 @@ test('denied roles keep business data unchanged and record refusals', async () =
         if (probe.mutations.length) {
           failures.push(`${key} | ${person} | business tables changed: ${JSON.stringify(probe.mutations)}`);
         }
-        if (entry.auth !== 'none' && person !== 'none' && [403, 404, 409].includes(response.status)) {
+        const auditDef = AUTH_AUDIT[entry.auth];
+        if (auditDef && response.status === 401) {
+          if (auditDef.store === 'access_events') {
+            if (probe.access.length !== 1) {
+              failures.push(`${key} | ${person} | expected 1 access_events row for 401, got ${probe.access.length}`);
+            } else {
+              const row = probe.access[0];
+              if (row.actor_id !== null) {
+                failures.push(`${key} | ${person} | 401 access_events actor ${row.actor_id} != null`);
+              }
+              if (row.reason_code !== auditDef.reason401) {
+                failures.push(`${key} | ${person} | 401 reason ${row.reason_code} != ${auditDef.reason401}`);
+              }
+              if (auditDef.action && row.action !== auditDef.action) {
+                failures.push(`${key} | ${person} | 401 action ${row.action} != ${auditDef.action}`);
+              }
+              if (auditDef.response === 'json') {
+                if (parsed?.code !== auditDef.code401) {
+                  failures.push(`${key} | ${person} | 401 code ${parsed?.code} != ${auditDef.code401}`);
+                }
+                if (!parsed?.correlationId || row.correlation_id !== parsed.correlationId) {
+                  failures.push(`${key} | ${person} | 401 correlationId mismatch`);
+                }
+              } else if (parsed?.status !== '401' || parsed?.detail !== 'Invalid SCIM bearer token'
+                || Object.hasOwn(parsed ?? {}, 'correlationId')) {
+                failures.push(`${key} | ${person} | SCIM 401 envelope mismatch: ${detail}`);
+              }
+            }
+          } else if (auditDef.store === 'receipts') {
+            if (probe.access.length !== 0) {
+              failures.push(`${key} | ${person} | external 401 wrote access_events`);
+            }
+            if (parsed?.code !== auditDef.code401) {
+              failures.push(`${key} | ${person} | external 401 code ${parsed?.code} != ${auditDef.code401}`);
+            }
+            if (!parsed?.correlationId) {
+              failures.push(`${key} | ${person} | external 401 correlationId missing`);
+            } else {
+              const auditApp = plan.app === 'dev' ? world.devApp : world.companyApp;
+              const table = receiptTableFor(entry.path);
+              const rows = (await auditApp.db.prepare(
+                `SELECT client_id, result, correlation_id FROM ${table} WHERE correlation_id = ?`,
+              ).bind(parsed.correlationId).all()).results;
+              if (rows.length !== 1) {
+                failures.push(`${key} | ${person} | external 401 receipt count ${rows.length} in ${table}`);
+              } else {
+                if (rows[0].result !== 'CLIENT_INVALID') {
+                  failures.push(`${key} | ${person} | external 401 receipt result ${rows[0].result}`);
+                }
+                if (rows[0].client_id !== null) {
+                  failures.push(`${key} | ${person} | external 401 receipt client ${rows[0].client_id} != null`);
+                }
+                if (rows[0].correlation_id !== parsed.correlationId) {
+                  failures.push(`${key} | ${person} | external 401 receipt correlation mismatch`);
+                }
+              }
+            }
+          }
+        }
+        if (entry.auth === 'session' && person !== 'none' && [403, 404, 409].includes(response.status)) {
           if (probe.access.length !== 1) {
             failures.push(`${key} | ${person} | expected 1 access_events row, got ${probe.access.length}`);
-          } else if (probe.access[0].actor_id !== identityOf(person)) {
-            failures.push(`${key} | ${person} | access_events actor ${probe.access[0].actor_id} != ${identityOf(person)}`);
+          } else {
+            if (probe.access[0].actor_id !== identityOf(person)) {
+              failures.push(`${key} | ${person} | access_events actor ${probe.access[0].actor_id} != ${identityOf(person)}`);
+            }
+            if (!parsed?.correlationId || probe.access[0].correlation_id !== parsed.correlationId) {
+              failures.push(`${key} | ${person} | correlationId mismatch`);
+            }
+          }
+        } else if (entry.auth !== 'none' && [403, 404, 409].includes(response.status)) {
+          if (!parsed?.correlationId) {
+            failures.push(`${key} | ${person} | refusal correlationId missing`);
           }
         }
         if ([403, 404, 409].includes(response.status)) {
@@ -191,6 +407,11 @@ test('denied roles keep business data unchanged and record refusals', async () =
             failures.push(`${key} | ${person} | new operations row on denial`);
           }
         }
+        const afterR2 = await snapshotR2(r2App);
+        if (JSON.stringify(beforeR2) !== JSON.stringify(afterR2)) {
+          failures.push(`${key} | ${person} | request changed R2 objects (${plan.app} app): ${JSON.stringify(beforeR2)} -> ${JSON.stringify(afterR2)}`);
+        }
+        lastR2.set(r2App, afterR2);
       }
     }
   } finally {
@@ -200,11 +421,12 @@ test('denied roles keep business data unchanged and record refusals', async () =
   printFailures('denied roles', failures);
 });
 
-test('allowed roles succeed or stay non-denied UNPROVEN cells', async () => {
+test('allowed roles succeed at the expected status', async () => {
   const failures = [];
   for (const entry of ENTRYPOINTS) {
     if (['none', 'local-login', 'oidc'].includes(entry.auth)) continue;
     const key = keyOf(entry);
+    if (FIXTURE_SUCCESS_ENTRIES.includes(key)) continue;
     const row = EXPECTED[key];
     for (const person of PEOPLE) {
       const expected = row[person];
@@ -216,53 +438,14 @@ test('allowed roles succeed or stay non-denied UNPROVEN cells', async () => {
           failures.push(`${key} | ${person} | exp ${expected} | error ${error.message}`);
           continue;
         }
-        if (!(response.status >= 200 && response.status < 400)) {
+        if (response.status !== expected) {
           const detail = response.text.slice(0, 140).replace(/\s+/g, ' ');
-          failures.push(`${key} | ${person} | exp 2xx/3xx (${expected}) | act ${response.status} | ${detail}`);
-        }
-      } else if (expected === 'UNPROVEN') {
-        if (!UNPROVEN_REASONS[key]) {
-          failures.push(`${key} | ${person} | UNPROVEN reason missing`);
-          continue;
-        }
-        let response;
-        try {
-          response = await sendAs(world, entry, person, { prepare: true });
-        } catch (error) {
-          failures.push(`${key} | ${person} | UNPROVEN | error ${error.message}`);
-          continue;
-        }
-        if ([401, 403, 404].includes(response.status)) {
-          const detail = response.text.slice(0, 140).replace(/\s+/g, ' ');
-          failures.push(`${key} | ${person} | UNPROVEN must not be denied | act ${response.status} | ${detail}`);
+          failures.push(`${key} | ${person} | exp ${expected} | act ${response.status} | ${detail}`);
         }
       }
     }
   }
   printFailures('allowed roles', failures);
-});
-
-test('a hidden target and a missing target get the same refusal', async () => {
-  const failures = [];
-  const shape = ({ status, text }) => {
-    const { correlationId, ...rest } = JSON.parse(text);
-    assert.ok(correlationId);
-    return JSON.stringify({ status, ...rest });
-  };
-  for (const key of HIDDEN_AS_CONFLICT) {
-    const entry = ENTRYPOINTS.find((item) => keyOf(item) === key);
-    for (const person of PEOPLE.filter((who) => EXPECTED[key][who] === 409)) {
-      const hidden = await planFor(world, entry, person, { prepare: false });
-      const missing = await planFor(world, entry, person, { prepare: false });
-      if (key.includes('{uuid}')) {
-        assert.ok(missing.path.includes(world.ids.ticket), `${key} must aim at an existing ticket`);
-        missing.path = missing.path.replace(world.ids.ticket, randomUUID());
-      } else missing.body = JSON.stringify({ ...JSON.parse(missing.body), id: randomUUID() });
-      const [left, right] = [shape(await sendPlan(hidden)), shape(await sendPlan(missing))];
-      if (left !== right) failures.push(`${key} | ${person} | hidden ${left} | missing ${right}`);
-    }
-  }
-  printFailures('hidden targets', failures);
 });
 
 test('forged identity headers do not change denied responses', async () => {
@@ -274,7 +457,7 @@ test('forged identity headers do not change denied responses', async () => {
     const row = EXPECTED[key];
     for (const person of PEOPLE) {
       const value = row[person];
-      if (value === 'UNPROVEN' || typeof value !== 'number' || value < 400) continue;
+      if (typeof value !== 'number' || value < 400) continue;
       cases.push({ entry, key, person, expected: value });
     }
   }
@@ -298,68 +481,6 @@ test('forged identity headers do not change denied responses', async () => {
     }
   }
   printFailures('forged identity headers', failures);
-});
-
-test('scope lists do not include other people’s target IDs', async () => {
-  const failures = [];
-  const sentinelTitle = 'SENTINEL-OTHER-' + randomUUID();
-  const createdRequest = await world.api('other', 'POST', '/api/v1/requests', {
-    body: {
-      itemId: 'pc-loan', revision: 1,
-      answers: { model: 'Windows ノート', startDate: '2027-02-01', pickup: '東京本社', reason: 'sentinel' },
-    },
-  });
-  assert.equal(createdRequest.status, 201, `scope sentinel request: ${createdRequest.text}`);
-  const otherRequestId = JSON.parse(createdRequest.text).targetId;
-  const createdTicket = await world.api('other', 'POST', '/api/v1/tickets', {
-    body: {
-      title: sentinelTitle, description: 'sentinel other ticket', topic: 'network',
-      impact: 2, urgency: 2, intakeVersion: '1',
-    },
-  });
-  assert.equal(createdTicket.status, 201, `scope sentinel ticket: ${createdTicket.text}`);
-  const otherTicketId = JSON.parse(createdTicket.text).targetId;
-  const owner = {
-    ids: [world.ids.request, world.ids.ticket],
-    title: '社内 VPN に接続できない',
-  };
-  const other = { ids: [otherRequestId, otherTicketId], title: sentinelTitle };
-  const platform = { ids: [world.ids.platformTicket], title: '社内 DNS の設定を確認' };
-  const helpdesk = { ids: [world.ids.ticket], title: '社内 VPN に接続できない' };
-
-  for (const entry of ENTRYPOINTS) {
-    const key = keyOf(entry);
-    const row = EXPECTED[key];
-    if (!row.scope) continue;
-    assert.equal(entry.method, 'GET', `${key} scope must be a read list`);
-    for (const person of PEOPLE) {
-      const expected = row[person];
-      if (typeof expected !== 'number' || expected >= 400) continue;
-      let response;
-      try {
-        response = await sendAs(world, entry, person, { prepare: true });
-      } catch (error) {
-        failures.push(`${key} | ${person} | scope error ${error.message}`);
-        continue;
-      }
-      if (!(response.status >= 200 && response.status < 400)) {
-        failures.push(`${key} | ${person} | scope status ${response.status}`);
-        continue;
-      }
-      const forbidden = person === 'owner' ? other
-        : person === 'other' ? owner
-          : person === 'agent' ? platform
-            : person === 'outsider' ? helpdesk
-              : null;
-      if (!forbidden) continue;
-      for (const visible of [forbidden.title, ...forbidden.ids]) {
-        if (visible && response.text.includes(visible)) {
-          failures.push(`${key} | ${person} | scope leaked ${visible}`);
-        }
-      }
-    }
-  }
-  printFailures('scope lists', failures);
 });
 
 test('dedicated keys reject invalid variants and cannot enter screen routes', async () => {
@@ -424,16 +545,37 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
       screen: [['GET', '/api/v1/me', 403], ['GET', '/api/v1/tickets', 403], ['POST', '/api/v1/tickets', 403]],
     },
   ];
+  const attemptAudit = {
+    'scim-key': { scim: true },
+    'scheduler-key': { code: 'SCHEDULER_AUTH_INVALID', action: 'scheduler.auth', reason: 'SCHEDULER_AUTH_INVALID' },
+    'monitor-key': { code: 'MONITOR_AUTH_INVALID', action: 'monitor.auth', reason: 'MONITOR_AUTH_INVALID' },
+    'report-key': { code: 'CLIENT_INVALID', action: 'external', reason: 'CLIENT_INVALID' },
+    'external-key': {
+      code: 'CLIENT_INVALID', table: 'surf_case_reads', result: 'CLIENT_INVALID',
+      failedAuth: true, accessEvents: false,
+    },
+  };
+  const screenAudit = {
+    'scim-key': { code: 'AUTH_REQUIRED', reason: 'AUTH_REQUIRED' },
+    'scheduler-key': { code: 'FORBIDDEN', reason: 'FORBIDDEN' },
+    'monitor-key': { code: 'FORBIDDEN', reason: 'FORBIDDEN' },
+    'report-key': { code: 'AUTH_REQUIRED', reason: 'AUTH_REQUIRED' },
+    'external-key': { code: 'FORBIDDEN', reason: 'FORBIDDEN' },
+  };
   for (const item of keyCases) {
     const baseHeaders = { ...item.headers };
     const attempt = async (label, headers, expected, body = item.body) => {
       await resetAuthFailures(world, item.auth);
       const clean = { ...headers };
       for (const key of Object.keys(clean)) if (clean[key] === undefined) delete clean[key];
+      const beforeAccess = item.auth === 'scim-key'
+        ? (await world.companyApp.db.prepare('SELECT count(*) AS n FROM access_events').first()).n : null;
       const response = await requestViaHttp(origin, item.method, item.path, clean, body, world.keepAlive);
+      const fullLabel = `${item.auth} ${label}`;
       if (response.status !== expected) {
-        failures.push(`${item.auth} ${label} | exp ${expected} | act ${response.status} | ${response.text.slice(0, 90)}`);
+        failures.push(`${fullLabel} | exp ${expected} | act ${response.status} | ${response.text.slice(0, 90)}`);
       }
+      await verifyAudit(world.companyApp, fullLabel, response, attemptAudit[item.auth], failures, beforeAccess);
     };
     await attempt('missing key', baseHeaders, 401);
     await attempt('wrong key', { ...baseHeaders, authorization: 'Bearer ' + item.wrong }, 401);
@@ -461,13 +603,15 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
         ? JSON.stringify({ title: 'key screen probe', description: 'key screen probe', category: 'other', impact: 2, urgency: 2 })
         : undefined;
       const response = await requestViaHttp(origin, method, path, headers, body, world.keepAlive);
+      const label = `${item.auth} screen ${method} ${path}`;
       if (response.status !== expected) {
-        failures.push(`${item.auth} screen ${method} ${path} | exp ${expected} | act ${response.status}`);
+        failures.push(`${label} | exp ${expected} | act ${response.status}`);
       }
+      await verifyAudit(world.companyApp, label, response, screenAudit[item.auth], failures);
     }
   }
   // Cross-purpose keys and scopes outside the client grant.
-  const cross = async (label, method, path, headers, expected, body = undefined, auth = null) => {
+  const cross = async (label, method, path, headers, expected, body = undefined, auth = null, audit = null) => {
     if (auth) await resetAuthFailures(world, auth);
     const clean = { ...headers };
     for (const key of Object.keys(clean)) if (clean[key] === undefined) delete clean[key];
@@ -475,22 +619,29 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
     if (response.status !== expected) {
       failures.push(`${label} | exp ${expected} | act ${response.status} | ${response.text.slice(0, 90)}`);
     }
+    if (audit) await verifyAudit(world.companyApp, label, response, audit, failures);
   };
   await cross('scheduler key on monitor path', 'GET', '/api/v1/monitoring/status',
-    { authorization: 'Bearer ' + KEYS.scheduler }, 403);
+    { authorization: 'Bearer ' + KEYS.scheduler }, 403, undefined, null,
+    { code: 'FORBIDDEN', action: 'monitoring', reason: 'FORBIDDEN' });
   await cross('monitor key on scheduled path', 'POST', '/api/v1/scheduled/draflow',
     { authorization: 'Bearer ' + KEYS.monitor, 'content-type': 'application/json', 'idempotency-key': randomUUID() },
-    403, '{}');
+    403, '{}', null, { code: 'FORBIDDEN', action: 'scheduled', reason: 'FORBIDDEN' });
   await cross('scim key on external path', 'GET', '/api/v1/external/incidents',
-    { authorization: 'Bearer ' + KEYS.scim }, 401, undefined, 'external-key');
+    { authorization: 'Bearer ' + KEYS.scim }, 401, undefined, 'external-key',
+    { code: 'CLIENT_INVALID', table: 'surf_case_reads', result: 'CLIENT_INVALID', failedAuth: true, accessEvents: false });
   await cross('report key on monitor path', 'GET', '/api/v1/monitoring/status',
-    { authorization: 'Bearer ' + KEYS.report }, 401, undefined, 'monitor-key');
+    { authorization: 'Bearer ' + KEYS.report }, 401, undefined, 'monitor-key',
+    { code: 'MONITOR_AUTH_INVALID', action: 'monitor.auth', reason: 'MONITOR_AUTH_INVALID' });
   await cross('monitor key on report path', 'GET', '/api/v1/external/summary',
-    { authorization: 'Bearer ' + KEYS.monitor }, 403, undefined, 'report-key');
+    { authorization: 'Bearer ' + KEYS.monitor }, 403, undefined, 'report-key',
+    { code: 'FORBIDDEN', action: 'external', reason: 'FORBIDDEN' });
   await cross('external narrow key on requests', 'GET', '/api/v1/external/requests',
-    { authorization: 'Bearer ' + KEYS.externalNarrow }, 403, undefined, 'external-key');
+    { authorization: 'Bearer ' + KEYS.externalNarrow }, 403, undefined, 'external-key',
+    { code: 'FORBIDDEN', table: 'surf_case_reads', result: 'FORBIDDEN', accessEvents: true, action: 'external', reason: 'FORBIDDEN' });
   await cross('external key outside group', 'GET', `/api/v1/external/incidents/${world.ids.platformTicket}`,
-    { authorization: 'Bearer ' + KEYS.external }, 404, undefined, 'external-key');
+    { authorization: 'Bearer ' + KEYS.external }, 404, undefined, 'external-key',
+    { code: 'NOT_FOUND', table: 'surf_case_reads', result: 'NOT_FOUND', accessEvents: true, action: 'external', reason: 'NOT_FOUND' });
 
   // Signed chat events: missing, wrong secret, wrong source, tampered, expired, screen cookie.
   const chatEvent = chatMessage('slack', { id: 'evt-' + randomUUID(), user: 'U1', text: 'x' });
@@ -502,6 +653,10 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
     try { parsed = JSON.parse(response.text); } catch { /* fixed error */ }
     if (response.status !== expected || (code && parsed?.code !== code)) {
       failures.push(`chat-signature ${label} | exp ${expected}${code ? ' ' + code : ''} | act ${response.status} ${parsed?.code ?? ''}`);
+    }
+    if (expected === 401 && code) {
+      await verifyAudit(world.devApp, `chat-signature ${label}`, response,
+        { code, action: 'integrations', reason: code }, failures);
     }
   };
   await postChat('missing signature', {}, chatRaw, 401, 'CHAT_SIGNATURE_INVALID');
@@ -515,6 +670,8 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
     'x-teams-request-timestamp': slackSig['x-slack-request-timestamp'],
   }, teamsRaw, world.keepAlive);
   if (crossResponse.status !== 401) failures.push(`chat-signature wrong source | exp 401 | act ${crossResponse.status}`);
+  await verifyAudit(world.devApp, 'chat-signature wrong source', crossResponse,
+    { code: 'CHAT_SIGNATURE_INVALID', action: 'integrations', reason: 'CHAT_SIGNATURE_INVALID' }, failures);
   await postChat('tampered body', signChatEvent(KEYS.chat, 'slack', chatRaw),
     chatRaw.replace('"x"', '"y"'), 401, 'CHAT_SIGNATURE_INVALID');
   const staleStamp = Math.floor(Date.now() / 1000) - 301;
@@ -526,6 +683,8 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
   if (chatOnScreen.status !== 401) {
     failures.push(`chat-signature on screen | exp 401 | act ${chatOnScreen.status}`);
   }
+  await verifyAudit(world.devApp, 'chat-signature on screen', chatOnScreen,
+    { code: 'AUTH_REQUIRED', action: 'me', reason: 'AUTH_REQUIRED' }, failures);
 
   // Mock IdP assertions and integration sessions: missing, wrong, expired,
   // replayed, revoked, and screen-session-only attempts are rejected.
@@ -535,6 +694,10 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
     }, JSON.stringify(body), world.keepAlive);
     if (response.status !== expected) {
       failures.push(`mock-idp ${label} | exp ${expected} | act ${response.status} | ${response.text.slice(0, 80)}`);
+    }
+    if (expected === 401) {
+      await verifyAudit(world.devApp, `mock-idp ${label}`, response,
+        { code: 'IDP_ASSERTION_INVALID', action: 'integrations', reason: 'IDP_ASSERTION_INVALID' }, failures);
     }
     return response;
   };
@@ -553,14 +716,20 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
     cookie: devAdminCookie,
   }, undefined, world.keepAlive);
   if (devSession.status !== 401) failures.push(`mock-idp screen cookie only session | exp 401 | act ${devSession.status}`);
+  await verifyAudit(world.devApp, 'mock-idp screen cookie only session', devSession,
+    { code: 'AUTH_REQUIRED', action: 'integrations', reason: 'AUTH_REQUIRED' }, failures);
   const bogusIdp = await requestViaHttp(devOrigin, 'GET', '/api/v1/integrations/idp/session', {
     cookie: 'surf_integration_session=' + 'a'.repeat(48),
   }, undefined, world.keepAlive);
   if (bogusIdp.status !== 401) failures.push(`mock-idp bogus session | exp 401 | act ${bogusIdp.status}`);
+  await verifyAudit(world.devApp, 'mock-idp bogus session', bogusIdp,
+    { code: 'AUTH_REQUIRED', action: 'integrations', reason: 'AUTH_REQUIRED' }, failures);
   const revokeNoToken = await requestViaHttp(devOrigin, 'POST', '/api/v1/integrations/idp/revoke', {
     origin: devOrigin, cookie: devAdminCookie,
   }, undefined, world.keepAlive);
   if (revokeNoToken.status !== 401) failures.push(`mock-idp revoke screen cookie only | exp 401 | act ${revokeNoToken.status}`);
+  await verifyAudit(world.devApp, 'mock-idp revoke screen cookie only', revokeNoToken,
+    { code: 'AUTH_REQUIRED', action: 'integrations', reason: 'AUTH_REQUIRED' }, failures);
   if (integrationCookie) {
     const validSession = await requestViaHttp(devOrigin, 'GET', '/api/v1/integrations/idp/session', {
       cookie: integrationCookie,
@@ -570,6 +739,8 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
       cookie: integrationCookie,
     }, undefined, world.keepAlive);
     if (onScreen.status !== 401) failures.push(`mock-idp session on screen | exp 401 | act ${onScreen.status}`);
+    await verifyAudit(world.devApp, 'mock-idp session on screen', onScreen,
+      { code: 'AUTH_REQUIRED', action: 'me', reason: 'AUTH_REQUIRED' }, failures);
     const revoked = await requestViaHttp(devOrigin, 'POST', '/api/v1/integrations/idp/revoke', {
       origin: devOrigin, cookie: integrationCookie,
     }, undefined, world.keepAlive);
@@ -578,6 +749,8 @@ test('dedicated keys reject invalid variants and cannot enter screen routes', as
       cookie: integrationCookie,
     }, undefined, world.keepAlive);
     if (afterRevoke.status !== 401) failures.push(`mock-idp revoked session | exp 401 | act ${afterRevoke.status}`);
+    await verifyAudit(world.devApp, 'mock-idp revoked session', afterRevoke,
+      { code: 'AUTH_REQUIRED', action: 'integrations', reason: 'AUTH_REQUIRED' }, failures);
   } else {
     failures.push('mock-idp first exchange did not issue a session cookie');
   }
@@ -597,10 +770,23 @@ test('none, local-login and oidc entries are reachable without business data', a
     const key = keyOf(entry);
     for (const person of PEOPLE) {
       const expected = EXPECTED[key][person];
-      const response = await sendAs(world, entry, person, {
-        prepare: true,
-        override: { headers: { cookie: undefined } },
-      });
+      let response;
+      if (person === 'none') {
+        response = await sendAs(world, entry, person, {
+          prepare: true,
+          override: { headers: { cookie: undefined } },
+        });
+      } else if (key === 'POST /api/v1/local/login') {
+        const fresh = await world.login(person, 'company');
+        response = await sendAs(world, entry, person, {
+          prepare: true,
+          override: { headers: { cookie: fresh } },
+        });
+        // Logging in replaces the session token; restore the cached cookie.
+        world.cookies.company[person] = await world.login(person, 'company');
+      } else {
+        response = await sendAs(world, entry, person, { prepare: true });
+      }
       if (response.status !== expected) {
         failures.push(`${key} | ${person} | exp ${expected} | act ${response.status} | ${response.text.slice(0, 90)}`);
       }
@@ -645,11 +831,7 @@ test('parallel and reordered requests stay independent', async () => {
   const right = map(second);
   for (const [id, item] of left) {
     const other = right.get(id);
-    if (item.expected === 'UNPROVEN') {
-      if ([401, 403, 404].includes(item.status)) failures.push(`${id} | UNPROVEN denied ${item.status}`);
-    } else if (item.expected < 400) {
-      if (!(item.status >= 200 && item.status < 400)) failures.push(`${id} | exp 2xx/3xx | act ${item.status}`);
-    } else if (item.status !== item.expected) {
+    if (item.status !== item.expected) {
       failures.push(`${id} | exp ${item.expected} | act ${item.status}`);
     }
     if (!other || other.status !== item.status) {

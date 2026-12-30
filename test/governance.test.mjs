@@ -239,7 +239,17 @@ test('auditor log range hides older evidence and out-of-range reviews', async ()
   assert.deepEqual(audit.events, []);
   assert.equal(audit.window.from, logFrom);
   assert.equal(audit.window.to, '2000-01-02T00:00:00.000Z');
-  assert.equal((await call('governance/reviews/' + reviewId, platformAgent)).status, 404);
+  const rangedHidden = await call('governance/reviews/' + reviewId, platformAgent);
+  assert.equal(rangedHidden.status, 404);
+  const rangedMissing = await call('governance/reviews/' + crypto.randomUUID(), platformAgent);
+  assert.equal(rangedMissing.status, 404);
+  const rangedHiddenBody = await rangedHidden.json();
+  const rangedMissingBody = await rangedMissing.json();
+  assert.ok(rangedHiddenBody.correlationId);
+  assert.ok(rangedMissingBody.correlationId);
+  delete rangedHiddenBody.correlationId;
+  delete rangedMissingBody.correlationId;
+  assert.deepEqual(rangedHiddenBody, rangedMissingBody);
 
   const list = await body(await call('governance/reviews', platformAgent));
   assert.ok(list.reviews.every((entry) => entry.period_to >= logFrom));
@@ -280,7 +290,23 @@ test('access review snapshots assignments, requires independent decisions and co
   const denied = await mutate(`governance/reviews/${reviewId}/decisions`, requester, {
     subjectId: requesterSubject.id, decision: 'retain', reason: '',
   });
-  assert.equal(denied.status, 403);
+  assert.equal(denied.status, 404);
+  assert.equal((await denied.json()).code, 'NOT_FOUND');
+  const hidden = await mutate(`governance/reviews/${reviewId}/decisions`, requester, {
+    subjectId: requesterSubject.id, decision: 'retain', reason: '',
+  });
+  const malformedHidden = await call(`governance/reviews/${reviewId}/decisions`, requester, { unexpected: true });
+  const malformedMissing = await call(
+    `governance/reviews/${crypto.randomUUID()}/decisions`, requester, { unexpected: true });
+  for (const response of [hidden, malformedHidden, malformedMissing]) {
+    assert.equal(response.status, 404);
+  }
+  const [hiddenBody, malformedHiddenBody, malformedMissingBody] = await Promise.all([
+    hidden.json(), malformedHidden.json(), malformedMissing.json(),
+  ]);
+  for (const body of [hiddenBody, malformedHiddenBody, malformedMissingBody]) delete body.correlationId;
+  assert.deepEqual(hiddenBody, malformedHiddenBody);
+  assert.deepEqual(malformedHiddenBody, malformedMissingBody);
 
   const first = await mutate(`governance/reviews/${reviewId}/decisions`, admin, {
     subjectId: requesterSubject.id, decision: 'retain', reason: '',
@@ -335,6 +361,7 @@ test('access review snapshots assignments, requires independent decisions and co
     subjectId: otherSubject.id, decision: 'retain', reason: '',
   });
   assert.equal(notSupervisor.status, 403);
+  assert.equal((await notSupervisor.json()).code, 'REVIEW_SUPERVISOR_REQUIRED');
   const supervisorDecision = await mutate(`governance/reviews/${independentId}/decisions`, agent, {
     subjectId: otherSubject.id, decision: 'retain', reason: '',
   });

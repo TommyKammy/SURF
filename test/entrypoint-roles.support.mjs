@@ -131,22 +131,66 @@ export async function snapshotTables(app, excluded) {
   return snapshot;
 }
 
+// Tables excluded from the business-data watch. Audit records and
+// authentication/session state are written by refusals and sign-in flows.
+// Business and permission state stays watched (including surf_case_viewers).
+export const WATCH_EXCLUSIONS = Object.freeze({
+  audit: Object.freeze({
+    reason: 'Append-only access, admission and read receipts written by refusals and exported views.',
+    tables: Object.freeze([
+      'access_events',
+      'governance_access_events',
+      'surf_case_admissions',
+      'surf_case_reads',
+      'surf_proposal_access',
+      'surf_draft_access',
+      'surf_report_reads',
+    ]),
+  }),
+  auth: Object.freeze({
+    reason: 'Sign-in sessions, OIDC/IdP state, assertions and SCIM request counters maintained by authentication.',
+    tables: Object.freeze([
+      'local_sessions',
+      'surf_oidc_sessions',
+      'surf_oidc_states',
+      'integration_idp_sessions',
+      'integration_idp_assertions',
+      'surf_scim_requests',
+    ]),
+  }),
+  business: Object.freeze({
+    reason: 'Business or permission state excluded only when it is not supposed to change; these stay watched.',
+    tables: Object.freeze([]),
+    watched: Object.freeze([
+      'surf_case_viewers',
+    ]),
+  }),
+});
+
 export const EXCLUDED_TABLES = new Set([
-  'access_events',
-  'governance_access_events',
-  'local_sessions',
-  'surf_oidc_sessions',
-  'surf_oidc_states',
-  'integration_idp_sessions',
-  'integration_idp_assertions',
-  'surf_case_admissions',
-  'surf_case_reads',
-  'surf_proposal_access',
-  'surf_draft_access',
-  'surf_report_reads',
-  'surf_scim_requests',
-  'surf_case_viewers',
+  ...WATCH_EXCLUSIONS.audit.tables,
+  ...WATCH_EXCLUSIONS.auth.tables,
 ]);
+
+const r2Buckets = new WeakMap();
+
+export async function snapshotR2(app) {
+  let bucket = r2Buckets.get(app);
+  if (!bucket) {
+    bucket = await app.mf.getR2Bucket('ATTACHMENTS');
+    r2Buckets.set(app, bucket);
+  }
+  const objects = [];
+  let cursor;
+  do {
+    const page = await bucket.list(cursor ? { cursor } : {});
+    for (const item of page.objects) {
+      objects.push({ key: item.key, size: item.size, etag: item.etag ?? item.httpEtag });
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return objects.sort((left, right) => left.key.localeCompare(right.key));
+}
 
 async function setupOidcStub() {
   const stub = { server: null, issuer: '' };
@@ -290,7 +334,7 @@ export async function createWorld() {
     const origin = app === 'dev' ? devOrigin : companyOrigin;
     const response = await fetch(origin + '/api/v1/local/login', {
       method: 'POST', headers: { origin, 'content-type': 'application/json' },
-      body: JSON.stringify({ persona }),
+      body: JSON.stringify({ persona }), redirect: 'manual',
     });
     assert.equal(response.status, 200, await response.clone().text());
     return response.headers.get('set-cookie').split(';')[0];

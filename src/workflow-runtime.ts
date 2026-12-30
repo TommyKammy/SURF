@@ -1395,16 +1395,22 @@ export async function approvalDelegationCreate(ctx: Context) {
 
 export async function approvalDelegationCancel(ctx: Context, id: string) {
   if (!uuid.test(id)) return missing();
+  const current = await statement(ctx, `SELECT id,delegator_id,delegate_id,state,version
+    FROM catalog_approval_delegations WHERE id = ?`, id).first<{
+      id: string; delegator_id: string; delegate_id: string; state: string; version: number;
+    }>();
+  if (!current) return missing();
+  const isDelegator = current.delegator_id === ctx.actor.id;
+  const isDelegate = current.delegate_id === ctx.actor.id;
+  const isAdmin = ctx.actor.role === 'admin';
+  if (!isDelegator && !isDelegate && !isAdmin) return missing();
   const body = await jsonInput(ctx.request, ['version', 'reason']);
   const version = body.version === undefined ? null : integer(body.version, 1, 2_147_483_647);
   const reason = field(body.reason ?? '', '取消理由', 600, 0);
+  if (!isDelegator && !isAdmin) forbidden();
   const input = [id, version, reason];
   const replay = await replayed(ctx, 'catalog.delegation.cancel', input);
   if (replay) return json(replay);
-  const current = await statement(ctx, `SELECT id,delegator_id,state,version FROM catalog_approval_delegations
-    WHERE id = ?`, id).first<{ id: string; delegator_id: string; state: string; version: number }>();
-  if (!current) return missing();
-  if (current.delegator_id !== ctx.actor.id && ctx.actor.role !== 'admin') forbidden();
   if (current.state !== 'active') conflict();
   if (version !== null && current.version !== version) conflict();
   const delegate = await statement(ctx, `SELECT delegate_id FROM catalog_approval_delegations WHERE id = ?`, id)

@@ -359,13 +359,11 @@ function reviewWithinGrant(row: Row, access: GovernanceReadContext) {
     && String(row.period_from) <= access.grant.log_to;
 }
 
-async function reviewDetail(ctx: Context, id: string) {
+async function reviewVisible(ctx: Context, id: string) {
   const grant = await auditorGrantFor(ctx.db, ctx.actor.id);
   const admin = ctx.actor.role === 'admin';
   const review = await reviewBase(ctx, id);
   if (!review) missing();
-  if (!admin && !grant && ctx.actor.id !== review.supervisor_id
-    && ctx.actor.id !== review.created_by) forbidden();
   const access: GovernanceReadContext = {
     grant,
     admin,
@@ -373,7 +371,14 @@ async function reviewDetail(ctx: Context, id: string) {
     logFrom: grant?.log_from ?? null,
     logTo: grant?.log_to ?? null,
   };
+  if (!admin && !grant && ctx.actor.id !== review.supervisor_id
+    && ctx.actor.id !== review.created_by) missing();
   if (!reviewWithinGrant(review, access)) missing();
+  return { review, grant, admin, access };
+}
+
+async function reviewDetail(ctx: Context, id: string) {
+  const { review, access } = await reviewVisible(ctx, id);
   const [subjects, events, completion] = await Promise.all([
     rows<Row>(statement(ctx, `SELECT s.*, u.name,u.email,
       d.id AS decision_id,d.decision,d.reason AS decision_reason,d.reviewer_id,
@@ -877,10 +882,8 @@ async function reviewSnapshot(ctx: Context, id: string) {
 }
 
 async function reviewDecision(ctx: Context, id: string) {
+  const { review, grant } = await reviewVisible(ctx, id);
   const body = await jsonInput(ctx.request, ['subjectId', 'subject_id', 'decision', 'reason', 'version']);
-  const review = await reviewBase(ctx, id);
-  if (!review) missing();
-  const grant = await auditorGrantFor(ctx.db, ctx.actor.id);
   if (grant) forbidden();
   if (ctx.actor.id !== review.supervisor_id) {
     throw new HttpError(403, 'REVIEW_SUPERVISOR_REQUIRED',
@@ -942,10 +945,8 @@ async function reviewDecision(ctx: Context, id: string) {
 }
 
 async function reviewComplete(ctx: Context, id: string) {
+  const { review, grant } = await reviewVisible(ctx, id);
   const body = await jsonInput(ctx.request, ['version', 'reason']);
-  const review = await reviewBase(ctx, id);
-  if (!review) missing();
-  const grant = await auditorGrantFor(ctx.db, ctx.actor.id);
   if (grant) forbidden();
   if (ctx.actor.id !== review.supervisor_id) {
     throw new HttpError(403, 'REVIEW_SUPERVISOR_REQUIRED',
@@ -1037,10 +1038,8 @@ async function reviewComplete(ctx: Context, id: string) {
 }
 
 async function reviewCancel(ctx: Context, id: string) {
+  const { review, grant } = await reviewVisible(ctx, id);
   const body = await jsonInput(ctx.request, ['version', 'reason']);
-  const review = await reviewBase(ctx, id);
-  if (!review) missing();
-  const grant = await auditorGrantFor(ctx.db, ctx.actor.id);
   if (grant) forbidden();
   if (ctx.actor.id !== review.supervisor_id && ctx.actor.role !== 'admin') {
     throw new HttpError(403, 'REVIEW_SUPERVISOR_REQUIRED', '棚卸しの取消は監督者または管理者が実行します。');

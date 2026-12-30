@@ -14,6 +14,9 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 - 対象の入口は、`src/entrypoints.ts` で URL のクエリ名の一覧（`query`）と JSON 本文の最上位の項目名の一覧（`body`）を持ちます。開発用ログインも対象です。
 - GET/HEAD の `body` は空です。添付ファイルのアップロードだけは本体を JSON として読まず `bytes` です。
 - 一覧にないクエリ名や本文の項目名を含む要求は、入口の確認で 400（`INVALID_INPUT`、`入力項目を確認してください。`）にし、`access_events.reason_code='UNDEFINED_INPUT'` に記録します。
+- 役割だけで使えない入口は、対象を調べる前に、対象の有無によらず同じ 403 を返します。
+- 使える役割でも、その対象を見られない場合は、存在しない対象と同じ応答（多くは 404、一部は 409）にします。
+- 対象を見られるが操作できない場合は 403 にします。
 - `GET /api/v1/audit` の `kind` は `export`（書き出し）または `download`（ダウンロード）で、固定の操作の一覧に絞ります。それ以外の値は 400 にします。
 - 本文の項目の中がさらに項目に分かれる場合（申請の回答、自動化のルール、連携ジョブの `payload` など）は、その項目を扱う処理が、使える名前を決めて確かめます。決めていない名前が1つでもあれば、要求全体を 400 にします。応答に、送られた名前は入れません。
 - 権限によって使えるか変わる項目は、権限のない利用者に 403 を返し、`access_events.reason_code='FORBIDDEN'` に記録します。項目の一覧は下の「権限で変わる項目」にあります。
@@ -167,7 +170,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `PUT /api/v1/assist/scope` | 更新 | 管理者（監査者を除く） | `src/assist-scope.ts` の `editScope` |
 | `GET /api/v1/assist/mode` | 照会 | 管理者（監査者を除く） | `src/assist-shadow.ts` の `assistMode` |
 | `PUT /api/v1/assist/mode` | 更新 | 管理者（監査者を除く） | `src/assist-shadow.ts` の `assistMode` |
-| `GET /api/v1/assist/providers` | 照会 | ログイン中の利用者（承認専任者を除く。起票と回答の画面で選べる送信先の名前だけを返す） | `src/assist-policy.ts` の `providerSettings` |
+| `GET /api/v1/assist/providers` | 照会 | ログイン中の利用者（承認専任者を除く。使える送信先の名前と、自動返信・自動転送・追加確認の設定の状態を返す） | `src/assist-policy.ts` の `providerSettings` |
 | `GET /api/v1/assist/external` | 照会 | 管理者（監査者を除く） | `src/assist-external-route.ts` の `externalApprovals` |
 | `PUT /api/v1/assist/external` | 更新 | 管理者（監査者を除く） | `src/assist-external-route.ts` の `externalApprovals` |
 | `POST /api/v1/assist/auto-reply-trial` | 照会 | 管理者（監査者を除く） | `src/assist-auto-reply-trial.ts` の `autoReplyTrial` |
@@ -223,11 +226,11 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/tickets/{uuid}/attachments/{uuid}/inspect` | 更新 | その添付のアップロード者、または対象チケットの担当グループの担当者・管理者 | `src/attachments.ts` の `attachmentInspect` |
 | `POST /api/v1/tickets/{uuid}/attachments/{uuid}/download` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentSign` |
 | `GET /api/v1/tickets/{uuid}/attachments/{uuid}/download` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentDownload` |
-| `GET /api/v1/requests/{uuid}/attachments` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（非公開添付の操作はその申請の管理者・現在または過去の承認者。承認専任者を除く） | `src/attachments.ts` の `attachmentList` |
-| `POST /api/v1/requests/{uuid}/attachments` | 更新 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（非公開添付の操作はその申請の管理者・現在または過去の承認者。承認専任者を除く） | `src/attachments.ts` の `attachmentUpload` |
-| `POST /api/v1/requests/{uuid}/attachments/{uuid}/inspect` | 更新 | その添付のアップロード者、またはその申請の管理者・現在または過去の承認者（承認専任者は、自分がアップロードした添付だけ） | `src/attachments.ts` の `attachmentInspect` |
-| `POST /api/v1/requests/{uuid}/attachments/{uuid}/download` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentSign` |
-| `GET /api/v1/requests/{uuid}/attachments/{uuid}/download` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentDownload` |
+| `GET /api/v1/requests/{uuid}/attachments` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（非公開添付はその申請の管理者・現在または過去の承認者。会社の承認専任者は公開されている添付だけ） | `src/attachments.ts` の `attachmentList` |
+| `POST /api/v1/requests/{uuid}/attachments` | 更新 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（会社の承認専任者を除く。非公開添付の操作はその申請の管理者・現在または過去の承認者） | `src/attachments.ts` の `attachmentUpload` |
+| `POST /api/v1/requests/{uuid}/attachments/{uuid}/inspect` | 更新 | その添付のアップロード者、またはその申請の管理者・現在または過去の承認者（会社の承認専任者は、自分がアップロードした添付も含めて実行できない。非公開添付はその申請の管理者・現在または過去の承認者） | `src/attachments.ts` の `attachmentInspect` |
+| `POST /api/v1/requests/{uuid}/attachments/{uuid}/download` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（署名リンクは本人セッションに結び付き短時間有効。非公開添付はその申請の管理者・現在または過去の承認者。会社の承認専任者は公開されている添付だけ） | `src/attachments.ts` の `attachmentSign` |
+| `GET /api/v1/requests/{uuid}/attachments/{uuid}/download` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（署名リンクは本人セッションに結び付き短時間有効。取得のたびに権限と公開範囲を再確認。非公開添付はその申請の管理者・現在または過去の承認者。会社の承認専任者は公開されている添付だけ） | `src/attachments.ts` の `attachmentDownload` |
 | `GET /api/v1/teams-cases` | 照会 | 会社別デモで `channelDemo` と `intake` が有効な依頼者本人 | `src/channel-demo.ts` の `teamsCases` |
 | `POST /api/v1/channel-replies` | 更新 | 会社別デモで `channelDemo` が有効な依頼者本人（自分のチケット） | `src/tickets.ts` の `channelReply` |
 | `GET /api/v1/articles` | 照会 | 記事の公開範囲（全社・部署・担当者）に当たるログイン利用者（`mode=edit` は管理者） | `src/articles.ts` の `articleList` |
@@ -269,12 +272,12 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `GET /api/v1/desk/articles/{anyId}/versions/{anyId}` | 照会 | 記事の公開範囲に当たるログイン利用者（公開版、または管理者・その版を引用した返信を閲覧できる依頼者・担当者） | `src/desk-articles.ts` の `articleVersionRead` |
 | `GET /api/v1/tickets/{uuid}/handover` | 照会 | 対象の未完了チケットを担当する担当グループの担当者・管理者（会社の intake 有効時。承認専任者を除く） | `src/ticket-transfer.ts` の `handoverOptions` |
 | `POST /api/v1/tickets/{uuid}/handover` | 更新 | 対象の未完了チケットを担当する担当グループの担当者・管理者（会社の intake 有効時。承認専任者を除く） | `src/ticket-transfer.ts` の `handover` |
-| `GET /api/v1/tickets/{uuid}/related` | 照会 | 対象の未完了チケットを担当する担当グループの担当者・管理者（会社の intake 有効時。承認専任者を除く） | `src/ticket-transfer.ts` の `relatedCandidates` |
-| `POST /api/v1/tickets/{uuid}/related` | 更新 | 対象の未完了チケットを担当する担当グループの担当者・管理者（会社の intake 有効時。承認専任者を除く） | `src/ticket-transfer.ts` の `updateRelation` |
-| `DELETE /api/v1/tickets/{uuid}/related` | 更新 | 管理者（会社の intake 有効時） | `src/ticket-transfer.ts` の `updateRelation` |
+| `GET /api/v1/tickets/{uuid}/related` | 照会 | 統合されていないチケットを担当する担当グループの担当者・管理者（候補も同じ担当権限と未統合の条件。会社の intake 有効時。承認専任者を除く） | `src/ticket-transfer.ts` の `relatedCandidates` |
+| `POST /api/v1/tickets/{uuid}/related` | 更新 | 統合されていないチケットを担当する担当グループの担当者・管理者（関連先も同じ担当権限と未統合の条件。会社の intake 有効時。承認専任者を除く） | `src/ticket-transfer.ts` の `updateRelation` |
+| `DELETE /api/v1/tickets/{uuid}/related` | 更新 | 管理者（対象と関連先が統合されていないこと。会社の intake 有効時） | `src/ticket-transfer.ts` の `updateRelation` |
 | `POST /api/v1/tickets/{uuid}/accept` | 更新 | 対象チケットの担当グループに所属する担当者・管理者 | `src/desk-tickets.ts` の `ticketAccept` |
 | `POST /api/v1/tickets/{uuid}/resolution` | 更新 | 対象チケットの依頼者本人 | `src/desk-tickets.ts` の `ticketResolution` |
-| `PATCH /api/v1/tickets/{uuid}/labels` | 更新 | 対象チケットの担当グループに所属する担当者・管理者 | `src/desk-labels.ts` の `ticketLabelsUpdate` |
+| `PATCH /api/v1/tickets/{uuid}/labels` | 更新 | 対象チケットの担当グループに所属する担当者・管理者（対象チケットを見せない担当者には 404） | `src/desk-labels.ts` の `ticketLabelsUpdate` |
 | `GET /api/v1/tickets/{uuid}/merge-records` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者 | `src/desk-merge-records.ts` の `ticketMergeRecords` |
 | `GET /api/v1/tickets/{uuid}/merge` | 照会 | 統合元と統合先の両方を担当する担当グループの担当者・管理者 | `src/desk-tickets.ts` の `mergePreview` |
 | `POST /api/v1/tickets/{uuid}/merge` | 更新 | 統合元と統合先の両方を担当する担当グループの担当者・管理者 | `src/desk-tickets.ts` の `mergeConfirm` |
@@ -293,10 +296,10 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `GET /api/v1/deliveries/{uuid}/attempts` | 照会 | 管理者・通知先の利用者本人・対象チケットの担当グループの担当者・対象申請の上長または品目オーナー（閲覧できる配送だけ） | `src/delivery.ts` の `deliveryRead` |
 | `POST /api/v1/deliveries/{uuid}/retry` | 更新 | 管理者・通知先の利用者本人・対象チケットの担当グループの担当者・対象申請の上長または品目オーナー（閲覧できる失敗・再試行待ちの配送だけ） | `src/delivery.ts` の `deliveryRetry` |
 | `GET /api/v1/tickets/{uuid}/support-proposals` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者 | `src/delivery.ts` の `ticketSupportProposals` |
-| `POST /api/v1/support-proposals/{safeId}/adopt` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く） | `src/delivery.ts` の `supportProposalAction` |
-| `POST /api/v1/support-proposals/{safeId}/skip` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く） | `src/delivery.ts` の `supportProposalAction` |
-| `POST /api/v1/support-proposals/{safeId}/approve` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く） | `src/delivery.ts` の `supportProposalAction` |
-| `POST /api/v1/support-proposals/{safeId}/execute` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く） | `src/delivery.ts` の `supportProposalAction` |
+| `POST /api/v1/support-proposals/{safeId}/adopt` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く。対象チケットを見せない利用者には 404） | `src/delivery.ts` の `supportProposalAction` |
+| `POST /api/v1/support-proposals/{safeId}/skip` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く。対象チケットを見せない利用者には 404） | `src/delivery.ts` の `supportProposalAction` |
+| `POST /api/v1/support-proposals/{safeId}/approve` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く。採用した本人は承認できない。対象チケットを見せない利用者には 404） | `src/delivery.ts` の `supportProposalAction` |
+| `POST /api/v1/support-proposals/{safeId}/execute` | 更新 | 対象チケットの担当グループの担当者・管理者（承認・実行は対象チケットの依頼者を除く。対象チケットを見せない利用者には 404） | `src/delivery.ts` の `supportProposalAction` |
 | `GET /api/v1/tickets/{uuid}/work-jobs` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者 | `src/delivery.ts` の `ticketWorkJobs` |
 | `POST /api/v1/tickets/{anyId}/work-jobs` | 更新 | 対象チケットの担当グループに所属する担当者・管理者 | `src/delivery.ts` の `workJobCreate` |
 | `GET /api/v1/work-jobs` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者 | `src/delivery.ts` の `workJobList` |
@@ -330,11 +333,11 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/governance/auditors/{anyId}/revoke` | 更新 | 管理者（監査者を除く） | `src/governance.ts` の `revokeAuditor` |
 | `GET /api/v1/governance/reviews` | 照会 | 管理者、監査者（付与期間内）、その棚卸しの監督者または作成者（依頼者を除く） | `src/governance.ts` の `reviewList` |
 | `POST /api/v1/governance/reviews` | 更新 | 管理者（監査者を除く） | `src/governance.ts` の `reviewCreate` |
-| `GET /api/v1/governance/reviews/{uuid}` | 照会 | 管理者、監査者（付与期間内）、その棚卸しの監督者または作成者 | `src/governance.ts` の `reviewDetail` |
+| `GET /api/v1/governance/reviews/{uuid}` | 照会 | 管理者、監査者（付与期間内）、その棚卸しの監督者または作成者（対象を見せない利用者には 404） | `src/governance.ts` の `reviewDetail` |
 | `POST /api/v1/governance/reviews/{uuid}/snapshot` | 更新 | 管理者（監査者を除く） | `src/governance.ts` の `reviewSnapshot` |
-| `POST /api/v1/governance/reviews/{uuid}/decisions` | 更新 | その棚卸しの監督者（監査者・対象者本人を除く） | `src/governance.ts` の `reviewDecision` |
-| `POST /api/v1/governance/reviews/{uuid}/complete` | 更新 | その棚卸しの監督者（監査者・対象者本人を除く） | `src/governance.ts` の `reviewComplete` |
-| `POST /api/v1/governance/reviews/{uuid}/cancel` | 更新 | その棚卸しの監督者または管理者（監査者を除く） | `src/governance.ts` の `reviewCancel` |
+| `POST /api/v1/governance/reviews/{uuid}/decisions` | 更新 | その棚卸しの監督者（対象者本人を除く。対象を見せない利用者には 404、見られるが監督者でない人には管理者を含め 403 `REVIEW_SUPERVISOR_REQUIRED`。監査者の書き込みは共通の確認で 403） | `src/governance.ts` の `reviewDecision` |
+| `POST /api/v1/governance/reviews/{uuid}/complete` | 更新 | その棚卸しの監督者（対象者本人を除く。対象を見せない利用者には 404、見られるが監督者でない人には管理者を含め 403 `REVIEW_SUPERVISOR_REQUIRED`。監査者の書き込みは共通の確認で 403） | `src/governance.ts` の `reviewComplete` |
+| `POST /api/v1/governance/reviews/{uuid}/cancel` | 更新 | 取消はその棚卸しの監督者または管理者（対象を見せない利用者には 404、見られるが監督者でも管理者でもない人には 403 `REVIEW_SUPERVISOR_REQUIRED`。監査者の書き込みは共通の確認で 403） | `src/governance.ts` の `reviewCancel` |
 | `GET /api/v1/governance/retention` | 照会 | 管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `retentionReport` |
 | `POST /api/v1/retention/scan` | 更新 | 管理者（監査者を除く。`automatic` は任意の真偽値） | `src/retention.ts` の `retentionScan` |
 | `GET /api/v1/governance/restore` | 照会 | 管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `restoreOverview` |
@@ -360,7 +363,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `GET /api/v1/approval-delegations` | 照会 | ログイン利用者本人（管理者は `userId` で他の利用者も指定可） | `src/workflow-runtime.ts` の `approvalDelegationList` |
 | `POST /api/v1/approval-delegations` | 更新 | 有効な担当者・管理者本人（委任者。監査者を除く） | `src/workflow-runtime.ts` の `approvalDelegationCreate` |
 | `GET /api/v1/approval-delegations/options` | 照会 | ログイン利用者（代理先の候補は有効な担当者・管理者） | `src/workflow-runtime.ts` の `approvalDelegationOptions` |
-| `POST /api/v1/approval-delegations/{uuid}/cancel` | 更新 | 委任者本人または管理者（監査者を除く） | `src/workflow-runtime.ts` の `approvalDelegationCancel` |
+| `POST /api/v1/approval-delegations/{uuid}/cancel` | 更新 | 取消できるのは委任者本人または管理者。委任者本人・代理者・管理者は対象を見られ、管理者でない代理者には 403、それ以外には 404、監査者の書き込みは共通の確認で 403 | `src/workflow-runtime.ts` の `approvalDelegationCancel` |
 | `GET /api/v1/automation/draflow` | 照会 | 会社の管理者（監査者を除く） | `src/draflow.ts` の `draflowRoute` |
 | `POST /api/v1/automation/draflow/scan` | 更新 | 会社の管理者（監査者を除く） | `src/draflow.ts` の `draflowRoute` |
 | `POST /api/v1/automation/draflow/save` | 更新 | 会社の管理者（監査者を除く） | `src/draflow.ts` の `draflowRoute` |
@@ -394,7 +397,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/outages/{uuid36}/updates` | 更新 | お知らせの担当グループに所属する担当者・管理者 | `src/outages.ts` の `outagePost` |
 | `POST /api/v1/outages/{uuid36}/tickets` | 更新 | お知らせの担当グループに所属する担当者・管理者 | `src/outages.ts` の `outageLink` |
 | `POST /api/v1/outages/{uuid36}/report` | 更新 | 公開中の未解決お知らせを閲覧できるログイン利用者（同じ障害の報告は1人1回） | `src/outages.ts` の `outageReport` |
-| `POST /api/v1/outages/{uuid36}/tickets/{uuid36}/unlink` | 更新 | お知らせの担当グループに所属する担当者・管理者 | `src/outages.ts` の `outageUnlink` |
+| `POST /api/v1/outages/{uuid36}/tickets/{uuid36}/unlink` | 更新 | お知らせの担当グループに所属する担当者・管理者（会社別環境では管理者のみ、会社の設定がない環境では担当者も可） | `src/outages.ts` の `outageUnlink` |
 | `GET /api/v1/schedules` | 照会 | 担当者・管理者 | `src/schedules.ts` の `scheduleList` |
 | `POST /api/v1/schedules` | 更新 | 指定グループに所属する担当者・管理者 | `src/schedules.ts` の `scheduleCreate` |
 | `POST /api/v1/schedules/scan` | 更新 | 管理者 | `src/schedules.ts` の `scheduleScan` |
@@ -430,13 +433,13 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `PATCH /api/v1/assets/{uuid}/contracts/{uuid}` | 更新 | 管理者、または対象資産の担当グループに所属する担当者（監査者を除く） | `src/asset-contracts.ts` の `assetContractUpdate` |
 | `GET /api/v1/assets/{uuid}/relations` | 照会 | 資産の利用者本人・担当グループの担当者・管理者・関連チケットを閲覧できる人 | `src/cmdb.ts` の `assetRelations` |
 | `POST /api/v1/assets/{uuid}/relations` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/cmdb.ts` の `assetRelationCreate` |
-| `DELETE /api/v1/assets/{uuid}/relations` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/cmdb.ts` の `assetRelationUnlink` |
-| `POST /api/v1/assets/{uuid}/relations/unlink` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/cmdb.ts` の `assetRelationUnlink` |
+| `DELETE /api/v1/assets/{uuid}/relations` | 更新 | 資産の担当グループに所属する担当者・管理者（会社別環境では管理者のみ、会社の設定がない環境では担当者も可） | `src/cmdb.ts` の `assetRelationUnlink` |
+| `POST /api/v1/assets/{uuid}/relations/unlink` | 更新 | 資産の担当グループに所属する担当者・管理者（会社別環境では管理者のみ、会社の設定がない環境では担当者も可） | `src/cmdb.ts` の `assetRelationUnlink` |
 | `POST /api/v1/assets/{uuid}/assign` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/assets.ts` の `assetAssign` |
 | `POST /api/v1/assets/{uuid}/assignment` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/assets.ts` の `assetAssign` |
 | `POST /api/v1/assets/{uuid}/tickets` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/assets.ts` の `assetLinkTicket` |
-| `POST /api/v1/assets/{uuid}/tickets/unlink` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/assets.ts` の `assetUnlinkTicket` |
-| `POST /api/v1/assets/{uuid}/unlink` | 更新 | 資産の担当グループに所属する担当者・管理者 | `src/assets.ts` の `assetUnlinkTicket` |
+| `POST /api/v1/assets/{uuid}/tickets/unlink` | 更新 | 資産の担当グループに所属する担当者・管理者（会社別環境では管理者のみ、会社の設定がない環境では担当者も可） | `src/assets.ts` の `assetUnlinkTicket` |
+| `POST /api/v1/assets/{uuid}/unlink` | 更新 | 資産の担当グループに所属する担当者・管理者（会社別環境では管理者のみ、会社の設定がない環境では担当者も可） | `src/assets.ts` の `assetUnlinkTicket` |
 | `GET /api/v1/tickets/{uuid}/assets` | 照会 | チケットと資産の両方を閲覧できる依頼者本人・担当グループの担当者・管理者 | `src/assets.ts` の `ticketAssets` |
 | `GET /api/v1/tickets/{uuid}/sla` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者 | `src/ticket-sla.ts` の `ticketSlaRead` |
 | `GET /api/v1/tickets/{uuid}/automation` | 照会 | 対象チケットの担当グループに所属する担当者・管理者 | `src/automation.ts` の `ticketAutomationRuns` |
@@ -551,7 +554,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 会社の外部クライアント設定がある時に使う外部 API です。会社・クライアント・権限・利用枠を毎回確認し、本文や URL から会社を選びません。本人確認付き（`delegated`）はクライアントの鍵に加えて `X-Surf-Viewer` の確認ファイルが必要です。
 
 - 使える環境: 会社に外部クライアントを設定した②③（④⑤は未提供。本人確認付きは②の会社別デモ）
-- 共通の確認: 会社・クライアント・操作権限・利用枠、本人確認付きは確認ファイル、閲覧の監査。認証失敗は経路ごとに60秒に10件まで。
+- 共通の確認: 会社・クライアント・操作権限・利用枠、本人確認付きは確認ファイル、閲覧の監査。認証失敗は経路ごとに60秒に10件まで。外部の連携先の鍵の失敗は、`access_events` ではなく専用の記録に残す（案件・申請は `surf_case_reads`、提案は `surf_proposal_access`、下書き・品目は `surf_draft_access`）。
 
 | METHOD 経路 | できること | 誰が使えるか | 権限を確かめる場所 |
 |---|---|---|---|
