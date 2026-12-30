@@ -128,7 +128,7 @@ export function createChangesApi(fetchImpl = globalThis.fetch) {
     let data = null;
     try { data = await response.json(); } catch { data = null; }
     if (!response.ok) {
-      const error = new Error(data?.message ?? '処理を完了できませんでした。');
+      const error = new Error(data?.message ?? '処理を完了できませんでした。時間をおいてお試しください。');
       error.status = response.status;
       error.code = data?.code;
       throw error;
@@ -405,8 +405,8 @@ export function changePanel(change, context = {}, user = {}) {
     ${section('計画', `<dl class="props">
       <dt>版</dt><dd class="change-version">計画 v${Number(change.version ?? 1)} · 内容リビジョン ${Number(change.revision ?? 1)}</dd>
       <dt>作成者</dt><dd>${esc(change.createdBy?.name ?? '')}</dd>
-      <dt>目的</dt><dd>${esc(change.purpose ?? '')}</dd>
-      <dt>影響</dt><dd>${esc(change.impact ?? '')}</dd>
+      <dt>目的</dt><dd>${esc(change.purpose ?? change.snapshot?.purpose ?? '')}</dd>
+      <dt>影響</dt><dd>${esc(change.impact ?? change.snapshot?.impact ?? '')}</dd>
       <dt>実施計画</dt><dd>${esc(change.implementationPlan ?? change.snapshot?.implementationPlan ?? '')}</dd>
       <dt>テスト計画</dt><dd>${esc(change.testPlan ?? change.snapshot?.testPlan ?? '')}</dd>
       <dt>切戻し計画</dt><dd>${esc(change.backoutPlan ?? change.snapshot?.backoutPlan ?? '')}</dd>

@@ -290,7 +290,7 @@ export function renderGovernanceOverview(data, selectedId = '') {
   return `<section class="page-block" data-governance-overview>
     <div class="page-heading"><div><h2>監査・権限棚卸し</h2>
       <p>${auditor.granted
-        ? `監査者として読取専用です。ログ範囲 ${esc(auditor.log_from)} 〜 ${esc(auditor.log_to)}`
+        ? `監査者として読取専用です。ログ範囲 ${esc(reportTime(auditor.log_from))} 〜 ${esc(reportTime(auditor.log_to))}`
         : '管理者として監査権限の付与、棚卸し、保持・復元照合を確認できます。'}</p></div></div>
     ${can.grant ? `<section class="card padded"><h3>監査権限を付与</h3>
       <form data-grant-form>

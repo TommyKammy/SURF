@@ -6,6 +6,15 @@ export function icon(name) {
 export const escape = (data) => String(data ?? '').replace(/[&<>"']/g,
   (char) => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[char]);
 
+// Offline becomes an error response, so callers show our own text.
+export const send = (url, init) => fetch(url, init).catch((error) => {
+  if (init.signal?.aborted) throw error;
+  return Response.error();
+});
+// Status 0: no answer arrived.
+export const failure = (message, status) => t(message || (status
+  ? '処理を完了できませんでした。時間をおいてお試しください。' : '通信できません。接続を確かめ、もう一度お試しください。'));
+
 export const kinds = { incident:'障害・問い合わせ', request:'サービス依頼' };
 export const statuses = { open:'未対応', pending:'保留', resolved:'解決済み', closed:'クローズ' };
 export const categories = { account:'アカウント', device:'デバイス', network:'ネットワーク', software:'ソフトウェア', other:'その他' };

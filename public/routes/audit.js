@@ -1,7 +1,11 @@
 import { api, showDetail, state } from '../core.js';
-import { escape as e, t, time } from '../ui.js';
+import { escape as e, locale, t, time } from '../ui.js';
 import { localizeOperations } from '../operations-labels.js';
 import { empty, header } from '../views/common.js';
+
+// The range spans years, so the year is always shown.
+const range = ({ from, to }) => [from, to].map((iso) => new Date(iso)
+  .toLocaleString(locale(), { dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Tokyo' })).join(' 〜 ');
 
 const actions = {
   'ticket.handover':'移管・引継ぎ','ticket.link':'チケットの関連付け','ticket.unlink':'チケットの関連解除',
@@ -194,7 +198,7 @@ export async function render() {
   const auditor = data.auditor ?? {};
   const notice = auditor.read_only
     ? `<div class="impact-box" role="note"><strong>${e(t('監査者として読取専用です。'))}</strong>
-        ${window.from ? `<span>${e(t('ログ範囲'))}: ${e(time(window.from))} 〜 ${e(time(window.to))}</span>` : ''}</div>`
+        ${window.from ? `<span>${e(t('ログ範囲'))}: ${e(range(window))}</span>` : ''}</div>`
     : '';
   const tabs = `<nav class="tabs" aria-label="${e(t('監査画面の表示'))}">
     <a href="#audit" aria-current="page">${e(t('監査ログ'))}</a>
@@ -223,7 +227,7 @@ export async function render() {
       showDetail({
         label: t('監査ログ'), id, title: t('監査イベント'),
         body: `<div class="card padded"><p>${e(t('記録された操作がありません。'))}</p>
-          ${window.from ? `<p class="muted">${e(t('ログ範囲'))}: ${e(time(window.from))} 〜 ${e(time(window.to))}</p>` : ''}</div>`,
+          ${window.from ? `<p class="muted">${e(t('ログ範囲'))}: ${e(range(window))}</p>` : ''}</div>`,
       });
     }
   }

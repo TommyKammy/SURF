@@ -1,4 +1,4 @@
-import { escape as e, getLanguage, icon, loadLanguage, roles, storedLanguage, t } from './ui.js';
+import { escape as e, failure, getLanguage, icon, loadLanguage, roles, send, storedLanguage, t } from './ui.js';
 
 export const dom = {
   main: document.querySelector('#main'),
@@ -110,14 +110,14 @@ export async function api(path, { method = 'GET', payload, signal = state.signal
   const headers = {};
   if (payload !== undefined) headers['content-type'] = 'application/json';
   if (operation) headers['idempotency-key'] = operation;
-  const response = await fetch('/api/v1/' + path, {
+  const response = await send('/api/v1/' + path, {
     method, headers, signal, cache: 'no-store', credentials: 'same-origin',
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   let data = null;
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {
-    const error = new Error(data?.message ?? t('処理を完了できませんでした。'));
+    const error = new Error(failure(data?.message, response.status));
     error.status = response.status;
     error.code = data?.code;
     throw error;

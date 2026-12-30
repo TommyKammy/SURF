@@ -88,7 +88,7 @@ export function createDeskApi(fetchImpl = globalThis.fetch) {
     let data = null;
     try { data = await response.json(); } catch { data = null; }
     if (!response.ok) {
-      const error = new Error(data?.message ?? '処理を完了できませんでした。');
+      const error = new Error(data?.message ?? '処理を完了できませんでした。時間をおいてお試しください。');
       error.status = response.status;
       error.code = data?.code;
       throw error;

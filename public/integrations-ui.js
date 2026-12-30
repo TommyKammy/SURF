@@ -246,7 +246,7 @@ export function bindIntegrationActions(root, { api, notify = () => {}, refresh: 
       if (!skipRefresh) await reload();
       notify('ローカル連携の状態を更新しました。');
     } catch (error) {
-      notify(error?.message ?? '処理を完了できませんでした。');
+      notify(error?.message ?? '処理を完了できませんでした。時間をおいてお試しください。');
     }
   };
   const click = (event) => {

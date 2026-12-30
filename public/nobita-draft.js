@@ -193,7 +193,7 @@ function safeSameOriginUrl(url) {
 }
 
 function errorText(error) {
-  return error instanceof Error && error.message ? error.message : t('処理を完了できませんでした。');
+  return error instanceof Error && error.message ? error.message : t('処理を完了できませんでした。時間をおいてお試しください。');
 }
 
 function shadowSelection(root) {

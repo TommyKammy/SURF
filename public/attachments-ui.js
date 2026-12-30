@@ -11,7 +11,7 @@
  * its own event listeners for the lifetime of that section, and replaces any
  * previous mount on the same root.
  */
-import { escape as e, t } from './ui.js';
+import { escape as e, failure, send, t } from './ui.js';
 
 const mounts = new WeakMap();
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -56,13 +56,13 @@ function mergeSignals(...signals) {
 async function jsonApi(path, { method = 'GET', signal, operation } = {}) {
   const headers = {};
   if (operation) headers['idempotency-key'] = operation;
-  const response = await fetch('/api/v1/' + path, {
+  const response = await send('/api/v1/' + path, {
     method, headers, signal, cache: 'no-store', credentials: 'same-origin',
   });
   let data = null;
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {
-    const error = new Error(data?.message ?? t('処理を完了できませんでした。'));
+    const error = new Error(failure(data?.message, response.status));
     error.status = response.status;
     error.code = data?.code;
     throw error;
@@ -185,7 +185,7 @@ async function uploadFile(panel, data, file, visibility, signal) {
   if (!target) throw new Error(t('添付できる形式ではありません。'));
   if (progress) progress.textContent = t('隔離領域へ送信しています…');
   const query = new URLSearchParams({ filename: file.name, visibility });
-  const response = await fetch(`/api/v1/${basePath(data)}?${query}`, {
+  const response = await send(`/api/v1/${basePath(data)}?${query}`, {
     method: 'POST',
     credentials: 'same-origin',
     signal,
@@ -198,7 +198,7 @@ async function uploadFile(panel, data, file, visibility, signal) {
   let body = null;
   try { body = await response.json(); } catch { body = null; }
   if (!response.ok) {
-    const error = new Error(body?.message ?? t('添付を保存できませんでした。'));
+    const error = new Error(failure(body?.message || (response.status ? '添付を保存できませんでした。' : ''), response.status));
     error.status = response.status;
     error.code = body?.code;
     throw error;
