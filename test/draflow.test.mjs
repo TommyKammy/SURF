@@ -365,7 +365,7 @@ test('Chrome: requester and staff see the publisher and automated notice in both
     assert.ok(history.includes(publisher));
     assert.doesNotMatch(history,/以降は自動返信を行いません/);
     await evaluate("document.querySelector('[data-action=ticket-timeline-toggle]').click()");
-    const timeline="document.querySelector('[data-ticket-conversation-timeline] [data-timelinekit-mount]')?.shadowRoot.textContent";
+    const timeline="document.querySelector('[data-ticket-conversation-timeline] [data-timemachinekit-mount]')?.shadowRoot.textContent";
     await until(timeline+"?.includes('自動案内')");
     assert.ok((await evaluate(timeline)).includes(publisher));
   });

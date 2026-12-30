@@ -550,22 +550,22 @@ test('timeline state survives status changes and focus in another input is kept'
       !!document.querySelector('#item-detail [data-ticket-conversation] [data-action="ticket-timeline-toggle"]')`,
     'detail ready');
     await click('#item-detail [data-action="ticket-timeline-toggle"]');
-    await until(`!!document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timelinekit-mount]')?.shadowRoot &&
+    await until(`!!document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timemachinekit-mount]')?.shadowRoot &&
       document.querySelector('#item-detail [data-action="ticket-timeline-toggle"]').getAttribute('aria-pressed') === 'true'`,
     'timeline mounted');
     await until(`(() => {
-      const shadow = document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timelinekit-mount]')?.shadowRoot;
+      const shadow = document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timemachinekit-mount]')?.shadowRoot;
       return !!shadow?.querySelector('button.load-older:not([hidden]):not([disabled])');
     })()`, 'timeline older button');
     await evaluate(`(() => {
-      const shadow = document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timelinekit-mount]').shadowRoot;
+      const shadow = document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timemachinekit-mount]').shadowRoot;
       shadow.querySelector('button.load-older').click();
     })()`);
-    await until(`document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timelinekit-mount]')
+    await until(`document.querySelector('#item-detail [data-ticket-conversation-timeline] [data-timemachinekit-mount]')
       ?.shadowRoot?.textContent.includes('返信 01')`, 'timeline older loaded');
     await evaluate(`(() => {
       const host = document.querySelector('#item-detail [data-ticket-conversation-timeline]');
-      const mount = host.querySelector('[data-timelinekit-mount]');
+      const mount = host.querySelector('[data-timemachinekit-mount]');
       window.__timelineRefs = {
         host,
         mount,
@@ -586,7 +586,7 @@ test('timeline state survives status changes and focus in another input is kept'
       return {
         hostSame: panel.querySelector('[data-ticket-conversation-timeline]') === refs.host &&
           refs.host.isConnected,
-        mountSame: panel.querySelector('[data-ticket-conversation-timeline] [data-timelinekit-mount]') ===
+        mountSame: panel.querySelector('[data-ticket-conversation-timeline] [data-timemachinekit-mount]') ===
           refs.mount && refs.mount.isConnected,
         shadowSame: refs.mount.shadowRoot === refs.shadow,
         olderStillThere: refs.mount.shadowRoot.textContent.includes('返信 01'),
@@ -643,7 +643,7 @@ test('timeline state survives status changes and focus in another input is kept'
         value: body.value,
         start: body.selectionStart,
         end: body.selectionEnd,
-        timelineSame: panel.querySelector('[data-ticket-conversation-timeline] [data-timelinekit-mount]') ===
+        timelineSame: panel.querySelector('[data-ticket-conversation-timeline] [data-timemachinekit-mount]') ===
           window.__timelineRefs.mount && window.__timelineRefs.mount.isConnected,
       };
     })()`);

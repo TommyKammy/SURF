@@ -43,6 +43,41 @@ test('author blank lines and CRLF are not silently normalized', () => {
   assert.equal(b.normalized, '# 手順\n本文です。\n');
 });
 
+test('neighbouring paragraphs, quotes, and tables stay separate after saving', () => {
+  const table = '| a | b |\n| --- | --- |\n| 1 | 2 |';
+  for (const [one, two] of [['一つ目', '二つ目'], ['> 一つ目', '> 二つ目'], [table, table], [table, '| 縦線 | から始まる段落 |']]) {
+    const markdown = `${one}\n\n${two}\n`;
+    const { blocks } = markdownToBlocks(markdown);
+    assert.equal(blocks.length, 2);
+    const analysis = analyzeRichDoc(createDoc({ title: '', blocks }));
+    assert.equal(analysis.markdown, markdown);
+    assert.equal(analysis.blocks.length, 2);
+    assert.equal(analysis.safe, true);
+    assert.equal(analyzeMarkdown(markdown).safe, true);
+  }
+});
+
+test('text that would come back as other formatting needs a confirmation', () => {
+  const paragraph = (text) => ({ ...markdownToBlocks('x').blocks[0], text: [{ text }] });
+  const child = { ...markdownToBlocks('- 親').blocks[0], children: [paragraph('子の一'), paragraph('子の二')] };
+  for (const block of [...['a ~~b~~ c', '# 見出しではない', '- 項目ではない', '---', '末尾の改行\n'].map(paragraph), child]) {
+    const analysis = analyzeRichDoc(createDoc({ title: '', blocks: [paragraph('前'), block, paragraph('後')] }));
+    assert.equal(analysis.safe, false, JSON.stringify(block.text));
+    assert.equal(analysis.requiresConfirmation, true);
+    assert.ok(analysis.reasons.includes('保存して読み直すと、段落の区切りや書式が変わります。'));
+  }
+  const kept = analyzeRichDoc(createDoc({ title: '', blocks: [paragraph('**太字**と[括弧] '), paragraph('')] }));
+  assert.equal(kept.safe, true);
+});
+
+test('lines that already open in the editor get no added blank line', () => {
+  for (const markdown of ['一行目\n二行目\n', '本文\n| 縦線から始まる行\n', '> 引用\n> 続き\n', '- 項目\n本文\n']) {
+    const analysis = analyzeMarkdown(markdown);
+    assert.equal(analysis.normalized, markdown);
+    assert.equal(analysis.safe, true);
+  }
+});
+
 test('HTML is reported as unsafe and never opened in the rich editor', () => {
   const analysis = analyzeMarkdown('<div>raw HTML</div>\n');
   assert.equal(analysis.safe, false);
@@ -143,22 +178,30 @@ test('the admin draft tab links article-management drafts to the article editor'
   assert.match(html, /記事管理 · 未公開<\/small>/);
 });
 
-test('the local vendor is pinned to the requested MIT commit', async () => {
-  const manifest = JSON.parse(await readFile(`${root}public/vendor/nobita/manifest.json`, 'utf8'));
-  const license = await readFile(`${root}vendor/nobita/LICENSE`, 'utf8');
+test('the local vendor is the published MIT bundle', async () => {
+  const manifest = JSON.parse(await readFile(`${root}vendor/manifest.json`, 'utf8'));
+  const license = await readFile(`${root}public/vendor/licenses/nobita.txt`, 'utf8');
   const artifact = await readFile(`${root}public/vendor/nobita/nobita.js`);
-  const corePackage = JSON.parse(await readFile(`${root}vendor/nobita/upstream/packages/core/package.json`, 'utf8'));
-  const elementPackage = JSON.parse(await readFile(`${root}vendor/nobita/upstream/packages/element/package.json`, 'utf8'));
   const sha256 = createHash('sha256').update(artifact).digest('hex');
-  assert.equal(manifest.upstream.commit, '58eb31e06dc51e198a4ad2416c9128f37bb935e0');
-  assert.deepEqual(manifest.upstream.packages, [
-    '@nobita/core@0.1.1',
-    '@nobita/element@0.1.1',
+  const output = manifest.outputs.find((item) => item.path === 'public/vendor/nobita/nobita.js');
+  assert.ok(output);
+  assert.equal(manifest.esbuild, '0.28.2');
+  assert.equal(output.sha256, sha256);
+  assert.equal(output.bytes, artifact.length);
+  assert.deepEqual(output.exports, [
+    'NobitaEditor',
+    'blocksToMarkdown',
+    'createDoc',
+    'createEditor',
+    'docToJSON',
+    'ja',
+    'markdownToBlocks',
   ]);
-  assert.equal(corePackage.version, '0.1.1');
-  assert.equal(elementPackage.version, '0.1.1');
-  assert.equal(manifest.upstream.license, 'MIT');
-  assert.equal(manifest.artifact.sha256, sha256);
+  assert.deepEqual(output.components.map((item) => `${item.name}@${item.version}`), [
+    '@nobita-editor/core@0.2.0',
+    '@nobita-editor/element@0.2.0',
+  ]);
+  assert.ok(output.components.every((item) => item.integrity.startsWith('sha512-')));
   assert.match(license, /MIT License/);
   assert.match(license, /Copyright \(c\) 2026 Tomoaki Kawada/);
 });

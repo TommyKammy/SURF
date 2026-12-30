@@ -1,0 +1,109 @@
+{
+  "esbuild": "0.28.2",
+  "outputs": [
+    {
+      "path": "public/vendor/draflow-editor.js",
+      "bytes": 254494,
+      "sha256": "632583540d3bec8c8a4ee35e085fc428348947ee67e66f77ac0cdab6db5d8098",
+      "exports": [
+        "createWorkflowEditor"
+      ],
+      "components": [
+        {
+          "name": "@draflow/core",
+          "version": "0.1.0",
+          "integrity": "sha512-nCL1RcdhAfZf4LtMAt0svYci/utVPXn5ZwXyHfBoAHvY1aO51SH3U2J1jOJDf9h1wXO/8ucgdNCfB+/LIivLyg=="
+        },
+        {
+          "name": "@draflow/element",
+          "version": "0.1.0",
+          "integrity": "sha512-ovksf7TY5SwYp4nOW/3LyUIZ/tAabKs4XJbmhzC4PJNpkM60fOqymbRAMVOcbo4P6taI0PusaQ0Gccpx0fVdQg=="
+        }
+      ]
+    },
+    {
+      "path": "public/vendor/draflow-automation.js",
+      "bytes": 67854,
+      "sha256": "ed9650d7a654d582ec6e48372740c7afe9fbdfb45f418e186d7db166797da6cc",
+      "exports": [
+        "defineAutomationEditor",
+        "openAutomationHistory",
+        "openAutomationTrial"
+      ],
+      "components": [
+        {
+          "name": "@draflow/automation",
+          "version": "0.1.0",
+          "integrity": "sha512-hfftPNx7RS/L3UlFMkBbQNq6mBaC4mEgvSzdTRTyZ8nH+rox8+V9tbx7fXDH5oML2BMXNsIRdcQdkLdFBJ2DLA=="
+        },
+        {
+          "name": "@draflow/automation-editor",
+          "version": "0.1.0",
+          "integrity": "sha512-Hd279H7nsXwbj5n1oSiBtltTjmWnXxppZsCDWUTp4UYhevx+ltajWWPdjEIxww7gzB39S0wz9Z0TCAVJIrG2eg=="
+        },
+        {
+          "name": "@draflow/host-command",
+          "version": "0.1.0",
+          "integrity": "sha512-dFK2tzLjNk1W6DRyfvCizLpVNi+SOT62ox+pB1OLk2a42dYDIx5A96A7dLGssLbRijeNCvytKjyA/YModg6foA=="
+        },
+        {
+          "name": "@draflow/rule-designer",
+          "version": "0.1.0",
+          "integrity": "sha512-nnVF35c6KM4YOsMDgsFH/cNoGPpZnlz37+t+8ab3RLDAbcmmbFcPu4A3yh50DM51qj9LzGjJZKlZflog7F4rbA=="
+        },
+        {
+          "name": "@draflow/rules",
+          "version": "0.1.0",
+          "integrity": "sha512-+DMLbpRFAhOpBiQ5ucH1fDkGx2+MMV+Bc87xTSrnWFbMtdJslBb6YKioipY+BdLQTAKzMn+nGYsGtsx0WhB9eQ=="
+        }
+      ]
+    },
+    {
+      "path": "public/vendor/nobita/nobita.js",
+      "bytes": 444388,
+      "sha256": "9fda5d25c16a9dd35cec0f7f1ff7179828ad0e695fb8e6dba84830b931ffd1a9",
+      "exports": [
+        "NobitaEditor",
+        "blocksToMarkdown",
+        "createDoc",
+        "createEditor",
+        "docToJSON",
+        "ja",
+        "markdownToBlocks"
+      ],
+      "components": [
+        {
+          "name": "@nobita-editor/core",
+          "version": "0.2.0",
+          "integrity": "sha512-0Ra3piJ4h8AjEVtOu6a8ZyAgAGXQ5aYPkuGr9wc3Je4Fv3CHcWDXHQ6evuZO8s2wC4sopPBopQRSZ6J21jsmSA=="
+        },
+        {
+          "name": "@nobita-editor/element",
+          "version": "0.2.0",
+          "integrity": "sha512-OEtt5AXpA/4yah6759pMzLAOXsbY755fNlKIOzvFM0zlLJa78diTairYieU49SsrJeXTk3cG4ZS/gDZUUQ3FDw=="
+        }
+      ]
+    },
+    {
+      "path": "public/vendor/timemachinekit/timemachinekit.js",
+      "bytes": 129012,
+      "sha256": "e57026eae0c2fc61d12a0a7891fa2375a17b10fe3491fe321e87d94661e94e1b",
+      "exports": [
+        "createTimeline",
+        "ja"
+      ],
+      "components": [
+        {
+          "name": "@timemachinekit/core",
+          "version": "0.8.1",
+          "integrity": "sha512-ylzWAjc3iXD7OZNRXnl0jb64U+J+68geXwP6oMwBtZ9mfrD4/qvJgUSMvUTAcKT4xuK1NCwTK4ZkQb8c0Ok03g=="
+        },
+        {
+          "name": "@timemachinekit/element",
+          "version": "0.8.1",
+          "integrity": "sha512-hyoWtc9eyXDnzd53mWcruXjuZ4DXBY1mKgwEzd6KpGx6juPyrcx16y4Hf33gh8DZjUDXDTy/TXB6GWqab5kCqw=="
+        }
+      ]
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { checkCancellation, checkDeadline, prepareAutomation,
-  type AutomationDefinition, type AutomationPlan } from '../vendor/draflow-automation/index.mjs';
+  type AutomationDefinition, type AutomationPlan } from '@draflow/automation';
 import { contractAuditorClear } from './asset-contracts.js';
 import { incidentContract } from './draflow-catalog.js';
 import { HttpError } from './http.js';

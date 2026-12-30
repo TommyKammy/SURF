@@ -31,12 +31,17 @@ export async function reviewBrowser(t, run, options = {}) {
     const pending = new Map();
     let lastTraffic = Date.now();
     const finished = ({ requestId }) => { pending.delete(requestId); lastTraffic = Date.now(); };
-    cdp.on('Network.requestWillBeSent', ({ requestId, request }) => {
-      pending.set(requestId, request.url);
+    cdp.on('Network.requestWillBeSent', ({ requestId, request, loaderId }) => {
+      pending.set(requestId, { url: request.url, loaderId });
       lastTraffic = Date.now();
     });
     cdp.on('Network.loadingFinished', finished);
     cdp.on('Network.loadingFailed', finished);
+    // Chrome may never report the end of a request that a reload cut off.
+    cdp.on('Page.frameNavigated', ({ frame }) => {
+      if (frame.parentId) return;
+      for (const [id, { loaderId }] of pending) if (loaderId !== frame.loaderId) pending.delete(id);
+    });
     await cdp.send('Network.enable');
     const helpers = {
       ...context,
@@ -55,7 +60,7 @@ export async function reviewBrowser(t, run, options = {}) {
       async quiet() {
         const end = Date.now() + 30_000;
         while (pending.size > 0 || Date.now() - lastTraffic < 200) {
-          if (Date.now() > end) assert.fail(`requests did not finish:\n${[...pending.values()].join('\n')}`);
+          if (Date.now() > end) assert.fail(`requests did not finish:\n${[...pending.values()].map(({ url }) => url).join('\n')}`);
           await new Promise((resolve) => setTimeout(resolve, 25));
         }
       },
