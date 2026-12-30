@@ -5,12 +5,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
-import { approveAssist } from '../local/assist-approval.mjs';
 import { escalationEditor, policyIssue } from '../public/views/escalation.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 
 test('escalation settings validate destinations and keep retired routes visible when switching off', () => {
-  const data = { groups: [{ id: 'a', name: '<a>' }, { id: 'b', name: 'B' }], providers: ['openai'] };
+  const data = { groups: [{ id: 'a', name: '<a>' }, { id: 'b', name: 'B' }] };
   const first = { groupId:'a', keywords:['VPN'] };
   const check = (routes, provider = 'local') => policyIssue({ provider, routes }, data);
   assert.equal(check([first]), '');
@@ -43,7 +42,6 @@ test('administrator confirms live routing, preserves edits on conflict and stops
   try {
     // Fake availability only. No ticket creation or inference.
     app = await start({ assist:{ enabled:true, openai:'test-only' } });
-    await approveAssist((await client(app)).api, 'openai', ['routing']);
     ({ cdp, chrome } = await launchChrome(profile));
     async function evaluate(expression) {
       const response = await cdp.send('Runtime.evaluate', {
@@ -78,8 +76,7 @@ test('administrator confirms live routing, preserves edits on conflict and stops
     await evaluate(`${followUp}.click()`);
     assert.equal(await evaluate(`${query}.hasAttribute('data-dirty')`), true);
     await evaluate(`${query}.querySelector('[data-add]').click()`);
-    await setMode('openai');
-    assert.match(await evaluate(`${query}.innerText`), /起票者/);
+    assert.deepEqual(await evaluate(`[...${mode}.options].map(o => o.value)`), ['off', 'local']);
     await setMode('local');
     await evaluate(`(() => {
       const form = document.querySelector('#escalation-policy');
@@ -154,10 +151,9 @@ test('administrator confirms live routing, preserves edits on conflict and stops
       ${followUp}.click(); ${save}`);
     await wait("window.question?.includes('Transfers are off')");
     assert.match(await evaluate('window.question'), /Transfers are off.*without external AI/s);
-    await setMode('openai');
+    await setMode('local');
     await evaluate(save);
-    await wait("window.question?.includes('OpenAI')");
-    assert.match(await evaluate('window.question'), /without external AI.*OpenAI/s);
+    await wait("window.question?.includes('Save automatic transfer settings')");
     assert.equal((await read()).followUp, false);
   } finally {
     await cdp?.close();

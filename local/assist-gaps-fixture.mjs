@@ -19,7 +19,7 @@ export async function seedGaps(app) {
     await api('agent',path,{version:t.version,status:'resolved',category:t.category,impact:t.impact,urgency:t.urgency,
       groupId:t.group_id,assigneeId:t.assignee_id,tags:''},'PATCH');
   }
-  const {open,send}=dialogueClient(api,'local');
+  const {open,send}=dialogueClient(api);
   const path=await open({title:'予約の確定に失敗します'});
   await send(path,1,'RoomBoard');
   await send(path,2,'RB410');

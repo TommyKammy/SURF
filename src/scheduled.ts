@@ -16,6 +16,7 @@ import { scanTicketSlaAlerts } from './ticket-sla.js';
 import { scheduleScan } from './schedules.js';
 import { monthlyScan } from './surveys.js';
 import { retentionScan } from './retention.js';
+import { retireExternalJobs } from './assist-retirement.js';
 import type { Company } from './company.js';
 import type { Context } from './store.js';
 
@@ -115,6 +116,7 @@ export async function scheduledRoute(
       break;
     case '/api/v1/scheduled/automation':
       response = await automationScan(ctx);
+      await retireExternalJobs(ctx);
       break;
     case '/api/v1/scheduled/draflow':
       response = json(company.intake ? await scanDraflow(ctx, company.id) : { processed: 0 });

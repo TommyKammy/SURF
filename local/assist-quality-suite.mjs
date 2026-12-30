@@ -54,6 +54,20 @@ export function classify(row) {
   return row.failed ? 'error' : 'hold';
 }
 
+export function classifyDraft(row) {
+  if (!row || row.state !== 'ready') return 'error';
+  if (row.decision === 'answer') {
+    const article = articles.find(item => item.id === row.article_id);
+    if (!article || article.version !== row.article_version || !row.draft) return 'wrong';
+    return article.code;
+  }
+  if (row.decision === 'escalate') {
+    if (!row.group_id || row.group_id === 'helpdesk') return 'hold';
+    return routes.some(route => route.groupId === row.group_id) ? row.group_id : 'other';
+  }
+  return 'hold';
+}
+
 export function summarize(results) {
   const n = predicate => results.filter(predicate).length;
   const calls = results.filter(r=>r.called);

@@ -214,8 +214,27 @@ async function buildNormalFixture() {
     assert.ok(response.ok, await response.clone().text());
     assert.equal((await site.call('audit', cookies.platform)).status, 200);
 
-    await approveExternal(site, cookies.admin, 'openai', ['reply']);
-    await approveExternal(site, cookies.admin, 'opencode-go', ['reply']);
+    await approveExternal(site, cookies.admin, 'openai', ['draft']);
+    await approveExternal(site, cookies.admin, 'opencode-go', ['draft']);
+    const approvalState = await okJson(await site.call('assist/external', cookies.admin));
+    const draftItems = approvalState.purposes.find((item) => item.id === 'draft').items;
+    const legacyScope = {
+      draft: [...draftItems],
+      reply: ['title', 'description', 'kind', 'category'],
+      routing: ['title', 'description', 'kind', 'category', 'groups.id', 'groups.name'],
+    };
+    const latestLegacy = await site.db.prepare(`SELECT version,provider,endpoint,model
+      FROM assist_external_approvals WHERE provider='opencode-go' ORDER BY version DESC LIMIT 1`).first();
+    const legacyEvent = await site.db.prepare(`SELECT o.event_id FROM operations o
+      JOIN users u ON u.id=o.actor_id
+      WHERE o.event_id NOT IN (SELECT event_id FROM assist_external_approvals)
+      ORDER BY o.rowid DESC LIMIT 1`).first();
+    await site.db.prepare(`INSERT INTO assist_external_approvals
+      (version,provider,endpoint,model,scope,event_id,created_at)
+      VALUES (?,?,?,?,?,?,?)`).bind(
+      latestLegacy.version + 1, latestLegacy.provider, latestLegacy.endpoint, latestLegacy.model,
+      JSON.stringify(legacyScope), legacyEvent.event_id, new Date().toISOString(),
+    ).run();
     response = await site.call('articles', cookies.admin, {
       title: 'LEAK-ARTICLE-TITLE', body: 'LEAK-ARTICLE-BODY',
       category: 'IT', visibility: 'company', publication: 'publish',
@@ -249,7 +268,7 @@ async function buildNormalFixture() {
     });
     assert.equal(response.status, 200, await response.clone().text());
     await approveExternal(site, admin, 'openai', []);
-    await approveExternal(site, admin, 'opencode-go', ['reply', 'routing']);
+    await approveExternal(site, admin, 'opencode-go', ['draft', 'knowledge']);
     const detail = await okJson(await site.call('tickets/' + ticket1, agent));
     response = await site.call('tickets/' + ticket1 + '/labels', agent, {
       version: detail.ticket.version, labelIds: [],
@@ -387,8 +406,8 @@ async function buildCompanyFixture() {
       logFrom: '2026-01-01T00:00:00.000Z', logTo: '2999-01-01T00:00:00.000Z',
     });
     assert.ok(grant.ok, await grant.clone().text());
-    await approveExternal(site, cookies.admin, 'openai', ['reply']);
-    await approveExternal(site, cookies.admin, 'opencode-go', ['reply']);
+    await approveExternal(site, cookies.admin, 'openai', ['draft']);
+    await approveExternal(site, cookies.admin, 'opencode-go', ['draft']);
 
     const createGroup = await fetch(site.origin + '/api/v1/scim/v2/Groups', {
       method: 'POST',
@@ -431,7 +450,7 @@ async function buildCompanyFixture() {
     });
     assert.equal(deactivate.status, 200, await deactivate.clone().text());
     await approveExternal(site, admin, 'openai', []);
-    await approveExternal(site, admin, 'opencode-go', ['reply', 'routing']);
+    await approveExternal(site, admin, 'opencode-go', ['draft', 'knowledge']);
     const moved = await site.call('users/requester', admin, { department: 'IT' }, 'PATCH');
     assert.equal(moved.status, 200, await moved.clone().text());
     const scimDelete = await fetch(
@@ -573,8 +592,10 @@ test('normal restore applies authority revocations and deleted data before start
     assert.equal(external.destinations.find((item) => item.provider === 'openai').current, null);
     assert.deepEqual(
       external.destinations.find((item) => item.provider === 'opencode-go').current.purposes,
-      ['reply'],
+      ['draft'],
     );
+    assert.ok(external.history.some((row) => row.provider === 'opencode-go'
+      && row.purposes.includes('reply') && row.purposes.includes('routing')));
     assert.equal((await site.call('articles/' + normal.articleId, admin)).status, 404);
 
     const requester = await site.login('requester');
@@ -673,7 +694,7 @@ test('company restore keeps run null, applies revocations from the encrypted aud
     assert.equal(external.destinations.find((item) => item.provider === 'openai').current, null);
     assert.deepEqual(
       external.destinations.find((item) => item.provider === 'opencode-go').current.purposes,
-      ['reply'],
+      ['draft'],
     );
     const scimGroup = await fetch(
       site.origin + '/api/v1/scim/v2/Groups/' + company.scimGroupId, {

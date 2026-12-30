@@ -170,10 +170,9 @@ export default {
   '設定': 'Settings',
   '緊急停止': 'Emergency stop',
   '緊急停止しました。': 'Emergency stop applied.',
-  '緊急停止します。自動の返信・振り分けと、担当者の操作を含む外部AIへの送信をすべて止めます。よろしいですか？': 'Emergency stop. This stops automatic replies and routing, as well as all requests to external AI, including operations started by staff. Continue?',
+  '緊急停止します。自動の返信・振り分けと、担当者が頼んだ外部AIへの送信をすべて止めます。よろしいですか？': 'Emergency stop. This stops automatic replies and routing, and all external AI requests started by staff. Continue?',
   '他の操作でモードが変更されました。最新の状態を確認してください。': 'The mode changed in another operation. Check the latest state.',
   '限定運用は自動停止中です。原因を確認して再承認してください。': 'Limited automation is stopped automatically. Review the cause and approve again.',
-  '自動一次返信・自動転送のどちらも停止中のため、AI は依頼者への返信・転送を行いません。有効にするには自動返信・自動転送の設定を行ってください。': 'Automatic first replies and automatic transfers are both off, so AI does not reply to or transfer tickets for requesters. Configure automatic replies and transfers to enable them.',
   '有効にするには自動返信・自動転送の設定を行ってください。': 'Configure automatic replies and transfers to enable them.',
   '全対象に戻すと、設定に従って新規チケットに自動で返信・転送します。続けますか？': 'Returning to All tickets allows automatic replies and transfers on new tickets under the saved settings. Continue?',
   '有効になる機能': 'Features enabled',
@@ -186,7 +185,7 @@ export default {
   '担当者コパイロット': 'Staff copilot',
   '全チャネル・全優先度・会社別受付対応 / 記事・規程・類似解決の読取専用提案': 'All channels and priorities, including company structured intake / read-only suggestions from articles, policies and similar resolutions',
   'チケット詳細の「コパイロット支援」から、記事・規程・類似解決と確認質問を確認できます。': 'Open Copilot assist in the ticket detail to review articles, policies, similar resolutions and clarifying questions.',
-  '自律自動返信・自動転送': 'Autonomous replies & transfers',
+  '自動返信・自動転送': 'Automatic replies and transfers',
   '会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。': 'Automatic replies and transfers are disabled in company structured intake mode (the staff copilot works on every ticket).',
   '直近30日の問い合わせから記事の改善候補を確認します。': 'Review article improvement suggestions from the last 30 days of requests.',
   'ナレッジ改善を開く': 'Open knowledge gaps',
@@ -202,17 +201,14 @@ export default {
   '24時間の外部 API 予約枠': '24-hour external API reservations',
   '社内規程': 'Internal policies',
   '自動化ルール': 'Automation rules',
-  '通常に戻すと、設定に従って新規チケットに自動で返信・転送します。続けますか？': 'Returning to All tickets allows automatic replies and transfers on new tickets under the saved settings. Continue?',
   'モードを変更しました。': 'Mode changed.',
 
   // UX-4 effective status and excluded-article guidance
-  '停止（off）': 'Off',
   'ローカル（社内検索）': 'Local (internal search)',
   '自動一次返信': 'Automatic first reply',
   '自動転送': 'Automatic transfers',
   '未有効化（機能停止中）': 'Not configured',
   '自動化ルールで設定する': 'Configure in AI Operations',
-  '運用モードは「{mode}」ですが、自動一次返信・自動転送のどちらも停止中のため自動実行されません。有効にするには自動化ルールで方式と対象記事を設定してください。': 'The operation mode is "{mode}", but automatic first replies and automatic transfers are both off, so nothing runs automatically. Configure automatic replies and transfers in AI Operations.',
   '{provider}（承認記事 {count} 件）': '{provider} (approved articles: {count})',
   '{provider}（転送先 {count} 件）': '{provider} (transfer destinations: {count})',
   '自動停止中': 'Automatically stopped',
@@ -220,7 +216,8 @@ export default {
   '現在未適用': 'Not currently applied',
   '規程による自動一次返信': 'Policy-based automatic first reply',
   '停止': 'Off',
-  '運用モードは「{mode}」ですが、設定された自動一次返信・自動転送は承認された範囲または利用可能な方式に一致しないため実行されません。限定運用の承認範囲と方式を確認してください。': 'The operation mode is "{mode}", but the configured automatic first replies and automatic transfers are outside the approved scope or unavailable provider, so nothing runs automatically. Review the limited-mode scope and method.',
+  '停止（off）': 'Off',
+
   // External AI approval
   '外部AI': 'External AI',
   '外部AIの承認': 'External AI approval',
@@ -255,5 +252,4 @@ export default {
   'さらに古い記録を表示': 'Show older records',
   '案件IDの形が正しくありません。URLに含まれるIDを貼り付けてください。': 'This is not a valid case ID. Paste the ID from the URL.',
   '検索できませんでした。': 'Search failed.',
-
 };

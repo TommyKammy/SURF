@@ -983,7 +983,7 @@ const NON_TARGET_FIELDS_BY_REASON = Object.freeze({
   ],
   nonTargetScalarOrValidation: [
     'acknowledgeRevision', 'action', 'active', 'ai', 'alertLeadMinutes', 'application', 'approved',
-    'archived', 'articleVersion', 'assignable', 'attempt', 'audience', 'autoEscalation', 'autoReply',
+    'archived', 'articleVersion', 'assignable', 'attempt', 'audience', 'autoReply',
     'automatic', 'baseRevision', 'base_revision', 'before', 'billing', 'businessDays', 'category',
     'cause', 'channel', 'channelCompany', 'classification', 'costPerSeat', 'count', 'criticality',
     'cursor', 'deadline', 'deadlineState', 'deadlineWithin', 'decision', 'department', 'dialogue',

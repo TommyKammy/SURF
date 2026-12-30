@@ -45,7 +45,7 @@ async function linked(ctx:Context,item:Review) {
     const batch=await rows<{id:string;version:number;title:string;body:string;links:string;checked:string|null;automatic:number}>(
       statement(ctx,`SELECT a.id,k.version,k.title,k.body,k.policy_links AS links,${checkedSources} AS checked,
         EXISTS(SELECT 1 FROM assist_reply_policies p JOIN json_each(p.articles) x
-          WHERE p.version=(SELECT max(version) FROM assist_reply_policies) AND p.provider<>'off'
+          WHERE p.version=(SELECT max(version) FROM assist_reply_policies) AND p.provider='local'
           AND json_extract(x.value,'$.id')=a.id AND json_extract(x.value,'$.version')=k.version) AS automatic
         FROM articles a JOIN article_versions k ON k.article_id=a.id AND k.version=a.published_version
         WHERE k.visibility='company' AND a.id>? AND EXISTS(SELECT 1 ${scope} AND c.id=?)

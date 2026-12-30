@@ -1858,13 +1858,7 @@ export async function openTicketDialog({ title = '' } = {}) {
   // delay intake when provider availability cannot be read.
   if (!intake) void api('assist/providers').then(({ providers, policyProviders = providers, knowledgeProviders = providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply }) => {
     if (form.isConnected && dom.dialog.open && !form.hasAttribute('aria-busy')) {
-      const options = {
-        policyProviders, knowledgeProviders,
-        routingProviders: autoProvider && autoProvider !== 'local' ? [autoProvider] : [],
-        replyProviders: autoReplyProvider && autoReplyProvider !== 'local' ? [autoReplyProvider] : [],
-        shadowReplyProviders: shadow?.reply && shadow.reply !== 'local' ? [shadow.reply] : [],
-        shadowRoutingProviders: shadow?.routing && shadow.routing !== 'local' ? [shadow.routing] : [],
-      };
+      const options = { policyProviders, knowledgeProviders };
       form.querySelector('.form-error')?.insertAdjacentHTML('beforebegin', view.externalAssistConsent(providers, autoProvider, autoReplyProvider, shadow, limitedVersion, dialogue, policyQuestion, policyAutoReply, options));
       const policy = form.querySelector('[data-policy-consent]');
       if (policy) form.elements.externalAssist.addEventListener('change', () => {
@@ -1873,7 +1867,7 @@ export async function openTicketDialog({ title = '' } = {}) {
       });
       const question=form.querySelector('[data-policy-question-consent]');
       if(question) {
-        const actions=[form.elements.autoReply,form.elements.autoEscalation].filter(Boolean);
+        const actions=[form.elements.autoReply].filter(Boolean);
         const direct=form.elements.policyAutoReply;
         const toggle=()=>{
           const automatic=actions.some(input=>input.checked);

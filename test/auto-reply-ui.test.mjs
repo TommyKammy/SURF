@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
-import { approveAssist } from '../local/assist-approval.mjs';
 import { autoReplyEditor, replyExcluded, replyIssue, replyModeCopy, trialResultHTML } from '../public/views/auto-reply.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
 import { navigation } from './company-helpers.mjs';
@@ -15,7 +14,7 @@ const body = 'プロジェクトのルートで npm ci を実行します。';
 const approval = { id: 'typescript', version: 1, keyword: 'TypeScript' };
 
 test('reply approvals validate normalized keywords and never substitute updated article text', () => {
-  const data = { provider: 'local', providers: ['openai'], articles: [approval], candidates: [
+  const data = { provider: 'local', articles: [approval], candidates: [
     { id: approval.id, version: 1, title, body: '</p><img>' },
     { id: 'other', version: 1, title, body },
   ] };
@@ -39,8 +38,8 @@ test('reply approvals validate normalized keywords and never substitute updated 
 
 test('trial result renders code notes, related article, provider-off suppression and mode-aware save effects', () => {
   const off = trialResultHTML({
-    outcome: 'no_reply', reason: 'priority_not_p4', mode: 'normal', externalCheck: true,
-    notes: ['provider_off', 'external_check', 'consent_required', 'unknown_code'],
+    outcome: 'no_reply', reason: 'priority_not_p4', mode: 'normal',
+    notes: ['provider_off', 'consent_required', 'unknown_code'],
     related: { id: 'rel-1', version: 2, title: 'Related Guide' },
   });
   assert.match(off, /原因の記事/);
@@ -50,7 +49,7 @@ test('trial result renders code notes, related article, provider-off suppression
   assert.match(off, /補足情報があります/);
   assert.doesNotMatch(off, /全対象です/);
   assert.doesNotMatch(off, /実際に送信され得ます/);
-  assert.equal((off.match(/外部AIの確認が加わります/g) ?? []).length, 1);
+  assert.doesNotMatch(off, /外部AIの確認が加わります/);
   const shadow = trialResultHTML({
     outcome: 'no_reply', reason: 'policy_review', mode: 'shadow', externalCheck: false,
     notes: ['policy_not_checked_in_shadow'],
@@ -71,16 +70,16 @@ test('trial result renders code notes, related article, provider-off suppression
     related: { id: 'limited-1', version: 1, title: '閲覧範囲の限られた記事' },
   });
   assert.match(limited, /閲覧範囲の限られた記事/);
-  const first = replyModeCopy('local', true, { mode: 'normal', active: false });
+  const first = replyModeCopy('local', { mode: 'normal', active: false });
   assert.match(first.effect, /初回の有効化は観測のみから始まる/);
   assert.doesNotMatch(first.effect, /自動返信され得ます/);
-  assert.match(replyModeCopy('local', true, { mode: 'normal', active: true }).effect, /自動返信され得ます/);
-  assert.doesNotMatch(replyModeCopy('local', true, { mode: 'shadow', active: true }).effect, /自動返信され得ます/);
-  assert.match(replyModeCopy('local', true, { mode: 'shadow', active: true }).effect, /観測のみ/);
-  assert.doesNotMatch(replyModeCopy('local', true, { mode: 'paused', active: true }).effect, /自動返信され得ます/);
-  assert.match(replyModeCopy('local', true, { mode: 'paused', active: true }).effect, /停止中/);
-  assert.doesNotMatch(replyModeCopy('local', true, { mode: 'limited', active: true }).effect, /自動返信され得ます/);
-  assert.match(replyModeCopy('local', true, { mode: 'limited', active: true }).effect, /限定運用の承認が外れる/);
+  assert.match(replyModeCopy('local', { mode: 'normal', active: true }).effect, /自動返信され得ます/);
+  assert.doesNotMatch(replyModeCopy('local', { mode: 'shadow', active: true }).effect, /自動返信され得ます/);
+  assert.match(replyModeCopy('local', { mode: 'shadow', active: true }).effect, /観測のみ/);
+  assert.doesNotMatch(replyModeCopy('local', { mode: 'paused', active: true }).effect, /自動返信され得ます/);
+  assert.match(replyModeCopy('local', { mode: 'paused', active: true }).effect, /停止中/);
+  assert.doesNotMatch(replyModeCopy('local', { mode: 'limited', active: true }).effect, /自動返信され得ます/);
+  assert.match(replyModeCopy('local', { mode: 'limited', active: true }).effect, /限定運用の承認が外れる/);
 });
 
 test('excluded article panel escapes titles and shows human-readable reason labels', () => {
@@ -115,7 +114,6 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
   try {
     // An isolated database with synthetic articles. No ticket or model call.
     app = await start({ assist:{ enabled:true, openai:'test-only' } });
-    await approveAssist((await client(app)).api, 'openai', ['reply']);
     const article = id => app.db.prepare('INSERT INTO articles(id,current_version,published_version) VALUES (?,1,1)').bind(id);
     const version = (id, n, name, excerpt) => app.db.prepare(`INSERT INTO article_versions
       (article_id,version,title,category,body,visibility,author_id,created_at)
@@ -202,8 +200,7 @@ test('admin searches beyond the first page, reviews the excerpt, stops and expli
     assert.ok(!(await read()).candidates.some(x => x.id === approval.id));
     await addRow(approval.id);
     await set('keyword', approval.keyword);
-    await set('provider', 'openai');
-    assert.match(await evaluate(`${host}.innerText`), /外部AI/);
+    assert.deepEqual(await evaluate(`[...${form}.elements.provider.options].map(o => o.value)`), ['off', 'local']);
     await set('provider', 'local');
     await set('query', 'Guide');
     await click('[data-search]');

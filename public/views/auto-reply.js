@@ -29,14 +29,12 @@ const copy = {
     handoff: '依頼者は解決を報告するか、担当者の対応を依頼できます。未解決時の転送は「一次対応の自動エスカレーション」で設定します。',
     offNote: '記事の承認を残したまま、自動返信を停止できます。',
     localNote: 'SURF内で照合します。外部AIには送信しません。',
-    externalNote: '外部AIにチケットと記事を送信して一致を再確認します。返信に使うのは承認した抜粋だけです。',
+    retired: '外部AIによる自動返信は使えません。ローカル判定を選ぶか、停止を保存してください。',
+    retiredStatus: '選び直しが必要',
     saveEffect: {
       off: '保存後は自動返信が停止し、依頼者へ自動返信されません。',
       local: '保存後は現在のモードに従ってローカル判定し、観測のみ・停止中は依頼者へ送信されません。',
-      external: '保存後は現在のモードに従って外部AIの確認を行い、観測のみ・停止中は依頼者へ送信されません。',
-      unavailable: '保存後は、選択中の判定方法を利用できないため自動返信されません。',
       activeLocal: '保存後は全対象で、ローカル判定により条件を満たすと依頼者へ自動返信され得ます。',
-      activeExternal: '保存後は全対象で、外部AIの確認により条件を満たすと依頼者へ自動返信され得ます。',
       shadow: '現在は観測のみのため、保存後も依頼者へ自動返信されません。',
       paused: '現在は停止中のため、保存後も依頼者へ自動返信されません。',
       limited: '保存後は限定運用の承認が外れるため、再承認するまで依頼者へ自動返信されません。',
@@ -76,7 +74,6 @@ const copy = {
     duplicateOwn: '「{keyword}」はこの記事ですでに選択されています。',
     keywordSeparator: '、',
     missing: '選択した判定方法は利用できません。別の方法に変更するか、自動返信を停止してください。',
-    unapproved: '{provider}は、この目的ではまだ承認されていません。', unapprovedLink: '外部AI',
     discard: '自動返信の未保存の変更を破棄しますか？',
     confirm: '表示された版の抜粋を承認し、今後の起票時に依頼者への自動返信を有効にしますか？',
     approve: '表示された版の抜粋を承認して保存しますか？ 自動返信は停止したままです。',
@@ -160,7 +157,6 @@ const copy = {
       consent_required: '実際には依頼者の同意が必要です。',
       department_scope: '部署限定記事は起票者の所属で結果が変わる（試行は操作中の管理者の閲覧範囲）',
       rules_exist: 'ルール適用時は自動返信の対象外です。',
-      external_check: '設定した判定方法は外部AIです。試行ではローカルの事前判定のみを行い、実際は外部AIの確認が加わります。',
       provider_off: '判定方法が停止中のため、実際は自動返信されません。',
       embeddings_skipped: '本番では規程の埋め込み照合を使いますが、試行では外部送信を避けるため行いません。',
       policy_not_checked_in_shadow: '観測のみでは規程の照合をしないため、観測結果では返信候補として記録される場合があります',
@@ -193,14 +189,12 @@ const copy = {
     handoff: 'The requester can mark the issue resolved or ask for human help. Configure transfers for unresolved issues under Automatic first-line escalation.',
     offNote: 'Turn off automatic replies while keeping article approvals.',
     localNote: 'Checks matches inside SURF without sending data to external AI.',
-    externalNote: 'External AI checks the ticket and article for a match. Only the approved excerpt is sent to the requester.',
+    retired: 'External AI cannot be used for automatic replies. Choose local rules or save Off.',
+    retiredStatus: 'Reselect required',
     saveEffect: {
       off: 'After saving, automatic replies are off and no replies are sent to requesters.',
       local: 'After saving, local matching follows the current mode; no replies are sent to requesters in Observe only or Paused.',
-      external: 'After saving, external AI checking follows the current mode; no replies are sent to requesters in Observe only or Paused.',
-      unavailable: 'After saving, the selected method is unavailable, so no automatic replies are sent.',
       activeLocal: 'After saving, local matching in All tickets may be answered to requesters when the conditions match.',
-      activeExternal: 'After saving, external AI checking in All tickets may be answered to requesters when the conditions match.',
       shadow: 'Automatic replies are currently in Observe only, so no replies are sent to requesters after saving.',
       paused: 'Automatic replies are currently paused, so no replies are sent to requesters after saving.',
       limited: 'After saving, the limited approval is cleared, so no replies are sent until it is approved again.',
@@ -240,7 +234,6 @@ const copy = {
     duplicateOwn: '“{keyword}” is already selected for this article.',
     keywordSeparator: ', ',
     missing: 'This method is unavailable. Change it or turn off automatic replies.',
-    unapproved: '{provider} is not approved for this purpose yet.', unapprovedLink: 'External AI',
     discard: 'Discard unsaved automatic reply settings?',
     confirm: 'Approve the excerpts for these versions and enable automatic replies to requesters on new tickets?',
     approve: 'Approve and save the excerpts for these versions? Automatic replies will stay off.',
@@ -324,7 +317,6 @@ const copy = {
       consent_required: 'The requester must opt in for an actual reply.',
       department_scope: 'Department-limited articles depend on the requester’s department; this trial uses the signed-in administrator’s visibility.',
       rules_exist: 'Tickets where a creation-time rule applies are excluded from automatic replies.',
-      external_check: 'The configured method uses external AI. The trial only performs the local precheck; the actual process also adds an external AI check.',
       provider_off: 'The decision method is off, so no automatic reply is actually sent.',
       embeddings_skipped: 'Production uses embedding checks for policies, but the trial skips them to avoid external transmission.',
       policy_not_checked_in_shadow: 'Observe only does not check policies, so observation results may still record this as a reply candidate.',
@@ -631,9 +623,9 @@ export function replyExcluded(excluded = [], total = excluded.length, open = fal
 
 export function autoReplyEditor(data) {
   const c = replyCopy();
-  const methods = ['off','local', ...data.providers];
-  const options = methods.map(id => `<option value="${e(id)}"${id === data.provider ? ' selected' : ''}>${e(c[id])}</option>`);
-  if (!methods.includes(data.provider)) options.push(`<option value="${e(data.provider)}" selected>${e(c[data.provider])} · ${c.unavailable}</option>`);
+  const methods = ['off','local'];
+  const selected = data.retired || !['off','local'].includes(data.provider) ? 'off' : data.provider;
+  const options = methods.map(id => `<option value="${e(id)}"${id === selected ? ' selected' : ''}>${e(c[id])}</option>`);
   const articles = data.articles ?? [];
   const candidates = data.candidates ?? [];
   const excluded = data.excluded ?? [];
@@ -645,11 +637,9 @@ export function autoReplyEditor(data) {
     && !excluded.some(a => a.id === focusArticle));
   const categories = ['account','device','network','software','other'];
   const kinds = [['incident', c.trialKindIncident], ['request', c.trialKindRequest]];
-  const methodVisible = articles.length > 0 || data.provider !== 'off' || (data.articles?.length ?? 0) > 0;
-  const unapproved = (Array.isArray(data.unapproved) ? data.unapproved : []).map(id =>
-    `<span data-unapproved="${e(id)}">${e(c.unapproved.replace('{provider}', c[id] ?? id))}</span>`).join(' ');
-  const unapprovedNote = unapproved
-    ? `<p class="copilot-caution" role="note" data-unapproved-note>${unapproved} <a href="#assist?view=external">${e(c.unapprovedLink)}</a></p>`
+  const methodVisible = articles.length > 0 || data.provider !== 'off' || data.retired || (data.articles?.length ?? 0) > 0;
+  const retiredNote = data.retired
+    ? `<p class="copilot-caution" role="note" data-retired-note>${e(c.retired)}</p>`
     : '';
   const emptyState = replyEmptyState(candidates, articles, '');
   const showGuides = emptyState === '';
@@ -703,8 +693,8 @@ export function autoReplyEditor(data) {
         <p class="muted">${e(c.handoff)}</p>
         <div class="escalation-mode"><label>${e(c.mode)}<select name="provider" aria-describedby="reply-method-hint">${options.join('')}</select></label>
           <p class="muted" id="reply-method-hint" data-method-note></p>
-          <p class="muted" data-save-effect></p>
-          ${unapprovedNote}</div>
+          ${retiredNote}
+          <p class="muted" data-save-effect></p></div>
         <p class="form-error" data-policy-error role="alert" hidden></p>
         <div class="form-actions">
           <button type="button" class="button secondary" data-reload hidden>${c.retry}</button>
@@ -735,20 +725,17 @@ export function replyFrom(form) {
   };
 }
 
-export function replyModeCopy(provider, providerAvailable = true, mode = {}) {
+export function replyModeCopy(provider, mode = {}) {
   const c = replyCopy();
   if (provider === 'off') return { note: c.offNote, effect: c.saveEffect.off };
-  const note = provider === 'local' ? c.localNote : c.externalNote;
-  if (provider !== 'local' && !providerAvailable) return { note, effect: c.saveEffect.unavailable };
-  const fallback = provider === 'local' ? c.saveEffect.local : c.saveEffect.external;
+  const note = c.localNote;
+  const fallback = c.saveEffect.local;
   if (typeof mode.mode !== 'string') return { note, effect: fallback };
   if (mode.mode === 'paused') return { note, effect: c.saveEffect.paused };
   if (mode.mode === 'shadow') return { note, effect: c.saveEffect.shadow };
   if (mode.mode === 'limited') return { note, effect: c.saveEffect.limited };
   if (mode.mode === 'normal') {
-    return { note, effect: mode.active
-      ? (provider === 'local' ? c.saveEffect.activeLocal : c.saveEffect.activeExternal)
-      : c.saveEffect.first };
+    return { note, effect: mode.active ? c.saveEffect.activeLocal : c.saveEffect.first };
   }
   return { note, effect: fallback };
 }
@@ -850,7 +837,7 @@ function titleMatches(title, key) {
 
 export function replyIssue({ provider, articles }, data) {
   const c = replyCopy();
-  if (provider !== 'off' && provider !== 'local' && !data.providers.includes(provider)) return c.missing;
+  if (provider !== 'off' && provider !== 'local') return c.missing;
   if (provider !== 'off' && !articles.length) return c.required;
   if (articles.length > 8) return c.invalid;
   const ids = new Set(), terms = new Set();

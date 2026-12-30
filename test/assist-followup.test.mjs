@@ -6,7 +6,7 @@ import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { fixture } from '../local/assist-fixture.mjs';
-import { approveAssist } from '../local/assist-approval.mjs';
+import { inquiry, publish, toggle } from '../local/policy-auto-fixture.mjs';
 import { start } from '../local/runtime.mjs';
 
 let app;
@@ -52,7 +52,6 @@ before(async () => {
     cookies[persona] = response.headers.get('set-cookie').split(';')[0];
   }
   await configure(autoReply, { provider: 'local', articles });
-  await approveAssist(ok, 'openai', ['reply', 'routing'], { keyFirst: true });
 });
 after(async () => app?.mf.dispose());
 
@@ -76,7 +75,7 @@ async function configure(path, settings) {
   return ok('admin', path, { version, ...settings }, undefined, 'PUT');
 }
 
-const routing = (options = {}) => configure(escalation, { routes, provider: 'openai', followUp: true, ...options });
+const routing = (options = {}) => configure(escalation, { routes, provider: 'local', followUp: true, ...options });
 const calls = async () => (await app.db.prepare('SELECT count(*) n FROM test_calls').first()).n;
 const one = (sql, ...args) => app.db.prepare(sql).bind(...args).first();
 const state = id => one(`SELECT t.status,t.group_id,t.resolved_at,s.first_response_at,
@@ -162,6 +161,139 @@ test('only the owning requester can answer an exact, live automatic reply', asyn
   assert.equal((await ok('requester', item.path)).ticket.assist_followup.canRespond, true);
 });
 
+test('stale, wrong-reply and unreplied outcome requests leave every record unchanged', async () => {
+  await routing();
+  const item = await answered();
+  const other = await answered();
+  const snapshot = async id => JSON.stringify((await app.db.batch([
+    app.db.prepare('SELECT * FROM replies WHERE ticket_id=? ORDER BY rowid').bind(id),
+    app.db.prepare('SELECT * FROM assist_reply_outcomes WHERE ticket_id=?').bind(id),
+    app.db.prepare('SELECT * FROM policy_auto_outcomes WHERE ticket_id=?').bind(id),
+    app.db.prepare('SELECT * FROM assist_reply_jobs WHERE ticket_id=?').bind(id),
+    app.db.prepare('SELECT * FROM assist_routing_jobs WHERE ticket_id=?').bind(id),
+    app.db.prepare('SELECT * FROM assist_escalations WHERE ticket_id=?').bind(id),
+    app.db.prepare('SELECT * FROM tickets WHERE id=?').bind(id),
+    app.db.prepare('SELECT count(*) n FROM operations'),
+  ])).map(result => result.results));
+  const before = await snapshot(item.id);
+  for (const [who, body, status] of [
+    ['requester', { ...item.input, version: item.input.version - 1, outcome: 'resolved' }, 409],
+    ['requester', { ...item.input, replyId: other.input.replyId, outcome: 'resolved' }, 409],
+    ['agent', { ...item.input, outcome: 'resolved' }, 403],
+  ]) {
+    assert.equal((await api(who, item.url, body)).status, status);
+    assert.equal(await snapshot(item.id), before);
+  }
+  const { targetId: plain } = await ok('requester', 'tickets', incident);
+  // Let the background checks finish so that only the request below can change a row.
+  for (let i = 0; ; i++) {
+    assert.ok(i < 250, 'background checks did not settle');
+    const settled = await one(`SELECT 1 FROM ticket_assist_runs s WHERE s.ticket_id=? AND s.state='ready'
+      AND NOT EXISTS (SELECT 1 FROM assist_routing_jobs j WHERE j.run_id=s.id AND j.state IN ('pending','running'))`, plain);
+    if (settled) break;
+    await wait(20);
+  }
+  const plainBefore = await snapshot(plain);
+  assert.equal((await api('requester', 'tickets/' + plain + '/assist/outcome', {
+    version: 1, replyId: crypto.randomUUID(), outcome: 'resolved',
+  })).status, 409);
+  assert.equal(await snapshot(plain), plainBefore);
+});
+
+test('conflicting outcome requests leave pending legacy jobs, dialogues and operations unchanged', async () => {
+  await configure(escalation, { provider: 'off', routes });
+  const now = new Date().toISOString();
+  const replyBase = (await one('SELECT max(version) v FROM assist_reply_policies')).v;
+  const routingBase = (await one('SELECT max(version) v FROM assist_routing_policies')).v;
+  const externalReply = replyBase + 1;
+  const currentReply = replyBase + 2;
+  const externalRouting = routingBase + 1;
+  const offRouting = routingBase + 2;
+  const serializedArticles = JSON.stringify(articles.map(({ id, version, keyword }) => ({
+    id, version, keywords: [keyword],
+  })));
+  const serializedRoutes = JSON.stringify(routes);
+  await app.db.batch([
+    app.db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at) VALUES (?,?,?,?)`)
+      .bind(externalReply, 'openai', serializedArticles, now),
+    app.db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at) VALUES (?,?,?,?)`)
+      .bind(currentReply, 'local', serializedArticles, now),
+    app.db.prepare(`INSERT INTO assist_routing_policies(version,provider,routes,created_at) VALUES (?,?,?,?)`)
+      .bind(externalRouting, 'openai', serializedRoutes, now),
+    app.db.prepare(`INSERT INTO assist_routing_policies(version,provider,routes,created_at) VALUES (?,?,?,?)`)
+      .bind(offRouting, 'off', serializedRoutes, now),
+  ]);
+  const policyApi = async (who, path, body, method) => {
+    const response = await api(who, path, body, crypto.randomUUID(), method ?? (body ? 'POST' : 'GET'));
+    const data = await response.json();
+    assert.ok(response.ok, path + ' ' + response.status + ' ' + JSON.stringify(data));
+    return data;
+  };
+  const policy = await publish(policyApi);
+  await toggle(policyApi, policy);
+  async function policyTicket() {
+    const { targetId: id } = await ok('requester', 'tickets', { ...inquiry });
+    for (let i = 0; i < 300; i++) {
+      const ready = await one(`SELECT 1 FROM policy_auto_jobs j
+        JOIN ticket_assist_runs s ON s.id=j.run_id
+        WHERE j.ticket_id=? AND j.state='answered' AND s.state<>'pending'`, id);
+      if (ready) {
+        const view = await ok('requester', 'tickets/' + id);
+        const reply = view.replies.find(item => item.author === 'SURF Assist');
+        if (reply) {
+          await wait(50);
+          return { id, path: 'tickets/' + id, replyId: reply.id, version: view.ticket.version };
+        }
+      }
+      await wait(20);
+    }
+    assert.fail('Policy reply did not finish for ' + id);
+  }
+  const first = await policyTicket();
+  const second = await policyTicket();
+  for (const [item, state, routingState] of [
+    [first, 'pending', 'running'],
+    [second, 'running', 'pending'],
+  ]) {
+    const run = await one(`SELECT id FROM ticket_assist_runs
+      WHERE ticket_id=? ORDER BY rowid DESC LIMIT 1`, item.id);
+    await app.db.batch([
+      app.db.prepare(`INSERT INTO assist_reply_jobs
+        (ticket_id,run_id,policy_version,provider,state,started_at)
+        VALUES(?,?,?,'local',?,?)`).bind(item.id, run.id, externalReply, state, now),
+      app.db.prepare(`INSERT INTO assist_routing_jobs
+        (ticket_id,run_id,policy_version,consent,state,started_at)
+        VALUES(?,?,?,NULL,?,?)`).bind(item.id, run.id, externalRouting, routingState, now),
+      app.db.prepare(`INSERT INTO assist_dialogs
+        (ticket_id,run_id,question,step,state,reason,started_at)
+        VALUES(?,?,'service',1,?,?,?)`)
+        .bind(item.id, run.id, state === 'pending' ? 'asking' : 'checking',
+          state === 'pending' ? null : 'requested', now),
+    ]);
+  }
+  const snapshot = async item => JSON.stringify((await app.db.batch([
+    app.db.prepare('SELECT * FROM assist_reply_jobs WHERE ticket_id=?').bind(item.id),
+    app.db.prepare('SELECT * FROM assist_routing_jobs WHERE ticket_id=?').bind(item.id),
+    app.db.prepare('SELECT * FROM assist_dialogs WHERE ticket_id=?').bind(item.id),
+    app.db.prepare('SELECT * FROM policy_auto_jobs WHERE ticket_id=?').bind(item.id),
+    app.db.prepare('SELECT * FROM replies WHERE ticket_id=? ORDER BY rowid').bind(item.id),
+    app.db.prepare('SELECT * FROM tickets WHERE id=?').bind(item.id),
+    app.db.prepare('SELECT count(*) n FROM operations'),
+  ])).map(result => result.results));
+  for (const item of [first, second]) {
+    const before = await snapshot(item);
+    const other = item === first ? second : first;
+    for (const body of [
+      { version: item.version - 1, replyId: item.replyId, outcome: 'resolved' },
+      { version: item.version, replyId: other.replyId, outcome: 'resolved' },
+      { version: item.version, replyId: other.replyId, outcome: 'unresolved' },
+    ]) {
+      assert.equal((await api('requester', item.path + '/assist/outcome', body)).status, 409);
+      assert.equal(await snapshot(item), before);
+    }
+  }
+});
+
 test('an ordinary human reply never offers the automatic reply controls', async () => {
   await routing();
   const { targetId: id } = await ok('requester', 'tickets', incident);
@@ -244,7 +376,7 @@ test('after self-resolution a staff courtesy reply cannot turn the waiver into a
   assert.ok((await ok('agent', item.path + '/sla')).sla.firstResponse.completedAt);
 });
 
-test('a local unresolved decision transfers once under an external policy without additional provider consent', async () => {
+test('a local unresolved decision transfers once under the configured policy', async () => {
   await routing();
   const before = await calls();
   const item = await answered();
@@ -285,27 +417,6 @@ test('a local unresolved decision transfers once under an external policy withou
   assert.equal(outcome.actor, follow.author);
   const detail = JSON.parse(transfer.detail);
   assert.deepEqual([detail.provider, detail.decision, detail.sourceEvent], ['local', 'unresolved', outcome.event_id]);
-});
-
-test('when intake already used the model, unresolved still makes only one local transfer', async () => {
-  await routing();
-  await configure(autoReply, { provider: 'openai', articles });
-  try {
-    const before = await calls();
-    const item = await answered({ autoReply: 'openai', autoEscalation: 'openai' });
-    assert.equal(await calls(), before + 1);
-    const { ticket, replies } = await ok('requester', item.url, {
-      ...item.input, outcome: 'unresolved', language: 'en',
-    });
-    const reply = replies.find(r => !r.auto_reply);
-    assert.match(reply.body, /[A-Za-z]/);
-    assert.doesNotMatch(reply.body, /[ぁ-ゖ一-龯]/);
-    checkRecorded(ticket, 'unresolved', 'transferred');
-    assert.equal((await state(item.id)).moved, 1);
-    assert.equal(await calls(), before + 1);
-  } finally {
-    await configure(autoReply, { provider: 'local', articles });
-  }
 });
 
 test('disabled, revised, ambiguous, unmatched or unavailable routes keep the request at the helpdesk', async () => {

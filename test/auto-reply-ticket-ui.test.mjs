@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { fixture } from '../local/assist-fixture.mjs';
 import { entryFromReply } from '../public/tickets-timeline.js';
 import { start } from '../local/runtime.mjs';
@@ -11,6 +10,7 @@ import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { heldWorker } from './assist-hold.mjs';
 
 const [article] = fixture.articles;
 
@@ -23,9 +23,7 @@ test('public auto-reply is a separate unchecked opt-in, including for local matc
   assert.doesNotMatch(local, /checked|name="externalAssist"|name="autoEscalation"/);
   for (const provider of available) {
     const html = externalAssistConsent(available, 'openai', provider);
-    assert.match(html, new RegExp(`name="autoReply" value="${provider}"`));
-    assert.match(html, /マスク処理.*記事の抜粋.*テストデータ.*合計1回/);
-    assert.match(html, /name="autoEscalation" value="openai"/);
+    assert.doesNotMatch(html, /name="autoReply"|name="autoEscalation"/);
     assert.match(html, /name="externalAssist" value="openai,opencode-go"/);
     assert.doesNotMatch(html, /checked/);
   }
@@ -58,24 +56,10 @@ test('automatic replies refresh in place for both the requester and staff withou
   const profile = await mkdtemp(join(tmpdir(), 'surf-auto-reply-ui-'));
   let app, cdp, chrome;
   try {
-    // Shadow the Worker’s model transport. No provider connection or API key is used.
-    const path = fileURLToPath(new URL('../dist/index.js', import.meta.url));
-    const stub = `import { env as testEnv } from 'cloudflare:workers';
-      const fetch = async (url, init) => {
-        for (let i = 0; i < 200; i++) {
-          if (await testEnv.DB.prepare('SELECT 1 FROM test_release').first()) break;
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
-        return Response.json({
-          model: JSON.parse(init.body).model,
-          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
-            action: 'answer', groupId: null, articleId: '${article.id}', draft: 'Unsent draft', reason: 'Private reason',
-          }) } }],
-        });
-      };`;
+    // Hold the local background run until the page has opened and a draft exists.
     app = await start({
       assist: { enabled: true, openai: 'test-only' },
-      modules: [{ type: 'ESModule', path, contents: stub + await readFile(path, 'utf8') }],
+      modules: await heldWorker(),
     });
     await app.db.batch([
       app.db.prepare('CREATE TABLE test_release (ready INTEGER)'),
@@ -83,8 +67,8 @@ test('automatic replies refresh in place for both the requester and staff withou
       app.db.prepare(`INSERT INTO article_versions(article_id,version,title,category,body,visibility,author_id,created_at)
         VALUES (?,1,?,'IT',?,'company','admin',?)`).bind(article.id, article.title, article.body, new Date().toISOString()),
     ]);
+    await approveAssist((await client(app)).api, 'openai', ['draft']);
     const { origin } = app.url;
-    await approveAssist((await client(app)).api, 'openai', ['draft', 'reply']);
     const headers = { origin, 'content-type': 'application/json' };
     const login = await fetch(origin + '/api/v1/local/login', {
       method: 'POST', headers, body: JSON.stringify({ persona: 'admin' }),
@@ -94,7 +78,7 @@ test('automatic replies refresh in place for both the requester and staff withou
     const { version } = await (await fetch(policy, { headers })).json();
     const configured = await fetch(policy, {
       method: 'PUT', headers: { ...headers, 'idempotency-key': crypto.randomUUID() },
-      body: JSON.stringify({ version, provider: 'openai', articles: [{ id: article.id, version: 1, keyword: 'TypeScript' }] }),
+      body: JSON.stringify({ version, provider: 'local', articles: [{ id: article.id, version: 1, keyword: 'TypeScript' }] }),
     });
     assert.ok(configured.ok, await configured.text());
 
@@ -160,7 +144,7 @@ test('automatic replies refresh in place for both the requester and staff withou
     await app.db.prepare('DELETE FROM test_release').run();
     const second = await evaluate(`fetch('/api/v1/tickets',{method:'POST',headers:{
       'Content-Type':'application/json','idempotency-key':crypto.randomUUID()},
-      body:JSON.stringify(${JSON.stringify({ ...fields, autoReply: 'openai' })})}).then(r=>r.json()).then(r=>r.targetId)`);
+      body:JSON.stringify(${JSON.stringify({ ...fields, autoReply: 'local' })})}).then(r=>r.json()).then(r=>r.targetId)`);
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);
     await cdp.send('Page.navigate', { url: `${origin}/?staff=1#home` });

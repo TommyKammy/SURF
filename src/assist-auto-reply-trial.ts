@@ -146,13 +146,11 @@ export async function autoReplyTrial(ctx: Context, env: Env) {
       JOIN support_groups g ON g.id=r.group_id AND g.active=1
       WHERE r.category=? AND r.active=1),'helpdesk') AS group_id`).bind(category).first<{ group_id: string }>(),
   ]);
-  const provider = replyPolicy?.provider ?? 'off';
-  const externalCheck = provider === 'openai' || provider === 'opencode-go';
+  const provider = replyPolicy?.provider === 'local' ? 'local' : 'off';
   const mode = modeRow?.mode ?? 'normal';
   const groupId = route?.group_id ?? 'helpdesk';
   const notes = ['consent_required', 'department_scope'];
   if (createdRules?.rules.length) notes.push('rules_exist');
-  if (externalCheck) notes.push('external_check');
   if (provider === 'off') notes.push('provider_off');
   if (env.POLICY_EMBEDDINGS) notes.push('embeddings_skipped');
 
@@ -162,7 +160,7 @@ export async function autoReplyTrial(ctx: Context, env: Env) {
   };
   const response = (outcome: 'reply' | 'no_reply', reason: ReplyReason,
     extra: Record<string, unknown> = {}) => json({
-      outcome, reason, ...extra, externalCheck, mode, notes,
+      outcome, reason, ...extra, mode, notes,
     });
 
   // Reason precedence follows production intake, then runAssist/replyAfterCreate.

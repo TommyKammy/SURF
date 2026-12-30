@@ -283,7 +283,7 @@ test('UX-2 automation renders unified tabs and hides dead-end AI panels in compa
     assert.doesNotMatch(standardHtml, /id="escalation"|id="auto-reply"|id="assist-mode"/);
     assert.match(standardHtml, /data-automation-ai-guide/);
     assert.match(standardHtml, /href="#assist"/);
-    assert.match(standardHtml, /AI の自動返信・自動転送は「<a href="#assist">AI 運用<\/a>」で設定します。/);
+    assert.match(standardHtml, /自動返信・自動転送は「<a href="#assist">AI 運用<\/a>」で設定します。/);
     assert.match(standardHtml, /依頼者への自動返信は「AI 運用」で設定します。/);
     assert.doesNotMatch(standardHtml, /data-automation-company-note/);
     assert.doesNotMatch(standardHtml, /href="#automation\?view=draflow"/);

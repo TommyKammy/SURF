@@ -1037,7 +1037,7 @@ test('Chrome: AI Operations hub shows effective inactive status then updates aft
     const card = () => evaluate("document.querySelector('[data-assist-hub-automation]').innerText");
     const initial = await card();
     assert.match(initial, /未設定/);
-    assert.match(initial, /自動返信・自動転送が設定されていないため、AI は依頼者への返信・転送を行いません。/);
+    assert.match(initial, /自動返信・自動転送が設定されていないため、依頼者への返信・転送は行いません。/);
     assert.match(initial, /有効にするには自動返信・自動転送の設定を行ってください。/);
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-automation] [data-assist-hub-status]').dataset.assistHubStatus"), 'inactive');
     assert.equal(await evaluate("document.querySelector('[data-assist-hub-automation] [data-assist-hub-status]').className"), 'badge rejected');

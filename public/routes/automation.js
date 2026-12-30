@@ -44,9 +44,9 @@ const copy = {
     limitsCompany: 'ルールは最大 {rules} 件、1回の操作で1件のチケットに適用するのは最大 {applied} 件です。',
     tabsLabel: '自動化の種別', tabRules: '起票・振り分けルール', tabDraflow: '状態待機・自動案内',
     guidePrefix: 'カテゴリ別初期ルートは「', guideSla: 'SLA・ルーティング (#sla)', guideMiddle: '」、定期タスクは「', guideSchedules: '定期起票 (#schedules)', guideSuffix: '」で設定します。',
-    aiGuidePrefix: 'AI の自動返信・自動転送は「', aiGuideLink: 'AI 運用', aiGuideSuffix: '」で設定します。',
-    companyNoteTitle: 'AI 一次対応について',
-    companyNote: '企業の構造化受付モードでは、AI による自動返信・エスカレーションは無効です。チケットの振り分けは「起票・振り分けルール」、状態に応じた自動案内や状態変更は「状態待機・自動案内」で設定してください。',
+    aiGuidePrefix: '自動返信・自動転送は「', aiGuideLink: 'AI 運用', aiGuideSuffix: '」で設定します。',
+    companyNoteTitle: '自動返信・自動転送について',
+    companyNote: '企業の構造化受付モードでは、自動返信・自動エスカレーションは無効です。チケットの振り分けは「起票・振り分けルール」、状態に応じた自動案内や状態変更は「状態待機・自動案内」で設定してください。',
   },
   en: {
     title: 'Automation rules',
@@ -80,9 +80,9 @@ const copy = {
     limitsCompany: 'Create up to {rules} rules. At most {applied} rules apply to one ticket per operation.',
     tabsLabel: 'Automation type', tabRules: 'Intake & routing rules', tabDraflow: 'State waits & auto guidance',
     guidePrefix: 'Set category routing in “', guideSla: 'SLA & routing (#sla)', guideMiddle: '”, and recurring tasks in “', guideSchedules: 'Scheduled tickets (#schedules)', guideSuffix: '”.',
-    aiGuidePrefix: 'Configure AI automatic replies and transfers in “', aiGuideLink: 'AI Operations', aiGuideSuffix: '”.',
-    companyNoteTitle: 'About AI first response',
-    companyNote: 'In company structured intake mode, AI automatic replies and escalation are disabled. Configure ticket routing with Intake & routing rules, and automatic notices or state changes after a wait with State waits & auto guidance.',
+    aiGuidePrefix: 'Configure automatic replies and transfers in “', aiGuideLink: 'AI Operations', aiGuideSuffix: '”.',
+    companyNoteTitle: 'About automatic replies and transfers',
+    companyNote: 'In company structured intake mode, automatic replies and escalation are disabled. Configure ticket routing with Intake & routing rules, and automatic notices or state changes after a wait with State waits & auto guidance.',
   },
 };
 

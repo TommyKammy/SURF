@@ -1,28 +1,31 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { externalAssistConsent, ticketPanel } from '../public/views/tickets.js';
 import { CHROME_BIN, TIMEOUT, chromeAvailable, describePage, launchChrome, sleep, stopChrome } from './chrome.mjs';
+import { heldWorker } from './assist-hold.mjs';
 
-test('routing consent identifies the configured provider and is separate from manual drafts', () => {
+test('local routing consent explains the rules and external AI remains separate from manual drafts', () => {
   const available = ['openai', 'opencode-go'];
   for (const provider of available) {
     const html = externalAssistConsent(available, provider);
-    assert.match(html, new RegExp(`name="autoEscalation" value="${provider}"`));
+    assert.doesNotMatch(html, /autoEscalation|autoReply/);
     assert.match(html, /name="externalAssist" value="openai,opencode-go"/);
     assert.doesNotMatch(html, /checked/);
   }
-  assert.doesNotMatch(externalAssistConsent(available), /autoEscalation/);
-  assert.doesNotMatch(externalAssistConsent(['openai'], 'opencode-go'), /autoEscalation/);
+  assert.doesNotMatch(externalAssistConsent(available), /autoEscalation|autoReply/);
+  assert.doesNotMatch(externalAssistConsent(['openai'], 'opencode-go'), /autoEscalation|autoReply/);
   const local = externalAssistConsent([], 'local');
   assert.match(local, /社内のルール/);
   assert.doesNotMatch(local, /checkbox/);
+  const localReply = externalAssistConsent([], null, 'local');
+  assert.match(localReply, /name="autoReply" value="local"/);
+  assert.doesNotMatch(localReply, /autoEscalation/);
 });
 
 test('handoff history replaces first-line suggestions and stays private after replies and closure', () => {
@@ -47,27 +50,13 @@ test('requester opts into routing only and receiving staff acknowledge after a m
   const profile = await mkdtemp(join(tmpdir(), 'surf-handoff-ui-'));
   let app, cdp, chrome;
   try {
-    // Shadow the Worker’s model transport. No provider connection or API key is used.
-    const path = fileURLToPath(new URL('../dist/index.js', import.meta.url));
-    const stub = `import { env as testEnv } from 'cloudflare:workers';
-      const fetch = async (url, init) => {
-        for (let i = 0; i < 200; i++) {
-          if (await testEnv.DB.prepare('SELECT 1 FROM test_release').first()) break;
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
-        return Response.json({
-          model: JSON.parse(init.body).model,
-          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
-            action: 'escalate', groupId: 'platform', articleId: null, draft: 'Unsent draft', reason: 'Private reason',
-          }) } }],
-        });
-      };`;
+    // Hold the local background run until the ticket pane has opened.
     app = await start({
       assist: { enabled: true, openai: 'test-only' },
-      modules: [{ type: 'ESModule', path, contents: stub + await readFile(path, 'utf8') }],
+      modules: await heldWorker(),
     });
     await app.db.prepare('CREATE TABLE test_release (ready INTEGER)').run();
-    await approveAssist((await client(app)).api, 'openai', ['draft', 'routing']);
+    await approveAssist((await client(app)).api, 'openai', ['draft']);
     const { origin } = app.url;
     const headers = { origin, 'content-type': 'application/json' };
     const login = await fetch(origin + '/api/v1/local/login', {
@@ -78,7 +67,7 @@ test('requester opts into routing only and receiving staff acknowledge after a m
     const { version } = await (await fetch(policy, { headers })).json();
     const configured = await fetch(policy, {
       method: 'PUT', headers: { ...headers, 'idempotency-key': crypto.randomUUID() },
-      body: JSON.stringify({ version, provider: 'openai', routes: [{ groupId: 'platform', keywords: ['ProxyGateway'] }] }),
+      body: JSON.stringify({ version, provider: 'local', routes: [{ groupId: 'platform', keywords: ['ProxyGateway'] }] }),
     });
     assert.ok(configured.ok, await configured.text());
 
@@ -104,9 +93,9 @@ test('requester opts into routing only and receiving staff acknowledge after a m
     await wait(`!!document.querySelector('#main [data-action="new-ticket"]')`);
     for (const reopen of [false, true]) {
       await evaluate(`document.querySelector('#main [data-action="new-ticket"]').click()`);
-      await wait(`!!document.querySelector('#dialog[open] [name="autoEscalation"]')`);
+      await wait(`!!document.querySelector('#dialog[open] #create-ticket [name="externalAssist"]')`);
       assert.equal(await evaluate(`document.querySelectorAll('#create-ticket input:checked').length`), 0);
-      await evaluate(`document.querySelector('[name="autoEscalation"]').click()`);
+      assert.equal(await evaluate(`Boolean(document.querySelector('[name="autoEscalation"], [name="autoReply"]'))`), false);
       assert.equal(await evaluate(`document.querySelector('[name="externalAssist"]').checked`), false);
       if (!reopen) await evaluate(`document.querySelector('#dialog').close()`);
     }
@@ -150,7 +139,7 @@ test('requester opts into routing only and receiving staff acknowledge after a m
     await wait(`!!document.querySelector('[data-assist-accept]')`);
     const panel = `document.querySelector('[data-ticket-handoff]')`;
     assert.match(await evaluate(`${panel}.innerText`), /Acknowledge handoff/);
-    assert.match(await evaluate(`${panel}.innerText`), /OpenAI/);
+    assert.match(await evaluate(`${panel}.innerText`), /Local articles and rules/);
     assert.doesNotMatch(await evaluate(`${panel}.innerText`), /Unsent draft|Private reason/);
     assert.equal(await evaluate(`${panel}.scrollWidth <= ${panel}.clientWidth + 1`), true);
     await evaluate(`document.querySelector('[data-assist-accept]').click()`);

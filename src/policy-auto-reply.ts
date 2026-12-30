@@ -84,7 +84,7 @@ export async function setClauseReply(ctx:Context,id:string) {
 export function policyReplyIntake(ctx:Context,event:string) {
   return statement(ctx,`INSERT INTO policy_auto_jobs(ticket_id,run_id,ceiling,followup_version)
     SELECT ticket_id,id,(SELECT max(seq) FROM policy_reply_grants),
-      (SELECT CASE WHEN policy_follow_up=1 AND provider<>'off' THEN version END
+      (SELECT CASE WHEN policy_follow_up=1 AND provider='local' THEN version END
          FROM assist_routing_policies ORDER BY version DESC LIMIT 1)
     FROM ticket_assist_runs
     WHERE id=? AND ${committed}`,event,event);
@@ -165,9 +165,13 @@ const authorize=`UPDATE policy_auto_jobs SET state='answered',reply_id=?,finishe
         AND g.sha=? AND c.content=? AND (${eligible('u')}))
       AND ((${currentGrant}) AND (${catalogue})=?)
       AND (${uncontested})
-      AND (NOT EXISTS(SELECT 1 FROM assist_reply_jobs WHERE ticket_id=t.id)
+      AND (NOT EXISTS(SELECT 1 FROM assist_reply_jobs r JOIN assist_reply_policies rp ON rp.version=r.policy_version
+          WHERE r.ticket_id=t.id AND r.provider='local' AND rp.provider IN ('off','local'))
         AND NOT EXISTS(SELECT 1 FROM assist_shadow_cases WHERE ticket_id=t.id)
-        AND NOT EXISTS(SELECT 1 FROM assist_routing_jobs WHERE ticket_id=t.id AND state<>'pending')
+        AND NOT EXISTS(SELECT 1 FROM assist_routing_jobs h JOIN assist_routing_policies hp ON hp.version=h.policy_version
+          WHERE h.ticket_id=t.id AND h.consent IS NULL AND hp.provider IN ('off','local')
+            AND h.state<>'pending')
+        AND NOT EXISTS(SELECT 1 FROM assist_escalations e WHERE e.ticket_id=t.id)
         AND NOT EXISTS(SELECT 1 FROM tickets child WHERE child.parent_ticket_id=t.id))
     ))`;
 

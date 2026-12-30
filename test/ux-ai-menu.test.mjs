@@ -359,7 +359,7 @@ test('Chrome: AI Operations home stages, unset state, mode confirmations and eme
     await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='観測のみ'");
     state = await stageState();
     assert.deepEqual(state.current, ['観測のみ']);
-    assert.match(state.effect, /判定だけを記録/);
+    assert.match(state.effect, /観測のみのため、依頼者への返信・転送は行いません。/);
     await evaluate("window.confirm = message => { window.question = message; return false; }");
     await evaluate(`(() => { const f=document.querySelector('#assist-hub-mode'); f.elements.mode.value='normal'; f.requestSubmit(); })()`);
     await until("window.question?.includes('有効になる機能')");
@@ -784,8 +784,7 @@ test('Chrome: shared state for policy-only shadow, limited mismatch and no polic
     assert.equal(home.mode, '観測のみ');
     assert.equal(home.status, '観測のみ');
     assert.deepEqual(home.current, ['観測のみ']);
-    assert.match(home.effect, /規程による自動返信は観測対象外/);
-    assert.match(home.effect, /全対象にすると規程返信が動作します/);
+    assert.match(home.effect, /規程による自動返信は全対象にすると動作します/);
     assert.equal(requests.filter((url) => url.includes('/api/v1/policies')).length, 0);
     await evaluate("document.querySelector('[data-action=\"assist-hub-refresh\"]').click()");
     await until("document.querySelector('[data-assist-hub-mode]')?.textContent==='観測のみ' && !document.querySelector('#main').hasAttribute('aria-busy')");
@@ -793,7 +792,7 @@ test('Chrome: shared state for policy-only shadow, limited mismatch and no polic
     await go('#assist?view=shadow');
     await until("location.hash==='#assist?view=shadow' && document.querySelector('#main h1')?.textContent==='観測結果' && !!document.querySelector('.shadow-settings')");
     assert.equal(await evaluate("document.querySelector('[data-assist-shadow-mode]').textContent"), '観測のみ');
-    assert.match(await evaluate("document.querySelector('.shadow-settings').innerText"), /規程による自動返信は観測対象外/);
+    assert.match(await evaluate("document.querySelector('.shadow-settings').innerText"), /規程による自動返信は全対象にすると動作します/);
     assert.equal(await evaluate("!!document.querySelector('#shadow-mode')"), false);
     assert.equal(await evaluate("!!document.querySelector('.shadow-settings a[href=\"#assist\"]')"), true);
 

@@ -84,7 +84,7 @@ test('administrator approves and revokes a purpose, the staff ticket shows the b
     assert.match(initial, /件名（140文字まで）/);
     assert.match(initial, /詳細（1,600文字まで）/);
     assert.match(initial, /候補の記事/);
-    assert.equal(await evaluate(`${card}.querySelectorAll('input[name="purpose"]').length`), 5);
+    assert.equal(await evaluate(`${card}.querySelectorAll('input[name="purpose"]').length`), 3);
     assert.match(await evaluate("document.querySelector('[data-external-history-section]').innerText"), /承認の履歴はありません/);
 
     await evaluate(`(${confirmAccept})()`);
@@ -146,20 +146,27 @@ test('external approval screen and settings notices work in English, dark mode a
   timeout: 120_000,
 }, async t => {
   const s = await setup(t);
+  const now = new Date().toISOString();
+  await s.app.db.batch([
+    s.app.db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at) VALUES (2,'openai','[]',?)`).bind(now),
+    s.app.db.prepare(`INSERT INTO assist_routing_policies(version,provider,routes,created_at) VALUES (2,'openai','[]',?)`).bind(now),
+  ]);
   await browser(t, async ({ cdp, evaluate, until }) => {
     await uiLogin({ cdp, evaluate, until }, s.app.url.origin, 'admin');
     await evaluate("location.hash='#assist?view=reply'");
-    await until("!!document.querySelector('#auto-reply-policy [data-unapproved-note]')");
-    let note = await evaluate("document.querySelector('#auto-reply-policy [data-unapproved-note]').innerText");
-    assert.match(note, /OpenAIは、この目的ではまだ承認されていません。/);
-    assert.equal(await evaluate("document.querySelector('#auto-reply-policy [data-unapproved-note] a').getAttribute('href')"), '#assist?view=external');
-    assert.equal(await evaluate("document.querySelector('#auto-reply-policy [data-unapproved-note] a').textContent"), '外部AI');
+    await until("!!document.querySelector('#auto-reply-policy [data-retired-note]')");
+    let note = await evaluate("document.querySelector('#auto-reply-policy [data-retired-note]').innerText");
+    assert.equal(note, '外部AIによる自動返信は使えません。ローカル判定を選ぶか、停止を保存してください。');
+    assert.equal(await evaluate("document.querySelector('#auto-reply-policy select[name=provider]').value"), 'off');
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('#auto-reply-policy select[name=provider] option')].map(o=>o.value)"), ['off', 'local']);
+    assert.equal(await evaluate("!!document.querySelector('#auto-reply-policy [data-unapproved-note]')"), false);
 
     await evaluate("location.hash='#assist?view=transfer'");
-    await until("!!document.querySelector('#escalation-policy [data-unapproved-note]')");
-    note = await evaluate("document.querySelector('#escalation-policy [data-unapproved-note]').innerText");
-    assert.match(note, /OpenAIは、この目的ではまだ承認されていません。/);
-    assert.equal(await evaluate("document.querySelector('#escalation-policy [data-unapproved-note] a').getAttribute('href')"), '#assist?view=external');
+    await until("!!document.querySelector('#escalation-policy [data-retired-note]')");
+    note = await evaluate("document.querySelector('#escalation-policy [data-retired-note]').innerText");
+    assert.equal(note, '外部AIによる自動転送は使えません。ローカル判定を選ぶか、停止を保存してください。');
+    assert.equal(await evaluate("document.querySelector('#escalation-policy select[name=provider]').value"), 'off');
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('#escalation-policy select[name=provider] option')].map(o=>o.value)"), ['off', 'local']);
 
     await evaluate("import('/ui.js').then(ui=>ui.loadLanguage('en'))");
     await evaluate("document.documentElement.dataset.theme='dark'; location.hash='#assist?view=external&lang=en'");
@@ -181,9 +188,25 @@ test('external approval screen and settings notices work in English, dark mode a
     assert.notEqual(await evaluate("getComputedStyle(document.body).backgroundColor"), 'rgb(255, 255, 255)');
 
     await evaluate("location.hash='#assist?view=reply&lang=en'");
-    await until("!!document.querySelector('#auto-reply-policy [data-unapproved-note]') && document.querySelector('#main h1')?.textContent==='Automatic replies'");
-    assert.match(await evaluate("document.querySelector('#auto-reply-policy [data-unapproved-note]').innerText"), /OpenAI is not approved for this purpose yet\./);
-    assert.equal(await evaluate("document.querySelector('#auto-reply-policy [data-unapproved-note] a').textContent"), 'External AI');
+    await until("!!document.querySelector('#auto-reply-policy [data-retired-note]') && document.querySelector('#main h1')?.textContent==='Automatic replies'");
+    assert.equal(await evaluate("document.querySelector('#auto-reply-policy [data-retired-note]').innerText"),
+      'External AI cannot be used for automatic replies. Choose local rules or save Off.');
+    assert.equal(await evaluate("document.querySelector('#auto-reply-policy select[name=provider]').value"), 'off');
+    await evaluate("document.querySelector('#auto-reply-policy [type=submit]').click()");
+    await until("!document.querySelector('#auto-reply-policy [data-retired-note]')");
+    assert.deepEqual(await evaluate("fetch('/api/v1/assist/auto-reply').then(r=>r.json()).then(d=>[d.version,d.provider,d.retired??false])"),
+      [3, 'off', false]);
+    assert.equal(await evaluate("document.querySelector('#auto-reply-policy select[name=provider]').value"), 'off');
+
+    await evaluate("location.hash='#assist?view=transfer&lang=en'");
+    await until("!!document.querySelector('#escalation-policy [data-retired-note]') && document.querySelector('#escalation-policy [data-retired-note]').textContent.startsWith('External AI')");
+    assert.equal(await evaluate("document.querySelector('#escalation-policy [data-retired-note]').innerText"),
+      'External AI cannot be used for automatic transfers. Choose local rules or save Off.');
+    await evaluate("document.querySelector('#escalation-policy [type=submit]').click()");
+    await until("!document.querySelector('#escalation-policy [data-retired-note]')");
+    assert.deepEqual(await evaluate("fetch('/api/v1/assist/escalation').then(r=>r.json()).then(d=>[d.version,d.provider,d.retired??false])"),
+      [3, 'off', false]);
+    assert.equal(await evaluate("document.querySelector('#escalation-policy select[name=provider]').value"), 'off');
 
     await evaluate(`fetch('/api/v1/local/login',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({persona:'agent'})}).then(r=>r.status)`);

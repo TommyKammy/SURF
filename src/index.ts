@@ -103,7 +103,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   if (path.length===2 && collection==='assist' && id==='wrong-route' && method==='PUT') return wrongRoute(ctx);
   if (path.length===2 && collection==='assist' && id==='scope' && method==='PUT') return editScope(ctx);
   if (path.length===2 && collection==='reports' && id==='improvement' && method==='GET') return improvementReport(ctx);
-  if (path.length===2 && collection==='assist' && id==='mode') return assistMode(ctx, env);
+  if (path.length===2 && collection==='assist' && id==='mode') return assistMode(ctx);
   if (path.length===2 && collection==='reports' && id==='shadow' && method==='GET') return shadowReport(ctx,url);
   if (path.length === 2 && collection === 'reports' && id === 'assist-quality' && method === 'GET') {
     if (ctx.actor.role !== 'admin' || await auditorGrantFor(ctx.db, ctx.actor.id)) return forbidden();
@@ -122,10 +122,10 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     return autoReplyTrial(ctx, env);
   }
   if (path.length === 2 && collection === 'assist' && id === 'auto-reply') {
-    return autoReplySettings(ctx, env, url);
+    return autoReplySettings(ctx, url);
   }
   if (path.length === 2 && collection === 'assist' && id === 'escalation') {
-    return escalationSettings(ctx, env);
+    return escalationSettings(ctx);
   }
   if (collection === 'tickets' && action === 'copilot' && path.length === 3) {
     if (method !== 'GET') return missing();
@@ -138,7 +138,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
     }
     if (path.length === 4 && path[3] === 'knowledge') return knowledgeAssist(ctx, id, env);
     if (path.length === 4 && (path[3] === 'outcome' || path[3] === 'dialog') && method === 'POST') {
-      const result = path[3] === 'dialog' ? await recordDialogue(ctx,id,env) : await recordOutcome(ctx, id);
+      const result = path[3] === 'dialog' ? await recordDialogue(ctx,id) : await recordOutcome(ctx, id);
       return json({ ...result, ...await viewTicket(ctx, id, env) });
     }
     return assistRoute(ctx, id, env, path);

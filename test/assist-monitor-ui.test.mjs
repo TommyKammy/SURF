@@ -16,6 +16,10 @@ test('monitor shows simulated cost, records review and requires reapproval befor
   try {
     app=await start({...simulated,monitorDemo:true});
     const {api}=await seedMonitor(app);
+    await app.db.batch(Array.from({length:12},(_,i)=>app.db.prepare(`INSERT INTO assist_api_usage
+      (request_id,purpose,provider,model,started_at,success,input,cached,output,usd)
+      VALUES (?,?,?,?,?,1,900,100,120,?)`).bind('legacy-usage-'+i,'reply','openai','gpt-6.1-terra',
+      new Date().toISOString(),0.001405)));
     const {origin}=app.url;
     ({ cdp, chrome } = await launchChrome(profile));
     async function read(expression) {
@@ -75,7 +79,7 @@ test('monitor shows simulated cost, records review and requires reapproval befor
     assert.equal((await api('admin','assist/mode')).mode,'limited');
     const provider=await api('requester','assist/providers');
     assert.equal(provider.dialogue,true);
-    const {open,send}=dialogueClient(api,'openai',provider.limitedVersion);
+    const {open,send}=dialogueClient(api,provider.limitedVersion);
     const path=await open();
     await send(path,1,'TypeScript');
     await send(path,2,'TS2307');

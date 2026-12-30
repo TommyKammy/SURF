@@ -81,67 +81,6 @@ test('mode changes require the current version, persist once and never turn obse
   assert.equal(await app.db.prepare("SELECT count(*) n FROM operations WHERE action='automation.assist.mode'").first('n'),3);
 });
 
-test('external shadow requires separate consent, counts calls, and discards late results across mode changes', {timeout:30000},async t=>{
-  let calls=0,fail=false,block;
-  const app=await start({assist:{enabled:true,openai:'test-only'},outboundService:async request=>{
-    const args=await request.json();
-    const {articles,groups}=JSON.parse(args.messages[1].content);
-    calls++;
-    if (fail) return new Response(null,{status:503});
-    if (block) {block.started.resolve();await block.release.promise;}
-    const abstain=calls===4;
-    const advice={action:abstain?'clarify':groups.length?'escalate':'answer',
-      articleId:abstain?null:articles[0]?.id??null,groupId:groups[0]?.id??null,
-      draft:'Unsent draft',reason:'Unpublished reason'};
-    return Response.json({model:args.model,choices:[{finish_reason:'stop',message:{content:JSON.stringify(advice)}}]});
-  }});
-  t.after(()=>app.mf.dispose());
-  const {api}=await client(app);
-  const citation=await configure(api,'openai');
-  const consent={autoReply:'openai',autoEscalation:'openai',shadowVersion:2};
-  const create=async body=>(await api('requester','tickets',body)).targetId;
-  await settled(app.db,await create({...incident,shadowVersion:2,externalAssist:['openai']}));
-  assert.equal(calls,0);
-  const id=await create({...incident,...consent});
-  assert.equal((await settled(app.db,id)).reply,'shadow_answer');
-  assert.equal(calls,1);
-  await api('agent','tickets/'+id+'/replies',citation);
-  const row=(await api('admin',report+'?result=matched')).rows[0];
-  assert.equal(row.provider,'openai');
-  const transfer=await create({...route,...consent});
-  assert.equal((await settled(app.db,transfer)).routing,'shadow_transfer');
-  assert.equal((await api('requester','tickets/'+transfer)).ticket.group_id,'helpdesk');
-  assert.equal(calls,2);
-  fail=true;
-  await settled(app.db,await create({...incident,...consent}));
-  assert.equal((await api('admin',report)).counts.failed,1);
-  fail=false;
-  for (const sample of [incident,route]) {
-    block={started:Promise.withResolvers(),release:Promise.withResolvers()};
-    const pending=await create({...sample,...consent});
-    await block.started.promise;
-    try {
-      await api('agent','tickets/'+pending+'/replies',citation);
-    } finally {block.release.resolve();}
-    const job=await settled(app.db,pending);
-    assert.equal(sample===incident?job.reply:job.routing,'changed');
-    assert.equal((await api('requester','tickets/'+pending)).replies.length,1);
-  }
-  for (const [version,body] of [[2,{...incident,...consent}],[3,{...incident,autoReply:'openai'}]]) {
-    block={started:Promise.withResolvers(),release:Promise.withResolvers()};
-    const pending=await create(body);
-    await block.started.promise;
-    try {
-      await api('admin',mode,{version,mode:version===2?'normal':'shadow'},'PUT');
-      if (version===3) await api('admin',mode,{version:4,mode:'normal'},'PUT');
-    } finally {block.release.resolve();}
-    assert.equal((await settled(app.db,pending)).reply,'changed');
-    assert.equal((await api('requester','tickets/'+pending)).replies.length,0);
-  }
-  assert.equal((await api('admin',report)).counts.skipped,4);
-  assert.equal(calls,7);
-});
-
 test('a different revision or destination is a mismatch even when the action is the same',async t=>{
   const app=await start();
   t.after(()=>app.mf.dispose());

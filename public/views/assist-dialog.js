@@ -3,13 +3,11 @@ import { errorSlot } from './common.js';
 
 const copy = (ja,en) => isEnglish() ? en : ja;
 
-export function dialogueConsent(provider) {
-  const note = provider==='local' ? copy('外部AIには送信しません。','No external AI is used.')
-    : copy('回答も上記の外部AIによる判定に含めます。','Your answers are included in the external check described above.');
+export function dialogueConsent() {
   return `<div class="assist-consent" data-dialogue-consent hidden>
     <label class="check"><input type="checkbox" autocomplete="off" name="dialogue" value="yes" disabled aria-describedby="dialogue-note">
     ${copy('情報が足りない場合は追加質問を受け取る（任意）','Allow follow-up questions if needed (optional)')}</label>
-    <p class="muted" id="dialogue-note">${copy('チケット画面で30分以内に最大2問。回答と試した手順を担当者と共有します。','Up to two questions on the ticket within 30 minutes. Staff can see your answers and attempted steps.')} ${note}</p></div>`;
+    <p class="muted" id="dialogue-note">${copy('チケット画面で30分以内に最大2問。回答と試した手順を担当者と共有します。','Up to two questions on the ticket within 30 minutes. Staff can see your answers and attempted steps.')} ${copy('外部AIには送信しません。','No external AI is used.')}</p></div>`;
 }
 
 export function policyQuestionConsent() {
@@ -76,8 +74,7 @@ export function dialoguePanel(ticket,user) {
     ${d.state==='human' || outcome==='unresolved' ? `<p><strong>${copy('現在の担当','Current team')}</strong>　${e(ticket.group_name)}</p>` : ''}
     ${ask ? `<form id="assist-dialog" data-step="${d.step}">
       <label>${question}<input name="answer" maxlength="160" autocomplete="off" required aria-describedby="assist-safety"></label>
-      <small class="muted" id="assist-safety">${copy('個人情報やパスワードは入力しないでください。','Omit personal information and passwords.')}
-      ${d.provider==='local'?'':copy('回答は外部AIによる判定に使う場合があります。','External AI may check your answer.')}</small>
+      <small class="muted" id="assist-safety">${copy('個人情報やパスワードは入力しないでください。','Omit personal information and passwords.')}</small>
       <label>${copy('試した手順（記入すると有人対応へ）','Steps tried (enter to request human help)')}<input name="tried" maxlength="240" autocomplete="off"></label>
       ${errorSlot}
       <div class="assist-row" role="group"><button class="button primary" name="action" value="answer">${copy('回答を送る','Send answer')}</button>

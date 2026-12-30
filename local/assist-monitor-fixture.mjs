@@ -14,12 +14,12 @@ export const simulated = {
   },
 };
 
-export async function setupMonitor(app,provider='local',dialogue=false) {
+export async function setupMonitor(app,dialogue=false) {
   const {api,request}=await client(app);
-  const citation=await configure(api,provider);
+  const citation=await configure(api);
   const create=async (sample,version,shadow=false)=>{
     const {targetId:id}=await api('requester','tickets',{...sample,
-      ...(sample===route?(provider==='local'?{}:{autoEscalation:provider}):{autoReply:provider}),
+      ...(sample===route ? {} : {autoReply:'local'}),
       [shadow?'shadowVersion':'limitedVersion']:version});
     await settled(app.db,id);
     return id;
@@ -57,7 +57,7 @@ export async function setupMonitor(app,provider='local',dialogue=false) {
 }
 
 export async function seedMonitor(app) {
-  const setup=await setupMonitor(app,'openai');
+  const setup=await setupMonitor(app);
   const {create,move,respond,reopen,example,report}=setup;
   const transfers=[];
   for (let i=0;i<3;i++) transfers.push(await create(route,4));

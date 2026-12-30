@@ -5,7 +5,6 @@ import { localAdvice } from './assist-local.js';
 import { restrictedText } from './assist-reply-policy.js';
 import { draftEvidence } from './assist-search.js';
 import { choice, conflict, field, forbidden, integer, jsonInput, missing } from './http.js';
-import type { Env } from './identity.js';
 import { activeActor, commit, committed, replayed, staffTicket, statement, type Context } from './store.js';
 
 const active = `d.state='asking' AND j.dialogue=1 AND j.state='pending'
@@ -18,7 +17,7 @@ const links = `
 const joins = `JOIN assist_reply_jobs j ON j.ticket_id=t.id ${links}`;
 
 export const dialogueState = `CASE WHEN d.state='answered' THEN 'answered' WHEN ${active} THEN 'asking'
-  WHEN d.state='checking' AND ${dialogueWindow} AND ${untouched}
+  WHEN d.state='checking' AND ${dialogueWindow} AND ${untouched} AND ${dialogueScope}
     AND j.state IN ('pending','running') THEN 'checking' ELSE 'human' END`;
 
 // A timed-out or superseded question never appears actionable, even if
@@ -36,7 +35,7 @@ export const dialogueColumn = `(SELECT json_object(
 const gate = `SELECT 1 FROM tickets t JOIN users u ON ${activeActor} ${joins}
   WHERE t.id=? AND u.role='requester' AND u.id=t.requester_id AND t.version=? AND d.step=? AND ${active}`;
 
-export async function recordDialogue(ctx:Context, id:string, env:Env) {
+export async function recordDialogue(ctx:Context, id:string) {
   if (ctx.actor.role !== 'requester') return forbidden();
   const body = await jsonInput(ctx.request,['version','step','action','answer','tried']);
   const version = integer(body.version,1,2147483646);
@@ -50,15 +49,22 @@ export async function recordDialogue(ctx:Context, id:string, env:Env) {
   if (prior) return prior;
   const ticket = await statement(ctx,`SELECT t.id,t.requester_id,t.group_id,t.title,t.description,t.kind,
     t.priority,t.version,t.category,d.run_id AS run,d.step,d.question,j.dialogue,0 AS shadow,
-    j.provider AS reply_provider,p.articles AS approvals,r.provider,r.routes,
+    j.provider AS reply_provider,p.provider AS reply_policy_provider,p.articles AS approvals,
+    (SELECT provider FROM assist_reply_policies ORDER BY version DESC LIMIT 1) AS latest_reply_provider,
+    r.provider,r.routes,h.consent AS routing_consent,
     (SELECT answer FROM assist_dialog_turns WHERE ticket_id=t.id AND step=1) AS previous
     FROM tickets t JOIN users u ON ${activeActor} ${joins}
     JOIN assist_reply_policies p ON p.version=j.policy_version
-    LEFT JOIN assist_routing_jobs h ON h.run_id=d.run_id AND h.state='pending'
+    LEFT JOIN assist_routing_jobs h ON h.run_id=d.run_id AND h.state IN ('pending','running')
     LEFT JOIN assist_routing_policies r ON r.version=h.policy_version
     WHERE t.id=? AND t.requester_id=u.id`,ctx.actor.id,id)
-    .first<IntakeJob & {step:number;question:string;previous:string|null;approvals:string}>();
+    .first<IntakeJob & {step:number;question:string;previous:string|null;approvals:string;
+      reply_policy_provider:string;latest_reply_provider:string|null;routing_consent:string|null}>();
   if (!ticket) return missing();
+  const external = (value: string|null|undefined) => Boolean(value && value !== 'off' && value !== 'local');
+  if (ticket.reply_provider !== 'local' || external(ticket.reply_policy_provider) || external(ticket.latest_reply_provider)) {
+    return conflict();
+  }
   if (ticket.step!==step || ticket.version!==version) return conflict();
 
   const answers = [ticket.previous,answer].filter(Boolean).join('\n');
@@ -94,13 +100,11 @@ export async function recordDialogue(ctx:Context, id:string, env:Env) {
   if (result.replay || askAgain) return result;
 
   if (match) {
-    await replyAfterCreate(ctx.db,{...combined,providerInput:{title:ticket.title,
-      description:answers+'\n'+ticket.description}},env,local);
+    await replyAfterCreate(ctx.db,{...combined,reply_provider:ticket.reply_provider,approvals:ticket.approvals},local);
   } else if (!sourceConflict && !sensitive && ticket.provider==='local') {
-    // Never forward clarification text to a second provider.
-    await routeIntake(ctx.db,combined,env,{decision:'escalate',articles:[]});
+    await routeIntake(ctx.db,combined,{decision:'escalate',articles:[]});
   }
-  const now = new Date().toISOString();
+  const doneAt = new Date().toISOString();
   await ctx.db.batch([
     statement(ctx,`UPDATE assist_dialogs SET state='human',reason=coalesce(reason,'unconfirmed')
       WHERE run_id=? AND state='checking'`,ticket.run),
@@ -109,9 +113,9 @@ export async function recordDialogue(ctx:Context, id:string, env:Env) {
     statement(ctx,`UPDATE tickets SET updated_at=?,version=version+1 WHERE id=? AND version=1
       AND EXISTS(SELECT 1 FROM tickets t ${joins} WHERE t.id=tickets.id AND d.run_id=? AND d.state='human'
         AND j.policy_version=(SELECT max(version) FROM assist_reply_policies)
-        AND ${dialogueWindow} AND ${untouched})`,now,id,ticket.run),
+        AND ${dialogueWindow} AND ${untouched})`,doneAt,id,ticket.run),
     ...['assist_reply_jobs','assist_routing_jobs'].map(table=>statement(ctx,
-      `UPDATE ${table} SET state='kept',outcome='dialog_done',finished_at=? WHERE run_id=? AND state='pending'`,now,ticket.run)),
+      `UPDATE ${table} SET state='kept',outcome='dialog_done',finished_at=? WHERE run_id=? AND state IN ('pending','running')`,doneAt,ticket.run)),
   ]);
   return result;
 }

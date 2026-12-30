@@ -294,18 +294,10 @@ export function newTicketForm(intake = null, guided = false) {
 
 export function externalAssistConsent(providers = [], autoProvider = null, autoReplyProvider = null, shadow = null, limitedVersion = null, dialogue = false, policyQuestion = false, policyAutoReply = false, options = {}) {
   const names = { openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
-  const {
-    policyProviders = providers, knowledgeProviders = providers,
-    routingProviders = providers, replyProviders = providers,
-    shadowReplyProviders = providers, shadowRoutingProviders = providers,
-  } = options;
+  const { policyProviders = providers, knowledgeProviders = providers } = options;
   const ids = Object.keys(names).filter(id => providers.includes(id));
   const policyIds = Object.keys(names).filter(id => policyProviders.includes(id));
   const knowledgeIds = Object.keys(names).filter(id => knowledgeProviders.includes(id));
-  const routingIds = Object.keys(names).filter(id => routingProviders.includes(id));
-  const replyIds = Object.keys(names).filter(id => replyProviders.includes(id));
-  const shadowReplyIds = Object.keys(names).filter(id => shadowReplyProviders.includes(id));
-  const shadowRoutingIds = Object.keys(names).filter(id => shadowRoutingProviders.includes(id));
   const consent = (name, value, label, note) => `<div class="assist-consent">
     <label class="check"><input type="checkbox" name="${name}" value="${e(value)}" autocomplete="off" aria-describedby="${name}-note">
       ${e(label)}</label><p class="muted" id="${name}-note">${e(note)}</p></div>`;
@@ -313,34 +305,18 @@ export function externalAssistConsent(providers = [], autoProvider = null, autoR
   // none of these fields, and each checkbox starts unchecked.
   let html = '';
   if (limitedVersion) html = `<input type="hidden" name="limitedVersion" value="${e(limitedVersion)}">
-    <p class="muted">${e(t('AI の自動返信・転送は管理者が承認した範囲に限ります。'))}</p>`;
+    <p class="muted">${e(t('自動返信・自動転送は管理者が承認した範囲に限ります。'))}</p>`;
   if (shadow) {
     html = `<input type="hidden" name="shadowVersion" value="${e(shadow.version)}">
-      <p class="muted">${e(t('AI の判断と担当者の対応を比較します。AI は返信も転送もしません。'))}</p>`;
-    const disclosure = t('判定用にマスク処理した件名・詳細、カテゴリ、受付種別、公開記事の情報（抜粋・タイトル・ID・版）を送信します。転送判定には候補グループ名・ID も含みます。両方選んでも送信は1回までです。テストデータのみ入力してください。');
+      <p class="muted">${e(t('ローカル判定の判断と担当者の対応を比較します。ローカル判定は返信も転送もしません。'))}</p>`;
     if (shadow.reply === 'local') html += consent('autoReply', 'local', t('社内ルールで返信の可否を判定する（任意）'), t('外部AIに送信しません。'));
-    if (shadowReplyIds.includes(shadow.reply)) html += consent('autoReply', shadow.reply,
-      t('{provider} で返信の可否を判定する（任意）').replace('{provider}', names[shadow.reply]), disclosure);
-    if (shadowRoutingIds.includes(shadow.routing)) html += consent('autoEscalation', shadow.routing,
-      t('{provider} で転送先を判定する（任意）').replace('{provider}', names[shadow.routing]), disclosure);
   } else if (autoProvider === 'local') {
     html += `<p class="muted">${e(t('受付後、社内のルールで担当グループが自動で変わることがあります。'))}</p>`;
-  } else if (routingIds.includes(autoProvider)) {
-    html += consent('autoEscalation', autoProvider,
-      t('受付時の自動振り分けに {provider} を使う（任意）').replace('{provider}', names[autoProvider]),
-      t('このチケットの件名・詳細・カテゴリ・受付種別、公開記事の抜粋、担当候補のグループ名とIDを1回送信し、担当グループを変更する場合があります。振り分けだけでは自動返信しません。個人情報や機密情報は入力しないでください。'));
   }
-  if (!shadow && (autoReplyProvider === 'local' || replyIds.includes(autoReplyProvider))) {
-    const local = autoReplyProvider === 'local';
-    const label = local ? t('社内ルールによる自動返信を受け取る（任意）')
-      : t('{provider} の判定で自動返信を受け取る（任意）').replace('{provider}', names[autoReplyProvider]);
-    const notes = [t('対象の一般問い合わせ（P4・アカウント以外）で条件に合う公開記事がある場合のみ、その抜粋を出典付きで最大1回自動返信します。チケットは閉じず、解決しない場合はそのまま担当者が対応します。')];
-    if (!local) {
-      notes.push(t('判定のため、マスク処理した件名・詳細、カテゴリ、受付種別、記事の抜粋・タイトル・ID・版を外部AIに送信します。テストデータのみ入力してください。'));
-      if (routingIds.includes(autoProvider)) notes.push(t('自動振り分けと両方を選んでも、外部AIへの自動送信は合計1回までです。'));
-    }
-    html += consent('autoReply', autoReplyProvider, label, notes.join(' '));
-    if (!limitedVersion || dialogue) html += dialogueConsent(autoReplyProvider);
+  if (!shadow && autoReplyProvider === 'local') {
+    html += consent('autoReply', 'local', t('社内ルールによる自動返信を受け取る（任意）'),
+      t('対象の一般問い合わせ（P4・アカウント以外）で条件に合う公開記事がある場合のみ、その抜粋を出典付きで最大1回自動返信します。チケットは閉じず、解決しない場合はそのまま担当者が対応します。'));
+    if (!limitedVersion || dialogue) html += dialogueConsent();
   }
   if (policyAutoReply) html += consent('policyAutoReply','yes',t('規程の原文による自動返信を受け取る（任意）'),
     t('「その他」P4 の場所・期間の質問に、管理者が許可した条文と出典を1回だけ公開返信します。外部AIには送信せず、チケットは開いたままです。'));
@@ -349,11 +325,11 @@ export function externalAssistConsent(providers = [], autoProvider = null, autoR
     const providerNames = ids.map(id => names[id]).join(' / ');
     if (!shadow) html += consent('externalAssist', ids.join(','),
       t('担当者の回答案に外部AIを使う（任意）'),
-      t('担当者が回答案を作る際、件名・詳細・カテゴリ・受付種別・関連記事の抜粋・担当グループ名を {providers} に送信できます。個人情報や機密情報は入力しないでください。')
+      t('担当者が画面上で頼んだときだけ、回答案の作成に必要な件名・詳細・カテゴリ・受付種別・関連記事の抜粋・担当グループ名を {providers} に送信します。自動返信や自動転送では送信しません。個人情報や機密情報は入力しないでください。')
         .replace('{providers}', providerNames));
     if (!shadow && policyIds.length) html += `<div data-policy-consent hidden>${consent('policyAssist','1',
       t('規程の条文も外部AIで確認する（任意）'),
-      t('担当者が確認したときだけ、外部送信を許可された全社公開の規程から1条を {providers} に送信できます。')
+      t('担当者が確認したときだけ、外部送信を許可された全社公開の規程から1条を {providers} に送信できます。自動送信はしません。')
         .replace('{providers}',policyIds.map(id => names[id]).join(' / ')))}</div>`;
   }
   if (knowledgeIds.length) html += consent('knowledgeAssist', knowledgeIds.join(','),

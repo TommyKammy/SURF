@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
-import { incident, route, settled } from '../local/assist-shadow-fixture.mjs';
+import { client, incident, route, settled } from '../local/assist-shadow-fixture.mjs';
+import { approveAssist } from '../local/assist-approval.mjs';
 import { simulated, setupMonitor, seedMonitor } from '../local/assist-monitor-fixture.mjs';
 
 const review='assist/review-stop';
@@ -18,6 +19,9 @@ async function worker(t,options={}) {
 test('automatic stop excludes unanswered tickets, requires admin review plus fresh approval and retains the audit record',async t=>{
   const app=await worker(t,simulated);
   const {api,request,report:read,approve,answer,create}=await seedMonitor(app);
+  await app.db.prepare(`INSERT INTO assist_api_usage(request_id,purpose,provider,model,started_at,success,input,cached,output,usd)
+    VALUES ('legacy-01','reply','openai','gpt-6.1-terra',?,1,1000,200,200,0.00181)`)
+    .bind(new Date().toISOString()).run();
   const d=await read();
   assert.equal(d.version,5);
   assert.equal(d.mode,'shadow');
@@ -29,10 +33,11 @@ test('automatic stop excludes unanswered tickets, requires admin review plus fre
   const moved=d.stats.find(s=>s.action==='transfer');
   assert.deepEqual([reply.total,reply.responded,reply.resolved,reply.reopened,reply.unresolved],[6,5,3,1,2]);
   assert.deepEqual([moved.total,moved.rerouted,moved.wrong],[3,1,0]);
-  assert.equal(d.reserved,12);
-  assert.equal(d.usage[0].calls,12);
-  assert.equal(d.usage[0].cached,1200);
-  assert.ok(Math.abs(d.usage[0].usd-0.01686)<1e-10);
+  assert.equal(d.reserved,0);
+  assert.equal(d.usage.length,1);
+  assert.equal(d.usage[0].calls,1);
+  assert.equal(d.usage[0].cached,200);
+  assert.ok(Math.abs(d.usage[0].usd-0.00181)<1e-10);
   assert.ok(!JSON.stringify(d).includes(incident.description));
   for (const who of ['requester','agent']) {
     assert.equal((await request(who,report)).status,403);
@@ -116,32 +121,21 @@ test('manual group changes count once, separately from confirmed mistakes, inclu
   assert.equal((await read()).stats[0].wrong,1);
 });
 
-test('one confirmed wrong team stops immediately and an in-flight external result cannot post afterwards',{timeout:30000},async t=>{
-  const started=Promise.withResolvers(),release=Promise.withResolvers();
-  let block=false;
-  const app=await worker(t,{...simulated,outboundService:async request=>{
-    if (block) {started.resolve();await release.promise;}
-    return simulated.outboundService(request);
-  }});
-  const {create,api,request,report:read}=await setupMonitor(app,'opencode-go');
+test('one confirmed wrong team stops immediately and blocks new limited actions',{timeout:30000},async t=>{
+  const app=await worker(t,simulated);
+  const {create,api,request,report:read}=await setupMonitor(app);
   const ticketId=await create(route,4);
-  block=true;
-  const {targetId:id}=await api('requester','tickets',{...incident,limitedVersion:4,autoReply:'opencode-go'});
-  await started.promise;
-  try {
-    assert.equal((await request('admin',wrong,{version:4,ticketId:id},put)).status,409);
-    const responses=await Promise.all([1,2].map(()=>request('admin',wrong,{version:4,ticketId},put)));
-    assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
-  } finally { release.resolve(); }
+  const {targetId:id}=await api('requester','tickets',{...incident,limitedVersion:4,autoReply:'local'});
   await settled(app.db,id);
-  assert.equal((await api('requester','tickets/'+id)).replies.length,0);
+  assert.equal((await request('admin',wrong,{version:4,ticketId:id},put)).status,409);
+  const responses=await Promise.all([1,2].map(()=>request('admin',wrong,{version:4,ticketId},put)));
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
   const after=await read();
   assert.equal(after.mode,'shadow');
   assert.equal(after.stops.length,1);
   assert.equal(after.stops[0].reason,'wrong');
-  assert.equal(after.usage[0].calls,4);
-  assert.equal(after.usage[0].provider,'opencode-go');
-  assert.equal((await request('requester','tickets',{...incident,limitedVersion:4,autoReply:'opencode-go'})).status,409);
+  assert.equal(after.stops[0].affected,1);
+  assert.equal((await request('requester','tickets',{...incident,limitedVersion:4,autoReply:'local'})).status,409);
 });
 
 test('metering separates unknown usage, failures, and actual calls without logging provider text',async t=>{
@@ -154,14 +148,27 @@ test('metering separates unknown usage, failures, and actual calls without loggi
     body.usage={prompt_tokens:10,completion_tokens:3,prompt_cache_hit_tokens:500};
     return Response.json(body);
   }});
-  const {create,report:read}=await setupMonitor(app,'openai');
+  const {api}=await client(app);
+  await api('admin','articles',{
+    title:route.title.replace('BuildRunner','TypeScript'), body:'手順を実行します。', category:'IT/開発',
+    visibility:'company', publication:'publish',
+  });
+  await approveAssist(api,'openai',['draft']);
+  const wait=id=>app.db.prepare(`SELECT 1 FROM ticket_assist_runs WHERE ticket_id=? AND state<>'pending'`).bind(id).first();
+  const draft=async patch=>{
+    const {targetId:id}=await api('requester','tickets',{...incident,...patch,externalAssist:['openai']});
+    for(let n=0;n<200&&!await wait(id);n++) await new Promise(r=>setTimeout(r,20));
+    await api('agent','tickets/'+id+'/assist',{provider:'openai'});
+  };
+  mode='normal';
+  await draft({});
   mode='invalid';
-  await create(incident,4);
+  await draft({title:'TypeScript の確認'});
   mode='fail';
-  await create(route,4);
-  const {usage,reserved}=await read();
-  assert.equal(reserved,4);
-  assert.deepEqual([usage[0].calls,usage[0].failed,usage[0].unknown,usage[0].input,usage[0].output],[4,1,2,1800,240]);
+  await draft({title:'TypeScript の失敗'});
+  const {usage,reserved}=await api('admin','reports/monitor');
+  assert.equal(reserved,3);
+  assert.deepEqual([usage[0].calls,usage[0].failed,usage[0].unknown,usage[0].input,usage[0].output],[3,1,2,900,120]);
   const ledger=JSON.stringify((await app.db.prepare('SELECT * FROM assist_api_usage').all()).results);
   for (const secret of ['diagnostic','simulated-only',incident.title,'Synthetic suggestion']) assert.ok(!ledger.includes(secret));
 });

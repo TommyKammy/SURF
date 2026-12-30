@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client, settled } from '../local/assist-shadow-fixture.mjs';
-import { approveAssist } from '../local/assist-approval.mjs';
 import { publishPolicy } from '../local/assist-regulations-fixture.mjs';
 
 async function setup(t) {
@@ -28,7 +27,6 @@ async function publishArticle(api, fields = {}) {
 }
 
 async function configure(api, provider, articles) {
-  if (provider !== 'local' && provider !== 'off') await approveAssist(api, provider, ['reply']);
   const { version } = await api('admin', 'assist/auto-reply');
   return api('admin', 'assist/auto-reply', { version, provider, articles }, 'PUT');
 }
@@ -60,7 +58,7 @@ test('trial API enforces admin authorization, company intake, input validation, 
   assert.equal(result.reason, 'matched');
   assert.deepEqual(result.article, { id: articleId, version: 1, title: 'TypeScript の初回ビルドで TS2307 が出る場合' });
   assert.match(result.excerpt, /npm ci/);
-  assert.equal(result.externalCheck, false);
+  assert.equal('externalCheck' in result, false);
   assert.ok(Array.isArray(result.notes));
   assert.ok(result.notes.includes('consent_required'));
   assert.ok(result.notes.includes('department_scope'));
@@ -272,13 +270,16 @@ test('trial matches actual ticket reply outcomes and distinguishes stable reason
     VALUES (?,?,?,?,?)`).bind(stoppedId, 1, policyRow.id, 'removed', new Date().toISOString()).run();
   await compare({ title: 'TypeScript TS2307', description: '手順を教えてください。' }, [main], 'policy_stopped', [mainId, stoppedId]);
 
-  // External configured method only sets externalCheck and still calls nothing.
-  await configure(api, 'openai', [main]);
+  // A stored external method is treated as off and still calls nothing.
+  const current = await api('admin', 'assist/auto-reply');
+  await db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at) VALUES (?,?,?,?)`)
+    .bind(current.version + 1, 'openai', JSON.stringify([main]), new Date().toISOString()).run();
   const before = calls();
   const external = await (await request('admin', 'assist/auto-reply-trial', payload([main]), 'POST')).json();
-  assert.equal(external.externalCheck, true);
+  assert.equal('externalCheck' in external, false);
   assert.deepEqual(calls(), before);
-  assert.ok(external.notes.includes('external_check'));
+  assert.ok(external.notes.includes('provider_off'));
+  assert.ok(!external.notes.includes('external_check'));
   assert.ok(external.notes.includes('embeddings_skipped'));
 
   // In Observe only the production run skips policy matching, so mark the difference.

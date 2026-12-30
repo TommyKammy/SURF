@@ -5,10 +5,10 @@ import { setupDialogue,vague } from '../local/assist-dialog-fixture.mjs';
 import { incident,settled } from '../local/assist-shadow-fixture.mjs';
 import { simulated } from '../local/assist-monitor-fixture.mjs';
 
-async function worker(t,provider='local',options={}) {
+async function worker(t,options={}) {
   const app=await start(options);
   t.after(()=>app.mf.dispose());
-  return {...await setupDialogue(app,provider),db:app.db};
+  return {...await setupDialogue(app),db:app.db};
 }
 
 test('two clarifications select one approved version, preserve SLA and route unresolved using the dialogue',async t=>{
@@ -90,38 +90,6 @@ test('attempts transfer by an eligible route, ambiguity stops after two question
   assert.ok(!JSON.stringify(row).includes('synthetic-only'));
 });
 
-for (const provider of ['openai','opencode-go']) test(provider+' only confirms a complete citation once, with clarification context',async t=>{
-  const calls=[];
-  const {open,send}=await worker(t,provider,{...simulated,outboundService:async req=>{
-    calls.push(JSON.parse((await req.clone().json()).messages[1].content));
-    return simulated.outboundService(req);
-  }});
-  const path=await open();
-  await send(path,1,'TypeScript');
-  assert.equal(calls.length,0);
-  const result=await send(path,2,'TS2307');
-  assert.equal(calls.length,1);
-  assert.match(calls[0].description,/TypeScript[\s\S]*TS2307/);
-  assert.equal(result.ticket.assist_dialog.state,'answered');
-  assert.match(result.replies[0].body,/npm ci/);
-  const other=await open();
-  await send(other,1,'TypeScript TS2307',{tried:'npm ci'});
-  assert.equal(calls.length,1);
-});
-
-test('a staff reply while the simulated provider is checking blocks publication',async t=>{
-  let intervene;
-  const {api,open,send}=await worker(t,'openai',{...simulated,outboundService:async req=>{
-    await intervene();
-    return simulated.outboundService(req);
-  }});
-  const path=await open({title:'TypeScript で困っています'});
-  intervene=()=>api('agent',path+'/replies',{body:'確認中です。',visibility:'public'});
-  const result=await send(path,1,'TS2307');
-  assert.equal(result.ticket.assist_dialog.state,'human');
-  assert.deepEqual(result.replies.map(r=>r.body),['確認中です。']);
-});
-
 test('a replacement publication cannot inherit approval, and a revised policy cancels old turns',async t=>{
   const {api,send,open,id,request}=await worker(t);
   const path=await open({title:'TypeScript が動きません'});
@@ -174,6 +142,29 @@ test('a dialogue left at the desk notifies staff without repeating assignment no
   assert.ok(results.every(m=>m.aggregate_id===ticket.id && m.recipient_user_id!=='requester'));
   assert.doesNotMatch(JSON.stringify(results),/非公開の補足|BuildRunner|作業中/);
   assert.equal(await db.prepare('SELECT first_response_at FROM ticket_sla WHERE ticket_id=?').bind(ticket.id).first('first_response_at'),null);
+});
+
+test('stale, wrong-step and forbidden dialogue requests leave every dialog record unchanged',async t=>{
+  const {open,request,db}=await worker(t);
+  const path=await open();
+  const id=path.slice('tickets/'.length);
+  const snapshot=async()=>JSON.stringify((await db.batch([
+    db.prepare('SELECT * FROM assist_dialogs WHERE ticket_id=?').bind(id),
+    db.prepare('SELECT * FROM assist_dialog_turns WHERE ticket_id=? ORDER BY step').bind(id),
+    db.prepare('SELECT * FROM assist_reply_jobs WHERE ticket_id=?').bind(id),
+    db.prepare('SELECT * FROM assist_routing_jobs WHERE ticket_id=?').bind(id),
+    db.prepare('SELECT * FROM tickets WHERE id=?').bind(id),
+    db.prepare('SELECT count(*) n FROM operations'),
+  ])).map(result=>result.results));
+  const before=await snapshot();
+  for(const [who,body,status] of [
+    ['requester',{version:2,step:1,action:'answer',answer:'TypeScript'},409],
+    ['requester',{version:1,step:2,action:'answer',answer:'TypeScript'},409],
+    ['agent',{version:1,step:1,action:'answer',answer:'TypeScript'},403],
+  ]){
+    assert.equal((await request(who,path+'/assist/dialog',body)).status,status);
+    assert.equal(await snapshot(),before);
+  }
 });
 
 test('human notices follow current ownership and the recipient’s channels and language',async t=>{

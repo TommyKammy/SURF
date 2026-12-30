@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client } from '../local/assist-shadow-fixture.mjs';
-import { approveAssist } from '../local/assist-approval.mjs';
 import { publishPolicy, inquiry as policyInquiry } from '../local/assist-regulations-fixture.mjs';
 import { autoReplyTemplate } from '../public/views/knowledge.js';
 import { replyCopyFor } from '../public/views/auto-reply.js';
@@ -197,19 +196,18 @@ test('trial with no articles returns up to three suggestions without writes, ext
   });
   assert.equal(policyText.reason, 'policy_review');
 
-  // An external provider is only annotated; the no-articles path still calls nothing.
-  await approveAssist(api, 'openai', ['reply']);
+  // A stored external method is treated as off; the no-articles path still calls nothing.
   const currentPolicy = await api('admin', 'assist/auto-reply');
-  await api('admin', 'assist/auto-reply', {
-    version: currentPolicy.version, provider: 'openai',
-    articles: [{ id: readyId, version: 1, keyword: 'sugready' }],
-  }, 'PUT');
+  await db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at) VALUES (?,?,?,?)`)
+    .bind(currentPolicy.version + 1, 'openai',
+      JSON.stringify([{ id: readyId, version: 1, keyword: 'sugready' }]), new Date().toISOString()).run();
 
   // Read-only and external-call free for the whole no-articles path.
   const before = await snapshot(db);
   const beforeCalls = calls();
   const externalSuggest = await bodyFor('SugReady Alpha');
-  assert.ok(externalSuggest.notes.includes('external_check'));
+  assert.ok(externalSuggest.notes.includes('provider_off'));
+  assert.ok(!externalSuggest.notes.includes('external_check'));
   for (const title of ['SugReady Alpha', 'SugNotReady', 'SugUnusable Gamma', 'SugDept Hidden']) {
     await bodyFor(title);
   }

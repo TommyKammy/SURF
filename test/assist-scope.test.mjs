@@ -119,41 +119,6 @@ test('parallel approvals serialize and a new policy invalidates an old grant eve
   assert.equal((await api('admin',report)).grants.length,0);
 });
 
-test('unapproved articles never reach the provider and revocation cancels an in-flight reply', {timeout:30000},async t=>{
-  let calls=0;
-  const started=Promise.withResolvers(),release=Promise.withResolvers();
-  const app=await start({assist:{enabled:true,openai:'test-only'},outboundService:async request=>{
-    const args=await request.json();
-    const input=JSON.parse(args.messages[1].content);
-    calls++;
-    if (calls===2) {started.resolve();await release.promise;}
-    const advice={action:'answer',articleId:input.articles[0]?.id,groupId:null,draft:'test',reason:'test'};
-    return Response.json({model:args.model,choices:[{finish_reason:'stop',message:{content:JSON.stringify(advice)}}]});
-  }});
-  t.after(()=>app.mf.dispose());
-  const {api}=await client(app);
-  const citation=await configure(api,'openai');
-  const {targetId:other}=await api('admin','articles',{title:'複合機で両面印刷するには',category:'IT/印刷',visibility:'company',
-    publication:'publish',body:'印刷画面で両面印刷を選択してください。'});
-  await api('admin','assist/auto-reply',{version:2,provider:'openai',articles:[
-    {id:citation.articleId,version:1,keyword:'TypeScript'},{id:other,version:1,keyword:'複合機'}]},'PUT');
-  const printer={...incident,title:'複合機の両面印刷',description:'片面印刷から切り替える方法を教えてください。',autoReply:'openai'};
-  const control=await create(app,api,{...printer,shadowVersion:2});
-  assert.equal(control.job.reply,'shadow_answer');
-  calls=0;
-  const first=await create(app,api,{...incident,shadowVersion:2,autoReply:'openai'});
-  await api('agent','tickets/'+first.id+'/replies',citation);
-  await api('admin',scope,grant(2,first.id),'PUT');
-  assert.equal((await create(app,api,{...printer,limitedVersion:3})).replies.length,0);
-  assert.equal(calls,1);
-  const {targetId:id}=await api('requester','tickets',{...incident,autoReply:'openai',limitedVersion:3});
-  await started.promise;
-  try {await api('admin',scope,grant(3,first.id,'revoke'),'PUT');} finally {release.resolve();}
-  await settled(app.db,id);
-  assert.equal((await api('requester','tickets/'+id)).replies.length,0);
-  assert.equal(calls,2);
-});
-
 test('a team approval does not enable another route under that policy or automatic follow-up transfers',async t=>{
   const app=await start();
   t.after(()=>app.mf.dispose());
