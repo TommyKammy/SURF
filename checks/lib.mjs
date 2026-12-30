@@ -44,18 +44,88 @@ export function readJsonc(text) {
   return value(parseSync("config.ts", `(${text}\n)`).program.body[0].expression);
 }
 
+const walkCache = new WeakMap();
+function collectNodes(root, parent, out, byType) {
+  if (!root || typeof root !== "object") return;
+  if (Array.isArray(root)) {
+    for (let i = 0; i < root.length; i += 1) collectNodes(root[i], parent, out, byType);
+    return;
+  }
+  if (typeof root.type !== "string") return;
+  const entry = { node: root, parent };
+  out.push(entry);
+  const bucket = byType.get(root.type);
+  if (bucket) bucket.push(entry);
+  else byType.set(root.type, [entry]);
+  for (const key in root) {
+    if (key === "loc" || key === "range") continue;
+    const child = root[key];
+    if (child && typeof child === "object") collectNodes(child, root, out, byType);
+  }
+}
+function cachedWalk(node) {
+  let cache = walkCache.get(node);
+  if (!cache) {
+    const items = [];
+    const byType = new Map();
+    collectNodes(node, null, items, byType);
+    cache = { items, byType };
+    walkCache.set(node, cache);
+  }
+  return cache;
+}
+
 /** Walk a syntax tree, passing the closest parent node. */
 export function walk(node, visit, parent = null) {
   if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) { for (const child of node) walk(child, visit, parent); return; }
+  if (parent === null) {
+    const items = cachedWalk(node).items;
+    for (let i = 0; i < items.length; i += 1) visit(items[i].node, items[i].parent);
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const child of node) walk(child, visit, parent);
+    return;
+  }
   if (typeof node.type === "string") visit(node, parent);
-  for (const [key, child] of Object.entries(node)) {
-    if (key !== "loc" && key !== "range") walk(child, visit, node);
+  for (const key in node) {
+    if (key === "loc" || key === "range") continue;
+    const child = node[key];
+    if (child && typeof child === "object") walk(child, visit, node);
+  }
+}
+
+/** Walk only nodes whose type is in the list, still passing each parent. */
+export function walkTypes(node, types, visit) {
+  if (!node || typeof node !== "object") return;
+  const cache = cachedWalk(node);
+  for (const type of types) {
+    const bucket = cache.byType.get(type);
+    if (!bucket) continue;
+    for (let i = 0; i < bucket.length; i += 1) visit(bucket[i].node, bucket[i].parent);
   }
 }
 
 export function nodeSource(text, node) {
   return text.slice(node.start, node.end);
+}
+
+/** Return a 1-based line number lookup for offsets in text. */
+export function lineLookup(text) {
+  const starts = [0];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text.charCodeAt(index) === 10) starts.push(index + 1);
+  }
+  return (offset) => {
+    let low = 0, high = starts.length - 1;
+    const target = Math.max(0, Number(offset) || 0);
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (starts[mid] <= target) low = mid;
+      else high = mid - 1;
+    }
+    return low + 1;
+  };
 }
 
 /** The constant prefix of a literal, template or `+` concatenation. Unknown parts become `?`. */

@@ -2,22 +2,42 @@
 export default {
   connections: {
     // Files allowed to use a non-Cloudflare database driver. package.json may not list these drivers.
+    // A path ending in "/" covers every file under that folder.
     driverUses: [
       {
         path: "local/first-admin.mjs",
         module: "node:sqlite",
-        reason: "本番用データの最初の管理者を計画・適用する保守コマンド。対象の保存先と照合するため、手元の作業コピーを node:sqlite で直接読む",
+        reason: "本番用データの最初の管理者を計画・適用する保守コマンド。保存先の SQLite ファイルを直接ロックして確認し、写しで予行してから本体を更新する",
       },
       {
         path: "local/summary-transfer.mjs",
         module: "node:sqlite",
         reason: "集計結果の送受信履歴を、業務用 D1 とは別の history.sqlite に記録する専用ツール",
       },
+      {
+        path: "test/",
+        module: "node:sqlite",
+        reason: "既存の D1 互換試験とマイグレーション試験が、作業用の SQLite ファイルを直接作って確かめるため",
+      },
+    ],
+    // Direct dependencies of both package.json files with their classification and reason.
+    dependencies: [
+      { package: "package.json", name: "@draflow/rules", classification: "DBにつながらない", reason: "ドラフト編集のルール検証に使う同梱物で、DB に接続しない" },
+      { package: "package.json", name: "@cloudflare/workers-types", classification: "DBにつながらない", reason: "Workers の型定義だけで、実行時コードを含まない" },
+      { package: "package.json", name: "@modelcontextprotocol/sdk", classification: "DBにつながらない", reason: "MCP のプロトコル実装で、SURF の DB には接続しない" },
+      { package: "package.json", name: "esbuild", classification: "DBにつながらない", reason: "画面用バンドルのビルド道具で、DB に接続しない" },
+      { package: "package.json", name: "miniflare", classification: "手元のD1・R2の模擬", reason: "手元の Worker と D1・R2 の模擬を動かす開発用の道具" },
+      { package: "package.json", name: "oxc-parser", classification: "DBにつながらない", reason: "検査でソースの構文木を読むだけで、DB に接続しない" },
+      { package: "package.json", name: "secretlint", classification: "DBにつながらない", reason: "検査で秘密を探すだけで、DB に接続しない" },
+      { package: "package.json", name: "typescript", classification: "DBにつながらない", reason: "型検査の道具で、DB に接続しない" },
+      { package: "local/policy-ocr/package.json", name: "@fontsource/noto-sans-jp", classification: "DBにつながらない", reason: "OCR の画面で使う書体ファイル" },
+      { package: "local/policy-ocr/package.json", name: "@tesseract.js-data/eng", classification: "DBにつながらない", reason: "OCR の英語学習データ" },
+      { package: "local/policy-ocr/package.json", name: "@tesseract.js-data/jpn", classification: "DBにつながらない", reason: "OCR の日本語学習データ" },
+      { package: "local/policy-ocr/package.json", name: "pdfjs-dist", classification: "DBにつながらない", reason: "OCR の補助で PDF を画面に描く部品" },
+      { package: "local/policy-ocr/package.json", name: "tesseract.js", classification: "DBにつながらない", reason: "OCR の補助で文字を認識する部品" },
     ],
     // Database connection URLs allowed in code or package.json. None are needed.
     urls: [],
-    // Host values allowed when a database driver is constructed directly. None are needed.
-    hosts: [],
     // Wrangler commands allowed to use the remote flag. None are needed.
     remoteCommands: [],
     // Wrangler configuration files allowed in the repository. None are needed.
@@ -35,7 +55,41 @@ export default {
           path: "local/backup-snapshot.mjs",
           reason: "バックアップ・復元の作業コピーを検査する Miniflare を作る。D1 は DB、R2 は ATTACHMENTS だけを使う",
         },
+        {
+          path: "test/attachments.test.mjs",
+          reason: "添付ファイルの試験で作業用の Miniflare を作る。D1 は DB、R2 は ATTACHMENTS だけを使う",
+        },
+        {
+          path: "test/cookies.test.mjs",
+          reason: "Cookie の試験で作業用の Miniflare を作る。D1 は DB、R2 は ATTACHMENTS だけを使う",
+        },
+        {
+          path: "test/environment.test.mjs",
+          reason: "起動環境の試験で作業用の Miniflare を作る。D1 は DB、R2 は ATTACHMENTS だけを使う",
+        },
+        {
+          path: "test/external-contract.test.mjs",
+          reason: "外部 API の試験で作業用の Miniflare を作る。D1・R2 のバインディングは宣言しない",
+        },
+        {
+          path: "test/restore-access.test.mjs",
+          reason: "復元後の権限の試験で作業用の Miniflare を作る。D1 は DB、R2 は ATTACHMENTS だけを使う",
+        },
+        {
+          path: "test/sla-cursor-isolation.test.mjs",
+          reason: "SLA の試験で作業用の Miniflare を作る。D1 は DB だけを使う",
+        },
+        {
+          path: "test/sla-queue-coverage.test.mjs",
+          reason: "SLA キューの試験で作業用の Miniflare を作る。D1 は DB だけを使う",
+        },
+        {
+          path: "test/ticket-sla.test.mjs",
+          reason: "チケット SLA の試験で作業用の Miniflare を作る。D1 は DB だけを使う",
+        },
       ],
+      // Files where Miniflare options cannot be resolved statically, with a reason. None are needed.
+      optionExceptions: [],
     },
   },
 
@@ -69,6 +123,8 @@ export default {
         writeTables: ["surf_scheduled_runs"],
       },
     ],
+    // Table-limited files where a prepare() SQL argument cannot be resolved statically, with a reason.
+    limitedPrepareExceptions: [],
     // Business files allowed to contain update SQL or write R2 objects.
     businessWriters: [
       { path: "src/absences.ts", reason: "不在と当番の業務処理" },
@@ -184,7 +240,22 @@ export default {
     {
       path: "local/assist-demo.mjs",
       kind: "合成データ・デモ",
-      reason: "合成データ・デモ: start() を persist なしで呼んで一時メモリの DB を作り、固定の合成グループ・記事だけを入れる",
+      reason: "合成データ・デモ: start() を persist なしで呼んで一時メモリの DB を作り、固定の合成グループ・所属・カテゴリの振り分け・記事だけを入れ、自動移管・自動返信の設定や確認は HTTP で行う",
+    },
+    {
+      path: "local/assist-gaps-fixture.mjs",
+      kind: "読むだけ",
+      reason: "読むだけ: デモの app を引数で受け取り、assist-shadow-fixture の settled が app.db の ticket_assist_runs を SELECT するだけ。チケットや返信は HTTP で作る",
+    },
+    {
+      path: "local/assist-improvement-fixture.mjs",
+      kind: "読むだけ",
+      reason: "読むだけ: デモの app を引数で受け取り、assist-shadow-fixture の settled が app.db の ticket_assist_runs を SELECT するだけ。チケットや返信は HTTP で作る",
+    },
+    {
+      path: "local/assist-monitor-fixture.mjs",
+      kind: "読むだけ",
+      reason: "読むだけ: デモの app を引数で受け取り、settled が app.db の ticket_assist_runs を SELECT するだけ。監視の記録・返信・割り当ては HTTP で操作する",
     },
     {
       path: "local/assist-quality-run.mjs",
@@ -229,22 +300,22 @@ export default {
     {
       path: "local/company-vault.mjs",
       kind: "保守",
-      reason: "保守: seal と preserveAudit は manifest と暗号化控えの SHA-256 を作成・記録し、verifyAuditCopy は HMAC を検証して拒否する。recover は restoreBackup の新しい保存先だけに書き、applyAuditAccess は actor と --confirm の計画 SHA-256 を operations に記録する",
+      reason: "保守: seal と preserveAudit は manifest と暗号化控えの SHA-256 を作成・記録し、verifyAuditCopy は HMAC を検証して拒否する。recover は restoreBackup の新しい保存先だけに書き、復元先のセッションと会社の実行番号を消す。applyAuditAccess は --confirm の計画 SHA-256 が一致する時だけ復元先の権限・保留・監査記録を更新し、actor を operations に記録する",
     },
     {
       path: "local/company.mjs",
       kind: "DBの構造の変更",
-      reason: "upgradeCompany は ALTER VIEW/TRIGGER を作成し、checkCompany は空の DB/R2 にだけ会社の表と印を作る。既存の会社や印が一致しなければ拒否する",
+      reason: "upgradeCompany は report の表・索引・VIEW・TRIGGER を追加・作成し、checkCompany は空の DB/R2 にだけ会社の表と印を作る。既存の会社や印が一致しなければ拒否する",
     },
     {
       path: "local/contractor-demo.mjs",
       kind: "合成データ・デモ",
-      reason: "合成データ・デモ: start({persist:false, company:{mode:'demo'}}) の一時メモリで、合成の委託者 ID 発行フォームだけを公開・確認する",
+      reason: "合成データ・デモ: start({persist:false, company:{mode:'demo'}}) の一時メモリで、合成の通知設定・カタログ設定・委託者フォームを入れ、任意で合成資産と通知の受信設定を追加し、合成のセッションや管理者向けの割り当てを消して一時的な確認だけを行う",
     },
     {
       path: "local/first-admin.mjs",
       kind: "保守",
-      reason: "保守: applyFirstAdmin は --confirm の計画 SHA-256 が一致しなければ拒否し、operations と operation_notes に実行者・承認者・理由を記録する。保留中・バックアップ・未適用マイグレーション・ロック中は拒否する",
+      reason: "保守: assertStorageReady が写しを作る前に実際の保存先の SQLite ファイルを排他ロックで開き、ロック中や破損なら拒否する。applyFirstAdmin は --confirm の計画 SHA-256 が一致しなければ拒否し、operations と operation_notes に実行者・承認者・理由を記録する",
     },
     {
       path: "local/fixtures.mjs",
@@ -275,6 +346,11 @@ export default {
       path: "local/policy-question.mjs",
       kind: "合成データ・デモ",
       reason: "合成データ・デモ: start() を persist なしで呼び、固定の規程確認ケースだけを一時メモリの DB で評価する",
+    },
+    {
+      path: "local/policy-reply-fixture.mjs",
+      kind: "読むだけ",
+      reason: "読むだけ: デモの app を引数で受け取り、settled が app.db の ticket_assist_runs を SELECT するだけ。規程・記事・チケットの準備は HTTP で行う",
     },
     {
       path: "local/policy-rag-run.mjs",
@@ -338,6 +414,13 @@ export default {
     ],
     // Local-only database URLs that may appear during local checks.
     localUrls: [],
+    // Key prefixes issued and verified by src/ and local/.
+    keyPrefixes: [
+      { prefix: "surf_job_v1_", reason: "定時の処理の鍵" },
+      { prefix: "surf_mon_v1_", reason: "監視の鍵" },
+      { prefix: "surf_ext_v1_", reason: "外部クライアントの鍵" },
+      { prefix: "surf_view_v1_", reason: "本人確認の対象者の鍵" },
+    ],
   },
 
   dependencies: {
