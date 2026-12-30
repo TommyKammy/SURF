@@ -12,10 +12,11 @@ const dialogue=process.argv[2]==='--dialogue';
 const args=process.argv.slice(dialogue?3:2);
 const live=args[0]==='--live';
 if (args.length !== Number(live)) throw Error('Usage: npm run assist:quality [-- --dialogue] [-- --live]');
+if (live && dialogue) throw Error('Dialogue evaluation uses local rules only');
 const config = live ? assistConfig() : null;
 if (live && (!config.openai || !config['opencode-go'])) throw Error('Both trial keys are required');
 function transport(provider) {
-  let remaining=6;
+  let remaining=18;
   return async (request, body) => {
     if (request.url!==endpoints[provider] || request.method!=='POST' || remaining--<=0) {
       return new Response(null,{status:403});
@@ -29,7 +30,7 @@ if (dialogue) {
   report.baseline=(await evaluate('local',undefined,'direct')).summary;
   console.log(JSON.stringify({baseline:report.baseline}));
 }
-for (const provider of live ? ['local','openai','opencode-go'] : ['local']) {
+for (const provider of live && !dialogue ? ['local','openai','opencode-go'] : ['local']) {
   const run=await evaluate(provider,provider==='local' ? undefined : transport(provider),dialogue?'dialogue':'intake');
   report.runs.push(run);
   console.log(JSON.stringify({provider,...run.summary,exceptions:run.results.filter(r=>r.actual!==r.expected || String(r.planned)!==String(r.questions))}));

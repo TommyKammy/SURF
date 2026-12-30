@@ -101,7 +101,7 @@ const destinationFor = (source:Source) => ` FROM ${source.jobs} j
   JOIN support_groups g ON g.id=?
   JOIN ticket_assist_runs s ON s.id=j.run_id JOIN assist_modes m ON m.version=s.mode_version
   WHERE m.mode='normal' AND m.scopes IS NULL AND m.version=(SELECT max(version) FROM assist_modes)
-    AND j.ticket_id=? AND p.${source.permission}=1 AND p.provider<>'off' AND ${samePublication} AND (${source.live})
+    AND j.ticket_id=? AND p.${source.permission}=1 AND p.provider='local' AND ${samePublication} AND (${source.live})
     AND p.version=(SELECT max(version) FROM assist_routing_policies)
     AND ` + receiving + ` AND ` + committed;
 
@@ -117,7 +117,7 @@ function transfer(ctx:Context, id:string, target:string, event:string, now:strin
     statement(ctx, `INSERT INTO assist_escalations(id,ticket_id,from_group_id,to_group_id,reason,created_at,followup_event)
       SELECT ?,j.ticket_id,'helpdesk',g.id,?,?,?` + destination + `
       AND EXISTS (SELECT 1 FROM assist_routing_jobs h WHERE h.ticket_id=j.ticket_id
-        AND h.policy_version=j.followup_version AND h.run_id=j.run_id)`,
+        AND h.policy_version=j.followup_version AND h.run_id=j.run_id AND h.consent IS NULL)`,
     crypto.randomUUID(), reason, now, event, target, id, publication, event),
   ];
 }

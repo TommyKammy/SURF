@@ -33,7 +33,7 @@ export const blockedConflict = (db: Db, provider: AssistProvider, purpose: Exter
 
 // Record the attempt even when the provider refuses or returns unusable text.
 // Validation before dispatch consumes a reservation, but is not a network call.
-export async function metered<T>(db:Db,id:string,purpose:'reply'|'routing'|'draft'|'knowledge',
+export async function metered<T>(db:Db,id:string,purpose:'draft'|'knowledge',
   approvalPurpose:ExternalPurpose,provider:AssistProvider,model:string,
   send:(observation:Observation)=>Promise<T>):Promise<T> {
   const observation:Observation={};

@@ -1,12 +1,10 @@
-import { inScope, assistProviders, keywordIn, normalizeReplySelections, providers, type Provider, type ReplySelection } from './assist-common.js';
-import { approvedProviders } from './assist-external.js';
+import { inScope, keywordIn, normalizeReplySelections, type Provider, type ReplySelection } from './assist-common.js';
 import { restrictedText } from './assist-restricted.js';
 export { restrictedText } from './assist-restricted.js';
 import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
 import { replyKeywords } from './assist-search.js';
 import { articleDraft, mask, unsafe } from './assist-provider.js';
 import { choice, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
-import type { Env } from './identity.js';
 import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
 
 type Publication = { id: string; version: number; title: string; body: string };
@@ -238,21 +236,20 @@ function compareExcluded(a: { id: string; created_at: string }, b: { id: string;
     : (a.created_at < b.created_at ? 1 : -1);
 }
 
-export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
+export async function autoReplySettings(ctx: Context, url: URL) {
   if (ctx.actor.role !== 'admin') return forbidden();
-  const available = await approvedProviders(ctx.db, env, 'reply');
-  const unapproved = (await assistProviders(env)).filter(provider => !available.includes(provider));
   const read = async () => {
     const q = field(url.searchParams.get('q') ?? '', '検索語', 100, 0);
     const focusArticle = field(url.searchParams.get('article') ?? '', '記事', 80, 0);
     const current = await ctx.db.prepare('SELECT version,provider,articles FROM assist_reply_policies ORDER BY version DESC LIMIT 1')
       .first<Policy>();
     if (!current) return missing();
+    const retired = current.provider !== 'off' && current.provider !== 'local';
     const articles: ReplySelection[] = normalizeReplySelections(JSON.parse(current.articles));
     const modeInfoQuery = ctx.db.prepare(`SELECT CASE WHEN m.scopes IS NOT NULL THEN 'limited' ELSE m.mode END AS mode,
         CASE WHEN m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
           WHERE json_extract(x.value,'$.action')='answer' AND json_extract(x.value,'$.policy')=r.version)
-          THEN r.provider ELSE 'off' END AS scopedReply
+          THEN CASE WHEN r.provider='local' THEN r.provider ELSE 'off' END ELSE 'off' END AS scopedReply
       FROM assist_modes m JOIN assist_reply_policies r ON r.version=(SELECT max(version) FROM assist_reply_policies)
       ORDER BY m.version DESC LIMIT 1`).first<{ mode: string; scopedReply: string }>();
     const [shortRows, longRows, modeInfo] = await Promise.all([
@@ -301,14 +298,12 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
       return compareExcluded(a, b);
     });
     const operatingMode = modeInfo?.mode ?? 'normal';
-    const usable = (p: string | undefined) => p === 'local'
-      || Boolean(p && p !== 'off' && available.includes(p as (typeof available)[number]));
-    const replyEffective = operatingMode !== 'paused' && usable(modeInfo?.scopedReply);
+    const replyEffective = operatingMode !== 'paused' && modeInfo?.scopedReply === 'local';
     const focusMissing = Boolean(focusArticle)
       && !articles.some(item => item.id === focusArticle)
       && !evaluated.some(a => a.id === focusArticle)
       && !excludedAll.some(a => a.id === focusArticle);
-    return json({ ...current, articles, providers:available, ...(unapproved.length ? { unapproved } : {}),
+    return json({ ...current, ...(retired ? { retired:true } : {}), articles,
       candidates:evaluated, suspended,
       focusArticle: focusArticle || null, focusMissing, operatingMode, replyEffective,
       excluded: excludedAll.slice(0, 10).map(({ id, version, title, reasons, issues, fixable }) =>
@@ -319,7 +314,7 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
   if (ctx.request.method !== 'PUT') return missing();
   const body = await jsonInput(ctx.request, ['version','provider','articles']);
   const version = integer(body.version, 1, 2147483646);
-  const provider = choice(body.provider, ['off','local', ...providers] as const);
+  const provider = choice(body.provider, ['off','local'] as const);
   const articles = parseReplyArticles(body.articles);
   const action = 'automation.reply.configure';
   const input = [version, provider, articles];
@@ -327,7 +322,6 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
   const serialized = JSON.stringify(articles);
   let stamp='';
   if (provider !== 'off') {
-    if (provider !== 'local' && !available.includes(provider)) return invalid('指定したモデルを利用できません。');
     if (!articles.length) return invalid('許可する記事を選択してください。');
     const check=await checkReplies(ctx.db,articles.map(a=>a.id));
     stamp=check.stamp;
@@ -358,16 +352,16 @@ export async function autoReplySettings(ctx: Context, env: Env, url: URL) {
   return read();
 }
 
-export function replyIntake(ctx: Context, event: string, consent: Provider, dialogue:boolean) {
+export function replyIntake(ctx: Context, event: string, dialogue:boolean) {
   return statement(ctx, `INSERT INTO assist_reply_jobs(ticket_id,run_id,policy_version,provider,followup_version,dialogue)
-    SELECT t.id,s.id,p.version,p.provider,
-      (SELECT CASE WHEN follow_up=1 AND provider<>'off' THEN version END
+    SELECT t.id,s.id,p.version,'local',
+      (SELECT CASE WHEN follow_up=1 AND provider='local' THEN version END
        FROM assist_routing_policies ORDER BY version DESC LIMIT 1),?
     FROM ticket_assist_runs s JOIN tickets t ON t.id=s.ticket_id
     JOIN assist_reply_policies p ON p.version=(SELECT max(version) FROM assist_reply_policies)
     WHERE s.id=? AND ${inScope('answer')}
-      AND p.provider=? AND t.group_id='helpdesk' AND t.assignee_id IS NULL
+      AND t.group_id='helpdesk' AND t.assignee_id IS NULL
       AND t.priority=4 AND t.category<>'account' AND t.version=1
       AND NOT EXISTS (SELECT 1 FROM automation_runs WHERE ticket_id=t.id)
-      AND ` + committed, Number(dialogue), event, consent, event);
+      AND ` + committed, Number(dialogue), event, event);
 }

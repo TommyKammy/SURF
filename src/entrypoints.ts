@@ -274,7 +274,7 @@ export const ENTRYPOINTS: readonly Entrypoint[] = Object.freeze([
   e('POST', '/api/v1/workflows', 'session', [], ['item', 'version', 'owner', 'group']),
   e('GET', '/api/v1/audit', 'session', ['from', 'to', 'q', 'kind', 'id']),
   e('GET', '/api/v1/tickets', 'session', ['status', 'category', 'kind', 'queue', 'groupId', 'label', 'priority', 'q', 'due', 'deadline', 'dueState', 'deadlineState', 'dueWithin', 'deadlineWithin', 'cursor']),
-  e('POST', '/api/v1/tickets', 'session', [], ['title', 'description', 'impact', 'urgency', 'kind', 'category', 'externalAssist', 'policyAssist', 'policyQuestion', 'policyAutoReply', 'autoEscalation', 'autoReply', 'dialogue', 'knowledgeAssist', 'shadowVersion', 'limitedVersion', 'intakeVersion', 'topic', 'application', 'classification', 'subcategory', 'item', 'onBehalfOf', 'channel', 'channelCompany', 'messageId']),
+  e('POST', '/api/v1/tickets', 'session', [], ['title', 'description', 'impact', 'urgency', 'kind', 'category', 'externalAssist', 'policyAssist', 'policyQuestion', 'policyAutoReply', 'autoReply', 'dialogue', 'knowledgeAssist', 'shadowVersion', 'limitedVersion', 'intakeVersion', 'topic', 'application', 'classification', 'subcategory', 'item', 'onBehalfOf', 'channel', 'channelCompany', 'messageId']),
   e('GET', '/api/v1/tickets/revision', 'session', ['status', 'category', 'kind', 'queue', 'groupId', 'label', 'priority', 'q', 'due', 'deadline', 'dueState', 'deadlineState', 'dueWithin', 'deadlineWithin', 'cursor']),
   e('GET', '/api/v1/tickets/views', 'session', ['groupId']),
   e('GET', '/api/v1/tickets/{uuid}', 'session', []),

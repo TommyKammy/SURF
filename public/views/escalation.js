@@ -5,13 +5,14 @@ import { errorSlot } from './common.js';
 const copy = {
   ja: {
     title: '一次対応の自動エスカレーション',
-    off: '停止中', local: 'ローカル判定', openai: 'OpenAI', 'opencode-go': 'OpenCode Go',
+    off: '停止中', local: 'ローカル判定',
     loading: '設定を読み込んでいます。', retry: '再読み込み', failed: '転送設定を読み込めませんでした。',
     unavailable: '利用不可',
     scope: 'Webで起票されたヘルプデスクの新規チケット（P3・P4、担当者未定）が対象です。有人対応が必要で、件名や詳細のキーワードが1グループだけに一致した場合に転送します。転送時に依頼者への返信は送りません。',
     mode: '判定方法', localNote: '公開記事とキーワードを使います。外部AIには送信しません。',
     offNote: '停止中は起票時も自動返信後も転送しません。転送先と自動返信後の設定は保存できます。',
-    externalNote: '起票者の同意がある場合に限り、起票時に外部AIへ送信します。AIが選んだグループとキーワードの転送先が一致した場合だけ転送します。',
+    retired: '外部AIによる自動転送は使えません。ローカル判定を選ぶか、停止を保存してください。',
+    retiredStatus: '選び直しが必要',
     followUp: '記事の自動返信後、依頼者が未解決で有人対応を求めたら転送する',
     policyFollowUp:'規程の自動返信後、依頼者が未解決で有人対応を求めたら転送する',
     policyStatus:'規程の返信後の転送も有効',
@@ -29,7 +30,6 @@ const copy = {
     invalid: '転送先とキーワードを確認してください。グループとキーワードは重複できません。',
     invalidTerm: '各キーワードは文字か数字を含む2〜48文字で入力してください。',
     missing: '判定方法または転送先が利用できません。設定を見直すか、自動転送を停止してください。',
-    unapproved: '{provider}は、この目的ではまだ承認されていません。', unapprovedLink: '外部AI',
     conflict: '他の操作で設定が変更されました。入力は保持しています。内容を控えてから再読み込みしてください。',
     unknown: '反映状況が不明です。同じ内容でもう一度保存するか、再読み込みで現在の設定を確認してください。',
     check: '要確認',
@@ -55,13 +55,14 @@ const copy = {
   },
   en: {
     title: 'Automatic first-line escalation',
-    off: 'Off', local: 'Local rules', openai: 'OpenAI', 'opencode-go': 'OpenCode Go',
+    off: 'Off', local: 'Local rules',
     loading: 'Loading settings…', retry: 'Reload', failed: 'Unable to load escalation settings.',
     unavailable: 'Unavailable',
     scope: 'Only unassigned P3 and P4 helpdesk tickets created on the web are eligible. SURF transfers a new ticket when it needs human support and keywords in the subject or description match exactly one group. Transfers send no reply.',
     mode: 'Decision method', localNote: 'Use published articles and keywords without sending data to external AI.',
     offNote: 'Turning this off stops transfers at intake and after automatic replies. Destinations and follow-up preferences can be saved.',
-    externalNote: 'At intake, only tickets with the requester’s consent are sent to external AI. Transfers require the model and the keyword match to select the same group.',
+    retired: 'External AI cannot be used for automatic transfers. Choose local rules or save Off.',
+    retiredStatus: 'Reselect required',
     followUp: 'Transfer requests for human help after an automatic article reply',
     policyFollowUp:'Transfer requests for human help after an automatic policy reply',
     policyStatus:'Policy follow-up transfers on',
@@ -79,7 +80,6 @@ const copy = {
     invalid: 'Check destinations and keywords. Each group and keyword must be unique.',
     invalidTerm: 'Use 2–48 characters per keyword, including at least one letter or number.',
     missing: 'This method or group is unavailable. Change the settings or turn off automatic transfer.',
-    unapproved: '{provider} is not approved for this purpose yet.', unapprovedLink: 'External AI',
     conflict: 'Settings have changed. Your edits are still here. Copy them before reloading.',
     unknown: 'Save status unknown. Retry with the same settings or reload to check the current policy.',
     check: 'Check settings',
@@ -129,21 +129,17 @@ export function routeRow(groups, route = { groupId: '', keywords: [] }) {
 
 export function escalationEditor(data) {
   const c = escalationCopy();
-  const methods = ['off','local', ...data.providers];
+  const methods = ['off','local'];
+  const selected = data.retired || !['off','local'].includes(data.provider) ? 'off' : data.provider;
   const options = methods.map(id =>
-    `<option value="${e(id)}"${id === data.provider ? ' selected' : ''}>${e(c[id])}</option>`);
-  if (!methods.includes(data.provider)) {
-    options.push(`<option value="${e(data.provider)}" selected>${e(c[data.provider])} (${c.unavailable})</option>`);
-  }
-  const unapproved = (Array.isArray(data.unapproved) ? data.unapproved : []).map(id =>
-    `<span data-unapproved="${e(id)}">${e(c.unapproved.replace('{provider}', c[id] ?? id))}</span>`).join(' ');
-  const unapprovedNote = unapproved
-    ? `<p class="copilot-caution" role="note" data-unapproved-note>${unapproved} <a href="#assist?view=external">${e(c.unapprovedLink)}</a></p>`
+    `<option value="${e(id)}"${id === selected ? ' selected' : ''}>${e(c[id])}</option>`);
+  const retiredNote = data.retired
+    ? `<p class="copilot-caution" role="note" data-retired-note>${e(c.retired)}</p>`
     : '';
   return `<form class="form-stack padded" id="escalation-policy">
     <p>${c.scope}</p>
     <div class="escalation-mode"><label>${c.mode}<select name="provider" aria-describedby="method-hint">${options.join('')}</select></label>
-      <p class="muted" id="method-hint"></p>${unapprovedNote}</div>
+      <p class="muted" id="method-hint"></p>${retiredNote}</div>
     <div class="assist-consent">
       <label class="check"><input type="checkbox" name="followUp" aria-describedby="follow-up-hint"${data.followUp === true ? ' checked' : ''}><span>${c.followUp}</span></label>
       <label class="check"><input type="checkbox" name="policyFollowUp" aria-describedby="follow-up-hint"${data.policyFollowUp===true?' checked':''}><span>${c.policyFollowUp}</span></label>
@@ -176,7 +172,7 @@ export function policyFrom(form) {
 
 export function policyIssue({ provider, routes }, data) {
   const c = escalationCopy();
-  if (provider !== 'off' && provider !== 'local' && !data.providers.includes(provider)) return c.missing;
+  if (provider !== 'off' && provider !== 'local') return c.missing;
   if (provider !== 'off' && !routes.length) return data.groups.length ? c.required : c.noGroup;
   if (routes.length > 8) return c.invalid;
   const seen = new Set();

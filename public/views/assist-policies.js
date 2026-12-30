@@ -633,10 +633,11 @@ function mountPolicy(id, c, editor, read, validate, bind) {
     const retry = form.querySelector('[data-reload]');
     const error = form.querySelector('[data-policy-error]') ?? form.querySelector('.form-error');
     const initial = JSON.stringify(read(form));
-    const current = form.elements.provider.selectedOptions[0].textContent
+    const current = (data.retired ? c.off : form.elements.provider.selectedOptions[0].textContent)
+      + (data.retired ? ' · ' + c.retiredStatus : '')
       + (data.suspended ? ' · ' + c.suspended + ' ' + data.suspended : '')
-      + (data.provider !== 'off' && data.followUp === true ? ' / ' + c.followUpStatus : '')
-      + (data.provider !== 'off' && data.policyFollowUp ? ' / ' + c.policyStatus : '');
+      + (!data.retired && data.provider !== 'off' && data.followUp === true ? ' / ' + c.followUpStatus : '')
+      + (!data.retired && data.provider !== 'off' && data.policyFollowUp ? ' / ' + c.policyStatus : '');
     let last;
     const controls = bind({ form, data, c, sync, changed, path, signal, problem, retry });
     function changed() {
@@ -651,11 +652,10 @@ function mountPolicy(id, c, editor, read, validate, bind) {
       const dirty = JSON.stringify(draft) !== initial;
       host.toggleAttribute('data-dirty', dirty);
       summary.textContent = (retry.hidden ? current : c.check) + (dirty ? ' · ' + c.dirty : '');
-      save.disabled = !dirty;
+      save.disabled = !dirty && !data.retired;
       controls.sync(draft);
       if (id === 'auto-reply') {
-        const modeCopy = replyModeCopy(draft.provider,
-          draft.provider === 'local' || data.providers.includes(draft.provider), {
+        const modeCopy = replyModeCopy(draft.provider, {
           mode: data.operatingMode, active: Boolean(data.replyEffective),
         });
         const note = form.querySelector('[data-method-note]') ?? form.querySelector('.escalation-mode p');
@@ -663,8 +663,7 @@ function mountPolicy(id, c, editor, read, validate, bind) {
         const effect = form.querySelector('[data-save-effect]');
         if (effect) effect.textContent = modeCopy.effect;
       } else {
-        form.querySelector('.escalation-mode p').textContent = draft.provider === 'off' ? c.offNote
-          : draft.provider === 'local' ? c.localNote : c.externalNote;
+        form.querySelector('#method-hint').textContent = draft.provider === 'off' ? c.offNote : c.localNote;
       }
     }
     function problem(message) {

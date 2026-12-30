@@ -136,7 +136,9 @@ export function keywordIn(text: string, word: string) {
 // final write also require the exact approved article revision or destination.
 // In all three queries s, p and t are the original run, policy and ticket.
 // A direct reply grant does not authorize using clarification text for that article.
-export const dialogueScope = `((SELECT scopes FROM assist_modes WHERE version=s.mode_version) IS NULL
+export const dialogueScope = `j.provider='local'
+  AND EXISTS (SELECT 1 FROM assist_reply_policies jp WHERE jp.version=j.policy_version AND jp.provider='local')
+  AND ((SELECT scopes FROM assist_modes WHERE version=s.mode_version) IS NULL
   OR EXISTS (SELECT 1 FROM assist_dialog_grants dg WHERE dg.version=s.mode_version
     AND dg.policy=j.policy_version AND dg.category=t.category AND dg.kind=t.kind))`;
 
@@ -147,6 +149,7 @@ export function inScope(action:'answer'|'transfer', exact=false) {
     ? " AND json_extract(x.value,'$.target')=a.id AND json_extract(x.value,'$.revision')=v.version"
     : " AND json_extract(x.value,'$.target')=g.id";
   return `EXISTS (SELECT 1 FROM assist_modes m WHERE m.version=s.mode_version AND m.mode<>'paused'
+    AND p.provider='local'
     AND (m.scopes IS NULL OR EXISTS (SELECT 1 FROM json_each(m.scopes) x
       WHERE json_extract(x.value,'$.action')='${action}' AND json_extract(x.value,'$.policy')=p.version
         AND json_extract(x.value,'$.category')=t.category AND json_extract(x.value,'$.kind')=t.kind

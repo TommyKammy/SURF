@@ -45,7 +45,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | 利用者・部署・所属 | SURF | `users`、`departments`、`support_groups`、`memberships`、`catalog_managers` | `POST /api/v1/users`（ほかは入口の一覧を参照） | 管理者（利用者・部署・グループ・所属）、本人（氏名・メール・役職・言語の限定項目） | 連携しない会社では SURF が氏名・メール・部署・役職・上長・在籍・役割・所属・言語の正本。`users`・`departments`・`support_groups`・`memberships` を SURF が管理し、`catalog_managers` は `users.manager_id` とトリガーで同期する。 |
 | 利用者・部署・所属 | 会社のログイン基盤・ディレクトリ（SCIM/Entra）と SURF | `users`、`departments`、`support_groups`、`memberships`、`catalog_managers` | `POST /api/v1/scim/v2/Users`（ほかは入口の一覧を参照） | 会社のログイン基盤・SCIM/Entra 同期（写しを作る）、管理者（画面）、本人（限定項目） | 連携する会社では氏名・メール・部署・役職・上長・在籍は会社のログイン基盤が正本で、SCIM/Entra 同期が写しを作る。役割・言語・サポートグループ所属は SURF が正本。SCIM Groups は `support_groups`/`memberships` と別管理。`users` と `departments` は混在（表2参照）。`catalog_managers` は上長の写しを反映する。 |
 | ガバナンス（監査人・権限棚卸し・保全） | SURF | `governance_auditor_grants`、`governance_auditor_revocations`、`governance_reviews`、`governance_review_subjects`、`governance_review_decisions`、`governance_review_completions`、`governance_retention_policies` | `POST /api/v1/governance/reviews`（ほかは入口の一覧を参照） | 管理者（監査人付与・取消・棚卸し・保全方針）、監査人（付与された範囲の参照）、レビュー担当 | 会社別でも同じ。`governance_auditor_grants` と `governance_auditor_revocations` は監査人権限の判断、`governance_reviews` は権限棚卸し、`governance_retention_policies` は保全方針。 |
-| AI支援の設定・承認 | SURF | `assist_modes`、`assist_reply_policies`、`assist_routing_policies`、`assist_external_approvals`、`assist_watch_stops`、`assist_watch_reviews`、`integration_ai_preferences` | `PUT /api/v1/assist/scope`（ほかは入口の一覧を参照） | 管理者（モード・ポリシー・外部 AI 承認・監視停止の確認）、本人（AI 検索のオプトイン） | 会社別でも同じ。外部 AI は承認された提供者だけを使う。`assist_external_approvals` は外部 AI の承認版、`assist_watch_stops` と `assist_watch_reviews` は停止版と確認、`integration_ai_preferences` は AI 検索の個人設定。 |
+| AI支援の設定・承認 | SURF | `assist_modes`、`assist_reply_policies`、`assist_routing_policies`、`assist_external_approvals`、`assist_watch_stops`、`assist_watch_reviews`、`integration_ai_preferences` | `PUT /api/v1/assist/scope`（ほかは入口の一覧を参照） | 管理者（モード・ポリシー・外部 AI 承認・監視停止の確認）、本人（AI 検索のオプトイン） | 会社別でも同じ。外部 AI は承認された提供者を、担当者が依頼した回答案・規程の確認・記事案だけに使う。自動返信・自動転送のポリシーは `off`/`local` だけを新規保存でき、保存済みの外部 AI 設定は停止中として扱う。`assist_external_approvals` は外部 AI の承認版（旧 `reply`/`routing` は履歴として残る）、`assist_watch_stops` と `assist_watch_reviews` は停止版と確認、`integration_ai_preferences` は AI 検索の個人設定。 |
 | 通知設定とサポート提案 | SURF | `delivery_preferences`、`delivery_destinations`、`support_proposal_templates`、`ticket_support_proposals` | `PATCH /api/v1/notification-preferences`（ほかは入口の一覧を参照） | 本人（通知設定）、管理者・担当者（サポート提案の確認・採用・承認） | 会社別でも配送は模擬で、実際のメール/Slack/Teams 送信はない。`delivery_preferences` は通知種別ごとの設定、`delivery_destinations` は模擬の通知先、`ticket_support_proposals` は提案の判断状態。 |
 | 外部受付（起票候補・申請下書き） | SURF（外部クライアントから受信） | `surf_incident_proposals`、`surf_proposal_payloads`、`surf_proposal_reviews`、`surf_request_drafts` | `POST /api/v1/external/incident-proposals`（ほかは入口の一覧を参照） | 会社の外部クライアント（作成・参照）、担当者・管理者（候補の確認・受入/却下）、依頼者（下書きの確認・提出） | 会社の intake・proposals・requestDrafts・caseClients が有効な時だけ使える。提案・下書きの状態と確認記録は SURF が管理する中間記録。受入は `tickets`、提出は `catalog_requests` を正本にする。 |
 | 外部参照の対応と閲覧保留 | SURF | `surf_case_links`、`surf_request_read_holds`、`surf_request_read_releases` | `POST /api/v1/requests/{uuid}/read-review`（ほかは入口の一覧を参照） | 会社の外部クライアント、管理者（保留解除の確認）、本人閲覧（確認ファイル） | 会社の caseClients と会社設定のリンクで変わる。`surf_case_links` は外部参照と SURF チケット/申請の対応、`surf_request_read_holds` と `surf_request_read_releases` は外部照会の保留と解除状態。 |
@@ -105,17 +105,17 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `assist_dialogs` | それ以外 | — | 一時の状態: 対話型一次対応の進行状態（質問・段階・状態・理由）。 |
 | `assist_escalation_receipts` | それ以外 | — | 実行の記録: 自動エスカレーションの受領記録。 |
 | `assist_escalations` | それ以外 | — | 実行の記録: AI 支援からのグループ転送・エスカレーションの記録。 |
-| `assist_external_approvals` | 正本 | AI支援の設定・承認 | 外部 AI の提供者別の承認版（版・提供者・用途・モデル・承認イベント）。 |
+| `assist_external_approvals` | 正本 | AI支援の設定・承認 | 外部 AI の提供者別の承認版（版・提供者・用途・モデル・承認イベント）。現在の用途は `draft`・`policy`・`knowledge` だけで、履歴に旧 `reply`・`routing` を表示できる。 |
 | `assist_knowledge_runs` | それ以外 | — | 実行の記録: AI による記事下書き実行の状態・結果・リンク。 |
 | `assist_modes` | 正本 | AI支援の設定・承認 | AI 支援の動作モードの版（観測・限定・全対象の設定）。 |
 | `assist_publication_clock` | それ以外 | — | 一時の状態: 記事公開・規程承認・停止で増える版番号（再構築処理なし）。 |
 | `assist_reply_evaluations` | それ以外 | — | 実行の記録: 自動返信の評価結果（判定・理由・プレビュー）。 |
 | `assist_reply_jobs` | それ以外 | — | ジョブの待ち行列: 自動返信ジョブの状態・結果・返信リンク。 |
 | `assist_reply_outcomes` | それ以外 | — | 実行の記録: 自動返信後の利用者応答・フォロー結果。 |
-| `assist_reply_policies` | 正本 | AI支援の設定・承認 | 自動返信ポリシーの版（提供者・対象記事・判定設定）。 |
+| `assist_reply_policies` | 正本 | AI支援の設定・承認 | 自動返信ポリシーの版（提供者・対象記事・判定設定）。新しい版の提供者は `off`/`local` だけで、旧外部 AI の版は停止中として扱う。 |
 | `assist_reply_reviews` | それ以外 | — | 実行の記録: 自動返信レビューの指摘記録。 |
 | `assist_routing_jobs` | それ以外 | — | ジョブの待ち行列: 自動転送ジョブの状態・判断・結果・根拠。 |
-| `assist_routing_policies` | 正本 | AI支援の設定・承認 | 自動転送ポリシーの版（提供者・経路・同意条件）。 |
+| `assist_routing_policies` | 正本 | AI支援の設定・承認 | 自動転送ポリシーの版（提供者・経路・同意条件）。新しい版の提供者は `off`/`local` だけで、旧外部 AI の版は停止中として扱う。 |
 | `assist_shadow_cases` | それ以外 | — | 実行の記録: 観測モードで受けたケースの記録。 |
 | `assist_watch_cases` | それ以外 | — | 実行の記録: 品質監視のケースごとの観測記録。 |
 | `assist_watch_reviews` | 正本 | AI支援の設定・承認 | 監視停止版の確認記録（版・確認者・原因・確認時刻）。 |

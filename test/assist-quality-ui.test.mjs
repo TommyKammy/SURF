@@ -16,7 +16,11 @@ test('AI evaluation filters the synthetic snapshot without starting a new evalua
   try {
     const results=suite.map(({id,expected})=>({id,expected,actual:id==='C04'?'hold':expected,
       ms:15,called:false,http:null,usage:null}));
-    const reportData=qualityReport({live:false,at:new Date().toISOString(),runs:[{provider:'local',results}]});
+    const reportData=qualityReport({live:true,at:new Date().toISOString(),runs:[
+      {provider:'local',results},
+      {provider:'openai',scoring:'staff-draft',results},
+      {provider:'opencode-go',results},
+    ]});
     app=await start({qualityReport:reportData});
     const {origin}=app.url;
     ({ cdp, chrome } = await launchChrome(profile));
@@ -47,6 +51,12 @@ test('AI evaluation filters the synthetic snapshot without starting a new evalua
     const rows=`document.querySelectorAll('.quality-cases tbody tr').length`;
     await wait(`${rows}===1`);
     assert.match(await read("document.querySelector('.quality-matrix').innerText"),/94.4%/);
+    const scoringText=await read("[...document.querySelectorAll('.quality-matrix .scoring-kind')].map(el=>[el.dataset.scoring,el.textContent])");
+    assert.deepEqual(scoringText,[
+      ['local','ローカル判定・実返信/実移管'],
+      ['staff-draft','外部AI下書き・実送信なし'],
+      ['previous','以前の採点'],
+    ]);
     await click('.quality-cases summary');
     assert.match(await read("document.querySelector('.quality-cases details').innerText"),/共有ランナー/);
     await click('.quality-cases a');
@@ -57,6 +67,10 @@ test('AI evaluation filters the synthetic snapshot without starting a new evalua
     await wait(`${rows}===1 && document.querySelector('#main h1')?.textContent==='Quality evaluation'`);
     await click('.assist-method summary');
     assert.match(await read(`document.querySelector('.assist-method').innerText`), /denominator|posted replies/);
+    assert.match(await read(`document.querySelector('.assist-method').innerText`), /body equality is not scored/);
+    assert.deepEqual(await read("[...document.querySelectorAll('.quality-matrix .scoring-kind')].slice(0,3).map(el=>el.textContent)"),[
+      'Local rules · actual replies/transfers','External AI draft · no send/transfer','Previous scoring',
+    ]);
     for (const width of [1440,768,375,320]) {
       await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:840,deviceScaleFactor:1,mobile:false});
       assert.ok(await read(`[...document.querySelectorAll('#main,.ticket-table,td,th,.tabs')]

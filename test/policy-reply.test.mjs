@@ -1,8 +1,5 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {fileURLToPath} from 'node:url';
-import {setTimeout as wait} from 'node:timers/promises';
 import {start} from '../local/runtime.mjs';
 import {settings,travel,setupReplySafety,repair} from '../local/policy-reply-fixture.mjs';
 import {dialogueClient} from '../local/assist-dialog-fixture.mjs';
@@ -83,7 +80,7 @@ test('future effect is checked on use without relying on opening the report; liv
   const next=await change({effective:'2099-01-01'});
   assert.equal((await open()).replies.length,1);
   assert.equal((await stops()).length,0);
-  const dialogue=dialogueClient(api,'local');
+  const dialogue=dialogueClient(api);
   const path=await dialogue.open();
   await db.prepare("UPDATE policy_versions SET effective='2026-01-01' WHERE id=?").bind(next).run();
   const result=await dialogue.send(path,1,'TravelDesk Guide');
@@ -100,34 +97,4 @@ test('restricted revisions and unrelated changes do not disable a safe approval'
   await publishPolicy(api,{previousId:second,edition:'4.0'},quote+'\n第三条（施設）\n会議室の予約は3時間まで。');
   assert.equal((await open()).replies.length,1);
   assert.deepEqual(await stops(),[]);
-});
-
-test('a revision between external preflight and posting suppresses the reply and all further automatic calls',async t=>{
-  const path=fileURLToPath(new URL('../dist/index.js',import.meta.url));
-  const mock=`import {env as testEnv} from 'cloudflare:workers';
-    const fetch=async (_url,init)=>{
-      const args=JSON.parse(init.body);
-      const {articles}=JSON.parse(args.messages[1].content);
-      const db=testEnv.DB;
-      await db.prepare('INSERT INTO provider_calls VALUES (1)').run();
-      for(let n=0;n<160;n++) {
-        if(await db.prepare('SELECT 1 FROM policy_reply_stops').first()) break;
-        await new Promise(r=>setTimeout(r,25));
-      }
-      const answer={action:'answer',groupId:null,articleId:articles[0].id,draft:'Stub response',reason:'Local fixture'};
-      return Response.json({model:args.model,choices:[{finish_reason:'stop',message:{content:JSON.stringify(answer)}}]});
-    };`;
-  const {change,open,db}=await setup(t,'openai',{assist:{enabled:true,openai:'fake-test-key'},
-    modules:[{type:'ESModule',path,contents:mock+await readFile(path,'utf8')}]});
-  await db.prepare('CREATE TABLE provider_calls(n INTEGER)').run();
-  const calls=()=>db.prepare('SELECT count(*) n FROM provider_calls').first('n');
-  const during=open();
-  for(let n=0;n<120 && !await calls();n++) await wait(25);
-  assert.equal(await calls(),1);
-  await change({},revised);
-  const held=await during;
-  assert.equal(held.reply,'changed');
-  assert.equal(held.replies.length,0);
-  assert.equal((await open()).reply,'policy_impact');
-  assert.equal(await calls(),1);
 });

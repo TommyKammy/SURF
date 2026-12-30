@@ -1,14 +1,10 @@
 import { checkReplies, notStopped, sameSnapshot } from './policy-reply.js';
-import { assistPaused, metered } from './assist-usage.js';
-import { externalApproved } from './assist-external.js';
-import { inScope, dialogueScope, caution, keptOutcome, keyFor, keywordIn, models, normalizeReplySelections, unattended, withinBudget, type Db, type Provider, type ReplySelection, type Ticket } from './assist-common.js';
-import { efforts, providerAdvice } from './assist-provider.js';
+import { inScope, dialogueScope, caution, keptOutcome, keywordIn, models, normalizeReplySelections, unattended, type Db, type Provider, type ReplySelection, type Ticket } from './assist-common.js';
 import { approvedText, restrictedText } from './assist-reply-policy.js';
 import { samePublication, searchTerms, type AssistArticle } from './assist-search.js';
 import { activeActor, staffTicket, statement, type Context } from './store.js';
-import type { Env } from './identity.js';
 
-type AutomaticTicket = Ticket & { run:string; dialogue:number; providerInput?:{title:string;description:string}; shadow:number; reply_provider:Provider|null; approvals:string|null };
+type AutomaticTicket = Ticket & { run:string; dialogue:number; shadow:number; reply_provider:Provider|null; approvals:string|null };
 
 export type ReplyReason =
   | 'matched'
@@ -155,14 +151,18 @@ const jobs = ` FROM assist_reply_jobs j JOIN tickets t ON t.id=j.ticket_id
 // This predicate is evaluated before sending to a provider and again in
 // the transaction that posts. No client or model supplies the reply text.
 const allowed = `SELECT 1` + jobs + `
-  WHERE j.run_id=? AND j.state=? AND p.provider=j.provider
+  WHERE j.run_id=? AND j.state=? AND j.provider='local'
     AND p.version=(SELECT max(version) FROM assist_reply_policies)
     AND ${inScope('answer',true)} AND t.priority=4 AND t.category<>'account' AND s.decision='answer'
     AND s.article_id=? AND s.article_version=? AND v.visibility='company'
     AND v.title=? AND v.body=? AND s.draft=? AND ${sameSnapshot} AND ${samePublication} AND ${notStopped}
     AND EXISTS (SELECT 1 FROM json_each(p.articles) item
       WHERE json_extract(item.value,'$.id')=a.id AND json_extract(item.value,'$.version')=v.version)
-    AND NOT EXISTS (SELECT 1 FROM assist_routing_jobs h WHERE h.ticket_id=t.id AND h.state<>'pending')
+    AND NOT EXISTS (SELECT 1 FROM assist_routing_jobs h
+      JOIN assist_routing_policies hp ON hp.version=h.policy_version
+      WHERE h.ticket_id=t.id AND h.consent IS NULL AND hp.provider IN ('off','local')
+        AND h.state<>'pending')
+    AND NOT EXISTS (SELECT 1 FROM assist_escalations e WHERE e.ticket_id=t.id)
     AND (` + unattended + ')';
 
 async function finish(db: Db, run: string, outcome: string, failed = false) {
@@ -174,23 +174,28 @@ async function finish(db: Db, run: string, outcome: string, failed = false) {
 // A ticket with no applicable answer may still follow its separately
 // authorized escalation policy. A committed attempt consumes the automatic
 // decision for this ticket, even on timeout, refusal, or changed context.
-export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env,
+export async function replyAfterCreate(db: Db, ticket: AutomaticTicket,
   local?: {decision:string; articles:AssistArticle[]; policyBound?:boolean; sourceConflict?:boolean; publication:string|null}): Promise<'route'|'stop'|'ask'> {
   const provider = ticket.reply_provider;
-  if (!provider || !ticket.approvals) return 'route';
+  if (!provider) return 'route';
   const run = ticket.run;
+  const stop = provider === 'local' ? 'stop' as const : 'route' as const;
   try {
+    if (!ticket.approvals) {
+      if (provider !== 'local') await finish(db, run, 'unavailable', true);
+      return 'route';
+    }
     if (local?.sourceConflict) {
       await finish(db,run,'policy_impact');
-      return 'stop';
+      return stop;
     }
     if (local?.policyBound) {
       await finish(db,run,'insufficient_evidence');
-      return 'stop';
+      return stop;
     }
-    if (restrictedReply(ticket) || (provider !== 'local' && ticket.providerInput && ticket.providerInput.description.length>1600)) {
+    if (restrictedReply(ticket)) {
       await finish(db, run, 'restricted');
-      return 'stop';
+      return stop;
     }
     const match = local?.publication && supported(ticket,ticket.approvals,local);
     if (!match) {
@@ -202,46 +207,22 @@ export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env
     const check=await checkReplies(db,[article.id],true);
     if(check.blocked.has(article.id) || check.articles[0]?.version!==article.version) {
       await finish(db,run,'policy_impact');
-      return 'stop';
+      return stop;
     }
     const expected = (state:string) => [run,state,article.id,article.version,article.title,article.body,excerpt,check.stamp,local.publication];
-    const model = models[provider];
-    if (provider !== 'local') {
-      const key = keyFor(env, provider);
-      if (!key) {
-        await finish(db, run, 'unavailable', true);
-        return 'stop';
-      }
-      const claim = await db.prepare(`UPDATE assist_reply_jobs SET state='running',started_at=?,model=?,effort=?
-        WHERE run_id=? AND state='pending' AND EXISTS (` + allowed + ') AND NOT ' + assistPaused
-        + ' AND ' + externalApproved(provider, 'reply') + ' AND ' + withinBudget)
-        .bind(new Date().toISOString(), model, efforts[provider], run, ...expected('pending')).run();
-      if (!claim.meta.changes || !await db.prepare(allowed).bind(...expected('running')).first()) {
-        await finish(db, run, 'changed_or_limit');
-        return 'stop';
-      }
-      const advice = await metered(db,run,'reply','reply',provider,model,usage=>providerAdvice(provider, key, model, {
-        title:ticket.providerInput?.title ?? ticket.title, description:ticket.providerInput?.description ?? ticket.description, kind:ticket.kind, category:ticket.category,
-        articles:[article], groups:[],
-      },fetch,usage));
-      if (advice.action !== 'answer' || advice.articleId !== article.id) {
-        await finish(db, run, 'not_confirmed');
-        return 'stop';
-      }
-    }
-
+    const model = models.local;
     if (ticket.shadow) {
       const result = await db.prepare(`UPDATE assist_reply_jobs SET state='kept',outcome='shadow_answer',
         article_id=?,article_version=?,model=?,finished_at=?
         WHERE run_id=? AND EXISTS (` + allowed + ')')
         .bind(article.id,article.version,model,new Date().toISOString(),run,
-          ...expected(provider==='local' ? 'pending' : 'running')).run();
+          ...expected('pending')).run();
       if (!result.meta.changes) await finish(db, run, 'changed');
-      return 'stop';
+      return stop;
     }
     const reply = crypto.randomUUID();
     const at = new Date().toISOString();
-    const state = provider === 'local' ? 'pending' : 'running';
+    const state = 'pending';
     // The deferred FK makes it impossible to commit the authorization without
     // its reply. Only the winner of this exact, single-use ID can post.
     const [result] = await db.batch([
@@ -263,7 +244,7 @@ export async function replyAfterCreate(db: Db, ticket: AutomaticTicket, env: Env
   } catch {
     await finish(db, run, 'unavailable', true);
   }
-  return 'stop';
+  return stop;
 }
 
 export async function answered(ctx: Context, id: string) {

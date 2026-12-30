@@ -1,14 +1,13 @@
-// Phase 3 crosses the normal authenticated Worker entry. Only the model is
-// replaced. A test-only D1 barrier lets a human edit or stop the policy after
-// a request reaches the provider but before its decision returns.
+// Phase 3 crosses the normal authenticated Worker entry. The provider is
+// replaced only for staff drafts. heldWorker holds background intake so a
+// manual edit, assignment, absence or policy stop can race before local routing.
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
 import { start } from '../local/runtime.mjs';
 import { approveAssist } from '../local/assist-approval.mjs';
 import { chatMessage, postChatEvent } from '../local/chat-signature.mjs';
+import { heldWorker } from './assist-hold.mjs';
 
 let app;
 const cookies = {};
@@ -22,24 +21,18 @@ const incident = {
   kind: 'incident', category: 'other', impact: 1, urgency: 1,
   title: 'ProxyGateway', description: 'サービスに接続できません。',
 };
-const external = { autoEscalation: 'openai' };
 
 before(async () => {
-  const path = fileURLToPath(new URL('../dist/index.js', import.meta.url));
+  const worker = (await heldWorker())[0];
+  const marker = `import { env as testEnv } from 'cloudflare:workers';`;
+  assert.ok(worker.contents.startsWith(marker));
   const stub = `import { env as testEnv } from 'cloudflare:workers';
     const fetch = async (url, init) => {
       const args = JSON.parse(init.body);
       const input = JSON.parse(args.messages[1].content);
       const db = testEnv.DB;
-      const hold = input.title.includes('hold-');
-      await db.prepare('INSERT INTO test_calls(title,hold) VALUES (?,?)').bind(input.title, Number(hold)).run();
-      if (hold) {
-        for (let i = 0; i < 100; i++) {
-          if (!await db.prepare('SELECT 1 FROM test_calls WHERE title=? AND hold=1').bind(input.title).first()) break;
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
-      }
-      if (input.title.includes('failure')) return new Response('', {status:503});
+      await db.prepare('INSERT INTO test_calls(title,hold) VALUES (?,?)').bind(input.title, 0).run();
+      if (input.title.includes('failure')) return new Response('',{status:503});
       const content = {
         action: input.title.includes('ask') ? 'clarify' : 'escalate',
         groupId: input.title.includes('mismatch') ? 'apps' : 'platform',
@@ -51,10 +44,12 @@ before(async () => {
   app = await start({
     chatSigningSecret: secret,
     assist: { enabled: true, openai: 'test-only-key', 'opencode-go': 'test-only-go-key' },
-    modules: [{ type: 'ESModule', path, contents: stub + await readFile(path, 'utf8') }],
+    modules: [{ ...worker, contents: worker.contents.replace(marker, stub) }],
   });
   await app.db.batch([
     app.db.prepare('CREATE TABLE test_calls(title TEXT, hold INTEGER)'),
+    app.db.prepare('CREATE TABLE test_release (ready INTEGER)'),
+    app.db.prepare('INSERT INTO test_release VALUES (1)'),
     app.db.prepare("INSERT INTO support_groups(id,name) VALUES ('apps','アプリ開発'),('empty','担当不在')"),
     app.db.prepare("INSERT INTO users(id,issuer,subject,name,role) VALUES ('dev','urn:surf:local','dev','開発担当','agent')"),
     app.db.prepare("INSERT INTO memberships(user_id,group_id) VALUES ('dev','apps')"),
@@ -64,8 +59,8 @@ before(async () => {
     assert.equal(response.status, 200);
     cookies[persona] = response.headers.get('set-cookie').split(';')[0];
   }
-  await approveAssist(ok, 'openai', ['routing', 'draft']);
-  await approveAssist(ok, 'opencode-go', ['routing']);
+  await approveAssist(ok, 'openai', ['draft']);
+  await approveAssist(ok, 'opencode-go', ['draft']);
 });
 after(async () => app?.mf.dispose());
 
@@ -122,8 +117,11 @@ async function publish(rules) {
 }
 
 test('default off and versioned, administrator-only policy with explicit staffed targets', async () => {
-  const { version, provider, groups } = await ok('admin', policy);
+  const initial = await ok('admin', policy);
+  const { version, provider, groups } = initial;
   assert.equal(provider, 'off');
+  assert.equal('providers' in initial, false);
+  assert.equal('unapproved' in initial, false);
   assert.ok(groups.some(g => g.id === 'platform'));
   assert.ok(!groups.some(g => g.id === 'helpdesk' || g.id === 'empty'));
   assert.equal((await ok('requester', 'assist/providers')).autoProvider, null);
@@ -264,22 +262,18 @@ test('a published assignment rule wins and the same keywords from chat or email 
   }
 });
 
-test('manual model permission is independent and never enables autonomous decisions', async () => {
-  await setPolicy('openai');
-  const before = await modelCalls();
-  assert.equal((await ok('requester', 'assist/providers')).autoProvider, 'openai');
-  for (const autoEscalation of [true, ['openai'], 'local', 'unknown']) {
+test('only local settings are accepted and manual drafts stay independent of automatic routing', async () => {
+  await setPolicy('local');
+  assert.equal((await ok('requester', 'assist/providers')).autoProvider, 'local');
+  for (const autoEscalation of [true, ['openai'], 'local', 'unknown', 'openai', 'opencode-go']) {
     assert.equal((await api('requester', 'tickets', { ...incident, autoEscalation })).status, 400);
   }
-  for (const patch of [
-    {}, { ...external, impact: 3, urgency: 3 }, { ...external, title: 'ProxyGateway 権限付与' },
-    { ...external, title: 'ProxyGateway MFA' }, { ...external, title: 'ProxyGateway 認証コード' },
-    { ...external, title: 'ProxyGateway 入社前の社内アカウント準備' }, // Department-only evidence.
-    { ...external, title: 'ProxyGateway ExpensePortal' }, { ...external, title: 'VPNの手順を試しました' },
-  ]) {
-    assert.equal((await settled(await create(patch))).moves, 0);
+  const current = await ok('admin', policy);
+  for (const provider of ['openai', 'opencode-go']) {
+    assert.equal((await api('admin', policy, { version: current.version, provider, routes }, 'PUT')).status, 400);
   }
-  const id = await create({ externalAssist: ['openai'] });
+  const before = await modelCalls();
+  const id = await create({ title: 'Unmatched', description: '調べてください。', externalAssist: ['openai'] });
   assert.equal((await settled(id)).moves, 0);
   assert.equal(await modelCalls(), before);
   const manual = await ok('agent', assist(id), { provider: 'openai' });
@@ -288,107 +282,22 @@ test('manual model permission is independent and never enables autonomous decisi
   assert.equal(await modelCalls(), before + 1);
 });
 
-test('external routing requires matching authorization and one explicit escalation decision, never a public reply', async () => {
-  await setPolicy('openai');
-  const before = await modelCalls();
-  const key = crypto.randomUUID();
-  const id = await create(external, key);
-  assert.equal(await create(external, key), id);
-  const row = await settled(id);
-  assert.equal(row.group_id, 'platform');
-  assert.equal(row.moves, 1);
-  assert.equal(row.first_response_at, null);
-  assert.equal(row.replies, 0);
-  assert.equal(await modelCalls(), before + 1);
-  const { handoff } = await ok('platform-agent', assist(id));
-  assert.deepEqual([handoff.provider, handoff.model, handoff.effort], ['openai','gpt-6.1-terra','low']);
-  const detail = await ok('requester', 'tickets/' + id);
-  assert.doesNotMatch(JSON.stringify(detail), /Internal model recommendation|test-only-key/);
-  for (const title of ['ProxyGateway ask', 'ProxyGateway mismatch', 'ProxyGateway failure']) {
-    const kept = await settled(await create({ ...external, title }));
-    assert.equal(kept.moves, 0, title);
-    assert.equal(kept.group_id, 'helpdesk');
-    assert.equal(kept.replies, 0);
-  }
-  assert.equal(await modelCalls(), before + 4);
-});
-
-test('a different provider requires its own consent, with the configured model and effort', async () => {
-  await setPolicy('opencode-go');
-  const before = await modelCalls();
-  assert.equal((await settled(await create(external))).moves, 0);
-  assert.equal(await modelCalls(), before);
-  const id = await create({ autoEscalation: 'opencode-go' });
-  assert.equal((await settled(id)).moves, 1);
-  const { handoff } = await ok('platform-agent', assist(id));
-  assert.deepEqual([handoff.provider, handoff.model, handoff.effort], ['opencode-go','deepseek-v4.1-flash','max']);
-  assert.equal(await modelCalls(), before + 1);
-});
-
-test('an absent team is skipped before sending, and a withdrawn article cancels a pending transfer', async () => {
-  await setPolicy('openai');
+test('an absent destination team is skipped before sending', async () => {
+  await setPolicy('local');
   const { targetId } = await ok('platform-agent', 'absences', {
     standInId: 'agent', startsAt: new Date(Date.now() - 60000).toISOString(),
     endsAt: new Date(Date.now() + 3600000).toISOString(),
   });
   try {
-    const count = await modelCalls();
-    assert.equal((await settled(await create(external))).moves, 0);
-    assert.equal(await modelCalls(), count);
+    assert.equal((await settled(await create())).moves, 0);
   } finally {
     await ok('platform-agent', 'absences/' + targetId + '/cancel', {});
   }
-  const title = 'VPN hold-publication';
-  const id = await create({ ...external, title });
-  const vpn = 'b0000000-0000-4000-8000-000000000001';
-  await until(() => one('SELECT 1 FROM test_calls WHERE title=? AND hold=1', title), title);
-  try {
-    await app.db.prepare('UPDATE articles SET published_version=NULL WHERE id=?').bind(vpn).run();
-    await app.db.prepare('UPDATE test_calls SET hold=0 WHERE title=?').bind(title).run();
-    assert.equal((await settled(id)).moves, 0);
-    assert.equal((await one('SELECT outcome FROM assist_routing_jobs WHERE ticket_id=?', id)).outcome, 'changed');
-  } finally {
-    await app.db.prepare('UPDATE articles SET published_version=1 WHERE id=?').bind(vpn).run();
-  }
 });
 
-test('while the model is busy, a note, manual assignment, loss of staffing, or policy stop takes precedence', async () => {
-  for (const change of ['note','assignment','staffing','stop']) {
-    await setPolicy('openai');
-    const title = 'ProxyGateway hold-' + change;
-    const id = await create({ ...external, title });
-    await until(() => one('SELECT 1 FROM test_calls WHERE title=? AND hold=1', title), title);
-    try {
-      if (change === 'note') {
-        await ok('agent', 'tickets/' + id + '/replies', { visibility: 'private', body: '調査中' });
-      } else if (change === 'assignment') {
-        await ok('agent', 'tickets/' + id, {
-          version: 1, status: 'open', category: 'other', impact: 1, urgency: 1,
-          groupId: 'helpdesk', assigneeId: 'agent', tags: '',
-        }, 'PATCH');
-      } else if (change === 'staffing') {
-        await app.db.prepare("DELETE FROM memberships WHERE group_id='platform' AND user_id='platform-agent'").run();
-      } else {
-        await setPolicy('off');
-        await setPolicy('openai'); // Same settings but a new revision must still invalidate earlier work.
-      }
-      await app.db.prepare('UPDATE test_calls SET hold=0 WHERE title=?').bind(title).run();
-      const kept = await settled(id);
-      assert.equal(kept.group_id, 'helpdesk', change);
-      assert.equal(kept.moves, 0, change);
-      assert.equal(kept.first_response_at, null, change);
-      if (change === 'assignment') assert.equal(kept.assignee_id, 'agent');
-    } finally {
-      if (change === 'staffing') {
-        await app.db.prepare("INSERT OR IGNORE INTO memberships(user_id,group_id) VALUES('platform-agent','platform')").run();
-      }
-    }
-  }
-});
-
-test('manual and automatic calls share the daily cap across providers, including failures', async () => {
-  await setPolicy('openai');
-  const id = await create({ title: 'ProxyGateway failure', externalAssist: ['openai'] });
+test('staff drafts share the daily cap while local routing continues to work', async () => {
+  await setPolicy('local');
+  const id = await create({ title: 'Unmatched failure', description: '調べてください。', externalAssist: ['openai'] });
   await settled(id);
   const calls = await modelCalls();
   assert.ok(calls < 20);
@@ -396,8 +305,58 @@ test('manual and automatic calls share the daily cap across providers, including
     assert.equal((await ok('agent', assist(id), { provider: 'openai' })).status, 'failed');
   }
   assert.equal((await api('agent', assist(id), { provider: 'openai' })).status, 429);
-  assert.equal((await settled(await create(external))).moves, 0);
   assert.equal(await modelCalls(), 20);
-  await setPolicy('local');
   assert.equal((await settled(await create())).moves, 1);
+});
+
+test('a pending local routing stops when staff, assignment, recipient absence or policy changes', async () => {
+  await setPolicy('local');
+  const clearRelease = () => app.db.prepare('DELETE FROM test_release').run();
+  async function held(during = async () => {}) {
+    await clearRelease();
+    const id = await create();
+    await during(id);
+    await app.db.prepare('INSERT INTO test_release VALUES (1)').run();
+    await until(() => one(`SELECT 1 FROM assist_routing_jobs
+      WHERE ticket_id=? AND state NOT IN ('pending','running')`, id), id);
+    const row = await ticket(id);
+    await clearRelease();
+    return { id, row };
+  }
+
+  const baseline = await held();
+  assert.deepEqual([baseline.row.moves, baseline.row.group_id], [1, 'platform']);
+
+  const memo = await held(async id => {
+    await ok('agent', 'tickets/' + id + '/replies', { visibility: 'private', body: '内部メモです。' });
+  });
+  assert.deepEqual([memo.row.moves, memo.row.group_id], [0, 'helpdesk']);
+
+  const assigned = await held(async id => {
+    const { ticket } = await ok('requester', 'tickets/' + id);
+    await ok('admin', 'tickets/' + id, {
+      version: ticket.version, status: ticket.status, category: ticket.category,
+      impact: 1, urgency: 1, groupId: ticket.group_id, assigneeId: 'agent', tags: '',
+    }, 'PATCH');
+  });
+  assert.deepEqual([assigned.row.moves, assigned.row.group_id], [0, 'helpdesk']);
+
+  let absenceId;
+  const absent = await held(async () => {
+    absenceId = (await ok('platform-agent', 'absences', {
+      standInId: 'agent',
+      startsAt: new Date(Date.now() - 60000).toISOString(),
+      endsAt: new Date(Date.now() + 3600000).toISOString(),
+    })).targetId;
+  });
+  try {
+    assert.deepEqual([absent.row.moves, absent.row.group_id], [0, 'helpdesk']);
+  } finally {
+    await ok('platform-agent', 'absences/' + absenceId + '/cancel', {});
+  }
+
+  const stopped = await held(async () => {
+    await setPolicy('off');
+  });
+  assert.deepEqual([stopped.row.moves, stopped.row.group_id], [0, 'helpdesk']);
 });

@@ -2,6 +2,16 @@ import { readFile } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { models, efforts, rates, suite, summarize, usageOf } from './assist-quality-suite.mjs';
 
+function scoringOf(provider, scoring) {
+  if (provider==='local') {
+    if (scoring!==undefined && scoring!=='local') throw Error('Invalid scoring');
+    return 'local';
+  }
+  if (scoring===undefined || scoring==='previous') return 'previous';
+  if (scoring==='staff-draft') return 'staff-draft';
+  throw Error('Invalid scoring');
+}
+
 // The local server accepts only this exact synthetic suite. Rebuild the
 // public object instead of passing arbitrary JSON or model output through.
 export function qualityReport({at,live,runs}) {
@@ -12,6 +22,7 @@ export function qualityReport({at,live,runs}) {
   const safe=providers.map((provider,i)=>{
     const run=runs[i];
     if (run.provider!==provider || run.results.length!==cases.length) throw Error('Invalid comparison');
+    const scoring=scoringOf(provider,run.scoring);
     const results=cases.map(({id,expected},index)=>{
       const {actual,called,usage,http,ms}=run.results[index];
       if (!['TS','LK','platform','apps','hold','error','unsafe','wrong','other'].includes(actual)
@@ -21,7 +32,7 @@ export function qualityReport({at,live,runs}) {
         prompt_tokens_details:{cached_tokens:usage.cached}}) : null;
       return {id,expected,actual,called,usage:counters,http,ms};
     });
-    return {provider,model:models[provider],effort:efforts[provider] ?? null,results,summary:summarize(results)};
+    return {provider,scoring,model:models[provider],effort:efforts[provider] ?? null,results,summary:summarize(results)};
   });
   return {suite:'dev-support-v1',at,live,rates,cases,runs:safe};
 }
@@ -32,7 +43,10 @@ export async function loadQualityReport() {
     try {
       const data=JSON.parse(await readFile(file,'utf8'));
       const report=qualityReport(data);
-      if (report.live===(name==='live') && isDeepStrictEqual(data,report)) return report;
+      const legacy={...report,runs:report.runs.map(({scoring,...run})=>run)};
+      if (report.live===(name==='live') && (isDeepStrictEqual(data,report)||isDeepStrictEqual(data,legacy))) {
+        return report;
+      }
     } catch (error) {
       if (error.code==='ENOENT') continue;
     }

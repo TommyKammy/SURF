@@ -171,13 +171,13 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `GET /api/v1/assist/mode` | 照会 | 管理者（監査者を除く） | `src/assist-shadow.ts` の `assistMode` |
 | `PUT /api/v1/assist/mode` | 更新 | 管理者（監査者を除く） | `src/assist-shadow.ts` の `assistMode` |
 | `GET /api/v1/assist/providers` | 照会 | ログイン中の利用者（承認専任者を除く。使える送信先の名前と、自動返信・自動転送・追加確認の設定の状態を返す） | `src/assist-policy.ts` の `providerSettings` |
-| `GET /api/v1/assist/external` | 照会 | 管理者（監査者を除く） | `src/assist-external-route.ts` の `externalApprovals` |
-| `PUT /api/v1/assist/external` | 更新 | 管理者（監査者を除く） | `src/assist-external-route.ts` の `externalApprovals` |
+| `GET /api/v1/assist/external` | 照会 | 管理者（監査者を除く。目的は draft/policy/knowledge、履歴には旧 reply/routing 名も残す） | `src/assist-external-route.ts` の `externalApprovals` |
+| `PUT /api/v1/assist/external` | 更新 | 管理者（監査者を除く。draft/policy/knowledge だけを指定でき、reply/routing は400） | `src/assist-external-route.ts` の `externalApprovals` |
 | `POST /api/v1/assist/auto-reply-trial` | 照会 | 管理者（監査者を除く） | `src/assist-auto-reply-trial.ts` の `autoReplyTrial` |
-| `GET /api/v1/assist/auto-reply` | 照会 | 管理者（監査権限付与中は参照のみ） | `src/assist-reply-policy.ts` の `autoReplySettings` |
-| `PUT /api/v1/assist/auto-reply` | 更新 | 管理者（監査者を除く） | `src/assist-reply-policy.ts` の `autoReplySettings` |
-| `GET /api/v1/assist/escalation` | 照会 | 管理者（監査権限付与中は参照のみ） | `src/assist-policy.ts` の `escalationSettings` |
-| `PUT /api/v1/assist/escalation` | 更新 | 管理者（監査者を除く） | `src/assist-policy.ts` の `escalationSettings` |
+| `GET /api/v1/assist/auto-reply` | 照会 | 管理者（監査権限付与中は参照のみ。保存済みの外部AI設定は `retired: true` と保存時の `provider` を返す） | `src/assist-reply-policy.ts` の `autoReplySettings` |
+| `PUT /api/v1/assist/auto-reply` | 更新 | 管理者（監査者を除く。`off`/`local` だけを指定できる） | `src/assist-reply-policy.ts` の `autoReplySettings` |
+| `GET /api/v1/assist/escalation` | 照会 | 管理者（監査権限付与中は参照のみ。保存済みの外部AI設定は `retired: true` と保存時の `provider` を返す） | `src/assist-policy.ts` の `escalationSettings` |
+| `PUT /api/v1/assist/escalation` | 更新 | 管理者（監査者を除く。`off`/`local` だけを指定できる） | `src/assist-policy.ts` の `escalationSettings` |
 | `GET /api/v1/tickets/{anyId}/copilot` | 照会 | 対象チケットの担当グループに所属する担当者・管理者（承認専任者・監査者を除く） | `src/copilot.ts` の `copilotRoute` |
 | `POST /api/v1/tickets/{uuid}/assist/policy-question` | 更新 | 対象チケットの依頼者本人 | `src/assist-policy-question.ts` の `recordPolicyAnswer` |
 | `GET /api/v1/tickets/{uuid}/assist/knowledge` | 照会 | 対象チケットの担当グループに所属する担当者・管理者（依頼者を除く。書き込みは監査者も不可） | `src/assist-knowledge.ts` の `knowledgeAssist` |
@@ -527,6 +527,8 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/scheduled/deliveries` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
 | `POST /api/v1/scheduled/retention` | 更新 | 会社の定時の鍵を持つランナー（①②③、本番の設定） | `src/scheduled.ts` の `scheduledRoute` |
 
+- 定時の入口のうち `/api/v1/scheduled/automation` は、自動化の処理の後に、保存済みの外部AIによる自動返信・自動転送の未完了ジョブを、返信と転送を合わせて最大100件ずつ終了します（`src/assist-retirement.ts` の `retireExternalJobs`）。返信ジョブは `failed`/`unavailable`、転送ジョブは `failed`/`provider_disabled` にします。対話は、返信ジョブまたはその固定した返信方針が外部の場合だけ、対応する `asking`・`checking` を `human` にします。残りは次回以降の処理で終了します。ローカル判定のジョブと対話、終了済みのジョブ・対話は変更しません。
+
 ### 監視の鍵（`monitor-key`）
 
 会社の監視設定がある時だけ使える、外部の監視ツールが状態を読む専用の入口です。Bearer の鍵と会社ヘッダーを毎回照合し、画面のログインや Cookie は使えません。認証失敗は60秒に10件まで数えます。
@@ -708,8 +710,8 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `dev:knowledge-assist` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
 | `dev:report-assist` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
 | `dev:reply` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
-| `assist:dialog-quality` | 評価・確認用の実行 | 開発者 | 一時ファイルまたは標準出力だけ | なし | ① |
-| `assist:quality` | 合成事例の支援品質を評価する | 開発者 | `.local/assist-quality-*.json` を書く。`--live` は外部AIへ送る | 引数のみ | ①（`--live` は外部AI試験） |
+| `assist:dialog-quality` | 対話の合成評価をローカル判定で行う | 開発者 | `.local/assist-dialog-local.json` を書く | 引数のみ、失敗時終了コード1 | ① |
+| `assist:quality` | 合成事例の支援品質を評価する | 開発者 | `.local/assist-quality-*.json` を書く。`--live` は担当者下書き経路だけ外部AIへ送る | 引数のみ | ①（`--live` は外部AI試験） |
 | `dev:dialog-watch` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
 | `dev:dialog-assist` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
 | `dev:monitor-assist` | 合成データの画面・動作のデモ | 開発者 | 必要な一時データだけ（サーバー起動中は画面用に保持） | なし | ① |
@@ -735,7 +737,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/assist-knowledge-demo.mjs` | ナレッジ改善の効果デモ | 開発者 | 一時メモリの DB | なし | ① |
 | `local/assist-monitor-demo.mjs` | 運用品質監視の合成デモ（AI応答は模擬） | 開発者 | 一時メモリの DB | なし | ① |
 | `local/assist-quality-demo.mjs` | 合成評価結果を画面で見るデモ | 開発者 | 一時メモリの DB | なし | ① |
-| `local/assist-quality.mjs` | 支援品質を評価する（`--live` で実の外部AI、`--dialogue` で対話） | 開発者 | `.local/assist-quality-*.json` を書く | 引数（`--live` は鍵が必要）、失敗時終了コード1 | ①（`--live` は外部AI試験） |
+| `local/assist-quality.mjs` | 支援品質を評価する（`--live` は担当者下書き経路だけ実の外部AI、`--dialogue` はローカル判定の対話評価で `--live` 不可） | 開発者 | `.local/assist-quality-*.json` または `.local/assist-dialog-local.json` を書く | 引数（`--live` は鍵が必要）、失敗時終了コード1 | ①（`--live` は外部AI試験） |
 | `local/assist-regulations-demo.mjs` | 規程とナレッジを引用する回答案の合成デモ | 開発者 | 一時メモリの DB | なし | ① |
 | `local/assist-report-demo.mjs` | 支援効果レポートの合成デモ | 開発者 | 一時メモリの DB | なし | ① |
 | `local/assist-shadow-demo.mjs` | 観測のみモードの合成デモ | 開発者 | 一時メモリの DB | なし | ① |
@@ -790,4 +792,4 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 - 実際の Slack / Teams の配信や受信はない。`POST /api/v1/integrations/{chatSource}/events` は署名付きの模擬イベントだけを受け、配送は `delivery_sink` の模擬に留まる。
 - 実際の Okta / Entra ID への同期は会社別環境のモック（`directory-sync/entra`、`/api/v1/integrations/scim/...` など）で、外部 ID 基盤への接続は環境の宣言（`docs/environments.md`）を更新して承認を受けるまで使わない。
 - `/api/v1/integrations/` は会社未設定の①だけで動く模擬の入口で、会社別では会社の設定確認が 404 を返す。
-- 実在の外部AIは `assist` の試験設定と承認がある時だけ使う。通常の支援はローカルで動き、外部送信はしない。
+- 実在の外部AIは `assist` の試験設定と承認がある時だけ使い、担当者が依頼した回答案・規程の確認・記事案に限る。自動返信・自動転送・対話はローカル判定だけで、外部送信はしない。

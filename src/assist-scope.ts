@@ -13,9 +13,11 @@ type Scope = {
 const current = `d.mode_version>=coalesce((SELECT max(version) FROM assist_watch_stops),1)
   AND NOT EXISTS (SELECT 1 FROM assist_watch_stops z LEFT JOIN assist_watch_reviews w ON w.version=z.version WHERE w.version IS NULL)
   AND ((d.ai='answer' AND d.policy=(SELECT max(version) FROM assist_reply_policies)
+    AND (SELECT provider FROM assist_reply_policies WHERE version=d.policy)='local'
     AND EXISTS (SELECT 1 FROM articles a JOIN article_versions v ON v.article_id=a.id AND v.version=a.published_version
       WHERE a.id=d.target AND a.published_version=d.revision AND v.visibility='company'))
   OR (d.ai='transfer' AND d.policy=(SELECT max(version) FROM assist_routing_policies)
+    AND (SELECT provider FROM assist_routing_policies WHERE version=d.policy)='local'
     AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id=d.target AND ${staffed})))`;
 const example = `SELECT d.id,d.category,d.kind,d.ai AS action,d.target,d.revision,d.policy
   FROM assist_shadow_decisions d WHERE d.id=? AND d.result='matched' AND d.category IS NOT NULL AND ${current}`;

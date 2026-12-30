@@ -272,7 +272,7 @@ export async function assistAfterCreate(db: Db, id: string, env: Env) {
       JOIN assist_modes m ON m.version=s.mode_version
       LEFT JOIN assist_routing_jobs j ON j.run_id=s.id
       LEFT JOIN assist_routing_policies p ON p.version=j.policy_version
-      LEFT JOIN assist_reply_jobs jr ON jr.run_id=s.id AND jr.state='pending'
+      LEFT JOIN assist_reply_jobs jr ON jr.run_id=s.id AND jr.state IN ('pending','running')
       LEFT JOIN assist_reply_policies pr ON pr.version=jr.policy_version
       WHERE t.id=? AND s.provider='local' AND s.state='pending' AND s.ticket_version=t.version
       AND ` + latest + ` AND ` + eligible).bind(id).first<IntakeJob & {direct:number}>();
@@ -282,15 +282,15 @@ export async function assistAfterCreate(db: Db, id: string, env: Env) {
       if(ticket.direct && local?.decision==='answer' && !local.sourceConflict && !local.articles.length) {
         await tryPolicyReply(db,ticket,local.policy);
       }
-      const next = ticket.reply_provider ? await replyAfterCreate(db, ticket, env, local) : 'route';
-      if (ticket.provider && next === 'route') await routeIntake(db, ticket, env, local);
+      const next = ticket.reply_provider ? await replyAfterCreate(db, ticket, local) : 'route';
+      if (ticket.provider && next === 'route') await routeIntake(db, ticket, local);
       else if (ticket.provider && next !== 'ask') await db.prepare(`UPDATE assist_routing_jobs SET state='kept',outcome='reply_decision',
-        finished_at=? WHERE run_id=? AND state='pending'`).bind(new Date().toISOString(), ticket.run).run();
+        finished_at=? WHERE run_id=? AND state IN ('pending','running')`).bind(new Date().toISOString(), ticket.run).run();
     } else {
       direct=true; // A staff action may have preempted the pending intake.
       const now = new Date().toISOString();
       await db.batch(['assist_routing_jobs','assist_reply_jobs'].map(table => db.prepare(
-        `UPDATE ${table} SET state='kept',outcome='changed',finished_at=? WHERE ticket_id=? AND state='pending'`)
+        `UPDATE ${table} SET state='kept',outcome='changed',finished_at=? WHERE ticket_id=? AND state IN ('pending','running')`)
         .bind(now, id)));
     }
   } catch {

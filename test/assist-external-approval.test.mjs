@@ -165,21 +165,6 @@ async function resolvedKnowledge(s, body = steps, consent = ['openai']) {
   return { id, path, candidate };
 }
 
-async function configureExternalPolicies(s, articleId) {
-  await approveAssist(s.api, 'openai', ['reply']);
-  const reply = await s.api('admin', 'assist/auto-reply');
-  await s.api('admin', 'assist/auto-reply', {
-    version: reply.version, provider: 'openai',
-    articles: [{ id: articleId, version: 1, keyword: 'TypeScript' }],
-  }, 'PUT');
-  await approveAssist(s.api, 'openai', ['routing']);
-  const routing = await s.api('admin', 'assist/escalation');
-  await s.api('admin', 'assist/escalation', {
-    version: routing.version, provider: 'openai', routes: [{ groupId: 'platform', keywords: ['BuildRunner'] }],
-  }, 'PUT');
-  await revokeExternal(s.api, 'openai');
-}
-
 function sqlText(value) {
   return "'" + String(value).replaceAll("'", "''") + "'";
 }
@@ -194,10 +179,9 @@ function keyPaths(value, prefix = '') {
   return prefix ? [prefix] : [];
 }
 
-test('keys and consent alone send nothing for every purpose; approval enables each purpose once', async t => {
+test('keys and consent alone send nothing for the three purposes; approval enables each purpose once', async t => {
   const s = await setup(t);
-  const articleId = await addArticle(s.api);
-  await configureExternalPolicies(s, articleId);
+  await addArticle(s.api);
   await publishPolicy(s.api, { external: true });
   await publishSteps(s.api);
 
@@ -208,30 +192,19 @@ test('keys and consent alone send nothing for every purpose; approval enables ea
   assert.deepEqual(draftReady.availableProviders, []);
   assert.equal(draftReady.externalUnapproved, true);
 
-  const replyId = await createTicket(s.api, { autoReply: 'openai' });
-  const routeId = await createTicket(s.api, { ...routeIncident, autoEscalation: 'openai' });
   const knowledge = await resolvedKnowledge(s);
   assert.deepEqual(knowledge.candidate.providers, []);
   assert.equal(knowledge.candidate.externalUnapproved, true);
   const preview = knowledge.candidate.preview;
 
   const baseline = await quotaAndUsage(s);
-
   await expectNotApproved(await s.request('agent', 'tickets/' + draftId + '/assist', { provider: 'openai' }));
   await expectNotApproved(await s.request('agent', policyTicket.path + '/assist', {
     provider: 'openai', policyRunId: policyTicket.suggestion.id,
   }));
   await expectNotApproved(await s.request('agent', knowledge.path + '/assist/knowledge', knowledgeInput(knowledge.candidate)));
-  const replyJob = await waitJobs(s.app, replyId);
-  assert.equal(replyJob.reply_state, 'kept');
-  assert.equal(replyJob.reply_started, null);
-  const routeJob = await waitJobs(s.app, routeId);
-  assert.equal(routeJob.routing_state, 'kept');
-  assert.equal(routeJob.routing_started, null);
   assert.equal(s.sent.length, 0);
   assert.deepEqual(await quotaAndUsage(s), baseline);
-  assert.equal((await s.api('requester', 'tickets/' + replyId)).replies.length, 0);
-  assert.equal((await s.api('requester', 'tickets/' + routeId)).ticket.group_id, 'helpdesk');
 
   await approveAssist(s.api, 'openai', ['draft']);
   await s.api('agent', 'tickets/' + draftId + '/assist', { provider: 'openai' });
@@ -245,18 +218,6 @@ test('keys and consent alone send nothing for every purpose; approval enables ea
     ORDER BY started_at DESC, rowid DESC LIMIT 1`).first();
   assert.equal(policyUsage.purpose, 'draft');
 
-  await approveAssist(s.api, 'openai', ['reply']);
-  const reply2 = await createTicket(s.api, { autoReply: 'openai' });
-  await waitJobs(s.app, reply2);
-  assert.equal((await s.api('requester', 'tickets/' + reply2)).replies.length, 1);
-  assert.equal(s.sent.length, 3);
-
-  await approveAssist(s.api, 'openai', ['routing']);
-  const route2 = await createTicket(s.api, { ...routeIncident, autoEscalation: 'openai' });
-  await waitJobs(s.app, route2);
-  assert.equal((await s.api('requester', 'tickets/' + route2)).ticket.group_id, 'platform');
-  assert.equal(s.sent.length, 4);
-
   await approveAssist(s.api, 'openai', ['knowledge']);
   const resumed = await s.api('agent', knowledge.path + '/assist/knowledge');
   assert.equal(resumed.candidate.preview, preview);
@@ -264,14 +225,13 @@ test('keys and consent alone send nothing for every purpose; approval enables ea
   assert.equal(resumed.candidate.externalUnapproved, undefined);
   const draft = await s.api('agent', knowledge.path + '/assist/knowledge', knowledgeInput(resumed.candidate));
   assert.ok(draft.draftId);
-  assert.equal(s.sent.length, 5);
-  assert.equal((await quotaAndUsage(s)).usage, 5);
+  assert.equal(s.sent.length, 3);
+  assert.equal((await quotaAndUsage(s)).usage, 3);
 });
 
-test('approving one purpose or one destination sends nothing through the other four purposes or provider', async t => {
+test('approving one purpose or one destination sends nothing through the other purposes or provider', async t => {
   const s = await setup(t);
-  const articleId = await addArticle(s.api);
-  await configureExternalPolicies(s, articleId);
+  await addArticle(s.api);
   await publishPolicy(s.api, { external: true });
   await publishSteps(s.api);
   await approveAssist(s.api, 'openai', ['draft']);
@@ -291,13 +251,6 @@ test('approving one purpose or one destination sends nothing through the other f
   await expectNotApproved(await s.request('agent', policyTicket.path + '/assist', {
     provider: 'opencode-go', policyRunId: policyTicket.suggestion.id,
   }));
-
-  const replyId = await createTicket(s.api, { autoReply: 'openai' });
-  await waitJobs(s.app, replyId);
-  assert.equal((await s.api('requester', 'tickets/' + replyId)).replies.length, 0);
-  const routeId = await createTicket(s.api, { ...routeIncident, autoEscalation: 'openai' });
-  await waitJobs(s.app, routeId);
-  assert.equal((await s.api('requester', 'tickets/' + routeId)).ticket.group_id, 'helpdesk');
 
   const knowledge = await resolvedKnowledge(s, steps, ['openai', 'opencode-go']);
   assert.deepEqual(knowledge.candidate.providers, []);
@@ -406,57 +359,6 @@ test('knowledge approval revoked after reservation sends nothing, saves no draft
   assert.equal((await quotaAndUsage(s)).usage, 1);
 });
 
-test('automatic reply and routing claims reject after revocation before sending', async t => {
-  const s = await setup(t);
-  const articleId = await addArticle(s.api);
-  await approveAssist(s.api, 'openai', ['reply', 'routing']);
-  const reply = await s.api('admin', 'assist/auto-reply');
-  await s.api('admin', 'assist/auto-reply', {
-    version: reply.version, provider: 'openai',
-    articles: [{ id: articleId, version: 1, keyword: 'TypeScript' }],
-  }, 'PUT');
-  const routing = await s.api('admin', 'assist/escalation');
-  await s.api('admin', 'assist/escalation', {
-    version: routing.version, provider: 'openai', routes: [{ groupId: 'platform', keywords: ['BuildRunner'] }],
-  }, 'PUT');
-  const unusedOperation = async () => {
-    const row = await s.app.db.prepare(`SELECT o.event_id FROM operations o
-      WHERE NOT EXISTS (SELECT 1 FROM assist_external_approvals a WHERE a.event_id=o.event_id)
-      ORDER BY o.occurred_at DESC, o.event_id DESC LIMIT 1`).first();
-    assert.ok(row);
-    return row.event_id;
-  };
-  const revokeRow = (table, state, event) => `CREATE TRIGGER test_revoke_after_claim AFTER UPDATE OF state ON ${table}
-    WHEN NEW.state='${state}'
-    BEGIN
-      INSERT INTO assist_external_approvals(version,provider,endpoint,model,scope,event_id,created_at)
-      SELECT (SELECT max(version)+1 FROM assist_external_approvals), 'openai', a.endpoint, a.model,
-        '{}', ${sqlText(event)}, strftime('%Y-%m-%dT%H:%M:%fZ','now')
-      FROM assist_external_approvals a
-      WHERE a.provider='openai' AND a.version=(SELECT max(version) FROM assist_external_approvals WHERE provider='openai');
-    END`;
-  await s.app.db.prepare(revokeRow('assist_reply_jobs', 'running', await unusedOperation())).run();
-  try {
-    const replyId = await createTicket(s.api, { autoReply: 'openai' });
-    await waitJobs(s.app, replyId);
-    assert.equal((await s.api('requester', 'tickets/' + replyId)).replies.length, 0);
-  } finally {
-    await s.app.db.prepare('DROP TRIGGER test_revoke_after_claim').run();
-  }
-  assert.equal(s.sent.length, 0);
-  await approveAssist(s.api, 'openai', ['reply', 'routing']);
-  await s.app.db.prepare(revokeRow('assist_routing_jobs', 'running', await unusedOperation())).run();
-  try {
-    const routeId = await createTicket(s.api, { ...routeIncident, autoEscalation: 'openai' });
-    await waitJobs(s.app, routeId);
-    assert.equal((await s.api('requester', 'tickets/' + routeId)).ticket.group_id, 'helpdesk');
-  } finally {
-    await s.app.db.prepare('DROP TRIGGER test_revoke_after_claim').run();
-  }
-  assert.equal(s.sent.length, 0);
-  assert.equal((await quotaAndUsage(s)).usage, 0);
-});
-
 for (const variant of ['endpoint', 'model', 'items']) {
   test(`latest approval with a different ${variant} is unapproved and listed as outdated`, async t => {
     const s = await setup(t);
@@ -500,22 +402,14 @@ for (const variant of ['endpoint', 'model', 'items']) {
   });
 }
 
-test('sent user-message keys match the purpose item definitions for all five purposes', async t => {
+test('sent user-message keys match the purpose item definitions for all three purposes', async t => {
   const s = await setup(t);
   const articleId = await addArticle(s.api);
-  await approveAssist(s.api, 'openai', ['draft', 'policy', 'reply', 'routing', 'knowledge']);
-  const replySettings = await s.api('admin', 'assist/auto-reply');
-  await s.api('admin', 'assist/auto-reply', {
-    version: replySettings.version, provider: 'openai',
-    articles: [{ id: articleId, version: 1, keyword: 'TypeScript' }],
-  }, 'PUT');
-  const routeSettings = await s.api('admin', 'assist/escalation');
-  await s.api('admin', 'assist/escalation', {
-    version: routeSettings.version, provider: 'openai', routes: [{ groupId: 'platform', keywords: ['BuildRunner'] }],
-  }, 'PUT');
+  await approveAssist(s.api, 'openai', ['draft', 'policy', 'knowledge']);
   await publishPolicy(s.api, { external: true });
   await publishSteps(s.api);
   const definitions = Object.fromEntries((await s.api('admin', 'assist/external')).purposes.map(item => [item.id, [...item.items].sort()]));
+  assert.deepEqual(Object.keys(definitions).sort(), ['draft', 'knowledge', 'policy']);
   const check = (purpose, expectedExtra = []) => {
     const record = s.sent.at(-1);
     assert.ok(record);
@@ -532,19 +426,6 @@ test('sent user-message keys match the purpose item definitions for all five pur
   const policyTicket = await openCase(s.api, { externalAssist: ['openai'], policyAssist: true });
   await s.api('agent', policyTicket.path + '/assist', { provider: 'openai', policyRunId: policyTicket.suggestion.id });
   check('policy', ['clause.id', 'article']);
-
-  const replyId = await createTicket(s.api, { autoReply: 'openai' });
-  await waitJobs(s.app, replyId);
-  assert.equal((await s.api('requester', 'tickets/' + replyId)).replies.length, 1);
-  check('reply', ['articles.id']);
-  assert.ok(!keyPaths(s.sent.at(-1).input).includes('groups.id'));
-
-  const routeId = await createTicket(s.api, {
-    ...routeIncident, title: 'TypeScript TS2307 BuildRunner が止まる', autoEscalation: 'openai',
-  });
-  await waitJobs(s.app, routeId);
-  assert.equal((await s.api('requester', 'tickets/' + routeId)).ticket.group_id, 'platform');
-  check('routing', ['articles.id', 'groups.id']);
 
   const localReply = await s.api('admin', 'assist/auto-reply');
   await s.api('admin', 'assist/auto-reply', {
@@ -569,7 +450,7 @@ test('sent user-message keys match the purpose item definitions for all five pur
     { ...knowledgeInput(candidate, 'openai', 'improve') });
   assert.ok(draft.draftId);
   check('knowledge', ['article.title', 'article.body']);
-  assert.equal(s.sent.length, 5);
+  assert.equal(s.sent.length, 3);
 });
 
 test('approval metadata appears in GET and audit, keys are omitted, and rows cannot be updated or deleted', async t => {
@@ -765,22 +646,4 @@ test('the emergency stop takes priority over missing approval and consent is sti
   assert.equal(s.sent.length, 1);
   const reopened = await s.api('agent', path + '/assist/knowledge');
   assert.equal(reopened.candidate.preview, candidate.preview);
-});
-
-test('a ticket submitted from a form opened before revocation succeeds and sends nothing', async t => {
-  const s = await setup(t);
-  const articleId = await addArticle(s.api);
-  await configureExternalPolicies(s, articleId);
-  const response = await s.request('requester', 'tickets', {
-    ...incident, externalAssist: ['openai'], autoReply: 'openai',
-  });
-  assert.equal(response.status, 201);
-  const { targetId: id } = await response.json();
-  const job = await waitJobs(s.app, id);
-  assert.equal(job.reply_state, 'kept');
-  assert.equal(job.reply_started, null);
-  assert.equal((await s.api('requester', 'tickets/' + id)).replies.length, 0);
-  assert.equal((await s.api('requester', 'tickets/' + id)).ticket.group_id, 'helpdesk');
-  assert.equal(s.sent.length, 0);
-  assert.equal((await quotaAndUsage(s)).usage, 0);
 });

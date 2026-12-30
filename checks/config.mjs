@@ -146,6 +146,7 @@ export default {
       { path: "src/assist-policy-question.ts", reason: "規程の確認質問の業務処理" },
       { path: "src/assist-policy.ts", reason: "規程支援の設定の業務処理" },
       { path: "src/assist-reply-effect.ts", reason: "返信効果の集計処理" },
+      { path: "src/assist-retirement.ts", reason: "廃止した外部の自動処理の未完了ジョブを終了する業務処理（定時処理から呼ぶ）" },
       { path: "src/assist-reply-policy.ts", reason: "返信方針の設定の業務処理" },
       { path: "src/assist-reply-review.ts", reason: "返信確認の業務処理" },
       { path: "src/assist-scope.ts", reason: "支援範囲の変更の業務処理" },

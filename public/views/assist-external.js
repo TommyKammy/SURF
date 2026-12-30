@@ -25,9 +25,8 @@ const copy = {
     approvedAt: '承認日時',
     outdatedNote: '定義が変わったため、次の目的は再承認が必要です: {purposes}',
     purposedLabel: '目的',
-    purposes: {
-      draft: '担当者の回答案', policy: '規程の確認', reply: '自動返信', routing: '自動転送', knowledge: '記事案',
-    },
+    purposes: { draft: '担当者の回答案', policy: '規程の確認', knowledge: '記事案' },
+    historyPurposes: { reply: '自動返信', routing: '自動転送' },
     itemsTitle: '外部AIに送る項目',
     items: {
       title: '件名（140文字まで）',
@@ -81,9 +80,8 @@ const copy = {
     approvedAt: 'Approved at',
     outdatedNote: 'The definition changed, so these purposes need approval again: {purposes}',
     purposedLabel: 'Purposes',
-    purposes: {
-      draft: 'Staff reply draft', policy: 'Policy check', reply: 'Automatic reply', routing: 'Automatic transfer', knowledge: 'Article draft',
-    },
+    purposes: { draft: 'Staff reply draft', policy: 'Policy check', knowledge: 'Article draft' },
+    historyPurposes: { reply: 'Automatic reply', routing: 'Automatic transfer' },
     itemsTitle: 'Data sent to external AI',
     items: {
       title: 'Subject (up to 140 characters)',
@@ -127,7 +125,7 @@ function providerName(c, provider) {
 }
 
 function purposeNames(c, list) {
-  return list.length ? list.map(id => c.purposes[id] ?? id).join(c.language === 'en' ? ', ' : '、') : c.revokedPurpose;
+  return list.length ? list.map(id => c.purposes[id] ?? c.historyPurposes[id] ?? id).join(c.language === 'en' ? ', ' : '、') : c.revokedPurpose;
 }
 
 function destinationStatus(destination, c) {

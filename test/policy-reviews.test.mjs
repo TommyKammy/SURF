@@ -135,3 +135,17 @@ test('the thirty day boundary, late periodic reviews and changing deadline notif
   const late=await publishPolicy(api,{code:'ANNUAL',effective:day(-366)});
   assert.equal((await api('admin',focus(late))).items[0].stage,'overdue');
 });
+test('stored external auto-reply policy does not mark a linked article automatic', async t=>{
+  const {api,db,change,id}=await setup(t,setupReplySafety);
+  const current=await change({expires:day(0)});
+  await repair(api,id);
+  const article=(await api('admin',focus(current))).articles[0];
+  assert.ok(article);
+  const next=(await db.prepare('SELECT max(version) v FROM assist_reply_policies').first('v'))+1;
+  const insert=(v,provider)=>db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at)
+    VALUES (?,?,?,?)`).bind(v,provider,JSON.stringify([{id:article.id,version:article.version}]),new Date().toISOString()).run();
+  await insert(next,'openai');
+  assert.equal((await api('admin',focus(current))).articles[0].automatic,false);
+  await insert(next+1,'local');
+  assert.equal((await api('admin',focus(current))).articles[0].automatic,true);
+});

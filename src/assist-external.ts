@@ -2,7 +2,7 @@ import { defaultModels, endpoints, type AssistProvider } from './assist-provider
 import { assistProviders, type Db } from './assist-common.js';
 import type { Env } from './identity.js';
 
-export const externalPurposes = ['draft', 'policy', 'reply', 'routing', 'knowledge'] as const;
+export const externalPurposes = ['draft', 'policy', 'knowledge'] as const;
 export type ExternalPurpose = typeof externalPurposes[number];
 
 // Exact user-message fields sent by src/assist-provider.ts for each purpose.
@@ -12,11 +12,6 @@ export const externalPurposeItems: Record<ExternalPurpose, readonly string[]> = 
     'articles.id', 'articles.version', 'articles.title', 'articles.body',
     'groups.id', 'groups.name'],
   policy: ['title', 'description', 'clause.id', 'clause.text', 'article'],
-  reply: ['title', 'description', 'kind', 'category',
-    'articles.id', 'articles.version', 'articles.title', 'articles.body'],
-  routing: ['title', 'description', 'kind', 'category',
-    'articles.id', 'articles.version', 'articles.title', 'articles.body',
-    'groups.id', 'groups.name'],
   knowledge: ['mode', 'resolution', 'article.title', 'article.body'],
 };
 

@@ -29,8 +29,8 @@ const pageCopy = {
     transferIntro: 'Configure automatic escalation destinations and the decision method.',
   },
 };
-const providerLabels = { off: '停止（off）', local: 'ローカル（社内検索）', openai: 'OpenAI', 'opencode-go': 'OpenCode Go' };
-const providerLabel = (id) => providerLabels[id] ?? id;
+const providerLabels = { off: '停止（off）', local: 'ローカル（社内検索）' };
+const providerLabel = (id) => providerLabels[id] ?? providerLabels.off;
 
 const checklistCopy = {
   ja: {
@@ -171,7 +171,7 @@ function gapsCard() {
 function companyDisabled(tabs) {
   return header('AI 運用', '担当者コパイロットと自動対応の状態を確認します。') + tabs +
     `<section class="card padded" data-ai-company-notice>
-      <h2>${e(t('自律自動返信・自動転送'))}</h2>
+      <h2>${e(t('自動返信・自動転送'))}</h2>
       <p>${e(t('会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。'))}</p>
       <p><a class="button secondary" href="#assist">${e(t('AI 運用に戻る'))}</a></p>
     </section>`;
@@ -202,7 +202,7 @@ async function renderHome(tabs, role, companyIntake) {
   }
   if (companyIntake) {
     const automation = `<section class="card padded assist-hub-card" data-assist-hub-automation>
-      <div class="assist-row assist-hub-heading"><h2>${e(t('自律自動返信・自動転送'))}</h2><div class="assist-hub-heading-actions"><span class="badge rejected">${e(t('無効'))}</span></div></div>
+      <div class="assist-row assist-hub-heading"><h2>${e(t('自動返信・自動転送'))}</h2><div class="assist-hub-heading-actions"><span class="badge rejected">${e(t('無効'))}</span></div></div>
       <p data-assist-hub-company-note>${e(t('会社別構造化受付モードでは自動返信・自動転送は無効です（担当者コパイロットが全チケットで動作します）。'))}</p>
       <p><a href="#policies">${e(t('社内規程'))}</a></p>
     </section>`;
@@ -282,7 +282,7 @@ async function renderHome(tabs, role, companyIntake) {
     ? `<button type="button" class="button danger" data-action="assist-hub-stop" data-version="${e(mode.version)}">${e(t('緊急停止'))}</button>`
     : '';
   const automation = `<section class="card padded assist-hub-card" data-assist-hub-automation>
-    <div class="assist-row assist-hub-heading"><h2>${e(t('自律自動返信・自動転送'))}</h2><div class="assist-hub-heading-actions">${badge}${stopButton}</div></div>
+    <div class="assist-row assist-hub-heading"><h2>${e(t('自動返信・自動転送'))}</h2><div class="assist-hub-heading-actions">${badge}${stopButton}</div></div>
     <p>${e(t('現在のモード'))}: <strong data-assist-hub-mode>${e(displayMode)}</strong></p>
     ${stageList}${effect}${inactive}${warning}${form}
     <p class="form-error" role="alert" data-assist-hub-error hidden></p>
@@ -477,7 +477,7 @@ export async function action(name, button) {
     return true;
   }
   if (name === 'assist-hub-stop') {
-    if (!confirm(t('緊急停止します。自動の返信・振り分けと、担当者の操作を含む外部AIへの送信をすべて止めます。よろしいですか？'))) return true;
+    if (!confirm(t('緊急停止します。自動の返信・振り分けと、担当者が頼んだ外部AIへの送信をすべて止めます。よろしいですか？'))) return true;
     const card = button.closest('[data-assist-hub-automation]');
     const error = card?.querySelector('[data-assist-hub-error]');
     if (error) { error.hidden = true; error.textContent = ''; }

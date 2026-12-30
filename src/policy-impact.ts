@@ -158,7 +158,7 @@ async function scan(ctx:Context,only?:string,page=1) {
     const articles=await rows<Article>(statement(ctx,`SELECT a.id,a.current_version AS current,k.version,k.title,k.body,k.category,
       draft.id AS draftId,draft.version AS draftVersion,
       EXISTS(SELECT 1 FROM assist_reply_policies p JOIN json_each(p.articles) ap
-        WHERE p.version=(SELECT max(version) FROM assist_reply_policies) AND p.provider<>'off'
+        WHERE p.version=(SELECT max(version) FROM assist_reply_policies) AND p.provider='local'
         AND json_extract(ap.value,'$.id')=a.id AND json_extract(ap.value,'$.version')=k.version) AS automatic,
       k.policy_links AS links,${checkedSources} AS checked,
       (draft.status IN ('draft','changes_requested') AND i.draft_id IS NOT NULL AND NOT (${currentSources('i.sources')})) AS refresh

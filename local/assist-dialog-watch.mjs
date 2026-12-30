@@ -2,9 +2,9 @@ import { setupMonitor } from './assist-monitor-fixture.mjs';
 import { dialogueClient } from './assist-dialog-fixture.mjs';
 import { incident } from './assist-shadow-fixture.mjs';
 
-export async function limitedDialogue(app,provider='local') {
-  const setup=await setupMonitor(app,provider,true);
-  const {open,send}=dialogueClient(setup.api,provider,4);
+export async function limitedDialogue(app) {
+  const setup=await setupMonitor(app,true);
+  const {open,send}=dialogueClient(setup.api,4);
   async function answer(two=false) {
     const path=await open(two?{}:{title:'TypeScript の初回ビルド'});
     if (two) await send(path,1,'TypeScript');

@@ -56,7 +56,7 @@ test('legacy and out-of-scope approvals cannot start a dialogue, transfer grants
   await create(7,{kind:'request'});
   await create(7,{category:'software'});
   await create(7,{dialogue:undefined});
-  const {open,send}=dialogueClient(api,'local',7);
+  const {open,send}=dialogueClient(api,7);
   const path=await open();
   assert.equal((await report()).dialogue.waiting,1);
   const result=await send(path,1,'BuildRunner',{action:'human'});
@@ -72,14 +72,14 @@ test('an approved direct article cannot consume another article’s dialogue per
   let calls=0;
   const app=await worker(t,{...simulated,outboundService:req=>{calls++;return simulated.outboundService(req);}});
   const {api}=await client(app);
-  const citation=await configure(api,'openai');
+  const citation=await configure(api);
   const title='複合機の両面印刷';
   const body='印刷画面で両面印刷を選択してください。';
   const {targetId:other}=await api('admin','articles',{title,body,category:'IT',visibility:'company',publication:'publish'});
-  await api('admin','assist/auto-reply',{version:2,provider:'openai',articles:[
+  await api('admin','assist/auto-reply',{version:2,provider:'local',articles:[
     {id:citation.articleId,version:1,keyword:'TypeScript'},{id:other,version:1,keyword:'複合機'}]},'PUT');
   const example=async (sample,reply)=>{
-    const {targetId:id}=await api('requester','tickets',{...sample,shadowVersion:2,autoReply:'openai'});
+    const {targetId:id}=await api('requester','tickets',{...sample,shadowVersion:2,autoReply:'local'});
     await settled(app.db,id);
     await api('agent','tickets/'+id+'/replies',reply);
     return id;
@@ -89,12 +89,12 @@ test('an approved direct article cannot consume another article’s dialogue per
     {...citation,articleId:other,body});
   await api('admin','assist/scope',{version:2,caseId:id,operation:'approve',dialogue:true},'PUT');
   await api('admin','assist/scope',{version:3,caseId:printer,operation:'approve'},'PUT');
-  const {open,send}=dialogueClient(api,'openai',4);
+  const {open,send}=dialogueClient(api,4);
   const path=await open({title:'設定を教えてください',description:'片面から切り替える方法を教えてください。'});
   const result=await send(path,1,title);
   assert.equal(result.ticket.assist_dialog.state,'human');
   assert.equal(result.replies.length,0);
-  assert.equal(calls,2);
+  assert.equal(calls,0);
 });
 
 test('withdrawing the last approved publication expires the open question before another turn',async t=>{
@@ -133,19 +133,18 @@ test('one confirmed misroute stops an active dialogue, and repeated confirmation
   assert.equal((await request('requester',pending+'/assist/dialog',{version:1,step:1,action:'answer',answer:'TypeScript'})).status,409);
 });
 
-test('synthetic comparison scores each question and only sends six approved samples per external model',async()=>{
+test('synthetic comparison scores each question against the local path',async()=>{
   const baseline=(await evaluate('local',undefined,'direct')).summary;
   const runs=[await evaluate('local',undefined,'dialogue')];
-  for (const provider of ['openai','opencode-go']) runs.push(await evaluate(provider,(_,body)=>simulated.outboundService({json:async()=>body}),'dialogue'));
   assert.equal(baseline.correct,11);
   for(const run of runs) {
     const s=run.summary;
     assert.deepEqual([s.correct,s.total,s.sessions,s.questions,s.average,s.unnecessary,s.missing],[18,18,14,21,1.5,0,0]);
     assert.deepEqual([s.resolved,s.responded,s.unanswered,s.wrongTransfers,s.wrongAnswers],[3,4,1,0,0]);
-    assert.equal(s.calls,run.provider==='local'?0:6);
+    assert.equal(s.calls,0);
   }
-  const raw={at:new Date().toISOString(),baseline,runs,live:true};
-  assert.equal(comparison(raw).rows.length,4);
+  const raw={at:new Date().toISOString(),baseline,runs,live:false};
+  assert.equal(comparison(raw).rows.length,2);
   runs[0].results[0].questions=['symptom','service'];
   runs[0].results[1].questions=[];
   const s=dialogueScores(runs[0].results);

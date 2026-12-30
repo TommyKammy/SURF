@@ -125,3 +125,14 @@ test('manual review for ambiguous numbers and conflicting clauses, hashes checke
   await db.prepare("UPDATE policy_versions SET body='changed' WHERE id=?").bind(policy).run();
   await assert.rejects(api('agent',impact),/POLICY_INTEGRITY/);
 });
+test('stored external auto-reply policy does not pause impact drafts', async t=>{
+  const {db,article,item}=await setup(t,true);
+  const version=await db.prepare('SELECT published_version FROM articles WHERE id=?').bind(article).first('published_version');
+  const next=(await db.prepare('SELECT max(version) v FROM assist_reply_policies').first('v'))+1;
+  const insert=(v,provider)=>db.prepare(`INSERT INTO assist_reply_policies(version,provider,articles,created_at)
+    VALUES (?,?,?,?)`).bind(v,provider,JSON.stringify([{id:article,version}]),new Date().toISOString()).run();
+  await insert(next,'openai');
+  assert.equal((await item()).replyPaused,false);
+  await insert(next+1,'local');
+  assert.equal((await item()).replyPaused,true);
+});

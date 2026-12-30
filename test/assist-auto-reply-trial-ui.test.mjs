@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { start } from '../local/runtime.mjs';
 import { client, seedAssistShadow } from '../local/assist-shadow-fixture.mjs';
-import { approveAssist } from '../local/assist-approval.mjs';
 import { browser, ok } from './company-helpers.mjs';
 
 async function addArticle(app, { id, title, body, visibility = 'company', category = 'IT', department = null }) {
@@ -193,17 +192,16 @@ test('Chrome: reply editor has four ordered sections, unified searchable list, k
   });
 });
 
-test('Chrome: trial result ignores late responses, shows external/mode notes and translated output at 390px', {
+test('Chrome: trial result ignores late responses, shows local/mode notes and translated output at 390px', {
   timeout: 120_000,
 }, async (t) => {
-  const app = await start({ assist: { enabled: true, openai: 'test-only' } });
+  const app = await start({ assist: { enabled: true } });
   t.after(() => app.mf.dispose());
   await addArticle(app, { id: 'trial-a', title: 'TypeScript TS2307 Guide', body: '手順を実行します。' });
   const { api } = await client(app);
-  await approveAssist(api, 'openai', ['reply']);
   const current = await api('admin', 'assist/auto-reply');
   await api('admin', 'assist/auto-reply', {
-    version: current.version, provider: 'openai',
+    version: current.version, provider: 'local',
     articles: [{ id: 'trial-a', version: 1, keyword: 'TypeScript' }],
   }, 'PUT');
   await api('admin', 'assist/mode', { version: 1, mode: 'shadow' }, 'PUT');
@@ -256,7 +254,7 @@ test('Chrome: trial result ignores late responses, shows external/mode notes and
     assert.equal(await evaluate(`${form}.querySelector('[data-trial-result]').getAttribute('aria-live')`), 'polite');
     assert.match(await evaluate(`${form}.querySelector('[data-trial-result]').innerText`), /承認済みの記事と一致/);
     const resultText = await evaluate(`${form}.querySelector('[data-trial-result]').innerText`);
-    assert.equal((resultText.match(/外部AIの確認が加わります/g) ?? []).length, 1);
+    assert.doesNotMatch(resultText, /外部AIの確認/);
     assert.equal(await evaluate(`${form}.querySelector('[data-trial-external]')`), null);
     assert.match(await evaluate(`${form}.querySelector('[data-trial-mode]').innerText`), /観測のみ/);
     assert.match(resultText, /手順を実行します。/);

@@ -258,42 +258,27 @@ test('manual policy review stops external sends and keeps its approval state', a
     WHERE ticket_id=? ORDER BY rowid DESC LIMIT 1`).bind(third.id).first()).state, 'failed');
 });
 
-test('automatic reply stops for new tickets and when stopped at the claim or send', async (t) => {
-  const s = await setup(t, ['reply']);
+test('automatic local reply stops for new tickets and when paused during reservation', async (t) => {
+  const s = await setup(t);
   const { version } = await s.api('admin', 'assist/auto-reply');
   await s.api('admin', 'assist/auto-reply', {
-    version, provider: 'openai', articles: [{ id: s.articleId, version: 1, keyword: 'TypeScript' }],
+    version, provider: 'local', articles: [{ id: s.articleId, version: 1, keyword: 'TypeScript' }],
   }, 'PUT');
-  const beforeId = await createTicket(s, { autoReply: 'openai' });
+  const beforeId = await createTicket(s, { autoReply: 'local' });
   const beforeJob = await waitJobs(s.app, beforeId);
   assert.equal(beforeJob.reply_state, 'answered');
-  assert.equal(s.sent.length, 1);
+  assert.equal((await s.api('requester', 'tickets/' + beforeId)).replies.length, 1);
 
   await setMode(s, 'paused');
   const usage = await quotaAndUsage(s, s.app);
-  // A form opened during the stop has no automatic options. One opened
-  // earlier is refused rather than filed under terms that no longer apply.
   assert.equal((await s.api('requester', 'assist/providers')).autoReplyProvider, null);
-  assert.equal((await s.request('requester', 'tickets', { ...incident, autoReply: 'openai' })).status, 409);
+  const refused = await s.request('requester', 'tickets', { ...incident, autoReply: 'local' });
+  assert.equal(refused.status, 409);
   const afterId = await createTicket(s);
   assert.equal((await waitJobs(s.app, afterId)).reply_state, null);
-  assert.equal(s.sent.length, 1);
+  assert.equal((await s.api('requester', 'tickets/' + afterId)).replies.length, 0);
+  assert.equal(s.sent.length, 0);
   assert.deepEqual(await quotaAndUsage(s, s.app), usage);
-
-  await setMode(s, 'normal');
-  await s.app.db.prepare(`CREATE TRIGGER test_pause_reply_claim AFTER UPDATE OF state ON assist_reply_jobs
-    WHEN NEW.state='running'
-    BEGIN INSERT INTO assist_modes(version,mode,created_at)
-      VALUES ((SELECT max(version)+1 FROM assist_modes),'paused',strftime('%Y-%m-%dT%H:%M:%fZ','now')); END`).run();
-  try {
-    const claimId = await createTicket(s, { autoReply: 'openai' });
-    const claimJob = await waitJobs(s.app, claimId);
-    assert.equal(claimJob.reply_state, 'kept');
-    assert.equal(s.sent.length, 1);
-    assert.equal((await quotaAndUsage(s, s.app)).usage, usage.usage);
-  } finally {
-    await s.app.db.prepare('DROP TRIGGER test_pause_reply_claim').run();
-  }
 
   await setMode(s, 'normal');
   await s.app.db.prepare(`CREATE TRIGGER test_pause_reply_reservation AFTER INSERT ON ticket_assist_runs
@@ -302,52 +287,37 @@ test('automatic reply stops for new tickets and when stopped at the claim or sen
       VALUES ((SELECT max(version)+1 FROM assist_modes),'paused',strftime('%Y-%m-%dT%H:%M:%fZ','now')); END`).run();
   let reservedId;
   try {
-    reservedId = await createTicket(s, { autoReply: 'openai' });
+    reservedId = await createTicket(s, { autoReply: 'local' });
   } finally {
     await s.app.db.prepare('DROP TRIGGER test_pause_reply_reservation').run();
   }
   const reservedJob = await waitJobs(s.app, reservedId);
   assert.equal(reservedJob.reply_state, 'kept');
-  assert.equal(reservedJob.reply_outcome, 'changed_or_limit');
+  assert.equal(reservedJob.reply_outcome, 'changed');
   assert.equal(reservedJob.reply_started, null);
-  assert.equal(s.sent.length, 1);
+  assert.equal((await s.api('requester', 'tickets/' + reservedId)).replies.length, 0);
 });
 
-test('automatic routing stops for new tickets and when stopped at the claim or send', async (t) => {
-  const s = await setup(t, ['routing']);
+test('automatic local routing stops for new tickets and when paused during reservation', async (t) => {
+  const s = await setup(t);
   const { version } = await s.api('admin', 'assist/escalation');
   await s.api('admin', 'assist/escalation', {
-    version, provider: 'openai', followUp: false,
+    version, provider: 'local', followUp: false,
     routes: [{ groupId: 'platform', keywords: ['BuildRunner'] }],
   }, 'PUT');
-  const beforeId = await createTicket(s, { ...routeIncident, autoEscalation: 'openai' });
+  const beforeId = await createTicket(s, routeIncident);
   const beforeJob = await waitJobs(s.app, beforeId);
   assert.equal(beforeJob.routing_state, 'transferred');
-  assert.equal(s.sent.length, 1);
+  assert.equal((await s.api('requester', 'tickets/' + beforeId)).ticket.group_id, 'platform');
+  assert.equal(s.sent.length, 0);
 
   await setMode(s, 'paused');
   const usage = await quotaAndUsage(s, s.app);
   assert.equal((await s.api('requester', 'assist/providers')).autoProvider, null);
-  assert.equal((await s.request('requester', 'tickets', { ...routeIncident, autoEscalation: 'openai' })).status, 409);
   const afterId = await createTicket(s, routeIncident);
   assert.equal((await waitJobs(s.app, afterId)).routing_state, null);
-  assert.equal(s.sent.length, 1);
+  assert.equal((await s.api('requester', 'tickets/' + afterId)).ticket.group_id, 'helpdesk');
   assert.deepEqual(await quotaAndUsage(s, s.app), usage);
-
-  await setMode(s, 'normal');
-  await s.app.db.prepare(`CREATE TRIGGER test_pause_routing_claim AFTER UPDATE OF state ON assist_routing_jobs
-    WHEN NEW.state='running'
-    BEGIN INSERT INTO assist_modes(version,mode,created_at)
-      VALUES ((SELECT max(version)+1 FROM assist_modes),'paused',strftime('%Y-%m-%dT%H:%M:%fZ','now')); END`).run();
-  try {
-    const claimId = await createTicket(s, { ...routeIncident, autoEscalation: 'openai' });
-    const claimJob = await waitJobs(s.app, claimId);
-    assert.equal(claimJob.routing_state, 'kept');
-    assert.equal(s.sent.length, 1);
-    assert.equal((await quotaAndUsage(s, s.app)).usage, usage.usage);
-  } finally {
-    await s.app.db.prepare('DROP TRIGGER test_pause_routing_claim').run();
-  }
 
   await setMode(s, 'normal');
   await s.app.db.prepare(`CREATE TRIGGER test_pause_routing_reservation AFTER INSERT ON ticket_assist_runs
@@ -356,15 +326,14 @@ test('automatic routing stops for new tickets and when stopped at the claim or s
       VALUES ((SELECT max(version)+1 FROM assist_modes),'paused',strftime('%Y-%m-%dT%H:%M:%fZ','now')); END`).run();
   let reservedId;
   try {
-    reservedId = await createTicket(s, { ...routeIncident, autoEscalation: 'openai' });
+    reservedId = await createTicket(s, routeIncident);
   } finally {
     await s.app.db.prepare('DROP TRIGGER test_pause_routing_reservation').run();
   }
   const reservedJob = await waitJobs(s.app, reservedId);
   assert.equal(reservedJob.routing_state, 'kept');
-  assert.equal(reservedJob.routing_outcome, 'guard_or_limit');
-  assert.equal(reservedJob.routing_started, null);
-  assert.equal(s.sent.length, 1);
+  assert.equal(reservedJob.routing_outcome, 'changed');
+  assert.equal((await s.api('requester', 'tickets/' + reservedId)).ticket.group_id, 'helpdesk');
 });
 
 test('article draft stops external sends without changing the preview and keeps local drafts', async (t) => {
@@ -526,5 +495,11 @@ test('provider send functions are called only inside metered arguments', async (
         `${file} calls ${m[1]} outside metered`);
     }
   }
-  assert.ok(calls >= 5, 'expected the known provider send call sites');
+  assert.ok(calls >= 3, 'expected the known provider send call sites');
+  const meteredFiles = [];
+  for (const file of files) {
+    const text = await readFile(file, 'utf8');
+    if (/\bmetered\s*\(/.test(text) && !/function\s+metered\b/.test(text)) meteredFiles.push(file.slice(root.length));
+  }
+  assert.deepEqual(meteredFiles.sort(), ['src/assist-knowledge.ts', 'src/assist.ts']);
 });

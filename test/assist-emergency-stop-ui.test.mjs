@@ -17,9 +17,9 @@ const incident = {
 const resolution = 'プロジェクトのルートで npm ci を実行し、npm run build で確認してください。';
 const pausedMessage = '緊急停止中のため、外部AIは使えません。';
 const pausedMessageEn = enTickets[pausedMessage];
-const effectPausedJa = 'AI は依頼者への返信・転送を行いません。担当者の操作を含め、外部AIへの送信もすべて止めています。';
-const effectPausedEn = 'AI does not reply to or transfer tickets for requesters. All requests to external AI, including those started by staff, are also stopped.';
-const stopConfirmJa = '緊急停止します。自動の返信・振り分けと、担当者の操作を含む外部AIへの送信をすべて止めます。よろしいですか？';
+const effectPausedJa = '自動返信・自動転送は停止中です。担当者が頼んだ外部AIの送信も止めています。';
+const effectPausedEn = 'Automatic replies and transfers are paused. External AI requests started by staff are also stopped.';
+const stopConfirmJa = '緊急停止します。自動の返信・振り分けと、担当者が頼んだ外部AIへの送信をすべて止めます。よろしいですか？';
 
 async function setup(t, purposes = []) {
   let outbound = 0;

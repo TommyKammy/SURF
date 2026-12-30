@@ -8,6 +8,9 @@ import { choice, conflict, HttpError, integer, invalid, json, jsonInput, missing
 import type { Env } from './identity.js';
 import { activeActor, commit, committed, replayed, statement, type Context } from './store.js';
 
+type HistoryPurpose = 'draft' | 'policy' | 'reply' | 'routing' | 'knowledge';
+const historyPurposes: readonly HistoryPurpose[] = ['draft', 'policy', 'reply', 'routing', 'knowledge'];
+
 type ApprovalRow = {
   version: number; provider: AssistProvider; endpoint: string; model: string;
   scope: string; event_id: string; created_at: string;
@@ -25,16 +28,16 @@ function parseScope(raw: string): Record<string, unknown> {
   } catch { return {}; }
 }
 
-function scopePurposes(raw: string): ExternalPurpose[] {
+function scopePurposes(raw: string, purposes: readonly string[] = externalPurposes): string[] {
   const scope = parseScope(raw);
-  return externalPurposes.filter(purpose =>
+  return purposes.filter(purpose =>
     Array.isArray(scope[purpose]) && (scope[purpose] as unknown[]).length > 0);
 }
 
 function canonicalScope(raw: string) {
   const scope = parseScope(raw);
   const normalized: Record<string, unknown> = {};
-  for (const purpose of scopePurposes(raw)) normalized[purpose] = scope[purpose];
+  for (const purpose of scopePurposes(raw, historyPurposes)) normalized[purpose] = scope[purpose];
   return JSON.stringify(normalized);
 }
 
@@ -68,7 +71,7 @@ async function read(ctx: Context, env: Env) {
           && latest.model === defaultModels[provider];
         const valid: ExternalPurpose[] = [];
         const outdated: ExternalPurpose[] = [];
-        for (const purpose of stored) {
+        for (const purpose of stored as ExternalPurpose[]) {
           if (baseMatches && sameItems(scope[purpose], externalPurposeItems[purpose])) valid.push(purpose);
           else outdated.push(purpose);
         }
@@ -100,7 +103,7 @@ async function read(ctx: Context, env: Env) {
       provider: row.provider,
       model: row.model,
       endpointHost: hostOf(row.endpoint),
-      purposes: scopePurposes(row.scope),
+      purposes: scopePurposes(row.scope, historyPurposes),
       by: row.actor_name,
       at: row.created_at,
     })),

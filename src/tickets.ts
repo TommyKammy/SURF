@@ -18,7 +18,6 @@ import { policyQuestionColumn } from './assist-policy-question.js';
 import { dialogueColumn } from './assist-dialog.js';
 import { replyIntake } from './assist-reply-policy.js';
 import { routingIntake } from './assist-policy.js';
-import { providers } from './assist-common.js';
 import { permitted, policySend } from './assist-regulations.js';
 import { assignedIntake, claimedIntake, assistAfterAssignment, assistAfterCreate, assistApproval, assistIntake, reviewStatement } from './assist.js';
 import { automationFor, automationStatements } from './automation.js';
@@ -1394,28 +1393,26 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
   rules.catch(() => undefined);
   const configured = (web || proposal) && ctx.company?.intake;
   const body = proposal?.body ?? await jsonInput(ctx.request, ['title','description','impact','urgency','kind',
-    ...(configured ? intakeFields : ['category','externalAssist','policyAssist','policyQuestion','policyAutoReply','autoEscalation','autoReply','dialogue','knowledgeAssist','shadowVersion','limitedVersion'])]);
+    ...(configured ? intakeFields : ['category','externalAssist','policyAssist','policyQuestion','policyAutoReply','autoReply','dialogue','knowledgeAssist','shadowVersion','limitedVersion'])]);
   const intake = configured ? await readIntake(ctx,body) : null;
   const target = intake?.target;
   if (intake && target) await groupAllowed(ctx,intake.group);
   const limited = body.limitedVersion === undefined ? null : integer(body.limitedVersion,1,2147483647);
   const shadow = body.shadowVersion === undefined ? null : integer(body.shadowVersion,1,2147483647);
   if (shadow && limited) return invalid('モードを確認してください。');
-  const reply = body.autoReply === undefined ? null : choice(body.autoReply, ['local', ...providers] as const);
-  if (reply && (!web || (reply !== 'local' && !web.providers.includes(reply)))) return invalid('自動返信の設定を確認してください。');
+  const reply = body.autoReply === undefined ? null : choice(body.autoReply, ['local'] as const);
+  if (reply && !web) return invalid('自動返信の設定を確認してください。');
   const dialogue = body.dialogue === true;
   if (body.dialogue !== undefined && ctx.actor.role !== 'requester') return forbidden();
   if (body.dialogue !== undefined && (!dialogue || !reply || shadow))
     return invalid('自動返信の設定を確認してください。');
-  const auto = body.autoEscalation === undefined ? null : choice(body.autoEscalation, providers);
-  if (auto && !web?.providers.includes(auto)) return invalid('自動転送のプロバイダーを確認してください。');
   const clarify=body.policyQuestion===true;
   if(body.policyQuestion!==undefined && ctx.actor.role!=='requester') return forbidden();
-  if(body.policyQuestion!==undefined && (!clarify || !web || reply || auto || limited || shadow))
+  if(body.policyQuestion!==undefined && (!clarify || !web || reply || limited || shadow))
     return invalid('規程の確認質問の設定を確認してください。');
   const direct=body.policyAutoReply===true;
   if(body.policyAutoReply!==undefined && ctx.actor.role!=='requester') return forbidden();
-  if(body.policyAutoReply!==undefined && (!direct || !web || clarify || reply || auto || limited || shadow))
+  if(body.policyAutoReply!==undefined && (!direct || !web || clarify || reply || limited || shadow))
     return invalid('規程の自動返信の設定を確認してください。');
   const consent = body.externalAssist === undefined ? [] : body.externalAssist;
   const policyConsent = body.policyAssist===true;
@@ -1442,7 +1439,7 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
     action: 'ticket.create', target: id, input: [title, description, category, impact, urgency, kind,
       ...(intake ? [intake.snapshot, target?.id ?? null] : []),
       ...(proposal ? [proposal.id,proposal.reviewId,proposal.hash] : []),
-      ...(consent.length ? [consent] : []), ...(policyConsent ? [{policyConsent}] : []), ...(auto ? [{ auto }] : []), ...(reply ? [{ autoReply:reply }] : []),
+      ...(consent.length ? [consent] : []), ...(policyConsent ? [{policyConsent}] : []), ...(reply ? [{ autoReply:reply }] : []),
       ...(direct ? [{policyAutoReply:true}] : []), ...(clarify ? [{clarify}] : []), ...(dialogue ? [{dialogue}] : []), ...(knowledgeConsent.length ? [{ knowledgeConsent }] : []), ...(shadow ? [{shadow}] : []), ...(limited ? [{limited}] : [])],
     gate: `SELECT 1 FROM users u WHERE ${activeActor}
       AND EXISTS (SELECT 1 FROM support_groups g WHERE g.id = ? AND g.active = 1
@@ -1457,7 +1454,7 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
           OR (? IS NULL AND ((m.mode='normal' AND m.scopes IS NULL) OR ?=0))) AND (?=0 OR (m.mode='normal' AND m.scopes IS NULL)))
       ${direct ? `AND u.role='requester' AND ${policyEligible('u')} AND ${hasPolicyGrant}` : ''}`,
     gateArgs: [ctx.actor.id,intake?.group ?? 'helpdesk',...(intake?.event?.args ?? []),...(proposal?.args ?? []),...(target ? [target.id,target.department] : []),
-      shadow,limited,shadow ?? limited,Number(!!(auto || reply)),Number(clarify || direct)],
+      shadow,limited,shadow ?? limited,Number(!!reply),Number(clarify || direct)],
     detail: intake ? '?' : `(SELECT json_object('status','open','group',COALESCE(r.group_id,'helpdesk'),
       'routingSource',CASE WHEN r.group_id IS NULL THEN 'request' ELSE 'category' END,'kind',?)
       FROM (SELECT 1) AS seed
@@ -1483,9 +1480,9 @@ export async function ticketCreate(ctx: Context, web?: { env: Env; afterCreate: 
     ...(intake?.contact && intake.snapshot.department
       ? [queueGuidance(ctx,event,id,now,intake.snapshot.department)] : []),
     ...(web && intake ? [assignedIntake(ctx,event,id,now)] : []),
-    ...(web && !intake ? [assistIntake(ctx, event, id, now, consent, knowledgeConsent, policyConsent, clarify), routingIntake(ctx, event, auto, limited),
+    ...(web && !intake ? [assistIntake(ctx, event, id, now, consent, knowledgeConsent, policyConsent, clarify), routingIntake(ctx, event, limited),
       ...(direct ? [policyReplyIntake(ctx,event)] : []),
-      ...(reply ? [replyIntake(ctx, event, reply, dialogue)] : [])] : [])],
+      ...(reply ? [replyIntake(ctx, event, dialogue)] : [])] : [])],
   });
   if (web && !intake && !result.replay) {
     web.afterCreate(() => assistAfterCreate(ctx.db, result.targetId, web.env));
