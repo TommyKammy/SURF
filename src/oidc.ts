@@ -588,7 +588,7 @@ async function callbackFlow(request: Request, db: D1DatabaseSession, company: Co
     return response;
   } catch (error) {
     if (error instanceof HttpError) return fail(error);
-    return fail(new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。'));
+    return fail(new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。時間をおいてお試しください。'));
   }
 }
 

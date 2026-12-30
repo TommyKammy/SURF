@@ -142,7 +142,7 @@ export function mountKnowledgeAssist(button, ticket, signal, isCurrent, lost) {
       if (!button.hidden) {
         button.onclick = reload;
         button.textContent = t('記事案の状況を更新');
-        notify(t('処理を完了できませんでした。'));
+        notify(t('処理を完了できませんでした。時間をおいてお試しください。'));
       }
     } finally {
       button.disabled = false;

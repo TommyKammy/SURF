@@ -3,7 +3,7 @@
 // to /api/v1/catalog-designer and never mutates published revisions directly.
 // The approval canvas graph adapter lives in ./approval-canvas.js and is loaded
 // only when an administrator explicitly opens the visual editor.
-import { categories as categoryNames, getLanguage, roles, t } from './ui.js';
+import { categories as categoryNames, failure, getLanguage, roles, send, t } from './ui.js';
 
 const API = '/api/v1/catalog-designer';
 const fieldTypes = [
@@ -179,7 +179,7 @@ function messageOf(value) {
   const text = String(value?.message ?? value ?? '');
   const translated = t(text);
   if (translated !== text) return translated;
-  return getLanguage() === 'en' && hasJapanese(text) ? t('処理を完了できませんでした。') : text;
+  return getLanguage() === 'en' && hasJapanese(text) ? 'The action could not be completed.' : text;
 }
 
 function issueText(entry) {
@@ -410,11 +410,13 @@ function ensureStyles() {
   designerSheet = style;
 }
 
+// Errors keep the server's own text: it is matched to find the field, and
+// messageOf() translates it for display.
 async function request(path, { method = 'GET', body, operation, signal } = {}) {
   const headers = { 'cache-control': 'no-store' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (operation) headers['idempotency-key'] = operation;
-  const response = await fetch(API + path, {
+  const response = await send(API + path, {
     method,
     headers,
     credentials: 'same-origin',
@@ -424,7 +426,7 @@ async function request(path, { method = 'GET', body, operation, signal } = {}) {
   let data = null;
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {
-    const error = new Error(data?.message ?? t('処理を完了できませんでした。'));
+    const error = new Error(data?.message || failure('', response.status));
     error.status = response.status;
     error.code = data?.code;
     if (Array.isArray(data?.issues)) error.issues = data.issues;
@@ -438,7 +440,7 @@ async function fulfillmentRequest(path, { method = 'GET', body, operation, signa
   const headers = { 'cache-control': 'no-store' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   if (operation) headers['idempotency-key'] = operation;
-  const response = await fetch('/api/v1/fulfillment-templates' + path, {
+  const response = await send('/api/v1/fulfillment-templates' + path, {
     method,
     headers,
     credentials: 'same-origin',
@@ -448,7 +450,7 @@ async function fulfillmentRequest(path, { method = 'GET', body, operation, signa
   let data = null;
   try { data = await response.json(); } catch { data = null; }
   if (!response.ok) {
-    const error = new Error(data?.message ?? t('処理を完了できませんでした。'));
+    const error = new Error(data?.message || failure('', response.status));
     error.status = response.status;
     error.code = data?.code;
     if (Array.isArray(data?.issues)) error.issues = data.issues;

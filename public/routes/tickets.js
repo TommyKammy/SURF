@@ -1012,7 +1012,7 @@ async function hydrateExtras(ticket, params, selector, signal, isCurrent) {
       sessionExpired();
       return;
     }
-    extras = `<p class="form-error" role="alert">${e(t('処理を完了できませんでした。'))}</p>`;
+    extras = `<p class="form-error" role="alert">${e(t('処理を完了できませんでした。時間をおいてお試しください。'))}</p>`;
   }
   if (signal.aborted || !isCurrent() || token !== detailSequence || state.current?.id !== ticket.id) return;
   const root = document.querySelector(selector);

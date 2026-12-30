@@ -928,6 +928,45 @@ test('Chrome: UX-2 auto item ID avoids reserved slugs and retries a create confl
     });
   });
 
+test('Chrome: a repeated approver is explained in English and focuses that approver field',
+  { skip: !chromeAvailable }, async (t) => {
+    const s = await site(t, 'alpha');
+    const admin = await s.login('admin');
+    const step = (key) => ({ key, title: key, kind: 'fixed', approver_id: 'service-owner' });
+    await ok(await s.call('catalog-designer', admin, {
+      itemId: 'repeated-approver',
+      title: 'Repeated approver',
+      summary: 'Checks where the focus goes.',
+      category: 'other',
+      fulfillmentGroupId: 'helpdesk',
+      fields: [{ key: 'note', label: 'Note', type: 'text', required: true, maxLength: 120 }],
+      workflow: { schema: 'surf.catalog.workflow', schemaVersion: 1, template: 'single', steps: [step('first')] },
+    }));
+    await s.db.prepare("UPDATE users SET language='en' WHERE id='admin'").run();
+    await browser(t, async ({ evaluate, until, go, load, signIn, painted }) => {
+      const set = (prop, value) => evaluate(`(() => {
+        const el = document.querySelector('[data-designer-steps] [data-step-index="1"] [data-prop="${prop}"]');
+        el.value = ${JSON.stringify(value)};
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      })()`);
+      await load(s.origin);
+      await signIn('admin');
+      await go('#workflows?id=repeated-approver');
+      await painted("!!document.querySelector('.designer-editor')");
+      await evaluate("document.querySelector('[data-designer-tab=\"approval\"]').click(); document.querySelector('[data-designer=add-step]').click()");
+      await until("document.querySelectorAll('[data-designer-steps] [data-step-index]').length === 2");
+      await set('kind', 'fixed');
+      await set('approver_id', 'service-owner');
+      await evaluate("document.querySelector('[data-designer-form=editor] button[type=submit]').click()");
+      await until("document.querySelector('[data-designer-error]').textContent.includes('The same approver cannot appear in multiple steps.')");
+      assert.deepEqual(await evaluate(`(() => {
+        const el = document.activeElement;
+        return [el?.closest('[data-step-index]')?.dataset.stepIndex ?? null, el?.getAttribute('data-prop') ?? null];
+      })()`), ['1', 'approver_id']);
+    });
+  });
+
 test('Chrome: UX-2 validation errors switch tabs and focus visible controls across save, preview and publish',
   { skip: !chromeAvailable }, async (t) => {
     const s = await site(t, 'alpha');

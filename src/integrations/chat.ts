@@ -336,7 +336,7 @@ async function save(turn: Turn, outcome: Outcome) {
 async function saved(turn: Turn, outcome: Outcome) {
   const response = await save(turn, outcome);
   if (response) return response;
-  throw new HttpError(500, 'CHAT_RECORD_FAILED', '処理を完了できませんでした。');
+  throw new HttpError(500, 'CHAT_RECORD_FAILED', '処理を完了できませんでした。時間をおいてお試しください。');
 }
 
 function reject(turn: Turn, reason: string, text: string, extra: Partial<Outcome> = {}) {

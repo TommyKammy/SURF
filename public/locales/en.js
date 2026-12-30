@@ -1,7 +1,4 @@
-// English core dictionary: shell, navigation, login, home, account menu and
-// the common error/status vocabulary. Business dictionaries in this directory
-// are imported on demand by ui.js, so an English cold home does not download
-// the whole glossary. Japanese sessions never load any English dictionary.
+// Core English for every screen. The other dictionaries load on demand.
 export default {
   '前へ': 'Previous', '次へ': 'Next',
   // Navigation and shell
@@ -185,7 +182,8 @@ export default {
   'ホームに戻る': 'Back to home',
   '権限がありません。': 'You do not have permission.',
   'この操作を実行できません。': 'This action is not available.',
-  '処理を完了できませんでした。': 'The action could not be completed.',
+  '処理を完了できませんでした。時間をおいてお試しください。': 'The action failed. Try again later.',
+  '通信できません。接続を確かめ、もう一度お試しください。': 'Check your connection and try again.',
   'サインインが必要です。': 'Sign in to continue.',
   '対象を表示できません。': 'This item is not available.',
   '内容が更新されたか、操作が競合しました。最新の状態を確認してください。': 'The content changed or the operation conflicted. Reload the latest state.',

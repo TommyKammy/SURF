@@ -7,7 +7,7 @@
 //   <surf-delivery-queue></surf-delivery-queue>
 //   <surf-ticket-delivery ticket-id="..."></surf-ticket-delivery>
 
-import { getLanguage, locale, number, t } from './ui.js';
+import { failure, getLanguage, locale, number, send, t } from './ui.js';
 
 const styleId = 'surf-delivery-style';
 
@@ -72,13 +72,13 @@ async function api(path, { method = 'GET', body, signal } = {}) {
     headers['content-type'] = 'application/json';
     headers['idempotency-key'] = crypto.randomUUID();
   }
-  const response = await fetch('/api/v1/' + path, {
+  const response = await send('/api/v1/' + path, {
     method, headers, credentials: 'same-origin', cache: 'no-store', signal,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const value = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(value.message || `${tr('処理できませんでした')} (${response.status})`);
+    const error = new Error(failure(value.message, response.status));
     error.code = value.code;
     error.status = response.status;
     throw error;

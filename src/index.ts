@@ -454,7 +454,7 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
     const error = err instanceof HttpError ? err
       : err instanceof AssistPausedError ? new HttpError(err.status, err.code, err.message)
       : err instanceof ExternalNotApprovedError ? new HttpError(err.status, err.code, err.message)
-      : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。');
+      : new HttpError(500, 'INTERNAL_ERROR', '処理を完了できませんでした。時間をおいてお試しください。');
     const undefinedInput = err instanceof UndefinedInputError;
     const deniedTarget = err instanceof DeniedTargetError;
     if (undefinedInput || deniedTarget || [401,403,404,409,429,500].includes(error.status)) {

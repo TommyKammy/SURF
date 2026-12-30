@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { changeForm, changeRequest } from '../public/changes-ui.js';
+import { changeForm, changePanel, changeRequest } from '../public/changes-ui.js';
 
 function inputValue(html, name) {
   const match = new RegExp(`<input[^>]*name="${name}"[^>]*value="([^"]*)"`).exec(html);
@@ -30,6 +30,20 @@ test('change form falls back to saved snapshot plan fields and escapes them', ()
   assert.match(html, /テスト計画/);
   assert.match(html, /切戻し計画/);
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
+});
+
+test('change detail shows every saved plan field, including purpose and impact', () => {
+  const html = changePanel({
+    id: 'change-1', title: '計画', state: 'planning', risk: 'low',
+    snapshot: {
+      purpose: '目的 <b>本文</b>', impact: '影響の本文', implementationPlan: '実施の本文',
+      testPlan: 'テストの本文', backoutPlan: '切戻しの本文',
+    },
+  });
+  assert.match(html, /<dt>目的<\/dt><dd>目的 &lt;b&gt;本文&lt;\/b&gt;<\/dd>/);
+  for (const [label, text] of [['影響', '影響の本文'], ['実施計画', '実施の本文'], ['テスト計画', 'テストの本文'], ['切戻し計画', '切戻しの本文']]) {
+    assert.ok(html.includes(`<dt>${label}</dt><dd>${text}</dd>`), label);
+  }
 });
 
 test('flat form values still take precedence and create keeps its defaults', () => {

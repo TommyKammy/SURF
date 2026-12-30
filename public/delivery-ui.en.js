@@ -2,7 +2,6 @@
 // dictionary beside the module avoids coupling stage 3 to changes in the
 // shared locale file. It is imported only when English is selected.
 export default {
-  '処理できませんでした': 'Request failed',
 
   // Notification kinds returned by the API.
   '公開返信': 'Public replies',
