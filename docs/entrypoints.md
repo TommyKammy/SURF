@@ -26,7 +26,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 ## 更新の手順
 
 1. 新しい入口を足す時は `src/entrypoints.ts` の `ENTRYPOINTS` に `e(method, path, auth, query, body)` でクエリ名と本文の項目名を足し、実際の振り分けでも同じ経路を処理する。GET/HEAD は `body` を省略でき `[]` になる。それ以外のメソッドは必ず `body` を指定する。`query` と更新の `body` の書き忘れ、および理由のない `none`・`oidc`・`scim-key` は起動時の確認で見つける。`none`・`oidc`・`scim-key` は理由を確認して3引数で足す。
-2. この文書の同じ認証の節の表に1行足し、できること・誰が使えるか・権限を確かめる場所をコードで確かめて書く。表の行を足さないと `test/entrypoints.test.mjs` が落ちる。権限で使える役割が変わる項目を足す時は「権限で変わる項目」の表にも1行足し、`test/entrypoint-http-input.test.mjs` の対応する試験を追加する。
+2. この文書の同じ認証の節の表に1行足し、できること・誰が使えるか・権限を確かめる場所をコードで確かめて書く。表の行を足さないと `test/entrypoints.test.mjs` が落ちる。`test/entrypoint-roles.expected.mjs` の `EXPECTED` にも、その入口の8人分の期待する応答を1行手で足す（実測から作らない）。権限で使える役割が変わる項目を足す時は「権限で変わる項目」の表にも1行足し、`test/entrypoint-http-input.test.mjs` の対応する試験を追加する。
 3. 新しいデータの種類や表を足す時は `docs/data-ownership.md` の表1〜表3を直し、この文書の「更新の手順」と同じく、確かめた版（`main` の元のコミットにこの変更を加えた版）と確かめた日を直す。
 4. `npm run ci:verify`、`test/entrypoints.test.mjs`、`test/entrypoint-input.test.mjs`、`test/entrypoint-http-input.test.mjs`、`test/data-ownership.test.mjs` を実行する。起動を伴う試験は `SURF_ENVIRONMENT=development` を付ける。
 5. 新しいコマンドや MCP の道具を足した時は、この文書の該当する表にも名前を足す。
@@ -167,7 +167,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `PUT /api/v1/assist/scope` | 更新 | 管理者（監査者を除く） | `src/assist-scope.ts` の `editScope` |
 | `GET /api/v1/assist/mode` | 照会 | 管理者（監査者を除く） | `src/assist-shadow.ts` の `assistMode` |
 | `PUT /api/v1/assist/mode` | 更新 | 管理者（監査者を除く） | `src/assist-shadow.ts` の `assistMode` |
-| `GET /api/v1/assist/providers` | 照会 | 管理者（監査者を除く） | `src/assist-policy.ts` の `providerSettings` |
+| `GET /api/v1/assist/providers` | 照会 | ログイン中の利用者（承認専任者を除く。起票と回答の画面で選べる送信先の名前だけを返す） | `src/assist-policy.ts` の `providerSettings` |
 | `GET /api/v1/assist/external` | 照会 | 管理者（監査者を除く） | `src/assist-external-route.ts` の `externalApprovals` |
 | `PUT /api/v1/assist/external` | 更新 | 管理者（監査者を除く） | `src/assist-external-route.ts` の `externalApprovals` |
 | `POST /api/v1/assist/auto-reply-trial` | 照会 | 管理者（監査者を除く） | `src/assist-auto-reply-trial.ts` の `autoReplyTrial` |
@@ -183,7 +183,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/tickets/{uuid}/assist/dialog` | 更新 | 対象チケットの依頼者本人 | `src/assist-dialog.ts` の `recordDialogue` |
 | `GET /api/v1/tickets/{uuid}/assist` | 照会 | 対象チケットを担当できる担当グループの担当者・管理者（依頼者を除く。書き込みは監査者も不可） | `src/assist.ts` の `assistRoute` |
 | `POST /api/v1/tickets/{uuid}/assist` | 更新 | 対象チケットを担当できる担当グループの担当者・管理者（依頼者を除く。書き込みは監査者も不可） | `src/assist.ts` の `assistRoute` |
-| `POST /api/v1/tickets/{uuid}/assist/accept` | 更新 | 対象チケットを担当できる担当グループの担当者・管理者（依頼者を除く。書き込みは監査者も不可） | `src/assist.ts` の `assistRoute` |
+| `POST /api/v1/tickets/{uuid}/assist/accept` | 更新 | 引き継ぎ先の担当グループに所属する担当者・管理者（依頼者を除く。所属していない管理者と、書き込みは監査者も不可） | `src/assist.ts` の `assistRoute` |
 | `POST /api/v1/tickets/{uuid}/assist/feedback` | 更新 | 対象チケットを担当できる担当グループの担当者・管理者（依頼者を除く。書き込みは監査者も不可） | `src/assist.ts` の `assistRoute` |
 | `GET /api/v1/me` | 照会 | ログイン利用者本人 | `src/directory.ts` の `meRead` |
 | `PATCH /api/v1/me` | 更新 | ログイン利用者本人 | `src/directory.ts` の `meUpdate` |
@@ -223,9 +223,9 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `POST /api/v1/tickets/{uuid}/attachments/{uuid}/inspect` | 更新 | その添付のアップロード者、または対象チケットの担当グループの担当者・管理者 | `src/attachments.ts` の `attachmentInspect` |
 | `POST /api/v1/tickets/{uuid}/attachments/{uuid}/download` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentSign` |
 | `GET /api/v1/tickets/{uuid}/attachments/{uuid}/download` | 照会 | チケットを閲覧できる依頼者本人・担当グループの担当者・管理者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentDownload` |
-| `GET /api/v1/requests/{uuid}/attachments` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（非公開添付の操作はその申請の管理者・現在または過去の承認者） | `src/attachments.ts` の `attachmentList` |
-| `POST /api/v1/requests/{uuid}/attachments` | 更新 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（非公開添付の操作はその申請の管理者・現在または過去の承認者） | `src/attachments.ts` の `attachmentUpload` |
-| `POST /api/v1/requests/{uuid}/attachments/{uuid}/inspect` | 更新 | その添付のアップロード者、またはその申請の管理者・現在または過去の承認者 | `src/attachments.ts` の `attachmentInspect` |
+| `GET /api/v1/requests/{uuid}/attachments` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（非公開添付の操作はその申請の管理者・現在または過去の承認者。承認専任者を除く） | `src/attachments.ts` の `attachmentList` |
+| `POST /api/v1/requests/{uuid}/attachments` | 更新 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（非公開添付の操作はその申請の管理者・現在または過去の承認者。承認専任者を除く） | `src/attachments.ts` の `attachmentUpload` |
+| `POST /api/v1/requests/{uuid}/attachments/{uuid}/inspect` | 更新 | その添付のアップロード者、またはその申請の管理者・現在または過去の承認者（承認専任者は、自分がアップロードした添付だけ） | `src/attachments.ts` の `attachmentInspect` |
 | `POST /api/v1/requests/{uuid}/attachments/{uuid}/download` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentSign` |
 | `GET /api/v1/requests/{uuid}/attachments/{uuid}/download` | 照会 | 申請を閲覧できる依頼者本人・管理者・その申請の現在または過去の承認者（署名リンクは本人セッションに結び付き短時間有効） | `src/attachments.ts` の `attachmentDownload` |
 | `GET /api/v1/teams-cases` | 照会 | 会社別デモで `channelDemo` と `intake` が有効な依頼者本人 | `src/channel-demo.ts` の `teamsCases` |

@@ -2,7 +2,7 @@ import { HttpError, invalid, json, jsonInput, field } from '../http.js';
 import { activeActor, commit, committed, rows, statement, type Context, type Value } from '../store.js';
 import { isScimSource, localContract } from './contracts.js';
 import {
-  booleanInput, digest, emailInput, nowIso, objectInput, optionalText, requireConnection,
+  booleanInput, digest, emailInput, nowIso, objectInput, optionalText, requireConnection, requireLocalActor,
 } from './shared.js';
 
 function checkedStatement(ctx: Context, sql: string, ...args: Value[]) {
@@ -123,6 +123,7 @@ function userChanged(plan: Plan) {
 }
 
 export async function scimSync(ctx: Context, source: string) {
+  requireLocalActor(ctx);
   if (!isScimSource(source)) throw new HttpError(404, 'INTEGRATION_NOT_FOUND', '連携先を表示できません。');
   const body = await jsonInput(ctx.request, ['dryRun', 'users']);
   const dryRun = body.dryRun === undefined ? false : booleanInput(body.dryRun, '試行');
