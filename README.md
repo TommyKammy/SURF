@@ -1131,6 +1131,8 @@ SURF_PERSIST="$PWD/.local/restored-before-update/data" SURF_PORT=8795 npm run de
 
 ## 検証
 
+変更前の依存・層・秘密の検査は `npm run check` でまとめて動かせます。調べることと直し方は[リポジトリの検査](docs/checks.md)にあります。
+
 ```sh
 npm run typecheck
 npm test

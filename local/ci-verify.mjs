@@ -9,7 +9,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { classifyTests, shardFiles } from '../test/run-suite.mjs';
 
@@ -140,7 +140,7 @@ async function checkDraflowEditorProvenance() {
   ]) {
     if (pattern.test(text)) throw new Error(`Draflow artifact contains forbidden ${label}`);
   }
-  const mod = await import(`${pathToFileURL(artifactPath).href}?sha256=${provenance.artifactSha256}`);
+  const mod = await import('../public/vendor/draflow-editor.js');
   if (JSON.stringify(Object.keys(mod)) !== JSON.stringify(provenance.exports)) {
     throw new Error(`Unexpected Draflow exports: ${JSON.stringify(Object.keys(mod))}`);
   }

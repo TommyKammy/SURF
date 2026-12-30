@@ -8,6 +8,7 @@
   },
   "scripts": {
     "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=browser --format=esm --target=es2023 --minify --charset=utf8 --tree-shaking=true --outfile=dist/index.js",
+    "check": "node checks/deps.mjs && node checks/static.mjs && node checks/secrets.mjs && node checks/samples.mjs",
     "ci:verify": "node local/ci-verify.mjs",
     "dev": "npm run build && SURF_ENVIRONMENT=development node local/start.mjs",
     "test": "npm run build && SURF_ENVIRONMENT=development node --test test/*.test.mjs",
@@ -77,6 +78,8 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "esbuild": "0.28.2",
     "miniflare": "5.20261203.0-beta",
+    "oxc-parser": "0.165.1",
+    "secretlint": "15.5.0",
     "typescript": "7.0.2"
   },
   "dependencies": {

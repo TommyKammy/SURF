@@ -6,7 +6,7 @@ SURF が発行する Cookie は、すべて `Secure`、`HttpOnly`、`SameSite` �
 
 | 名前 | 何に使うか | 発行する箇所 | Path | SameSite | 期限 |
 |---|---|---|---|---|---|
-| `surf_session` / `surf_session_<会社ID>` | 画面と業務 API のログインセッション | `src/index.ts` の `login` | `/` | `Strict` | 28800 秒 |
+| `surf_session` / `surf_session_<会社ID>` | 画面と業務 API のログインセッション | `src/local-session.ts` の `login` | `/` | `Strict` | 28800 秒 |
 | `surf_session` / `surf_session_<会社ID>` | ローカルログアウト時の消去（`/api/v1/local/logout`） | `src/index.ts` の `handleFetch` | `/` | `Strict` | 0 秒 |
 | `surf_session_<会社ID>` | OIDC ログインのセッション発行とログアウト時の消去 | `src/oidc.ts` の `sessionCookie` | `/` | `Strict` | 28800 秒（消去は 0 秒） |
 | `surf_oidc_tx_<会社ID>` | OIDC 開始時のトランザクションとの結び付けと、コールバック成功・失敗時の消去 | `src/oidc.ts` の `txCookie` | `/api/v1/auth/sso` | `Lax` | 300 秒（消去は 0 秒） |
