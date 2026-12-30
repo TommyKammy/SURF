@@ -57,6 +57,10 @@ const edit = (file, from, to) => (dir) => {
   if (before === after) throw new Error(`sample edit target not found: ${file} ${from}`);
   writeFileSync(target, after);
 };
+const track = (file, text) => (dir) => {
+  write(file, text)(dir);
+  execFileSync("git", ["-C", dir, "add", "-f", "--", file], { stdio: "ignore" });
+};
 const editJson = (file, change) => (dir) => {
   const target = join(dir, file);
   const value = JSON.parse(readFileSync(target, "utf8"));
@@ -151,7 +155,7 @@ const cases = [
   [S, "C-00.config.path", "checks/config.mjs", "設定にあるパスが存在しない", remove("src/input-limits.ts")],
   [S, "C-02b.business-stale", "src/surveys.ts", "更新しないファイルが業務処理の一覧にある", write("src/surveys.ts", "export const sample = 1;\n")],
   [S, "C-00.config.reason", "checks/config.mjs", "許可に理由がない", edit("checks/config.mjs", 'reason: "入口の固定一覧と経路の照合"', 'reason: ""')],
-  [S, "C-00.config.dependency", "checks/config.mjs", "依存の分類に理由がない", edit("checks/config.mjs", 'reason: "ドラフト編集のルール検証に使う同梱物で、DB に接続しない"', 'reason: ""')],
+  [S, "C-00.config.dependency", "checks/config.mjs", "依存の分類に理由がない", edit("checks/config.mjs", 'reason: "ドラフト編集とワークフローのルール検証に使う公開版の部品で、DB に接続しない"', 'reason: ""')],
   [S, "C-00.config.local-empty", "checks/config.mjs", "調べる local ファイルが0件", remove("local")],
   [S, "C-00.config.source-empty", "checks/config.mjs", "調べるソースが0件", remove("src")],
   [S, "C-00.config.value", "checks/config.mjs", "環境バインディングの許可が空", edit("checks/config.mjs", 'bindings: ["DB"], reason: "稼働確認と監視状態の照会で DB を読む"', 'bindings: [], reason: "稼働確認と監視状態の照会で DB を読む"')],
@@ -288,6 +292,38 @@ const cases = [
       lock.packages["node_modules/sample-file-pkg"] = { version: "1.0.0", resolved: "file:vendor/sample-pkg.tgz" };
     })(dir);
   }],
+  [D, "C-11a.forbidden-scope", "package.json", "入れてはいけない範囲を直接の依存に入れる", (dir) => {
+    editJson("package.json", (pkg) => { pkg.devDependencies["@timelinekit/core"] = "0.5.1"; })(dir);
+    editJson("package-lock.json", (lock) => {
+      lock.packages[""].devDependencies["@timelinekit/core"] = "0.5.1";
+      lock.packages["node_modules/@timelinekit/core"] = {
+        version: "0.5.1",
+        resolved: "https://registry.npmjs.org/@timelinekit/core/-/core-0.5.1.tgz",
+        integrity: "sha512-sample",
+      };
+    })(dir);
+  }, { paths: ["package-lock.json"] }],
+  [D, "C-11a.forbidden-scope", "package-lock.json", "npm: の別名に古い範囲を使う", editJson("package-lock.json", (lock) => {
+    lock.packages["node_modules/esbuild"].dependencies = { "sample-alias": "npm:@accesskit/core@1.0.0" };
+  })],
+  [D, "C-11a.forbidden-scope", "package-lock.json", "依存の依存に古い範囲がある", editJson("package-lock.json", (lock) => {
+    lock.packages["node_modules/esbuild"].dependencies = { "@nobita/core": "0.1.1" };
+  })],
+  [D, "C-11a.forbidden-scope", "package.json", "overrides に古い範囲がある", editJson("package.json", (pkg) => {
+    pkg.overrides = { "@timelinekit/core": "0.5.1" };
+  })],
+  [D, "C-11a.forbidden-scope", "package-lock.json", "lockfile の項目の name に古い範囲がある", editJson("package-lock.json", (lock) => {
+    lock.packages["node_modules/esbuild"].name = "@accesskit/core";
+  })],
+  [D, "C-11a.forbidden-scope", "package-lock.json", "lockfile の resolved の URL に古い範囲がある", editJson("package-lock.json", (lock) => {
+    lock.packages["node_modules/esbuild"].resolved = "https://registry.npmjs.org/@nobita/core/-/core-0.1.1.tgz";
+  })],
+  [D, "C-11a.forbidden-scope", "package-lock.json", "lockfile の resolved の URL に符号化した範囲がある", editJson("package-lock.json", (lock) => {
+    lock.packages["node_modules/esbuild"].resolved = "https://registry.npmjs.org/%40%61ccesskit%2Fcore/-/core-1.0.0.tgz";
+  })],
+  [D, "C-11a.old-name", "src/sample-old-name.ts", "ソースの import に改名前の名前が残る", track("src/sample-old-name.ts", "import '@timelinekit/core';\n")],
+  [D, "C-11a.old-name", "docs/sample-old-name.md", "文書に改名前の名前が残る", track("docs/sample-old-name.md", "以前は TimelineKit を使っていた。\n")],
+  [D, null, null, "正しい @nobita-editor/ と Nobita は通る", track("src/sample-new-name.ts", "import '@nobita-editor/core';\nexport const name = 'Nobita';\n")],
   [D, "C-11a.lockfile", "package-lock.json", "root の lockfile がない", remove("package-lock.json")],
   [D, "C-11a.lockfile", "package-lock.json", "lockfile が Git に追跡されていない", (dir) => { execFileSync("git", ["-C", dir, "rm", "--cached", "-q", "package-lock.json"]); }],
   [D, "C-00.config.deps", "checks/config.mjs", "依存の lockfile の一覧がない", edit("checks/config.mjs", 'lockfiles: ["package-lock.json", "local/policy-ocr/package-lock.json"]', "lockfiles: []")],
@@ -438,9 +474,10 @@ await withTemp(async (base) => {
         } else {
           const lines = result.stderr.split("\n").filter(Boolean);
           const parsed = lines.map(diagnosticLine);
-          const matching = parsed.some((item) => item && item.id === id && item.path === path
+          const expectedPaths = new Set([path, ...(extra.paths ?? [])]);
+          const matching = parsed.some((item) => item && item.id === id && expectedPaths.has(item.path)
             && (!extra.rule || item.message.includes(`rule ${extra.rule}`)));
-          const unexpected = parsed.some((item) => !item || item.id !== id || item.path !== path
+          const unexpected = parsed.some((item) => !item || item.id !== id || !expectedPaths.has(item.path)
             || (extra.rule && !item.message.includes(`rule ${extra.rule}`)));
           ok = result.status === 1 && parsed.length > 0 && matching && !unexpected;
           if (!ok) reason = `終了コード${result.status}`;

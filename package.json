@@ -75,7 +75,13 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261207.1",
+    "@draflow/automation-editor": "0.1.0",
+    "@draflow/element": "0.1.0",
     "@modelcontextprotocol/sdk": "1.32.2",
+    "@nobita-editor/core": "0.2.0",
+    "@nobita-editor/element": "0.2.0",
+    "@timemachinekit/core": "0.8.1",
+    "@timemachinekit/element": "0.8.1",
     "esbuild": "0.28.2",
     "miniflare": "5.20261203.0-beta",
     "oxc-parser": "0.165.1",
@@ -83,6 +89,7 @@
     "typescript": "7.0.2"
   },
   "dependencies": {
-    "@draflow/rules": "file:vendor/draflow-rules-0.1.0.tgz"
+    "@draflow/automation": "0.1.0",
+    "@draflow/rules": "0.1.0"
   }
 }

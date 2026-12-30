@@ -115,8 +115,61 @@ function unsupportedReasons(blocks) {
   return [...reasons];
 }
 
-function normalizeBlocks(blocks) {
+function toMarkdown(blocks) {
   return blocksToMarkdown(createDoc({ title: '', blocks }), { title: false });
+}
+
+/**
+ * blocksToMarkdown puts one LF between blocks, so some neighbours, such as two
+ * paragraphs, would be read back as one. An empty paragraph is written as a
+ * blank line; add it only where the pair would otherwise merge.
+ */
+function normalizeBlocks(blocks) {
+  const separated = [];
+  for (const block of blocks) {
+    const previous = separated.at(-1);
+    if (previous && !isEmptyParagraph(previous) && !isEmptyParagraph(block)
+      && markdownToBlocks(toMarkdown([previous, block])).blocks.length < 2) {
+      separated.push(...markdownToBlocks('').blocks);
+    }
+    separated.push(block);
+  }
+  return toMarkdown(separated);
+}
+
+function isEmptyParagraph(block) {
+  return block.type === 'paragraph' && !block.children?.length
+    && !(block.text ?? []).some((run) => run.text.trim());
+}
+
+const sortedMarks = (marks = {}) => Object.entries(marks).filter(([, value]) => value).sort();
+
+function textShape(runs = []) {
+  const shape = [];
+  for (const run of runs) {
+    if (!run.text) continue;
+    const marks = JSON.stringify(sortedMarks(run.marks));
+    if (shape.at(-1)?.[1] === marks) shape.at(-1)[0] += run.text;
+    else shape.push([run.text, marks]);
+  }
+  if (shape.length) shape.at(-1)[0] = shape.at(-1)[0].replace(/[ \t]+$/, '');
+  return shape;
+}
+
+/** What a reader sees: block kinds, text, and formatting, without editor IDs. */
+function documentShape(blocks) {
+  return blocks.filter((block) => !isEmptyParagraph(block)).map((block) => [
+    block.type,
+    block.type === 'heading' ? block.props.level : null,
+    block.type === 'todo' ? Boolean(block.props.checked) : null,
+    block.type === 'image' ? [block.props.src, block.props.alt || ''] : null,
+    textShape(block.text),
+    block.props.table?.rows.map((row) => block.props.table.columns.map(({ id }) => {
+      const cell = row.cells[id];
+      return textShape(cell?.runs ?? [{ text: cell?.text ?? '' }]);
+    })) ?? null,
+    documentShape(block.children ?? []),
+  ]);
 }
 
 /**
@@ -161,16 +214,19 @@ export function analyzeMarkdown(markdown) {
  * `markdown` is the only value the host may put in the existing textarea.
  */
 export function analyzeRichDoc(doc) {
-  const markdown = blocksToMarkdown(doc, { title: false });
+  const markdown = normalizeBlocks(doc.blocks);
   const parsed = markdownToBlocks(markdown);
   const reparsed = normalizeBlocks(parsed.blocks);
   const lossReasons = unsupportedReasons(doc.blocks);
   const stable = reparsed === markdown;
   const reasons = [...lossReasons];
+  const sameShape = JSON.stringify(documentShape(parsed.blocks)) === JSON.stringify(documentShape(doc.blocks));
   if (!stable) reasons.unshift('生成したMarkdownが再解析で変化します。');
+  if (!sameShape) reasons.unshift('保存して読み直すと、段落の区切りや書式が変わります。');
+  const safe = lossReasons.length === 0 && stable && sameShape;
   return {
-    safe: lossReasons.length === 0 && stable,
-    requiresConfirmation: lossReasons.length > 0 || !stable,
+    safe,
+    requiresConfirmation: !safe,
     lossReasons,
     stable,
     reasons,
@@ -289,7 +345,7 @@ export function mountNobitaDraft(form, { notify = () => {} } = {}) {
     const list = document.createElement('ul');
     for (const reason of initial.reasons) {
       const item = document.createElement('li');
-      item.textContent = reason;
+      item.textContent = t(reason);
       list.append(item);
     }
     const hint = document.createElement('p');
@@ -455,7 +511,7 @@ export function mountNobitaDraft(form, { notify = () => {} } = {}) {
       const reasons = analysis.reasons.length ? analysis.reasons : initial.reasons;
       reasonsNode.replaceChildren(...reasons.map((reason) => {
         const item = document.createElement('li');
-        item.textContent = reason;
+        item.textContent = t(reason);
         return item;
       }));
       warningNode.hidden = false;

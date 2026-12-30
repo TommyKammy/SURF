@@ -22,9 +22,16 @@ export default {
     ],
     // Direct dependencies of both package.json files with their classification and reason.
     dependencies: [
-      { package: "package.json", name: "@draflow/rules", classification: "DBにつながらない", reason: "ドラフト編集のルール検証に使う同梱物で、DB に接続しない" },
+      { package: "package.json", name: "@draflow/rules", classification: "DBにつながらない", reason: "ドラフト編集とワークフローのルール検証に使う公開版の部品で、DB に接続しない" },
+      { package: "package.json", name: "@draflow/automation", classification: "DBにつながらない", reason: "自動化の実行・試行に使う公開版の部品で、DB に接続しない" },
       { package: "package.json", name: "@cloudflare/workers-types", classification: "DBにつながらない", reason: "Workers の型定義だけで、実行時コードを含まない" },
+      { package: "package.json", name: "@draflow/automation-editor", classification: "DBにつながらない", reason: "自動化の画面編集に使う画面用の部品で、DB に接続しない" },
+      { package: "package.json", name: "@draflow/element", classification: "DBにつながらない", reason: "承認ワークフローの画面編集に使う画面用の部品で、DB に接続しない" },
       { package: "package.json", name: "@modelcontextprotocol/sdk", classification: "DBにつながらない", reason: "MCP のプロトコル実装で、SURF の DB には接続しない" },
+      { package: "package.json", name: "@nobita-editor/core", classification: "DBにつながらない", reason: "記事のリッチ編集と Markdown 変換に使う画面用の部品で、DB に接続しない" },
+      { package: "package.json", name: "@nobita-editor/element", classification: "DBにつながらない", reason: "記事のリッチ編集の画面に使う部品で、DB に接続しない" },
+      { package: "package.json", name: "@timemachinekit/core", classification: "DBにつながらない", reason: "チケットの履歴表示に使う画面用の部品で、DB に接続しない" },
+      { package: "package.json", name: "@timemachinekit/element", classification: "DBにつながらない", reason: "チケットの履歴表示の画面に使う部品で、DB に接続しない" },
       { package: "package.json", name: "esbuild", classification: "DBにつながらない", reason: "画面用バンドルのビルド道具で、DB に接続しない" },
       { package: "package.json", name: "miniflare", classification: "手元のD1・R2の模擬", reason: "手元の Worker と D1・R2 の模擬を動かす開発用の道具" },
       { package: "package.json", name: "oxc-parser", classification: "DBにつながらない", reason: "検査でソースの構文木を読むだけで、DB に接続しない" },
@@ -426,5 +433,16 @@ export default {
 
   dependencies: {
     lockfiles: ["package-lock.json", "local/policy-ocr/package-lock.json"],
+    // 自分の公開版ではない npm の範囲。依存・overrides・lockfile のどこに現れても失敗にする。
+    forbiddenScopes: [
+      { scope: "@timelinekit", reason: "旧 TimelineKit の同梱名で、SURF の公開版ではない。いまは @timemachinekit を使う" },
+      { scope: "@nobita", reason: "旧 Nobita の同梱名で、SURF の公開版ではない。いまは @nobita-editor を使う" },
+      { scope: "@accesskit", reason: "SURF の公開版ではない範囲。画面の部品はこの範囲から入れない" },
+    ],
+    // 古い名前を禁止する規則を書く場所だけ、名前を載せる理由を添えて例外にする。
+    oldNameExceptions: [
+      { path: "checks/", reason: "古い名前が残っていないか調べる規則と、その見本を書く検査の場所" },
+      { path: "docs/checks.md", reason: "古い名前を残さない検査の決まりを説明する文書" },
+    ],
   },
 };

@@ -1,4 +1,4 @@
-import { restoreAutomationDraft, type AutomationDefinition } from '../vendor/draflow-automation/index.mjs';
+import { restoreAutomationDraft, type AutomationDefinition } from '@draflow/automation';
 import { contractAuditorClear } from './asset-contracts.js';
 import { incidentContract, validateDefinition } from './draflow-catalog.js';
 import { scanDraflow } from './draflow-runner.js';

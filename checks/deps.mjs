@@ -1,20 +1,74 @@
 // Check that package manifests agree with committed lockfiles offline and that CI uses npm ci.
 // Usage: node checks/deps.mjs [repository-root]
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { finish, lineLookup, listFiles, listTrackedFiles, loadConfig } from "./lib.mjs";
 
 const root = resolve(process.argv[2] ?? ".");
 const config = await loadConfig(root);
-const { lockfiles = [] } = config.dependencies ?? {};
+const { lockfiles = [], forbiddenScopes = [], oldNameExceptions = [] } = config.dependencies ?? {};
 const problems = [];
 const report = (id, file, line, message) => problems.push(`${id} ${file}:${line}: ${message}`);
 
 if (!lockfiles.length) report("C-00.config.deps", "checks/config.mjs", 1, "依存の lockfile の一覧がない");
+if (!Array.isArray(forbiddenScopes) || !forbiddenScopes.length) {
+  report("C-00.config.deps", "checks/config.mjs", 1, "入れてはいけない依存の範囲の一覧がない");
+}
+for (const entry of forbiddenScopes ?? []) {
+  if (typeof entry?.scope !== "string" || !/^@[a-z0-9-]+$/i.test(entry.scope) || !String(entry?.reason ?? "").trim()) {
+    report("C-00.config.deps", "checks/config.mjs", 1, "入れてはいけない依存の範囲に名前または理由がない");
+  }
+}
+for (const entry of oldNameExceptions ?? []) {
+  if (typeof entry?.path !== "string" || !entry.path || !String(entry?.reason ?? "").trim()) {
+    report("C-00.config.deps", "checks/config.mjs", 1, "古い名前の例外にパスまたは理由がない");
+  }
+}
 if (problems.length) { finish("deps", problems, ""); process.exit(1); }
 
 const files = listFiles(root);
 const tracked = new Set(listTrackedFiles(root));
+
+function forbiddenScopeIn(value) {
+  if (typeof value !== "string") return null;
+  value = value.replace(/%[0-7][0-9a-f]/gi, (code) => decodeURIComponent(code));
+  for (const entry of forbiddenScopes) {
+    const scope = entry.scope;
+    if (value === scope || value.includes(`${scope}/`)) return scope;
+  }
+  return null;
+}
+function scanForbidden(value, visit, path = []) {
+  if (typeof value === "string") {
+    const scope = forbiddenScopeIn(value);
+    if (scope) visit(scope, path);
+    return;
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => scanForbidden(item, visit, [...path, index]));
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const [key, item] of Object.entries(value)) {
+    const scope = forbiddenScopeIn(key);
+    if (scope) visit(scope, [...path, key]);
+    scanForbidden(item, visit, [...path, key]);
+  }
+}
+function lineOfText(text, needle) {
+  const index = text.indexOf(needle);
+  return index < 0 ? 1 : lineLookup(text)(index);
+}
+const forbiddenFiles = new Set();
+function checkForbiddenJson(file, text, value) {
+  const seen = new Set();
+  scanForbidden(value, (scope) => {
+    if (seen.has(scope)) return;
+    seen.add(scope);
+    forbiddenFiles.add(file);
+    report("C-11a.forbidden-scope", file, lineOfText(text, scope), `入れてはいけない依存の範囲 ${scope} がある`);
+  });
+}
 const workflows = files.filter((file) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file));
 if (!workflows.length) report("C-00.config.workflows", ".github/workflows", 1, "調べる CI のワークフローが1件もない");
 
@@ -49,8 +103,10 @@ for (const lockfile of lockfiles) {
   const packageText = readFileSync(packagePath, "utf8");
   try { pkg = JSON.parse(packageText); }
   catch { report("C-11a.deps", packageName, 1, "package.json として読めない"); continue; }
-  try { lock = JSON.parse(readFileSync(lockPath, "utf8")); }
+  const lockText = readFileSync(lockPath, "utf8");
+  try { lock = JSON.parse(lockText); }
   catch { report("C-11a.deps", lockfile, 1, "lockfile として読めない"); continue; }
+  checkForbiddenJson(lockfile, lockText, lock);
   const rootEntry = lock.packages?.[""];
   if (!rootEntry || typeof rootEntry !== "object") {
     report("C-11a.deps", lockfile, 1, "lockfile にルートの依存指定がない");
@@ -82,6 +138,41 @@ for (const lockfile of lockfiles) {
         if (entry.version !== spec) report("C-11a.version-resolved", packageName, line, "解決した版が package.json と食い違う");
       }
     }
+  }
+}
+
+for (const file of [...tracked].filter((name) => name === "package.json" || name.endsWith("/package.json")).sort()) {
+  const path = join(root, file);
+  if (!existsSync(path)) continue;
+  const text = readFileSync(path, "utf8");
+  let value;
+  try { value = JSON.parse(text); }
+  catch { report("C-11a.deps", file, 1, "package.json として読めない"); continue; }
+  checkForbiddenJson(file, text, value);
+}
+
+const oldNamePatterns = [
+  { name: "@timelinekit/", pattern: /@timelinekit\//i },
+  { name: "@nobita/", pattern: /@nobita\// },
+  { name: "timelinekit", pattern: /timelinekit/i },
+];
+function oldNameException(file) {
+  return oldNameExceptions.some((entry) => entry.path.endsWith("/")
+    ? file.startsWith(entry.path)
+    : file === entry.path);
+}
+for (const file of [...tracked].sort()) {
+  if (oldNameException(file) || forbiddenFiles.has(file)) continue;
+  const path = join(root, file);
+  if (!existsSync(path) || !statSync(path).isFile()) continue;
+  const bytes = readFileSync(path);
+  if (bytes.includes(0)) continue;
+  const text = bytes.toString("utf8");
+  for (const item of oldNamePatterns) {
+    const match = item.pattern.exec(text);
+    if (!match) continue;
+    report("C-11a.old-name", file, lineLookup(text)(match.index), "改名前の名前が残っている");
+    break;
   }
 }
 

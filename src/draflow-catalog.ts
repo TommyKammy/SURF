@@ -1,6 +1,6 @@
 import { createAutomationCatalog, runAutomationTrial,
   type AutomationCatalog, type AutomationDefinition, type AutomationSource,
-} from '../vendor/draflow-automation/index.mjs';
+} from '@draflow/automation';
 import { categories } from './domain.js';
 import { field, invalid, uuid } from './http.js';
 

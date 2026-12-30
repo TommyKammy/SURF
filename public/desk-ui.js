@@ -7,7 +7,7 @@
  *
  * The UI only talks to the documented /api/v1 routes. Ticket form drafts are
  * kept per user in localStorage; article drafts are personal on the server.
- * TimelineKit is deliberately not imported here (plan only).
+ * TimeMachineKit is deliberately not imported here (plan only).
  */
 
 import {

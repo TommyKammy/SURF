@@ -748,7 +748,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | `local/case-client.mjs` | 外部クライアントの鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（既存は拒否、0600） | 引数と期限を検証、作成は `wx` | ①②③の設定作業 |
 | `local/case-mcp.mjs` | MCP の stdio サーバー（読み取り専用4道具） | MCP を使う利用者 | 書かない（業務データは HTTP のみ） | 鍵・確認ファイルの形式・所有者・権限を検証 | ②（会社別デモ） |
 | `local/chat-drill.mjs` | 署名付き Slack/Teams 模擬イベントの一連の動作確認 | 開発者 | 一時メモリの DB | なし | ① |
-| `local/ci-verify.mjs` | 構文・マイグレーション名・vendor 来歴・試験分類の静的検査 | 開発者・CI | 書かない | 失敗時終了コード1 | 開発・CI |
+| `local/ci-verify.mjs` | 構文・マイグレーション名・vendor の再現性と安全性・試験分類の静的検査 | 開発者・CI | 書かない | 失敗時終了コード1 | 開発・CI |
 | `local/company-client.mjs` | 集計用クライアントの鍵と検証値を発行する（CLI は `import.meta.main`） | 管理者・運用手順 | 鍵ファイルを新規作成（0600） | 引数と期限を検証、`wx` | ②③の設定作業 |
 | `local/company-drill.mjs` | 一時的な会社別環境でバックアップ・復元の演習 | 開発者 | 一時ディレクトリの暗号化アーカイブと復元先 | 一時領域を確認し、失敗で終了コード1 | ① |
 | `local/company-entry.mjs` | 会社の入口ページ HTML を作る（`--company=port` の一覧） | 運用者 | HTML ファイルを新規作成（`wx`、0600） | サイトとポートの重複を検証 | ①②③（ローカル案内） |

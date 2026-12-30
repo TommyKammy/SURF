@@ -74,6 +74,7 @@ export default {
 
   '原文の改行・空行・記法がMarkdown再生成時に正規化されます。': 'Original line breaks, blank lines or syntax are normalized when Markdown is regenerated.',
 
+  '保存して読み直すと、段落の区切りや書式が変わります。': 'Paragraph breaks or formatting will change when this is saved and opened again.',
   '生成したMarkdownが再解析で変化します。': 'The generated Markdown changes when parsed again.',
 
   // Workflow / reports / misc

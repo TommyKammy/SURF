@@ -26,23 +26,30 @@ function request(cursor, filter = {}, signal = new AbortController().signal) {
   return { scope, filter, cursor, limit: 20, signal };
 }
 
-test('the TimelineKit bundle is the pinned MIT artifact with rebuild instructions', async () => {
-  const manifest = await readFile(`${root}vendor/timelinekit/README.md`, 'utf8');
-  const build = await readFile(`${root}vendor/timelinekit/build.mjs`, 'utf8');
-  const license = await readFile(`${root}public/vendor/timelinekit/LICENSE`, 'utf8');
-  const artifact = await readFile(`${root}public/vendor/timelinekit/timelinekit.js`);
+test('the TimeMachineKit bundle is the published MIT artifact with rebuild instructions', async () => {
+  const manifest = JSON.parse(await readFile(`${root}vendor/manifest.json`, 'utf8'));
+  const license = await readFile(`${root}public/vendor/licenses/timemachinekit.txt`, 'utf8');
+  const artifact = await readFile(`${root}public/vendor/timemachinekit/timemachinekit.js`);
   const source = await readFile(`${root}public/tickets-timeline.js`, 'utf8');
   const route = await readFile(`${root}public/routes/tickets.js`, 'utf8');
   const sha256 = createHash('sha256').update(artifact).digest('hex');
+  const output = manifest.outputs.find((item) => item.path === 'public/vendor/timemachinekit/timemachinekit.js');
 
-  assert.equal(sha256, 'a7d4e443f37e5fb6e96fbcf8537e3f1be589f93d4894e8a4e4798ac3f83e3295');
-  assert.match(manifest, /4f3e1981aa61fb4522462a0e99b44860e8bb704e/);
-  assert.match(manifest, /node vendor\/timelinekit\/build\.mjs/);
-  assert.match(build, /const PINNED_REVISION = '4f3e1981aa61fb4522462a0e99b44860e8bb704e'/);
+  assert.ok(output);
+  assert.equal(manifest.esbuild, '0.28.2');
+  assert.equal(output.sha256, sha256);
+  assert.equal(output.bytes, artifact.length);
+  assert.deepEqual(output.exports, ['createTimeline', 'ja']);
+  assert.deepEqual(output.components.map((item) => `${item.name}@${item.version}`), [
+    '@timemachinekit/core@0.8.1',
+    '@timemachinekit/element@0.8.1',
+  ]);
+  assert.ok(output.components.every((item) => item.integrity.startsWith('sha512-')));
   assert.match(license, /MIT License/);
   assert.match(license, /Copyright \(c\) 2026 Tomoaki Kawada/);
-  assert.match(source, /import\('\.\/vendor\/timelinekit\/timelinekit\.js'\)/);
-  assert.doesNotMatch(source, /from '\.\/vendor\/timelinekit\/timelinekit\.js'/);
+  assert.match(artifact.toString('utf8'), /data-timemachinekit-mount/);
+  assert.match(source, /import\('\.\/vendor\/timemachinekit\/timemachinekit\.js'\)/);
+  assert.doesNotMatch(source, /from '\.\/vendor\/timemachinekit\/timemachinekit\.js'/);
   assert.match(route, /import\('\.\.\/tickets-timeline\.js'\)/);
 });
 

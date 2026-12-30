@@ -1,20 +1,20 @@
 /**
  * Read-only conversation timeline for the ticket detail pane.
  *
- * TimelineKit itself is imported with a dynamic `import()` only when the user
+ * TimeMachineKit itself is imported with a dynamic `import()` only when the user
  * first switches the conversation to the timeline. The first page is the
  * already-authorized reply slice returned with the ticket detail; older pages
  * come from the opaque server cursor, one 20-reply page per request.
  *
  * Posting stays in the existing SURF reply form. This timeline is read-only,
- * so TimelineKit never renders entry actions or its composer.
+ * so TimeMachineKit never renders entry actions or its composer.
  */
 
 import { t } from './ui.js';
 
 export const TIMELINE_PAGE_SIZE = 20;
 export const CITED_EVENT = 'comment.created.cited';
-// Keep the DTO inside TimelineKit's plainTextBytesMax; the full authorized
+// Keep the DTO inside TimeMachineKit's plainTextBytesMax; the full authorized
 // body still comes from the in-memory reply map through the custom renderer.
 const PLAIN_TEXT_BYTES_MAX = 16 * 1024;
 const PROVIDER_CODES = new Set([
@@ -189,7 +189,7 @@ export function createReplyPager({
     } catch (error) {
       if (!request.signal.aborted && ACCESS_LOST_STATUSES.has(error?.status)) {
         // The route clears the stale detail only when this mount is still
-        // current; transient failures keep TimelineKit's normal retry path.
+        // current; transient failures keep TimeMachineKit's normal retry path.
         try { onAccessLost?.(error); } catch (callbackError) { console.error(callbackError); }
       }
       throw providerError(error, request.signal);
@@ -226,7 +226,7 @@ export function createReplyPager({
 /**
  * Renders the full authorized body from the local map as a text node and adds
  * the citation when present. Short bodies and the normal 8,000-character case
- * return no handle, so TimelineKit keeps its standard preview and expansion.
+ * return no handle, so TimeMachineKit keeps its standard preview and expansion.
  */
 function replyRenderer(replies) {
   return {
@@ -258,13 +258,13 @@ function replyRenderer(replies) {
   };
 }
 
-let timelineKit;
-function loadTimelineKit() {
-  timelineKit ??= import('./vendor/timelinekit/timelinekit.js').catch((error) => {
-    timelineKit = null;
+let timeMachineKit;
+function loadTimeMachineKit() {
+  timeMachineKit ??= import('./vendor/timemachinekit/timemachinekit.js').catch((error) => {
+    timeMachineKit = null;
     throw error;
   });
-  return timelineKit;
+  return timeMachineKit;
 }
 
 /**
@@ -289,7 +289,7 @@ export async function mountTicketTimeline(host, conversation, { onAccessLost = n
     language,
     onAccessLost,
   });
-  const { createTimeline, ja } = await loadTimelineKit();
+  const { createTimeline, ja } = await loadTimeMachineKit();
   const renderer = replyRenderer(pager.repliesById);
   const labels = {
     'eventType.comment.created': t('返信'),
