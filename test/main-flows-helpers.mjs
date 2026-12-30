@@ -11,9 +11,10 @@ export async function reviewBrowser(t, run, options = {}) {
   const allowError = options.allowError ?? (() => false);
   await browser(t, async (context) => {
     const { cdp } = context;
-    const remember = (kind, detail) => {
+    const remember = (kind, detail, url) => {
       const text = `${kind}: ${detail}`;
-      if (!allowError(text)) errors.push(text);
+      // The URL is for the reader only: its port or IDs must not match a rule.
+      if (!allowError(text)) errors.push(url ? `${text} ${url}` : text);
     };
     cdp.on('Runtime.exceptionThrown', ({ exceptionDetails }) => {
       remember('uncaught error', exceptionDetails.exception?.description ?? exceptionDetails.text ?? 'unknown');
@@ -25,7 +26,7 @@ export async function reviewBrowser(t, run, options = {}) {
     });
     cdp.on('Log.entryAdded', ({ entry }) => {
       if (entry.level !== 'error') return;
-      remember(`console log (${entry.source})`, `${entry.text} ${entry.url ?? ''}`.trim());
+      remember(`console log (${entry.source})`, entry.text, entry.url);
     });
     const pending = new Map();
     let lastTraffic = Date.now();
