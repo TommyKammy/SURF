@@ -25,8 +25,18 @@ export async function reviewBrowser(t, run, options = {}) {
     });
     cdp.on('Log.entryAdded', ({ entry }) => {
       if (entry.level !== 'error') return;
-      remember(`console log (${entry.source})`, entry.text);
+      remember(`console log (${entry.source})`, `${entry.text} ${entry.url ?? ''}`.trim());
     });
+    const pending = new Map();
+    let lastTraffic = Date.now();
+    const finished = ({ requestId }) => { pending.delete(requestId); lastTraffic = Date.now(); };
+    cdp.on('Network.requestWillBeSent', ({ requestId, request }) => {
+      pending.set(requestId, request.url);
+      lastTraffic = Date.now();
+    });
+    cdp.on('Network.loadingFinished', finished);
+    cdp.on('Network.loadingFailed', finished);
+    await cdp.send('Network.enable');
     const helpers = {
       ...context,
       origin: options.origin,
@@ -38,6 +48,15 @@ export async function reviewBrowser(t, run, options = {}) {
       },
       async settle() {
         await this.evaluate('new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+      },
+      // Signing in as someone else ends the current session, so requests still on
+      // their way would be refused with 401. Let them finish first.
+      async quiet() {
+        const end = Date.now() + 30_000;
+        while (pending.size > 0 || Date.now() - lastTraffic < 200) {
+          if (Date.now() > end) assert.fail(`requests did not finish:\n${[...pending.values()].join('\n')}`);
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
       },
       async click(selector) {
         await this.until(`(() => {
@@ -96,6 +115,7 @@ export async function reviewBrowser(t, run, options = {}) {
         await this.evaluate("document.querySelector('#account').click()");
         const selector = `dialog[open] .account-menu [data-action="login"][data-id="${persona}"]`;
         await this.until(`!!document.querySelector(${JSON.stringify(selector)})`);
+        await this.quiet();
         await this.rerender(() => this.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`));
         await this.until(`!document.querySelector('#dialog[open]') && !!document.querySelector('#nav a')
           && !document.querySelector('#main')?.hasAttribute('aria-busy')
