@@ -91,7 +91,7 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 
 | METHOD 経路 | できること | 誰が使えるか | 権限を確かめる場所 |
 |---|---|---|---|
-| `POST /api/v1/local/login` | 更新 | 開発用ログインの有効な利用者（①②のみ） | `src/index.ts` の `login` |
+| `POST /api/v1/local/login` | 更新 | 開発用ログインの有効な利用者（①②のみ） | `src/local-session.ts` の `login` |
 | `GET /api/v1/local/accounts` | 照会 | ログイン前の開発利用者（①②のみ） | `src/directory.ts` の `localAccounts` |
 
 ### OIDC（ログイン前）（`oidc`）
@@ -656,6 +656,7 @@ Slack / Teams の模擬イベントを受け取る入口です。Cookie と Orig
 | スクリプト | 用途 | 誰が使うか | DBやファイルを書くか | 確認方法 | 使える環境 |
 |---|---|---|---|---|---|
 | `build` | 型検査して画面用バンドルを作る | 開発者・CI | `dist/index.js` を書く | なし | ローカルどこでも |
+| `check` | 依存・層・秘密・見本の検査をまとめて動かす（`checks/*.mjs`） | 開発者・CI | 一時フォルダだけを作り、終了時に消す | 失敗時終了コード1 | 開発・CI |
 | `ci:verify` | 速い静的検査・来歴検査 | 開発者・CI | 書かない | なし | 開発・CI |
 | `dev` | 開発用のローカルサーバーを起動する | 開発者 | `.local` の DB・R2 とログを書く | なし | ①②③（起動設定による） |
 | `test` | 試験を実行する（テスト対象は名前のとおり） | 開発者・CI | `dist/index.js` と一時ファイルを作る | なし | ①（`SURF_ENVIRONMENT=development`） |

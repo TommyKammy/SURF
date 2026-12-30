@@ -35,7 +35,7 @@ import { departmentCreate, departmentList, departmentRead, departmentUpdate, dir
   groupCreate, groupImpact, groupList, groupRead, groupUpdate, localAccounts, meLanguage, meProfile,
   meRead, meUpdate, userCreate, userIdentityUpdate, userImpact, userList, userRead, userUpdate } from './directory.js';
 import { auditorGrantFor, auditorReadOnlyGate, governanceRoute } from './governance.js';
-import { choice, DeniedTargetError, forbidden, HttpError, json, jsonInput, missing, uuid, field, UndefinedInputError } from './http.js';
+import { choice, DeniedTargetError, forbidden, HttpError, json, missing, uuid, UndefinedInputError } from './http.js';
 import { unauthenticated, type Actor, type Env } from './identity.js';
 import { withReadReview, decideReadReview } from './request-read-holds.js';
 import { externalCases } from './external-cases.js';
@@ -64,6 +64,7 @@ import { cookieHeader, relaxDevelopmentCookies } from './cookies.js';
 import { describeAccess, recordRejectedAccess } from './access-audit.js';
 import { checkEntrypointInput } from './entrypoint-input.js';
 import { findEntrypoint, hasEntrypointPath, staticFile } from './entrypoints.js';
+import { actorFor, clearSession, login, sessionToken, sessionDigest } from './local-session.js';
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () => Promise<void>) => void) {
@@ -244,42 +245,6 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   return moduleRoute(ctx, url) ?? missing();
 }
 
-function cookie(request: Request, name: string) {
-  const value = request.headers.get('cookie')?.split(';').map(part => part.trim())
-    .find(part => part.startsWith(name + '='))?.slice(name.length + 1);
-  return value && /^[a-f\d.-]{73}$/.test(value) ? value : '';
-}
-
-async function digest(token: string) {
-  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2,'0')).join('');
-}
-
-function actorFor(db: D1DatabaseSession, session: string) {
-  return db.prepare(`SELECT u.id,u.role,u.name,u.department,u.authz_version FROM local_sessions s
-    JOIN users u ON u.id = s.user_id AND u.active = 1 WHERE s.token = ? AND s.expires_at > unixepoch()`)
-    .bind(session).first<Actor>();
-}
-
-async function login(request: Request, db: D1DatabaseSession, name: string) {
-  const body = await jsonInput(request, ['persona']);
-  const id = field(body.persona, 'アカウント', 80);
-  const token = crypto.randomUUID() + '.' + crypto.randomUUID();
-  const hash = await digest(token);
-  const old = await digest(cookie(request, name));
-  const result = await db.batch([
-    db.prepare('DELETE FROM local_sessions WHERE expires_at <= unixepoch() OR token = ?').bind(old),
-    db.prepare(`INSERT INTO local_sessions(token,user_id,expires_at)
-      SELECT ?,id,unixepoch() + 28800 FROM users WHERE id = ? AND issuer = 'urn:surf:local' AND active = 1`).bind(hash, id),
-  ]);
-  if (result[1].meta.changes !== 1) throw unauthenticated();
-  const response = json({ ok: true });
-  response.headers.set('set-cookie', cookieHeader({
-    name, value: token, path: '/', sameSite: 'Strict', maxAge: 28800,
-  }));
-  return response;
-}
-
 function harden(response: Response, shell = false) {
   const hardened = new Response(response.body, response);
   // Only the app document needs to load the bundled Geist font.
@@ -445,12 +410,12 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
     // integration token from becoming a business-API login.
     const integrationAnonymous = listed ? await integrationAnonymousRoute(request, db, url, listed) : undefined;
     if (integrationAnonymous !== undefined) return harden(integrationAnonymous);
-    const session = await digest(cookie(request, name));
+    const session = await sessionDigest(sessionToken(request, name));
     actor = await actorFor(db, session);
     if (!actor) throw unauthenticated();
     if (listed && url.pathname === '/api/v1/local/logout' && request.method === 'POST') {
       await checkEntrypointInput(listed, request, url);
-      await db.prepare('DELETE FROM local_sessions WHERE token = ?').bind(session).run();
+      await clearSession(db, session);
       const response = json({ ok: true });
       response.headers.set('set-cookie', cookieHeader({
         name, value: '', path: '/', sameSite: 'Strict', maxAge: 0,

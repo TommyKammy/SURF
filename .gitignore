@@ -35,6 +35,9 @@ Thumbs.db
 .idea/
 .vscode/
 
+# Local agent settings may contain secrets
+/.claude/
+
 # Internal planning, evaluations and design mockups
 /WORK_PLAN*.md
 /PROJECT_PROFILE.md
