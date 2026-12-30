@@ -264,6 +264,26 @@ test('labels are shared, atomic, reusable, filterable and audited', async () => 
   assert.equal((await mutate('tickets/' + vpn + '/labels', requester, {
     version: current.version, labelIds: [], newLabels: [],
   }, { method: 'PATCH' })).status, 403);
+  const missingLabelTicket = crypto.randomUUID();
+  const requesterMissing = await mutate('tickets/' + missingLabelTicket + '/labels', requester, {
+    version: 1, labelIds: [], newLabels: [],
+  }, { method: 'PATCH' });
+  assert.equal(requesterMissing.status, 403);
+  assert.equal((await requesterMissing.json()).code, 'FORBIDDEN');
+  const outsiderExisting = await mutate('tickets/' + vpn + '/labels', platformAgent, {
+    version: 1, labelIds: [], newLabels: [],
+  }, { method: 'PATCH' });
+  const outsiderMissing = await mutate('tickets/' + missingLabelTicket + '/labels', platformAgent, {
+    version: 1, labelIds: [], newLabels: [],
+  }, { method: 'PATCH' });
+  assert.equal(outsiderExisting.status, 404);
+  assert.equal(outsiderMissing.status, 404);
+  const outsiderExistingBody = await outsiderExisting.json();
+  const outsiderMissingBody = await outsiderMissing.json();
+  assert.equal(outsiderExistingBody.code, 'NOT_FOUND');
+  delete outsiderExistingBody.correlationId;
+  delete outsiderMissingBody.correlationId;
+  assert.deepEqual(outsiderExistingBody, outsiderMissingBody);
 
   const pendingTicket = await ticket(pending);
   await body(await mutate('tickets/' + pending + '/labels', agent, {

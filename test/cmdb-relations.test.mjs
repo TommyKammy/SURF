@@ -128,6 +128,20 @@ test('CMDB relations, impacts and change asset redaction', async (t) => {
     assert.equal((await mutate(`assets/${ids.base}/relations/unlink`, agent,
       { targetId: ids.hiddenService, type: 'runs_on' })).status, 404);
 
+    // Without a company configuration, staff in the asset group can unlink too.
+    const agentCreated = await mutate(`assets/${ids.base}/relations`, agent,
+      { targetId: ids.other, type: 'contains' });
+    assert.equal(agentCreated.status, 201);
+    const agentUnlinked = await body(await mutate(`assets/${ids.base}/relations/unlink`, agent,
+      { targetId: ids.other, type: 'contains' }));
+    assert.equal(agentUnlinked.linked, false);
+    const agentCreatedAgain = await mutate(`assets/${ids.base}/relations`, agent,
+      { targetId: ids.other, type: 'depends_on' });
+    assert.equal(agentCreatedAgain.status, 201);
+    const agentDeleted = await body(await mutate(`assets/${ids.base}/relations`, agent,
+      { targetId: ids.other, type: 'depends_on' }, { method: 'DELETE' }));
+    assert.equal(agentDeleted.linked, false);
+
     const unlinked = await body(await mutate(`assets/${ids.other}/relations/unlink`, admin,
       { targetId: ids.base, type: 'contains' }));
     assert.equal(unlinked.linked, false);

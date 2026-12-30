@@ -2010,7 +2010,8 @@ export async function ticketSupportProposals(ctx: Context, ticketId: string) {
 }
 
 async function proposalById(ctx: Context, id: string) {
-  return statement(ctx, `${proposalSelect} WHERE p.id = ?`, ctx.actor.id, id).first<ProposalRow>();
+  return statement(ctx, `${proposalSelect} WHERE p.id = ? AND ${visibleTicket}`,
+    ctx.actor.id, id).first<ProposalRow>();
 }
 
 export async function supportProposalAction(

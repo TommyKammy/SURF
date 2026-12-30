@@ -490,9 +490,27 @@ test('deferred proposal actions re-authorize against the current server permissi
     const stale = await call('support-proposals/' + proposal.id + '/adopt', agent, {
       version: proposal.version, reason: '古い画面から採用',
     });
-    assert.equal(stale.status, 403);
-    assert.equal((await stale.json()).code, 'FORBIDDEN');
+    assert.equal(stale.status, 404);
+    const staleBody = await stale.json();
+    assert.equal(staleBody.code, 'NOT_FOUND');
     assert.equal((await call('tickets/' + ticketId + '/support-proposals', agent)).status, 404);
+    const malformedHidden = await call('support-proposals/' + proposal.id + '/adopt', agent,
+      { version: 'invalid' });
+    const malformedMissing = await call('support-proposals/support:' + crypto.randomUUID() + '/adopt', agent,
+      { version: 'invalid' });
+    assert.equal(malformedHidden.status, 404);
+    assert.equal(malformedMissing.status, 404);
+    const [malformedHiddenBody, malformedMissingBody] = await Promise.all([
+      malformedHidden.json(), malformedMissing.json(),
+    ]);
+    delete malformedHiddenBody.correlationId;
+    delete malformedMissingBody.correlationId;
+    delete staleBody.correlationId;
+    assert.deepEqual(malformedHiddenBody, staleBody);
+    assert.deepEqual(malformedHiddenBody, malformedMissingBody);
+    assert.equal((await call('support-proposals/' + proposal.id + '/adopt', requester, {
+      version: 'invalid',
+    })).status, 400);
   } finally {
     await app.db.prepare("INSERT OR IGNORE INTO memberships(user_id,group_id) VALUES ('agent','helpdesk')")
       .run();

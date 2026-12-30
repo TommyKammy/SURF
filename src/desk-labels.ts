@@ -1,5 +1,5 @@
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
-import { activeActor, commit, committed, rows, staffTicket, statement, type Context } from './store.js';
+import { activeActor, commit, committed, rows, staffTicket, statement, visibleTicket, type Context } from './store.js';
 
 const labelCapacity = 20;
 
@@ -123,7 +123,7 @@ export async function ticketLabelsUpdate(ctx: Context, id: string) {
 
   const current = await statement(ctx, `SELECT t.id,t.version,t.merged_into_id,
     ${staffTicket} AS can_manage
-    FROM tickets t JOIN users u ON ${activeActor} WHERE t.id = ?`, ctx.actor.id, id)
+    FROM tickets t JOIN users u ON ${activeActor} WHERE t.id = ? AND ${visibleTicket}`, ctx.actor.id, id)
     .first<{ id: string; version: number; merged_into_id: string | null; can_manage: number }>();
   if (!current) return missing();
   if (!current.can_manage) return forbidden();

@@ -189,15 +189,76 @@ test('routes approval delegations through the protected normal worker', async ()
   const options = await json(await call('approval-delegations/options', owner));
   assert.ok(options.candidates.some((entry) => entry.id === 'agent'));
 
-  // A qualified but unrelated user cannot read another user's delegations or cancel them.
+  // The visible delegate cannot cancel; that is an authorization refusal.
+  const delegateCancel = await call(`approval-delegations/${delegationId}/cancel`, agent, {
+    version: 1,
+    reason: '代理者から取消',
+  });
+  assert.equal(delegateCancel.status, 403);
+  assert.equal((await delegateCancel.json()).code, 'FORBIDDEN');
+
+  // A qualified but unrelated user cannot read another user's delegations and
+  // cannot tell an existing delegation from a missing one.
   const foreignList = await call('approval-delegations?userId=service-owner', platformAgent);
   assert.equal(foreignList.status, 403);
   const foreignCancel = await call(`approval-delegations/${delegationId}/cancel`, platformAgent, {
     version: 1,
     reason: '対象外',
   });
-  assert.equal(foreignCancel.status, 403);
-  assert.equal((await foreignCancel.json()).code, 'FORBIDDEN');
+  assert.equal(foreignCancel.status, 404);
+  const foreignBody = await foreignCancel.json();
+  assert.equal(foreignBody.code, 'NOT_FOUND');
+  const missingCancel = await call(`approval-delegations/${crypto.randomUUID()}/cancel`, platformAgent, {
+    version: 1,
+    reason: '対象外',
+  });
+  assert.equal(missingCancel.status, 404);
+  const missingBody = await missingCancel.json();
+  delete foreignBody.correlationId;
+  delete missingBody.correlationId;
+  assert.deepEqual(foreignBody, missingBody);
+  const malformed = await fetch(origin + `/api/v1/approval-delegations/${delegationId}/cancel`, {
+    method: 'POST',
+    headers: { cookie: platformAgent, origin, 'content-type': 'application/json',
+      'idempotency-key': crypto.randomUUID() },
+    body: JSON.stringify({ version: 'invalid' }),
+  });
+  assert.equal(malformed.status, 404);
+  const malformedMissing = await fetch(origin + `/api/v1/approval-delegations/${crypto.randomUUID()}/cancel`, {
+    method: 'POST',
+    headers: { cookie: platformAgent, origin, 'content-type': 'application/json',
+      'idempotency-key': crypto.randomUUID() },
+    body: JSON.stringify({ version: 'invalid' }),
+  });
+  assert.equal(malformedMissing.status, 404);
+  const [malformedBody, malformedMissingBody] = await Promise.all([
+    malformed.json(), malformedMissing.json(),
+  ]);
+  delete malformedBody.correlationId;
+  delete malformedMissingBody.correlationId;
+  assert.deepEqual(malformedBody, malformedMissingBody);
+  const undefinedHidden = await fetch(origin + `/api/v1/approval-delegations/${delegationId}/cancel`, {
+    method: 'POST',
+    headers: { cookie: platformAgent, origin, 'content-type': 'application/json',
+      'idempotency-key': crypto.randomUUID() },
+    body: JSON.stringify({ unexpected: true }),
+  });
+  assert.equal(undefinedHidden.status, 400);
+  const undefinedMissing = await fetch(origin + `/api/v1/approval-delegations/${crypto.randomUUID()}/cancel`, {
+    method: 'POST',
+    headers: { cookie: platformAgent, origin, 'content-type': 'application/json',
+      'idempotency-key': crypto.randomUUID() },
+    body: JSON.stringify({ unexpected: true }),
+  });
+  assert.equal(undefinedMissing.status, 400);
+  const [undefinedHiddenBody, undefinedMissingBody] = await Promise.all([
+    undefinedHidden.json(), undefinedMissing.json(),
+  ]);
+  assert.equal(undefinedHiddenBody.code, 'INVALID_INPUT');
+  assert.equal(undefinedMissingBody.code, 'INVALID_INPUT');
+  delete undefinedHiddenBody.correlationId;
+  delete undefinedMissingBody.correlationId;
+  assert.deepEqual(undefinedHiddenBody, undefinedMissingBody);
 
   // The in-period delegate may decide, and the receipt keeps the delegator.
   const delegatedRequest = await submit('代理判断');
@@ -366,5 +427,113 @@ test('routes approval delegations through the protected normal worker', async ()
     const response = await call(path, owner, payload, { method });
     assert.equal(response.status, 404, `${method} /api/v1/${path}`);
     assert.equal((await response.json()).code, 'NOT_FOUND', `${method} /api/v1/${path}`);
+  }
+});
+
+test('approval delegation cancel replays and rechecks the current actor', async () => {
+  let adminSession = await login('admin');
+  const createDelegation = async (delegatorCookie, delegateId = 'agent') => {
+    const response = await call('approval-delegations', delegatorCookie, {
+      ...delegationPayload(), delegateId,
+    });
+    assert.equal(response.status, 201, await response.clone().text());
+    return (await response.json()).targetId;
+  };
+  const delegationRow = (id) => first(`SELECT state,version,cancel_reason FROM catalog_approval_delegations
+    WHERE id = ?`, id);
+  const cancelCount = async (id) => (await first(`SELECT count(*) AS n FROM operations
+    WHERE target_id = ? AND action = 'catalog.delegation.cancel'`, id)).n;
+
+  const replayId = await createDelegation(owner);
+  const replayKey = crypto.randomUUID();
+  const replayBody = { version: 1, reason: '再送の同じ内容' };
+  const firstCancel = await call(`approval-delegations/${replayId}/cancel`, owner,
+    replayBody, { key: replayKey });
+  assert.equal(firstCancel.status, 200, await firstCancel.clone().text());
+  const firstCancelBody = await firstCancel.json();
+  assert.equal(firstCancelBody.replay, false);
+  const afterFirst = await delegationRow(replayId);
+  assert.equal(afterFirst.state, 'cancelled');
+  assert.equal(afterFirst.version, 2);
+  assert.equal(await cancelCount(replayId), 1);
+
+  const sameReplay = await call(`approval-delegations/${replayId}/cancel`, owner,
+    replayBody, { key: replayKey });
+  assert.equal(sameReplay.status, 200, await sameReplay.clone().text());
+  const sameReplayBody = await sameReplay.json();
+  assert.equal(sameReplayBody.replay, true);
+  assert.equal(sameReplayBody.operationId, firstCancelBody.operationId);
+  assert.equal(sameReplayBody.targetId, replayId);
+  assert.deepEqual(await delegationRow(replayId), afterFirst);
+  assert.equal(await cancelCount(replayId), 1);
+
+  const differentReplay = await call(`approval-delegations/${replayId}/cancel`, owner,
+    { ...replayBody, reason: '再送の別の内容' }, { key: replayKey });
+  assert.equal(differentReplay.status, 409);
+  assert.equal((await differentReplay.json()).code, 'CONFLICT');
+  assert.deepEqual(await delegationRow(replayId), afterFirst);
+  assert.equal(await cancelCount(replayId), 1);
+
+  // The admin can cancel another user's delegation. After losing admin role,
+  // the same operation key no longer reaches the stored receipt.
+  const adminCancelId = await createDelegation(owner);
+  const adminKey = crypto.randomUUID();
+  const adminBody = { version: 1, reason: '管理者による取消' };
+  const adminCancel = await call(`approval-delegations/${adminCancelId}/cancel`, adminSession,
+    adminBody, { key: adminKey });
+  assert.equal(adminCancel.status, 200, await adminCancel.clone().text());
+  const afterAdminCancel = await delegationRow(adminCancelId);
+  assert.equal(afterAdminCancel.state, 'cancelled');
+  // Here the admin is also the delegate, who still sees the delegation afterwards.
+  const ownDelegateId = await createDelegation(owner, 'admin');
+  const ownDelegateKey = crypto.randomUUID();
+  const ownDelegateCancel = await call(`approval-delegations/${ownDelegateId}/cancel`, adminSession,
+    adminBody, { key: ownDelegateKey });
+  assert.equal(ownDelegateCancel.status, 200, await ownDelegateCancel.clone().text());
+  await app.db.prepare("UPDATE users SET role = 'admin' WHERE id = 'platform-agent'").run();
+  await app.db.prepare("UPDATE users SET role = 'agent' WHERE id = 'admin'").run();
+  try {
+    const demotedAdmin = await login('admin');
+    const lostReplay = await call(`approval-delegations/${adminCancelId}/cancel`, demotedAdmin,
+      adminBody, { key: adminKey });
+    assert.equal(lostReplay.status, 404);
+    assert.equal((await lostReplay.json()).code, 'NOT_FOUND');
+    assert.deepEqual(await delegationRow(adminCancelId), afterAdminCancel);
+    assert.equal(await cancelCount(adminCancelId), 1);
+    const delegateReplay = await call(`approval-delegations/${ownDelegateId}/cancel`, demotedAdmin,
+      adminBody, { key: ownDelegateKey });
+    assert.equal(delegateReplay.status, 403);
+    assert.equal((await delegateReplay.json()).code, 'FORBIDDEN');
+    assert.equal(await cancelCount(ownDelegateId), 1);
+  } finally {
+    await app.db.prepare("UPDATE users SET role = 'admin' WHERE id = 'admin'").run();
+    await app.db.prepare("UPDATE users SET role = 'agent' WHERE id = 'platform-agent'").run();
+    adminSession = await login('admin');
+  }
+
+  // An auditor grant is caught by the common write gate before the handler.
+  const auditId = await createDelegation(owner);
+  const ownerKey = crypto.randomUUID();
+  const ownerBody = { version: 1, reason: '監査付与前の取消' };
+  const ownerCancel = await call(`approval-delegations/${auditId}/cancel`, owner,
+    ownerBody, { key: ownerKey });
+  assert.equal(ownerCancel.status, 200, await ownerCancel.clone().text());
+  const afterOwnerCancel = await delegationRow(auditId);
+  const grant = await call('governance/auditors', adminSession, {
+    userId: 'service-owner', reason: '再送監査の確認',
+  });
+  assert.equal(grant.status, 201, await grant.clone().text());
+  try {
+    const auditorReplay = await call(`approval-delegations/${auditId}/cancel`, owner,
+      ownerBody, { key: ownerKey });
+    assert.equal(auditorReplay.status, 403);
+    assert.equal((await auditorReplay.json()).code, 'AUDITOR_READ_ONLY');
+    assert.deepEqual(await delegationRow(auditId), afterOwnerCancel);
+    assert.equal(await cancelCount(auditId), 1);
+  } finally {
+    const revoked = await call('governance/auditors/service-owner/revoke', adminSession, {
+      reason: '再送監査の終了',
+    });
+    assert.equal(revoked.status, 200, await revoked.clone().text());
   }
 });
