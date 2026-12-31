@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { indexClauses } from '../src/policy-clauses.ts';
 import { developmentSettings } from '../src/environment.ts';
+import { WeakSecretError, weakSecrets } from '../src/secrets.ts';
 import { splitSqlStatements } from './sql-statements.mjs';
 import { checkCompany, companyOptions, upgradeCompany } from './company.mjs';
 import {
@@ -96,6 +97,10 @@ export async function start({
   const blocked = developmentSettings(bindings);
   if (blocked.length) {
     throw new Error(`本番環境では開発用の設定を使えません（${blocked.join('、')}）。開発で使う場合は SURF_ENVIRONMENT=development を指定し、npm run dev などの開発用コマンドを使用してください。環境の宣言は docs/environments.md にあります。`);
+  }
+  const weak = await weakSecrets(bindings);
+  if (weak.length) {
+    throw new WeakSecretError(weak);
   }
   const persistPath = persist ? resolve(String(persist)) : null;
   if (persistPath) {

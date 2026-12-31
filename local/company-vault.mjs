@@ -10,12 +10,20 @@ import { BackupError, safeJoin, scanTree, sha256Hex } from './backup-common.mjs'
 import { runPrune } from './prune-common.mjs';
 import { withPersistence, reportIsVerified } from './backup-snapshot.mjs';
 import { companyOptions, checkCompany } from './company.mjs';
+import { WeakSecretError, weakSecret } from '../src/secrets.ts';
 import {
   applyAccessApply, buildAccessLedger, planAccessApply,
 } from './restore-access.mjs';
 
 const limit = 64 * 1024 * 1024;
 const options = { flag:'wx', mode:0o600 };
+// Only for writing a new archive. Archives already sealed with a weak key must
+// stay readable, or a restore would become impossible.
+function refuseWeakKeys(keys) {
+  if (process.env.SURF_ENVIRONMENT === 'development') return;
+  const weak = Object.keys(keys).filter((name) => typeof keys[name] === 'string' && weakSecret(keys[name]));
+  if (weak.length) throw new WeakSecretError(weak);
+}
 function context(company, kind, key) {
   companyOptions({id:company});
   if (!['audit','backup'].includes(kind) || typeof key !== 'string' || !/^[a-f0-9]{64}$/.test(key)) {
@@ -92,6 +100,7 @@ async function inspect(root, directory, company, audit = false, createdAt = Date
 }
 
 export async function seal({company, kind, key, source, output, now = Date.now()}) {
+  refuseWeakKeys({SURF_VAULT_KEY:key});
   const config = context(company,kind,key);
   const path = join(await realpath(dirname(output)),basename(output));
   if (path.startsWith(await realpath(source) + sep)) throw new Error('Archive must be outside the source');
@@ -165,6 +174,7 @@ async function retainedBytes(path,digest) {
 // vault key so a different, validly encrypted archive cannot replace this one.
 export async function preserveAudit(config) {
   const {company,key,input,directory,receipt} = config;
+  refuseWeakKeys({SURF_VAULT_KEY:key,SURF_RECEIPT_KEY:config.receiptKey});
   const target = await realpath(directory);
   const source = await realpath(input);
   const receiptDir = await realpath(dirname(receipt));

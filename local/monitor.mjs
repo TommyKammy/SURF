@@ -10,6 +10,7 @@ import {
   buildNotificationPayload, confirmNotification, createInitialState, evaluateMonitor,
   prepareStateForStart, validateState, validateStatus,
 } from './monitor-rules.mjs';
+import { WeakSecretError, weakSecret } from '../src/secrets.ts';
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -109,8 +110,11 @@ async function readSecureFile(path, label) {
   }
 }
 
-async function readKeyFile(path) {
+async function readKeyFile(path, env) {
   const value = (await readSecureFile(path, 'SURF_MONITOR_KEY_FILE')).trim();
+  if (env.SURF_ENVIRONMENT !== 'development' && weakSecret(value)) {
+    throw new WeakSecretError(['SURF_MONITOR_KEY_FILE']);
+  }
   if (!/^surf_mon_v1_[a-f0-9]{64}$/.test(value)) {
     throw new ConfigError('SURF_MONITOR_KEY_FILE の鍵の形式を確認してください。');
   }
@@ -182,7 +186,7 @@ function loadConfig(env, { test = false } = {}) {
 
 async function validateStartupFiles(config, env) {
   await readDestinationFile(config.destinationPath, env);
-  if (config.keyMode) await readKeyFile(config.keyPath);
+  if (config.keyMode) await readKeyFile(config.keyPath, env);
 }
 
 async function readStateFile(path, { url, company }) {
@@ -354,7 +358,7 @@ async function observeSurf(config, env, signal) {
   if (!config.keyMode) return { health: true, statusChecked: false, status: null };
   let key;
   try {
-    key = await readKeyFile(config.keyPath);
+    key = await readKeyFile(config.keyPath, env);
   } catch (error) {
     // Keep watching: an unreadable key is reported as "cannot read the status".
     reportProblem(error, 'SURF_MONITOR_KEY_FILE を読み取れません。');
@@ -561,7 +565,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  const message = error instanceof MonitorError
+  const message = error instanceof MonitorError || error instanceof WeakSecretError
     ? error.message
     : '監視の処理に失敗しました。';
   console.error(message);

@@ -60,6 +60,7 @@ import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
 import { developmentSettings } from './environment.js';
+import { weakSecretMessage, weakSecrets } from './secrets.js';
 import { cookieHeader, relaxDevelopmentCookies } from './cookies.js';
 import { describeAccess, recordRejectedAccess } from './access-audit.js';
 import { checkEntrypointInput } from './entrypoint-input.js';
@@ -268,12 +269,38 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+let secretVerdict: { key: string; names: string[]; logged: boolean } | null = null;
+
+async function blockedByWeakSecrets(env: Env): Promise<boolean> {
+  const key = JSON.stringify([
+    env.SURF_ENVIRONMENT ?? null,
+    env.SURF_COMPANY ?? null,
+    env.ATTACHMENT_SIGNING_KEY ?? null,
+    env.CHAT_SIGNING_SECRET ?? null,
+    env.OPENAI_API_KEY ?? null,
+    env.OPENCODE_GO_API_KEY ?? null,
+  ]);
+  if (!secretVerdict || secretVerdict.key !== key) {
+    const names = await weakSecrets(env);
+    secretVerdict = { key, names, logged: false };
+  }
+  if (!secretVerdict.names.length) return false;
+  if (!secretVerdict.logged) {
+    secretVerdict.logged = true;
+    console.error(weakSecretMessage(secretVerdict.names));
+  }
+  return true;
+}
+
 async function handleFetch(request: Request, env: Env, execution: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const host = request.headers.get('host');
   if (!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(url.host) ||
     (host !== null && !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host))) return new Response(null, { status: 421 });
   if (developmentSettings(env).length > 0) {
+    return harden(json({ code: 'ENVIRONMENT_NOT_ALLOWED', message: 'この環境では起動できない設定です。' }, 503));
+  }
+  if (await blockedByWeakSecrets(env)) {
     return harden(json({ code: 'ENVIRONMENT_NOT_ALLOWED', message: 'この環境では起動できない設定です。' }, 503));
   }
   // A scheduled-work credential is a machine boundary: it is refused on
@@ -356,7 +383,7 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
       if (!company?.scim) missing();
       return harden(await scimRoute(request, db, company, url, correlation, {
         find: findEntrypoint, hasPath: hasEntrypointPath,
-      }));
+      }, env.SURF_ENVIRONMENT !== 'development'));
     }
     if (request.headers.has('x-surf-viewer') && !externalCasePath.test(url.pathname)) forbidden();
     if (url.pathname === '/api/v1/external/summary') {

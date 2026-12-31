@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {randomUUID} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 import {chmod,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createServer} from 'node:http';
@@ -268,7 +268,7 @@ test('stdio distinguishes unavailable, unknown and timeout, refuses redirects an
   await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const proof={origin:'http://127.0.0.1:'+server.address().port,company:'alpha',client:c.config.grant.client,
-    token:'surf_view_v1_'+'a'.repeat(64),expiresAt:Date.now()+60000};
+    token:'surf_view_v1_'+randomBytes(32).toString('hex'),expiresAt:Date.now()+60000};
   const {call,logs}=await connect(t,c,proof);
   const good=await call('get_incident',{id});
   assert.equal(good.structuredContent.item.id,id);
@@ -816,7 +816,7 @@ test('list tools map empty, timeout, quota, 503, redirect, oversize and invalid 
   await once(server,'listening');
   t.after(()=>{server.closeAllConnections();server.close();});
   const proof={origin:'http://127.0.0.1:'+server.address().port,company:'alpha',client:c.config.grant.client,
-    token:'surf_view_v1_'+'a'.repeat(64),expiresAt:Date.now()+60000};
+    token:'surf_view_v1_'+randomBytes(32).toString('hex'),expiresAt:Date.now()+60000};
   const {mcp,call,logs}=await connect(t,c,proof);
   for (const args of [{limit:0},{limit:51},{limit:1.5},{limit:'10'},{status:'approved'},
     {updatedFrom:'2026-12-16T00:00:00Z'},{updatedFrom:'2026-12-17T00:00:00.000Z',updatedBefore:'2026-12-16T00:00:00.000Z'},

@@ -6,6 +6,7 @@ import { loadQualityReport } from './assist-quality-report.mjs';
 import { assistConfig } from './assist-config.mjs';
 import { start } from './runtime.mjs';
 import { companyFromEnv } from './company-env.mjs';
+import { WeakSecretError, weakSecret } from '../src/secrets.ts';
 
 if (!['0','1'].includes(process.env.SURF_INTAKE ?? '0')) throw new Error('Invalid SURF_INTAKE');
 const { company, normalizedCompany } = companyFromEnv(process.env);
@@ -34,6 +35,19 @@ const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL(
 const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
 
 let schedulerKey = null;
+if (schedulerConfigured && !runnerEnabled && process.env.SURF_ENVIRONMENT !== 'development'
+    && process.env.SURF_SCHEDULER_KEY_FILE) {
+  let value;
+  try {
+    value = (await readFile(process.env.SURF_SCHEDULER_KEY_FILE, 'utf8')).trim();
+  } catch {
+    value = undefined;
+  }
+  if (value !== undefined && weakSecret(value)) {
+    console.error(new WeakSecretError(['SURF_SCHEDULER_KEY_FILE']).message);
+    process.exit(1);
+  }
+}
 if (schedulerConfigured && runnerEnabled) {
   try {
     const keyFile = process.env.SURF_SCHEDULER_KEY_FILE;
@@ -49,6 +63,9 @@ if (schedulerConfigured && runnerEnabled) {
     const value = (await readFile(keyFile, 'utf8').catch(() => {
       throw new Error('SURF_SCHEDULER_KEY_FILE の鍵ファイルを読み取れません。');
     })).trim();
+    if (process.env.SURF_ENVIRONMENT !== 'development' && weakSecret(value)) {
+      throw new WeakSecretError(['SURF_SCHEDULER_KEY_FILE']);
+    }
     const digest = createHash('sha256').update(normalizedCompany.id + ':' + value).digest('hex');
     const matched = normalizedCompany.scheduler.keys.find((key) => key.digest === digest);
     if (!matched) {
@@ -65,7 +82,16 @@ if (schedulerConfigured && runnerEnabled) {
 }
 
 // The coding subscription is reserved for the isolated development trial.
-const { enabled, openai } = company ? { enabled:false } : assistConfig();
+let assistSettings = { enabled:false, openai:'' };
+if (!company) {
+  try {
+    assistSettings = assistConfig();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+}
+const { enabled, openai } = assistSettings;
 const { mf, url } = await start({ port, persist, company, embeddings:!company && process.env.SURF_POLICY_EMBEDDINGS!=='0',
   qualityReport: company ? undefined : await loadQualityReport(), assist: { enabled, openai } })
   .catch((error) => {
@@ -92,7 +118,8 @@ function launch() {
   ], {
     stdio: 'inherit',
     env: schedulerKey
-      ? { SURF_COMPANY_ID: company.id, SURF_SCHEDULER_KEY_FILE: schedulerKey.file }
+      ? { SURF_ENVIRONMENT: process.env.SURF_ENVIRONMENT ?? 'production',
+        SURF_COMPANY_ID: company.id, SURF_SCHEDULER_KEY_FILE: schedulerKey.file }
       : company ? { SURF_COMPANY_ID: company.id } : process.env,
   });
   child = processHandle;

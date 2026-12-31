@@ -44,7 +44,7 @@ SURF_ENVIRONMENT=development node --test test/summary-transfer-docker.mjs
 
 ## 1社・1利用先の設定例
 
-以下は `alpha` 会社の `metrics` 用。例のアドレスと証明書の指紋は実際の配備値に置き換える。秘密値は例示していない。B には Node.js 24 と `local/summary-transfer.mjs` だけを配備できる。
+以下は `alpha` 会社の `metrics` 用。例のアドレスと証明書の指紋は実際の配備値に置き換える。秘密値は例示していない。B には Node.js 24 と `local/summary-transfer.mjs` だけを配備できる（受信 `receive` と `status` は `src/secrets.ts` がなくても動く）。A の送信 `send` は `report.key` の強さと形式を確認するため `src/secrets.ts` を動的に読み込む。送信側には `local/summary-transfer.mjs` から見て `../src/secrets.ts` になる位置に `src/secrets.ts` も配備する。
 
 1. A で [集計 API の設定](company.md#集計api-v1) に従い、この利用先専用にキーを発行する。出力先は送信用ディレクトリの `report.key`。既存利用先を残し、発行された検証値を `SURF_REPORT_CLIENTS` に含める。A の会社 ID、ポート、DB の対応を確認する。
 2. 両端に専用実行ユーザー所有のディレクトリを別々に用意する（例は A が `.local/alpha-metrics-send`、B が `.local/alpha-metrics-receive`）。権限 0700、作成時は `umask 077`。設定・証明書・履歴を他の利用先と共有しない。秘密鍵と集計キーは本人所有の通常ファイル、権限 0600。リポジトリやコマンド引数に秘密値を入れない。
