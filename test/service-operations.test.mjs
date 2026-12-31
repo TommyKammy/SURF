@@ -73,6 +73,7 @@ export default {
 
 let app;
 let bundleDir;
+let persistBase;
 let persistDir;
 let origin;
 let requester;
@@ -85,7 +86,8 @@ let fallbackTicketId;
 
 before(async () => {
   bundleDir = await mkdtemp(join(tmpdir(), 'surf-service-operations-bundle-'));
-  persistDir = await mkdtemp(join(tmpdir(), 'surf-service-operations-db-'));
+  persistBase = await mkdtemp(join(tmpdir(), 'surf-service-operations-db-'));
+  persistDir = join(persistBase, 'data');
   const entry = join(bundleDir, 'worker.ts');
   await writeFile(entry, wrapperSource);
   await build({
@@ -115,7 +117,7 @@ async function restart() {
 after(async () => {
   await app?.mf.dispose();
   if (bundleDir) await rm(bundleDir, { recursive: true, force: true });
-  if (persistDir) await rm(persistDir, { recursive: true, force: true });
+  if (persistBase) await rm(persistBase, { recursive: true, force: true });
 });
 
 async function login(persona) {

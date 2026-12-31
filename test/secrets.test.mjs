@@ -1566,6 +1566,8 @@ const NON_SECRET_LOCAL_ENV = new Map([
   ['SURF_INTAKE', '受付を有効にする指定'],
   ['SURF_PORT', '待ち受けポート'],
   ['SURF_PERSIST', '保存先のパス'],
+  ['SURF_LEDGER_DIR', '権限の控えの自動書き出し先のパス'],
+  ['SURF_LEDGER_INTERVAL_MS', '権限の控えの自動書き出しの間隔'],
   ['SURF_OPERATIONS_RUNNER', '自動処理の停止指定'],
   ['SURF_OPERATIONS_INTERVAL_MS', '自動処理の間隔'],
   ['SURF_DELIVERY_INTERVAL_MS', '配送処理の間隔（旧名）'],

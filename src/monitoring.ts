@@ -184,6 +184,9 @@ export async function monitoringRoute(
       (SELECT count(*) FROM surf_device_jobs
         WHERE status IN ('failed','unknown')) AS n`)
     .bind(integrationStaleCutoff).first<{ n: number }>();
+  const ledgerExportRow = await db.prepare(
+    'SELECT exported_at FROM surf_ledger_exports WHERE singleton = 1',
+  ).first<{ exported_at: string }>();
 
   return json({
     schemaVersion: 1,
@@ -211,6 +214,9 @@ export async function monitoringRoute(
       oldestWaitingAt: isoOrNull(waitingRow?.oldest),
       waitingCount: numberOrZero(waitingRow?.n),
       attention: numberOrZero(integrationAttentionRow?.n),
+    },
+    accessLedger: {
+      lastExportedAt: isoOrNull(ledgerExportRow?.exported_at),
     },
   });
 }

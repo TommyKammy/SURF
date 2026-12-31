@@ -9,7 +9,7 @@ export const TASK_NAMES = Object.freeze([
 
 export const ALERT_KINDS = Object.freeze([
   'service', 'monitor-access', 'scheduled', 'errors', 'deliveries',
-  'work-jobs', 'integrations', 'scheduler-key', 'monitor-key',
+  'work-jobs', 'integrations', 'access-ledger', 'scheduler-key', 'monitor-key',
 ]);
 
 export const KEY_STAGES = Object.freeze(['14d', '3d', 'expired']);
@@ -21,6 +21,8 @@ export const THRESHOLDS = Object.freeze({
   observationGapMs: 5 * 60 * 1000,
   repeatMs: 4 * 60 * 60 * 1000,
   scheduledMaxAgeMs: 10 * 60 * 1000,
+  accessLedgerMaxAgeMs: 15 * 60 * 1000,
+  accessLedgerAheadMs: 60 * 1000,
   errorsWindowSeconds: 300,
   errorsThreshold: 5,
   deliveriesOverdueMs: 15 * 60 * 1000,
@@ -54,6 +56,7 @@ const KIND_INFO = Object.freeze({
   deliveries: { label: '通知配送の滞留・失敗', heading: '通知配送の滞留・失敗' },
   'work-jobs': { label: '承認済み作業の滞留', heading: '承認済み作業の滞留' },
   integrations: { label: '外部連携の滞留・失敗', heading: '外部連携の滞留・失敗' },
+  'access-ledger': { label: '権限の控えの書き出し', heading: '権限の控えの書き出し' },
   'scheduler-key': { label: '定時の鍵の期限', heading: '定時の鍵の期限' },
   'monitor-key': { label: '監視の鍵の期限', heading: '監視の鍵の期限' },
 });
@@ -138,7 +141,7 @@ function validEvent(event) {
 export function validateStatus(value) {
   if (!isObject(value)) return false;
   const top = ['schemaVersion', 'now', 'scheduled', 'monitorKeyExpiresAt', 'errors',
-    'deliveries', 'workJobs', 'integrations'];
+    'deliveries', 'workJobs', 'integrations', 'accessLedger'];
   if (Object.keys(value).some((key) => !top.includes(key))) return false;
   if (!top.every((key) => key in value)) return false;
   if (value.schemaVersion !== 1 || parseInstant(value.now) === null) return false;
@@ -170,6 +173,10 @@ export function validateStatus(value) {
   if (Object.keys(value.integrations).some((key) => !['oldestWaitingAt', 'waitingCount', 'attention'].includes(key))) return false;
   if (value.integrations.oldestWaitingAt !== null && parseInstant(value.integrations.oldestWaitingAt) === null) return false;
   if (!isCount(value.integrations.waitingCount) || !isCount(value.integrations.attention)) return false;
+  if (!isObject(value.accessLedger)) return false;
+  if (Object.keys(value.accessLedger).some((key) => key !== 'lastExportedAt')) return false;
+  if (!Object.hasOwn(value.accessLedger, 'lastExportedAt')) return false;
+  if (value.accessLedger.lastExportedAt !== null && parseInstant(value.accessLedger.lastExportedAt) === null) return false;
   return true;
 }
 
@@ -472,6 +479,14 @@ export function evaluateMonitor({
       waitingCount: status.integrations.waitingCount,
       attention: status.integrations.attention,
     }, statusNowIso, clockMs, events);
+
+    // Access ledger export freshness. No grace period: the server exports right after it starts.
+    // A time ahead of the server clock (the clock went back) says nothing about recent exports.
+    const lastExported = parseInstant(status.accessLedger.lastExportedAt);
+    const ledgerAge = lastExported === null ? Infinity : statusNowMs - lastExported;
+    const ledgerStale = ledgerAge >= THRESHOLDS.accessLedgerMaxAgeMs
+      || ledgerAge <= -THRESHOLDS.accessLedgerAheadMs;
+    updateCondition(state, 'access-ledger', ledgerStale, { count: 1 }, statusNowIso, clockMs, events);
 
     // Key expiry stages, measured against SURF's own clock.
     for (const [kind, rawExpiry] of [

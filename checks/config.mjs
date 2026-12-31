@@ -248,6 +248,11 @@ export default {
   // local/**/*.mjs files that touch D1, R2 or SQLite directly.
   localTouches: [
     {
+      path: "local/access-ledger-export.mjs",
+      kind: "保守",
+      reason: "保守: 稼働中のデータベースから権限の控えを一定間隔で自動で書き出し、成功した控えの作成時刻だけを surf_ledger_exports に記録する。古い自動の控えだけを整理する",
+    },
+    {
       path: "local/assist-demo.mjs",
       kind: "合成データ・デモ",
       reason: "合成データ・デモ: start() を persist なしで呼んで一時メモリの DB を作り、固定の合成グループ・所属・カテゴリの振り分け・記事だけを入れ、自動移管・自動返信の設定や確認は HTTP で行う",

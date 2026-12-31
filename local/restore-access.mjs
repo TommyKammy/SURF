@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Export, plan and apply the authority ledger for restored data.
-import { open, mkdir, readFile, rm } from 'node:fs/promises';
-import { dirname, join, resolve, sep } from 'node:path';
+import { lstat, open, mkdir, readFile, readdir, realpath, rm } from 'node:fs/promises';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  BACKUP_FORMAT, BACKUP_MANIFEST_FILE, BackupError, RESTORE_FORMAT, RESTORE_PENDING_FILE,
+  BACKUP_FORMAT, BACKUP_MANIFEST_FILE, BACKUP_STATE_FILE, BackupError, RESTORE_FORMAT, RESTORE_PENDING_FILE,
   RESTORE_PENDING_TABLE, RESTORE_REPORT_FILE, RESTORE_STATE_FILE, canonicalJson, digestJson,
   ensureHomePath, isDirectory, pathExists, readJson, readRestorePendingMarker, sha256Hex,
   writeJsonAtomic,
@@ -120,24 +120,29 @@ async function tableColumns(db, table) {
     .map((row) => row.name);
 }
 
-async function rowsFor(db, table, wanted, defaults = {}) {
-  const columns = await tableColumns(db, table);
+function rowsPlan(columnsMap, table, wanted, defaults, statements) {
+  const columns = columnsMap.get(table);
   if (!columns) return { present: false, columns: [], rows: [] };
   const present = new Set(columns);
   const selected = wanted.filter((name) => present.has(name));
-  const order = selected.length ? selected.map(quoteIdent).join(', ') : 'rowid';
-  const result = selected.length
-    ? await db.prepare(`SELECT ${selected.map(quoteIdent).join(', ')}
-        FROM ${quoteIdent(table)} ORDER BY ${order}`).all()
-    : { results: [] };
-  return {
-    present: true,
-    columns,
-    rows: (result.results ?? []).map((row) => Object.fromEntries(wanted.map((name) => {
-      const value = present.has(name) ? row[name] : (defaults[name] ?? null);
+  let index = null;
+  if (selected.length) {
+    const order = selected.map(quoteIdent).join(', ');
+    index = statements.length;
+    statements.push(`SELECT ${selected.map(quoteIdent).join(', ')}
+        FROM ${quoteIdent(table)} ORDER BY ${order}`);
+  }
+  return { present: true, columns, wanted, defaults, present, index };
+}
+
+function rowsResult(plan, results) {
+  if (!plan.present) return { present: false, columns: [], rows: [] };
+  const rows = plan.index === null ? [] : (results[plan.index]?.results ?? []).map((row) =>
+    Object.fromEntries(plan.wanted.map((name) => {
+      const value = plan.present.has(name) ? row[name] : (plan.defaults[name] ?? null);
       return [name, value ?? null];
-    }))),
-  };
+    })));
+  return { present: true, columns: plan.columns, rows };
 }
 
 function parseScope(raw) {
@@ -151,138 +156,304 @@ function parseScope(raw) {
   }
 }
 
-async function collectStateTables(db) {
-  const tables = {};
-  tables.users = await rowsFor(db, 'users',
-    ['id', 'active', 'role', 'department', 'manager_id', 'issuer', 'subject'],
-    { active: 1, manager_id: null });
-  tables.support_groups = await rowsFor(db, 'support_groups',
-    ['id', 'active', 'successor_id'], { active: 1, successor_id: null });
-  tables.memberships = await rowsFor(db, 'memberships', ['user_id', 'group_id']);
-  tables.catalog_owners = await rowsFor(db, 'catalog_owners', ['item_id', 'approver_id']);
-  tables.catalog_managers = await rowsFor(db, 'catalog_managers', ['user_id', 'approver_id']);
-  tables.catalog_approval_delegations = await rowsFor(db, 'catalog_approval_delegations',
-    ['id', 'state']);
-  tables.governance_auditor_revocations = await rowsFor(db, 'governance_auditor_revocations',
-    ['grant_id', 'user_id', 'revoked_by', 'revoked_at']);
+const STATE_TABLE_WANTED = Object.freeze({
+  users: [['id', 'active', 'role', 'department', 'manager_id', 'issuer', 'subject'],
+    { active: 1, manager_id: null }],
+  support_groups: [['id', 'active', 'successor_id'], { active: 1, successor_id: null }],
+  memberships: [['user_id', 'group_id'], {}],
+  catalog_owners: [['item_id', 'approver_id'], {}],
+  catalog_managers: [['user_id', 'approver_id'], {}],
+  catalog_approval_delegations: [['id', 'state'], {}],
+  governance_auditor_revocations: [['grant_id', 'user_id', 'revoked_by', 'revoked_at'], {}],
+  policy_withdrawals: [['code', 'version_id', 'actor_id', 'withdrawn_at'], {}],
+  agent_absences: [['id', 'state'], {}],
+  report_recipients: [['user_id', 'active'], {}],
+  integration_ai_preferences: [['user_id', 'enabled'], {}],
+  surf_request_drafts: [['id', 'state'], {}],
+  surf_request_read_holds: [['request_id', 'requester_id', 'version'], {}],
+  surf_scim_users: [['id', 'user_id', 'deleted_at', 'external_id'], {}],
+  surf_scim_groups: [['id'], {}],
+  surf_scim_group_members: [['group_id', 'scim_user_id'], {}],
+  surf_request_read_releases: [['request_id', 'client', 'source', 'viewer', 'coverage', 'authz'], {}],
+});
 
-  const externalColumns = await tableColumns(db, 'assist_external_approvals');
-  if (!externalColumns) {
-    tables.assist_external_approvals = { present: false, columns: [], rows: [] };
-  } else {
-    const rows = (await db.prepare(`SELECT a.version,a.provider,a.endpoint,a.model,a.scope,a.created_at
+function neededTables({ state, remaining, operations }) {
+  const names = new Set();
+  if (state) {
+    for (const table of Object.keys(STATE_TABLE_WANTED)) names.add(table);
+    names.add('assist_external_approvals');
+    names.add('assist_modes');
+    names.add('external_stops');
+    names.add('articles');
+    for (const table of Object.keys(AUTOMATION_TABLES)) names.add(table);
+  }
+  if (remaining) {
+    for (const table of Object.keys(DELETED_ROW_TABLES)) names.add(table);
+    for (const table of Object.keys(RETAINED_TABLE_KEYS)) names.add(table);
+  }
+  if (operations) names.add('operations');
+  return [...names].sort();
+}
+
+async function loadAccessSchema(db, options) {
+  const existing = new Set(((await db.prepare(
+    "SELECT name FROM sqlite_master WHERE type='table'",
+  ).all()).results ?? []).map((row) => row.name));
+  const columns = new Map();
+  for (const table of neededTables(options)) {
+    if (!existing.has(table)) {
+      columns.set(table, null);
+      continue;
+    }
+    const rows = (await db.prepare(`PRAGMA table_info(${quoteIdent(table)})`).all()).results ?? [];
+    columns.set(table, rows.map((row) => row.name));
+  }
+  return columns;
+}
+
+async function readAccessParts(db, columns, { state, remaining, operations }) {
+  const statements = [];
+  const statePlans = state ? {} : null;
+  const deletedPlans = remaining ? {} : null;
+  const retainedPlans = remaining ? {} : null;
+  let externalApprovals = null;
+  let modes = null;
+  let stops = null;
+  let articlePublished = null;
+  let operationPlan = null;
+
+  if (state) {
+    const addRows = (table) => {
+      const [wanted, defaults] = STATE_TABLE_WANTED[table];
+      statePlans[table] = rowsPlan(columns, table, wanted, defaults, statements);
+    };
+    for (const table of [
+      'users', 'support_groups', 'memberships', 'catalog_owners', 'catalog_managers',
+      'catalog_approval_delegations', 'governance_auditor_revocations',
+    ]) addRows(table);
+
+    const externalColumns = columns.get('assist_external_approvals');
+    if (externalColumns) {
+      const index = statements.length;
+      statements.push(`SELECT a.version,a.provider,a.endpoint,a.model,a.scope,a.created_at
       FROM assist_external_approvals a
       WHERE a.version=(SELECT max(version) FROM assist_external_approvals b WHERE b.provider=a.provider)
-      ORDER BY a.provider`).all()).results ?? [];
-    tables.assist_external_approvals = {
-      present: true,
-      columns: externalColumns,
-      rows: rows.map((row) => ({
-        version: row.version,
-        provider: row.provider,
-        endpoint: row.endpoint,
-        model: row.model,
-        scope: parseScope(row.scope),
-        created_at: row.created_at,
-      })),
-    };
-  }
+      ORDER BY a.provider`);
+      externalApprovals = { columns: externalColumns, index };
+    } else {
+      externalApprovals = { columns: null, index: null };
+    }
 
-  const modeColumns = await tableColumns(db, 'assist_modes');
-  if (!modeColumns) {
-    tables.assist_modes = { present: false, columns: [], rows: [] };
-  } else {
-    const row = await db.prepare(
-      'SELECT version,mode FROM assist_modes ORDER BY version DESC LIMIT 1').first();
-    tables.assist_modes = {
-      present: true,
-      columns: modeColumns,
-      rows: row ? [{ version: row.version, mode: row.mode }] : [],
-    };
-  }
+    const modeColumns = columns.get('assist_modes');
+    if (modeColumns) {
+      const index = statements.length;
+      statements.push('SELECT version,mode FROM assist_modes ORDER BY version DESC LIMIT 1');
+      modes = { columns: modeColumns, index };
+    } else {
+      modes = { columns: null, index: null };
+    }
 
-  const stopColumns = await tableColumns(db, 'external_stops');
-  if (!stopColumns) {
-    tables.external_stops = { present: false, columns: [], rows: [] };
-  } else {
-    const rows = (await db.prepare(`SELECT s.version,s.kind,s.target,s.stopped,s.created_at
+    const stopColumns = columns.get('external_stops');
+    if (stopColumns) {
+      const index = statements.length;
+      statements.push(`SELECT s.version,s.kind,s.target,s.stopped,s.created_at
       FROM external_stops s
       WHERE s.version=(SELECT max(x.version) FROM external_stops x WHERE x.kind=s.kind AND x.target=s.target)
-      ORDER BY s.kind,s.target`).all()).results ?? [];
-    tables.external_stops = {
-      present: true,
-      columns: stopColumns,
-      rows: rows.map((row) => ({
-        version: row.version, kind: row.kind, target: row.target,
-        stopped: row.stopped, created_at: row.created_at,
-      })),
-    };
-  }
+      ORDER BY s.kind,s.target`);
+      stops = { columns: stopColumns, index };
+    } else {
+      stops = { columns: null, index: null };
+    }
 
-  tables.policy_withdrawals = await rowsFor(db, 'policy_withdrawals',
-    ['code', 'version_id', 'actor_id', 'withdrawn_at']);
+    statePlans.policy_withdrawals = rowsPlan(columns, 'policy_withdrawals',
+      ['code', 'version_id', 'actor_id', 'withdrawn_at'], {}, statements);
 
-  // The published audience is part of the authority to read an article.
-  const articleColumns = await tableColumns(db, 'articles');
-  tables.articles_published = { present: Boolean(articleColumns), columns: articleColumns ?? [], rows: [] };
-  if (articleColumns?.includes('published_version')) {
-    tables.articles_published.rows = (await db.prepare(`SELECT a.id,v.visibility,v.department
+    const articleColumns = columns.get('articles');
+    articlePublished = { columns: articleColumns, index: null };
+    if (articleColumns?.includes('published_version')) {
+      const index = statements.length;
+      statements.push(`SELECT a.id,v.visibility,v.department
       FROM articles a JOIN article_versions v ON v.article_id=a.id AND v.version=a.published_version
-      ORDER BY a.id`).all()).results ?? [];
-  }
-  for (const [table, columns] of Object.entries(AUTOMATION_TABLES)) {
-    tables[table] = await rowsFor(db, table, columns);
-  }
-  tables.agent_absences = await rowsFor(db, 'agent_absences', ['id', 'state']);
-  tables.report_recipients = await rowsFor(db, 'report_recipients', ['user_id', 'active']);
-  tables.integration_ai_preferences = await rowsFor(db, 'integration_ai_preferences',
-    ['user_id', 'enabled']);
+      ORDER BY a.id`);
+      articlePublished.index = index;
+    }
 
-  tables.surf_request_drafts = await rowsFor(db, 'surf_request_drafts', ['id', 'state']);
-  tables.surf_request_read_holds = await rowsFor(db, 'surf_request_read_holds',
-    ['request_id', 'requester_id', 'version']);
-  tables.surf_scim_users = await rowsFor(db, 'surf_scim_users',
-    ['id', 'user_id', 'deleted_at', 'external_id']);
-  tables.surf_scim_groups = await rowsFor(db, 'surf_scim_groups', ['id']);
-  tables.surf_scim_group_members = await rowsFor(db, 'surf_scim_group_members',
-    ['group_id', 'scim_user_id']);
-  tables.surf_request_read_releases = await rowsFor(db, 'surf_request_read_releases',
-    ['request_id', 'client', 'source', 'viewer', 'coverage', 'authz']);
-  return tables;
+    for (const [table, wanted] of Object.entries(AUTOMATION_TABLES)) {
+      statePlans[table] = rowsPlan(columns, table, wanted, {}, statements);
+    }
+    for (const table of [
+      'agent_absences', 'report_recipients', 'integration_ai_preferences',
+      'surf_request_drafts', 'surf_request_read_holds', 'surf_scim_users',
+      'surf_scim_groups', 'surf_scim_group_members', 'surf_request_read_releases',
+    ]) addRows(table);
+  }
+
+  if (remaining) {
+    for (const [table, wanted] of Object.entries(DELETED_ROW_TABLES)) {
+      deletedPlans[table] = rowsPlan(columns, table, wanted, {}, statements);
+    }
+    for (const [table, wanted] of Object.entries(RETAINED_TABLE_KEYS)) {
+      retainedPlans[table] = rowsPlan(columns, table, wanted, {}, statements);
+    }
+  }
+
+  if (operations) {
+    const operationColumns = columns.get('operations');
+    if (operationColumns) {
+      const index = statements.length;
+      statements.push('SELECT event_id,occurred_at FROM operations ORDER BY occurred_at,event_id');
+      operationPlan = { index };
+    } else {
+      operationPlan = { index: null };
+    }
+  }
+
+  const results = statements.length
+    ? await db.batch(statements.map((sql) => db.prepare(sql)))
+    : [];
+
+  let tables = null;
+  if (state) {
+    tables = {};
+    tables.users = rowsResult(statePlans.users, results);
+    tables.support_groups = rowsResult(statePlans.support_groups, results);
+    tables.memberships = rowsResult(statePlans.memberships, results);
+    tables.catalog_owners = rowsResult(statePlans.catalog_owners, results);
+    tables.catalog_managers = rowsResult(statePlans.catalog_managers, results);
+    tables.catalog_approval_delegations = rowsResult(statePlans.catalog_approval_delegations, results);
+    tables.governance_auditor_revocations = rowsResult(
+      statePlans.governance_auditor_revocations, results,
+    );
+
+    if (!externalApprovals.columns) {
+      tables.assist_external_approvals = { present: false, columns: [], rows: [] };
+    } else {
+      const rows = results[externalApprovals.index]?.results ?? [];
+      tables.assist_external_approvals = {
+        present: true,
+        columns: externalApprovals.columns,
+        rows: rows.map((row) => ({
+          version: row.version,
+          provider: row.provider,
+          endpoint: row.endpoint,
+          model: row.model,
+          scope: parseScope(row.scope),
+          created_at: row.created_at,
+        })),
+      };
+    }
+
+    if (!modes.columns) {
+      tables.assist_modes = { present: false, columns: [], rows: [] };
+    } else {
+      const row = (results[modes.index]?.results ?? [])[0];
+      tables.assist_modes = {
+        present: true,
+        columns: modes.columns,
+        rows: row ? [{ version: row.version, mode: row.mode }] : [],
+      };
+    }
+
+    if (!stops.columns) {
+      tables.external_stops = { present: false, columns: [], rows: [] };
+    } else {
+      const rows = results[stops.index]?.results ?? [];
+      tables.external_stops = {
+        present: true,
+        columns: stops.columns,
+        rows: rows.map((row) => ({
+          version: row.version, kind: row.kind, target: row.target,
+          stopped: row.stopped, created_at: row.created_at,
+        })),
+      };
+    }
+
+    tables.policy_withdrawals = rowsResult(statePlans.policy_withdrawals, results);
+
+    const articleRows = articlePublished.index === null
+      ? []
+      : (results[articlePublished.index]?.results ?? []).map((row) => ({
+        id: row.id, visibility: row.visibility, department: row.department,
+      }));
+    tables.articles_published = {
+      present: Boolean(articlePublished.columns),
+      columns: articlePublished.columns ?? [],
+      rows: articleRows,
+    };
+
+    for (const table of Object.keys(AUTOMATION_TABLES)) {
+      tables[table] = rowsResult(statePlans[table], results);
+    }
+    tables.agent_absences = rowsResult(statePlans.agent_absences, results);
+    tables.report_recipients = rowsResult(statePlans.report_recipients, results);
+    tables.integration_ai_preferences = rowsResult(statePlans.integration_ai_preferences, results);
+    tables.surf_request_drafts = rowsResult(statePlans.surf_request_drafts, results);
+    tables.surf_request_read_holds = rowsResult(statePlans.surf_request_read_holds, results);
+    tables.surf_scim_users = rowsResult(statePlans.surf_scim_users, results);
+    tables.surf_scim_groups = rowsResult(statePlans.surf_scim_groups, results);
+    tables.surf_scim_group_members = rowsResult(statePlans.surf_scim_group_members, results);
+    tables.surf_request_read_releases = rowsResult(
+      statePlans.surf_request_read_releases, results,
+    );
+  }
+
+  const remainingIds = remaining ? { deleted: {}, retained: {} } : null;
+  if (remaining) {
+    for (const [table, plan] of Object.entries(deletedPlans)) {
+      remainingIds.deleted[table] = rowsResult(plan, results);
+    }
+    for (const [table, plan] of Object.entries(retainedPlans)) {
+      remainingIds.retained[table] = rowsResult(plan, results);
+    }
+  }
+
+  const operationResult = operations
+    ? (() => {
+      if (operationPlan.index === null) return { operation_ids: [], last_operation_at: null };
+      const rows = results[operationPlan.index]?.results ?? [];
+      return {
+        operation_ids: rows.map((row) => row.event_id),
+        last_operation_at: rows.length ? rows[rows.length - 1].occurred_at : null,
+      };
+    })()
+    : null;
+
+  return { tables, remaining_ids: remainingIds, operations: operationResult };
+}
+
+async function collectAccessParts(db, options) {
+  const columns = await loadAccessSchema(db, options);
+  return readAccessParts(db, columns, options);
+}
+
+async function collectStateTables(db) {
+  return (await collectAccessParts(db, {
+    state: true, remaining: false, operations: false,
+  })).tables;
 }
 
 async function collectRemainingIds(db) {
-  const deleted = {};
-  for (const [table, columns] of Object.entries(DELETED_ROW_TABLES)) {
-    deleted[table] = await rowsFor(db, table, columns);
-  }
-  const retained = {};
-  for (const [table, columns] of Object.entries(RETAINED_TABLE_KEYS)) {
-    retained[table] = await rowsFor(db, table, columns);
-  }
-  return { deleted, retained };
+  return (await collectAccessParts(db, {
+    state: false, remaining: true, operations: false,
+  })).remaining_ids;
 }
 
 async function collectOperations(db) {
-  const columns = await tableColumns(db, 'operations');
-  if (!columns) return { operation_ids: [], last_operation_at: null };
-  const rows = (await db.prepare(
-    'SELECT event_id,occurred_at FROM operations ORDER BY occurred_at,event_id').all()).results ?? [];
-  return {
-    operation_ids: rows.map((row) => row.event_id),
-    last_operation_at: rows.length ? rows[rows.length - 1].occurred_at : null,
-  };
+  return (await collectAccessParts(db, {
+    state: false, remaining: false, operations: true,
+  })).operations;
 }
 
-export async function buildAccessLedger(db, { company = null, now = Date.now() } = {}) {
-  const tables = await collectStateTables(db);
-  const remaining_ids = await collectRemainingIds(db);
-  const operations = await collectOperations(db);
+export async function buildAccessLedger(db, { company = null, now } = {}) {
+  const options = { state: true, remaining: true, operations: true };
+  const columns = await loadAccessSchema(db, options);
+  const createdAt = now === undefined ? Date.now() : now;
+  const { tables, remaining_ids, operations } = await readAccessParts(db, columns, options);
   const payload = {
     format: ACCESS_LEDGER_FORMAT,
     format_version: ACCESS_LEDGER_VERSION,
     company: company ?? null,
-    created_at: nowIso(now),
+    created_at: nowIso(createdAt),
     last_operation_at: operations.last_operation_at,
     operation_ids: operations.operation_ids,
     tables,
@@ -390,24 +561,111 @@ function ledgerFrom(input) {
   return Promise.resolve(validateLedger(input));
 }
 
-async function assertOutsideBackup(path) {
-  let current = dirname(path);
+// Automatic ledgers use this name, and only these are removed by the running server.
+export const AUTO_LEDGER_PATTERN = /^auto-(\d{8}T\d{9}Z)\.json$/;
+export const AUTO_LEDGER_TEMP_PATTERN = /^\.auto-\d{8}T\d{9}Z\.json\.tmp-[0-9a-f]{16}$/;
+
+function insidePath(parent, child) {
+  const base = resolve(parent);
+  const target = resolve(child);
+  if (base === sep) return target.startsWith(sep);
+  return target === base || target.startsWith(base + sep);
+}
+
+async function resolveRealTarget(path) {
+  let current = resolve(path);
+  const tail = [];
   for (;;) {
-    const manifest = join(current, BACKUP_MANIFEST_FILE);
-    if (await pathExists(manifest)) {
-      try {
-        const value = JSON.parse(await readFile(manifest, 'utf8'));
-        if (value?.format === BACKUP_FORMAT) {
-          throw new BackupError('OUTPUT_IN_BACKUP',
-            '権限の控えはバックアップのディレクトリの中に書けません。');
-        }
-      } catch (error) {
-        if (error instanceof BackupError) throw error;
+    try {
+      const real = await realpath(current);
+      return tail.length ? join(real, ...tail.reverse()) : real;
+    } catch (error) {
+      if (error?.code === 'ELOOP') {
+        throw new BackupError('OUTPUT_LINK_LOOP',
+          '控えの保存先か取得元のシンボリックリンクが循環しています。');
       }
+      if (!['ENOENT', 'ENOTDIR'].includes(error?.code)) throw error;
+      const parent = dirname(current);
+      if (parent === current) return resolve(path);
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+// The state file is written first and stays, so it also marks an unfinished backup.
+// A manifest that cannot be read or parsed is never taken as "not a backup".
+async function isBackupDirectory(dir) {
+  const exists = async (name) => {
+    try {
+      return await pathExists(join(dir, name));
+    } catch (error) {
+      if (error?.code === 'ENOTDIR') return false;
+      throw error;
+    }
+  };
+  if (await exists(BACKUP_STATE_FILE)) return true;
+  if (!await exists(BACKUP_MANIFEST_FILE)) return false;
+  const text = await readFile(join(dir, BACKUP_MANIFEST_FILE), 'utf8');
+  try {
+    return JSON.parse(text)?.format === BACKUP_FORMAT;
+  } catch {
+    throw new BackupError('OUTPUT_BACKUP_UNKNOWN',
+      '控えの保存先の近くに、壊れていて読めないバックアップの目録（manifest.json）があります。別の場所を指定してください。');
+  }
+}
+
+async function assertOutsideBackupAt(start, includeSelf) {
+  let current = includeSelf ? resolve(start) : dirname(resolve(start));
+  for (;;) {
+    if (await isBackupDirectory(current)) {
+      throw new BackupError('OUTPUT_IN_BACKUP',
+        '権限の控えはバックアップのディレクトリの中に書けません。');
     }
     const parent = dirname(current);
     if (parent === current) break;
     current = parent;
+  }
+}
+
+export async function assertLedgerLocation({ source, path, directory = false } = {}) {
+  if (!source) throw new BackupError('SOURCE_REQUIRED', '控えの取得元を指定してください。');
+  if (!path) throw new BackupError('OUTPUT_REQUIRED', '控えの保存先を指定してください。');
+  const sourcePath = resolve(ensureHomePath(source));
+  const targetPath = resolve(ensureHomePath(path));
+  const realSource = await resolveRealTarget(sourcePath);
+  const realTarget = await resolveRealTarget(targetPath);
+  if (insidePath(sourcePath, targetPath) || insidePath(realSource, realTarget)) {
+    throw new BackupError('OUTPUT_IN_SOURCE',
+      '権限の控えは取得元のデータの中に書けません。');
+  }
+  await assertOutsideBackupAt(targetPath, directory);
+  if (realTarget !== targetPath) await assertOutsideBackupAt(realTarget, directory);
+}
+
+export async function assertNoBackupChildren(dirPath) {
+  const resolved = resolve(ensureHomePath(dirPath));
+  let info;
+  try {
+    info = await lstat(resolved);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) return;
+  let entries;
+  try {
+    entries = await readdir(resolved, { withFileTypes: true });
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    throw error;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (await isBackupDirectory(join(resolved, entry.name))) {
+      throw new BackupError('OUTPUT_BACKUP_PARENT',
+        '権限の控えはバックアップを置いているフォルダの直下には書けません。');
+    }
   }
 }
 
@@ -421,11 +679,11 @@ export async function exportAccessLedger({
   if (!await isDirectory(sourceRoot)) {
     throw new BackupError('SOURCE_MISSING', `控えの取得元が見つかりません: ${sourceRoot}`);
   }
-  if (outPath === sourceRoot || outPath.startsWith(sourceRoot + sep)) {
-    throw new BackupError('OUTPUT_IN_SOURCE',
-      '権限の控えは取得元のデータの中に書けません。');
+  if ([AUTO_LEDGER_PATTERN, AUTO_LEDGER_TEMP_PATTERN].some((item) => item.test(basename(outPath)))) {
+    throw new BackupError('OUTPUT_NAME_RESERVED',
+      'auto-<時刻>.json は自動の控えの名前です。別の名前を指定してください。');
   }
-  await assertOutsideBackup(outPath);
+  await assertLedgerLocation({ source: sourceRoot, path: outPath, directory: false });
   if (await pathExists(join(sourceRoot, RESTORE_PENDING_FILE))) {
     throw new BackupError('SOURCE_PENDING',
       '保留中のデータからはバックアップも権限の控えも作れません。');
@@ -450,6 +708,7 @@ export async function exportAccessLedger({
       if (normalizedCompany) await checkCompany(db, r2, { id: normalizedCompany });
       else await checkCompany(db, r2, undefined);
     }
+    // The time from before the copy, so the ledger never looks newer than its data.
     return buildAccessLedger(db, { company: normalizedCompany, now });
   });
   await mkdir(dirname(outPath), { recursive: true });
@@ -560,11 +819,14 @@ async function inspectAux(db) {
 }
 
 async function inspectRestored(db, r2, expectedCompany) {
+  const parts = await collectAccessParts(db, {
+    state: true, remaining: true, operations: true,
+  });
   const state = {
-    tables: await collectStateTables(db),
-    remaining_ids: await collectRemainingIds(db),
+    tables: parts.tables,
+    remaining_ids: parts.remaining_ids,
   };
-  const operations = await collectOperations(db);
+  const operations = parts.operations;
   const aux = await inspectAux(db);
   const company = aux.dataCompany;
   await checkCompany(db, r2, company ? { id: company } : undefined);
