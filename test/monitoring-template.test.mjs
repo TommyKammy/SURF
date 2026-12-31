@@ -21,6 +21,7 @@ const HEADINGS = {
   deliveries: '通知配送の滞留・失敗',
   'work-jobs': '承認済み作業の滞留',
   integrations: '外部連携の滞留・失敗',
+  'access-ledger': '権限の控えの書き出し',
   'scheduler-key': '定時の鍵の期限',
   'monitor-key': '監視の鍵の期限',
 };
@@ -30,6 +31,8 @@ const THRESHOLD_MACROS = {
   recoveryChecks: '{$SURF.RECOVERY.CHECKS}',
   observationGapMs: '{$SURF.OBSERVATION.GAP}',
   scheduledMaxAgeMs: '{$SURF.SCHEDULED.MAX.AGE}',
+  accessLedgerMaxAgeMs: '{$SURF.ACCESS.LEDGER.MAX.AGE}',
+  accessLedgerAheadMs: '{$SURF.ACCESS.LEDGER.AHEAD}',
   errorsThreshold: '{$SURF.ERRORS.THRESHOLD}',
   deliveriesOverdueMs: '{$SURF.DELIVERIES.OVERDUE}',
   deliveriesFailedThreshold: '{$SURF.DELIVERIES.FAILED.THRESHOLD}',
@@ -213,6 +216,7 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
     deliveries: { oldestDueAt: null, dueCount: 0, failedLastHour: 0, ...(patch.deliveries ?? {}) },
     workJobs: { oldestDueAt: null, dueCount: 0, attention: 0, ...(patch.workJobs ?? {}) },
     integrations: { oldestWaitingAt: null, waitingCount: 0, attention: 0, ...(patch.integrations ?? {}) },
+    accessLedger: { lastExportedAt: iso(nowMs), ...(patch.accessLedger ?? {}) },
   });
 
   // Boundary: 1ms before threshold vs exactly threshold for elapsed seconds.
@@ -253,6 +257,15 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
   assert.equal(convertedNull.deliveries.oldestDueAt, 0);
   assert.equal(convertedNull.workJobs.oldestDueAt, 0);
   assert.equal(convertedNull.integrations.oldestWaitingAt, 0);
+  const noExport = statusAt(BASE, { accessLedger: { lastExportedAt: null } });
+  const convertedNoExport = transform(noExport);
+  assert.equal(convertedNoExport.accessLedger.lastExportedAt, 0);
+  assert.equal(convertedNoExport.accessLedgerNever, 1);
+  assert.equal(runDerivedScript('surf.status.access_ledger.never', JSON.stringify(convertedNoExport)), 1);
+  assert.equal(runDerivedScript('surf.status.access_ledger.never', JSON.stringify(convertedNormal)), 0);
+  assert.equal(transform(statusAt(BASE, {
+    accessLedger: { lastExportedAt: iso(BASE - THRESHOLDS.accessLedgerMaxAgeMs) },
+  })).accessLedger.lastExportedAt, THRESHOLDS.accessLedgerMaxAgeMs / 1000);
   const oldTimestamps = statusAt(BASE, {
     deliveries: { oldestDueAt: iso(BASE - 15 * 60_000), dueCount: 1, failedLastHour: 0 },
     workJobs: { oldestDueAt: iso(BASE - 15 * 60_000), dueCount: 1, attention: 0 },
@@ -345,9 +358,9 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
     }
   }
 
-  // Exactly nine triggers for ALERT_KINDS, Japanese names and docs headings.
+  // Exactly ten triggers for ALERT_KINDS, Japanese names and docs headings.
   assert.deepEqual([...ALERT_KINDS].sort(), Object.keys(HEADINGS).sort());
-  assert.equal(triggers.length, 9);
+  assert.equal(triggers.length, 10);
   const triggerByName = new Map(triggers.map((trigger) => [trigger.name, trigger]));
   for (const kind of ALERT_KINDS) {
     const heading = HEADINGS[kind];
@@ -365,7 +378,7 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
   }
   for (const name of [
     HEADINGS.scheduled, HEADINGS.errors, HEADINGS.deliveries, HEADINGS['work-jobs'],
-    HEADINGS.integrations, HEADINGS['scheduler-key'], HEADINGS['monitor-key'],
+    HEADINGS.integrations, HEADINGS['access-ledger'], HEADINGS['scheduler-key'], HEADINGS['monitor-key'],
   ]) {
     const trigger = triggerByName.get(name);
     assert.ok(trigger.dependencies.some((dep) => dep.name === HEADINGS['monitor-access']),

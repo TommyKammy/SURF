@@ -99,7 +99,7 @@
               {
                 "type": "JAVASCRIPT",
                 "parameters": [
-                  "var data;\ntry {\n  data = JSON.parse(value);\n} catch (e) {\n  throw new Error(\"invalid monitoring status json\");\n}\nif (!data || typeof data !== \"object\" || Array.isArray(data)) throw new Error(\"invalid monitoring status\");\nif (data.schemaVersion !== 1 || typeof data.now !== \"string\") throw new Error(\"invalid monitoring status\");\nvar nowMs = Date.parse(data.now);\nif (!isFinite(nowMs)) throw new Error(\"invalid monitoring status\");\nvar keys = [\"scheduled\", \"monitorKeyExpiresAt\", \"errors\", \"deliveries\", \"workJobs\", \"integrations\"];\nfor (var i = 0; i < keys.length; i++) {\n  if (!Object.prototype.hasOwnProperty.call(data, keys[i])) throw new Error(\"invalid monitoring status\");\n}\nif (!data.scheduled || typeof data.scheduled !== \"object\" || !data.scheduled.tasks || typeof data.scheduled.tasks !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.errors || typeof data.errors !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.deliveries || typeof data.deliveries !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.workJobs || typeof data.workJobs !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.integrations || typeof data.integrations !== \"object\") throw new Error(\"invalid monitoring status\");\nvar elapsed = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Date.parse(raw);\n  return isFinite(at) ? (nowMs - at) / 1000 : 0;\n};\nvar remaining = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Number(raw);\n  return isFinite(at) ? (at - nowMs) / 1000 : 0;\n};\nvar never = [];\nvar tasks = data.scheduled.tasks;\nvar names = Object.keys(tasks);\nfor (var j = 0; j < names.length; j++) {\n  var task = tasks[names[j]];\n  if (!task || typeof task !== \"object\") throw new Error(\"invalid monitoring status\");\n  var raw = task.lastSucceededAt;\n  if (raw === null || raw === undefined) never.push(names[j]);\n  task.lastSucceededAt = elapsed(raw);\n}\ndata.neverSucceededTasks = never;\ndata.scheduled.keyExpiresAt = remaining(data.scheduled.keyExpiresAt);\ndata.monitorKeyExpiresAt = remaining(data.monitorKeyExpiresAt);\ndata.deliveries.oldestDueAt = elapsed(data.deliveries.oldestDueAt);\ndata.workJobs.oldestDueAt = elapsed(data.workJobs.oldestDueAt);\ndata.integrations.oldestWaitingAt = elapsed(data.integrations.oldestWaitingAt);\nreturn JSON.stringify(data);"
+                  "var data;\ntry {\n  data = JSON.parse(value);\n} catch (e) {\n  throw new Error(\"invalid monitoring status json\");\n}\nif (!data || typeof data !== \"object\" || Array.isArray(data)) throw new Error(\"invalid monitoring status\");\nif (data.schemaVersion !== 1 || typeof data.now !== \"string\") throw new Error(\"invalid monitoring status\");\nvar nowMs = Date.parse(data.now);\nif (!isFinite(nowMs)) throw new Error(\"invalid monitoring status\");\nvar keys = [\"scheduled\", \"monitorKeyExpiresAt\", \"errors\", \"deliveries\", \"workJobs\", \"integrations\", \"accessLedger\"];\nfor (var i = 0; i < keys.length; i++) {\n  if (!Object.prototype.hasOwnProperty.call(data, keys[i])) throw new Error(\"invalid monitoring status\");\n}\nif (!data.scheduled || typeof data.scheduled !== \"object\" || !data.scheduled.tasks || typeof data.scheduled.tasks !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.errors || typeof data.errors !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.deliveries || typeof data.deliveries !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.workJobs || typeof data.workJobs !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.integrations || typeof data.integrations !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.accessLedger || typeof data.accessLedger !== \"object\" || Array.isArray(data.accessLedger)) throw new Error(\"invalid monitoring status\");\nvar accessLedgerRaw = data.accessLedger.lastExportedAt;\nif (accessLedgerRaw !== null && (typeof accessLedgerRaw !== \"string\" || !isFinite(Date.parse(accessLedgerRaw)))) throw new Error(\"invalid monitoring status\");\nvar accessLedgerNever = accessLedgerRaw === null;\nvar elapsed = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Date.parse(raw);\n  return isFinite(at) ? (nowMs - at) / 1000 : 0;\n};\nvar remaining = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Number(raw);\n  return isFinite(at) ? (at - nowMs) / 1000 : 0;\n};\nvar never = [];\nvar tasks = data.scheduled.tasks;\nvar names = Object.keys(tasks);\nfor (var j = 0; j < names.length; j++) {\n  var task = tasks[names[j]];\n  if (!task || typeof task !== \"object\") throw new Error(\"invalid monitoring status\");\n  var raw = task.lastSucceededAt;\n  if (raw === null || raw === undefined) never.push(names[j]);\n  task.lastSucceededAt = elapsed(raw);\n}\ndata.neverSucceededTasks = never;\ndata.scheduled.keyExpiresAt = remaining(data.scheduled.keyExpiresAt);\ndata.monitorKeyExpiresAt = remaining(data.monitorKeyExpiresAt);\ndata.deliveries.oldestDueAt = elapsed(data.deliveries.oldestDueAt);\ndata.workJobs.oldestDueAt = elapsed(data.workJobs.oldestDueAt);\ndata.integrations.oldestWaitingAt = elapsed(data.integrations.oldestWaitingAt);\ndata.accessLedger.lastExportedAt = elapsed(accessLedgerRaw);\ndata.accessLedgerNever = accessLedgerNever ? 1 : 0;\nreturn JSON.stringify(data);"
                 ]
               }
             ],
@@ -845,6 +845,74 @@
             "master_item": {
               "key": "surf.status"
             }
+          },
+          {
+            "uuid": "3f4a6c1e8b2d4f7a9c0e1d2b3a4c5d6e",
+            "name": "権限の控えの最後の書き出しからの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.access_ledger.elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "accessLedger.lastExportedAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.accessLedger.lastExportedAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "5a6c8e3a0d4f4b9c1e2a3f4d5c6e7f80",
+                "expression": "last(/SURF Monitoring/surf.status.access_ledger.elapsed)>={$SURF.ACCESS.LEDGER.MAX.AGE} or last(/SURF Monitoring/surf.status.access_ledger.elapsed)<=-{$SURF.ACCESS.LEDGER.AHEAD} or last(/SURF Monitoring/surf.status.access_ledger.never)>0 or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "max(/SURF Monitoring/surf.status.access_ledger.elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.ACCESS.LEDGER.MAX.AGE} and min(/SURF Monitoring/surf.status.access_ledger.elapsed,{$SURF.RECOVERY.PERIOD})>-{$SURF.ACCESS.LEDGER.AHEAD} and max(/SURF Monitoring/surf.status.access_ledger.never,{$SURF.RECOVERY.PERIOD})=0 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "権限の控えの書き出し",
+                "priority": "AVERAGE",
+                "description": "docs/monitoring.md「権限の控えの書き出し」\n権限の控えの最後の書き出しから {$SURF.ACCESS.LEDGER.MAX.AGE} 秒以上たったか、一度も書き出していないか、最後の書き出しの時刻がサーバーの時計より {$SURF.ACCESS.LEDGER.AHEAD} 秒以上先です。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "4f5b7d2f9c3e4a8b0d1f2e3c4b5d6e7f",
+            "name": "権限の控えを一度も書き出していない",
+            "type": "DEPENDENT",
+            "key": "surf.status.access_ledger.never",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "accessLedger.lastExportedAt が null なら 1。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JAVASCRIPT",
+                "parameters": [
+                  "var data = JSON.parse(value);\nreturn data.accessLedgerNever ? 1 : 0;"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
           }
         ],
         "macros": [
@@ -913,6 +981,16 @@
             "macro": "{$SURF.SCHEDULED.MAX.AGE}",
             "value": "600",
             "description": "scheduledMaxAgeMs（秒）: 定時の処理が成功してからの許容時間。"
+          },
+          {
+            "macro": "{$SURF.ACCESS.LEDGER.MAX.AGE}",
+            "value": "900",
+            "description": "accessLedgerMaxAgeMs（秒）: 権限の控えの書き出しが成功してからの許容時間。"
+          },
+          {
+            "macro": "{$SURF.ACCESS.LEDGER.AHEAD}",
+            "value": "60",
+            "description": "accessLedgerAheadMs（秒）: 最後の書き出しの時刻がサーバーの時計より先でもよい幅。"
           },
           {
             "macro": "{$SURF.ERRORS.THRESHOLD}",

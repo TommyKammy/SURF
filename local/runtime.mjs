@@ -175,6 +175,7 @@ export async function start({
     }
     if (company) {
       await upgradeCompany(db);
+      await apply(db, new URL('./access-ledger-exports.sql', import.meta.url), 'local-access-ledger-exports-v1');
       await apply(db, new URL('./oidc-sso.sql', import.meta.url), 'local-oidc-sso-v1');
       await apply(db, new URL('./scim-v2.sql', import.meta.url), 'local-scim-v2-v1');
       if (company.scheduler) {

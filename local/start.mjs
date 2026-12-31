@@ -1,11 +1,17 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadQualityReport } from './assist-quality-report.mjs';
 import { assistConfig } from './assist-config.mjs';
 import { start } from './runtime.mjs';
 import { companyFromEnv } from './company-env.mjs';
+import { BackupError, ensureHomePath } from './backup-common.mjs';
+import {
+  DEFAULT_LEDGER_INTERVAL_MS, MAX_LEDGER_INTERVAL_MS, MIN_LEDGER_INTERVAL_MS,
+  startAccessLedgerExports, validateAccessLedgerDirectory,
+} from './access-ledger-export.mjs';
 import { WeakSecretError, weakSecret } from '../src/secrets.ts';
 
 if (!['0','1'].includes(process.env.SURF_INTAKE ?? '0')) throw new Error('Invalid SURF_INTAKE');
@@ -30,8 +36,30 @@ const schedulerConfigured = Boolean(normalizedCompany?.scheduler);
 const runnerEnabled = !runnerStopRequested
   && (normalizedCompany?.mode !== 'locked' || schedulerConfigured)
   && (!normalizedCompany?.oidc?.disableLocalLogin || schedulerConfigured);
-const persist = process.env.SURF_PERSIST ?? fileURLToPath(new URL(
-  company ? '../.local/companies/' + company.id + '/data' : '../.local/data', import.meta.url));
+if (process.env.SURF_PERSIST !== undefined && !process.env.SURF_PERSIST.trim()) {
+  console.error('SURF_PERSIST が空です。データの保存先を指定するか、設定を外してください。');
+  process.exit(1);
+}
+// One absolute path for the server, the ledger place checks and the default ledger folder.
+const persist = resolve(process.env.SURF_PERSIST ?? fileURLToPath(new URL(
+  company ? '../.local/companies/' + company.id + '/data' : '../.local/data', import.meta.url)));
+const ledgerDir = resolve(ensureHomePath(
+  process.env.SURF_LEDGER_DIR
+    ? process.env.SURF_LEDGER_DIR
+    : process.env.SURF_PERSIST !== undefined
+      ? `${persist}-ledgers`
+      : fileURLToPath(new URL(
+        company ? '../.local/companies/' + company.id + '/ledgers/auto' : '../.local/ledgers/auto',
+        import.meta.url,
+      )),
+));
+const ledgerIntervalMs = process.env.SURF_LEDGER_INTERVAL_MS === undefined
+  ? DEFAULT_LEDGER_INTERVAL_MS : Number(process.env.SURF_LEDGER_INTERVAL_MS);
+if (!Number.isInteger(ledgerIntervalMs)
+    || ledgerIntervalMs < MIN_LEDGER_INTERVAL_MS || ledgerIntervalMs > MAX_LEDGER_INTERVAL_MS) {
+  console.error('SURF_LEDGER_INTERVAL_MS は 1000〜600000 の整数で指定してください。');
+  process.exit(1);
+}
 const runner = fileURLToPath(new URL('./delivery-runner.mjs', import.meta.url));
 
 let schedulerKey = null;
@@ -92,13 +120,28 @@ if (!company) {
   }
 }
 const { enabled, openai } = assistSettings;
-const { mf, url } = await start({ port, persist, company, embeddings:!company && process.env.SURF_POLICY_EMBEDDINGS!=='0',
+const ledgerCompany = company ? normalizedCompany?.id ?? company.id : null;
+try {
+  await validateAccessLedgerDirectory({ source: persist, dir: ledgerDir, company: ledgerCompany });
+} catch (error) {
+  // A wrong place refuses to start. A place that cannot be read right now does not:
+  // the exporter keeps retrying and the monitoring status shows the delay.
+  if (error instanceof BackupError) {
+    console.error(error.message);
+    process.exit(1);
+  }
+}
+const { mf, url, db } = await start({ port, persist, company, embeddings:!company && process.env.SURF_POLICY_EMBEDDINGS!=='0',
   qualityReport: company ? undefined : await loadQualityReport(), assist: { enabled, openai } })
   .catch((error) => {
     // A refused environment is an expected outcome: show the reason, not a stack.
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   });
+const ledgerExports = startAccessLedgerExports({
+  db, dir: ledgerDir, source: persist, company: ledgerCompany,
+  intervalMs: ledgerIntervalMs, log: (line) => console.error(line),
+});
 const development = process.env.SURF_ENVIRONMENT === 'development';
 let child = null;
 let restartTimer = null;
@@ -146,6 +189,10 @@ async function shutdown() {
     clearTimeout(restartTimer);
     restartTimer = null;
   }
+  const ledgerStopped = Promise.race([
+    ledgerExports.stop().then(() => true),
+    new Promise((resolve) => setTimeout(resolve, 5000, false)),
+  ]);
   const processHandle = child;
   if (processHandle && processHandle.exitCode === null && processHandle.signalCode === null) {
     processHandle.kill('SIGTERM');
@@ -157,19 +204,26 @@ async function shutdown() {
       processHandle.kill('SIGKILL');
     }
   }
+  const exported = await ledgerStopped;
+  // The earlier ledgers stay valid; say that the running one was given up.
+  if (!exported) console.error(JSON.stringify({ ok: false, code: 'LEDGER_STOP_TIMEOUT' }));
   await mf.dispose();
-  process.exit(0);
+  process.exit(exported ? 0 : 1);
 }
 
-console.log(`SURF ITSM  |  ${url.origin}  |  ${development ? 'ローカルデモ' : '本番'}${company ? ' / ' + company.id + ' / ' + company.mode : ''}  |  ${development ? 'development' : 'production'}`);
-const runnerStopped = normalizedCompany?.mode === 'locked' && !schedulerConfigured
-  ? '会社別の locked モードにより停止中（SURF_SCHEDULER が未設定）'
-  : normalizedCompany?.oidc?.disableLocalLogin && !schedulerConfigured
-    ? 'OIDC の disableLocalLogin（ローカルログイン無効）により停止中'
-    : 'SURF_OPERATIONS_RUNNER により停止中';
-console.log(runnerEnabled
-  ? `自動処理    |  SLA期限スキャン + 自動化の時間経過 + 模擬配送/承認済み作業${schedulerKey ? `（定時の鍵: 期限 ${new Date(schedulerKey.expiresAt).toISOString()}）` : ''}  |  ${interval}ms`
-  : `自動処理    |  ${runnerStopped}`);
+async function deviceOf(path) {
+  let current = resolve(path);
+  for (;;) {
+    try {
+      return (await stat(current)).dev;
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes(error?.code)) return null;
+      const parent = dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+  }
+}
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   // Miniflare's exit-hook installs its own SIGTERM listener that exits with
@@ -184,5 +238,29 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     });
   });
 }
+
+// Announce the server after the first export, so monitoring does not start on a stale time.
+// A slow disk must not hold the start back for long.
+await Promise.race([
+  ledgerExports.firstAttempt, new Promise((done) => { setTimeout(done, 5000).unref(); }),
+]);
+if (stopping) await new Promise(() => {}); // shutdown() ends the process.
+
+console.log(`SURF ITSM  |  ${url.origin}  |  ${development ? 'ローカルデモ' : '本番'}${company ? ' / ' + company.id + ' / ' + company.mode : ''}  |  ${development ? 'development' : 'production'}`);
+if (!development) {
+  const [sourceDevice, ledgerDevice] = await Promise.all([deviceOf(persist), deviceOf(ledgerDir)]);
+  if (sourceDevice !== null && sourceDevice === ledgerDevice) {
+    console.log('警告: 権限の控えの書き出し先が元のデータと同じディスクです。別のディスクに置くことを勧めます。');
+  }
+}
+console.log(`権限の控え  |  ${ledgerDir}  |  ${ledgerIntervalMs}ms`);
+const runnerStopped = normalizedCompany?.mode === 'locked' && !schedulerConfigured
+  ? '会社別の locked モードにより停止中（SURF_SCHEDULER が未設定）'
+  : normalizedCompany?.oidc?.disableLocalLogin && !schedulerConfigured
+    ? 'OIDC の disableLocalLogin（ローカルログイン無効）により停止中'
+    : 'SURF_OPERATIONS_RUNNER により停止中';
+console.log(runnerEnabled
+  ? `自動処理    |  SLA期限スキャン + 自動化の時間経過 + 模擬配送/承認済み作業${schedulerKey ? `（定時の鍵: 期限 ${new Date(schedulerKey.expiresAt).toISOString()}）` : ''}  |  ${interval}ms`
+  : `自動処理    |  ${runnerStopped}`);
 
 launch();

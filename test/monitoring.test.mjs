@@ -351,10 +351,11 @@ test('monitor status counts every boundary, excludes suppressed deliveries, hide
   });
   const beforeEvents = await count(s.db, 'SELECT count(*) AS n FROM access_events');
   const beforeOps = await count(s.db, 'SELECT count(*) AS n FROM operations');
+  const beforeLedger = await count(s.db, 'SELECT count(*) AS n FROM surf_ledger_exports');
   const initial = await status(s);
   assert.deepEqual(Object.keys(initial), [
     'schemaVersion', 'now', 'scheduled', 'monitorKeyExpiresAt',
-    'errors', 'deliveries', 'workJobs', 'integrations',
+    'errors', 'deliveries', 'workJobs', 'integrations', 'accessLedger',
   ]);
   assert.equal(initial.schemaVersion, 1);
   assert.ok(Number.isFinite(Date.parse(initial.now)));
@@ -366,8 +367,10 @@ test('monitor status counts every boundary, excludes suppressed deliveries, hide
   assert.deepEqual(initial.deliveries, { oldestDueAt: null, dueCount: 0, failedLastHour: 0 });
   assert.deepEqual(initial.workJobs, { oldestDueAt: null, dueCount: 0, attention: 0 });
   assert.deepEqual(initial.integrations, { oldestWaitingAt: null, waitingCount: 0, attention: 0 });
+  assert.deepEqual(initial.accessLedger, { lastExportedAt: null });
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM access_events'), beforeEvents);
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM operations'), beforeOps);
+  assert.equal(await count(s.db, 'SELECT count(*) AS n FROM surf_ledger_exports'), beforeLedger);
 
   const withQuery = await statusCall(s, { query: '?x=1' });
   assert.equal(withQuery.status, 400);
@@ -553,6 +556,7 @@ test('monitor status counts every boundary, excludes suppressed deliveries, hide
   assert.equal(full.integrations.attention, 7);
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM access_events'), beforeEvents + 5);
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM operations'), beforeOps);
+  assert.equal(await count(s.db, 'SELECT count(*) AS n FROM surf_ledger_exports'), beforeLedger);
 
   // The partial index and existing queue indexes are used instead of full scans.
   const explain = async (sql, ...args) => rows(s,
@@ -975,6 +979,7 @@ function statusFixture(nowMs, patch = {}) {
     deliveries: { oldestDueAt: null, dueCount: 0, failedLastHour: 0, ...(patch.deliveries ?? {}) },
     workJobs: { oldestDueAt: null, dueCount: 0, attention: 0, ...(patch.workJobs ?? {}) },
     integrations: { oldestWaitingAt: null, waitingCount: 0, attention: 0, ...(patch.integrations ?? {}) },
+    accessLedger: { lastExportedAt: iso(nowMs), ...(patch.accessLedger ?? {}) },
   };
   return base;
 }
@@ -1046,6 +1051,9 @@ async function setupAppMonitorFiles(dir, s, receiver) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const monitorPath = join(dir, 'monitor.key');
   await secureWrite(monitorPath, s.monitorKey);
+  // This app runs without local/start.mjs, which exports the access ledger.
+  await s.db.prepare('INSERT INTO surf_ledger_exports(singleton,exported_at) VALUES (1,?)')
+    .bind(iso(Date.now())).run();
   const destinationFile = join(dir, 'destination');
   await secureWrite(destinationFile, receiver.url + '\n');
   const stateFile = join(dir, 'state.json');

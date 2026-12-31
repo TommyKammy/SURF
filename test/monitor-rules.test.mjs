@@ -30,6 +30,7 @@ function makeStatus(nowMs, patch = {}) {
     deliveries: { oldestDueAt: null, dueCount: 0, failedLastHour: 0, ...(patch.deliveries ?? {}) },
     workJobs: { oldestDueAt: null, dueCount: 0, attention: 0, ...(patch.workJobs ?? {}) },
     integrations: { oldestWaitingAt: null, waitingCount: 0, attention: 0, ...(patch.integrations ?? {}) },
+    accessLedger: { lastExportedAt: iso(nowMs), ...(patch.accessLedger ?? {}) },
   };
 }
 
@@ -592,6 +593,7 @@ test('status and state validation reject malformed shapes and document threshold
     { kind: 'deliveries', state: 'anomaly', startedAt: iso(T0), detail: { count: 1, dueCount: 1, failedLastHour: 0 } },
     { kind: 'work-jobs', state: 'anomaly', startedAt: iso(T0), detail: { count: 1, dueCount: 1, attention: 0 } },
     { kind: 'integrations', state: 'anomaly', startedAt: iso(T0), detail: { count: 1, waitingCount: 1, attention: 0 } },
+    { kind: 'access-ledger', state: 'anomaly', startedAt: iso(T0), detail: { count: 1 } },
     { kind: 'scheduler-key', state: 'anomaly', startedAt: iso(T0), detail: { count: 1, stage: '14d', expiresAt: T0 + DAY } },
     { kind: 'monitor-key', state: 'recovery', startedAt: iso(T0), detail: { count: 1, stage: 'expired', expiresAt: T0 } },
   ]) {

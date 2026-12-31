@@ -218,6 +218,7 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   surf_inspections: { kind: 'asset', follow: 'surf_count_items' },
   surf_intune_results: { kind: 'asset', follow: 'surf_intune_runs' },
   surf_intune_runs: { kind: 'record', follow: 'collected' },
+  surf_ledger_exports: { kind: 'system', follow: null },
   surf_loan_moves: { kind: 'asset', follow: 'surf_loans' },
   surf_loans: { kind: 'asset', follow: 'tickets' },
   surf_mail_decisions: { kind: 'record', follow: 'delivery_messages' },

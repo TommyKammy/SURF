@@ -264,6 +264,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `surf_inspections` | 正本 | 資産台帳・機器・契約・棚卸し | 棚卸しの実査結果（キャンペーン・資産・スポット確認版・結果・メモ）。 |
 | `surf_intune_results` | 作り直せるもの | — | `src/asset-review.ts` の `collect` が `surf_mock_devices`・資産・利用者からビュー `surf_intune_compare` を再計算し、`surf_intune_results` を削除して作り直す比較結果。 |
 | `surf_intune_runs` | それ以外 | — | 実行の記録: 模擬 Intune 収集の日次実行日時とイベントID。結果表は作り直せるが、この実行記録は作り直さない。 |
+| `surf_ledger_exports` | それ以外 | — | 実行の記録: 権限の控えの自動書き出しが最後に成功した控えの作成時刻（1 行）。監視の状態照会が読む。 |
 | `surf_loan_moves` | それ以外 | — | 履歴: 機器貸与の状態遷移履歴（親チケット・資産・前後状態・版）。 |
 | `surf_loans` | 正本 | 資産台帳・機器・契約・棚卸し | 機器貸与の状態（申請・親チケット・種別・受取方法・資産・状態・版）。 |
 | `surf_mail_decisions` | それ以外 | — | 実行の記録: 承認依頼メールを処理済みとして使った記録。 |
@@ -328,6 +329,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | 会社設定の起動時写し | `surf_app_contacts`、`surf_notice_templates`、`surf_catalog_owner_policy`、`surf_reply_policy`、`surf_entra_bindings`。 | ほかから受け取った写し。起動設定が正本で、再起動のたびに作る。`surf_company` は会社の実行時識別情報で「それ以外」。 |
 | ローカル永続化とバックアップ | `.local` 等の Miniflare 永続化、`local/backup.mjs` の `manifest.json`・`data/` の D1/R2 コピー・状態ファイル、`local/restore.mjs` の復元先と `surf-restore-pending.json`・`restore-report.json`。 | バックアップは写し、復元結果は実行の記録。復元先の `restore_reports` と `surf_restore_pending` は「それ以外」。 |
 | 権限の控え（`local/restore-access.mjs`） | `surf-restore-access` 形式の計画・適用。利用者・所属・委任・監査人取消・AI 承認・SCIM 資源・保留解除などの状態を運び、セッションやパスワードは含めない。 | 元データの権限状態の控え。適用時にログイン表を消す。 |
+| 自動の権限の控え（`local/access-ledger-export.mjs`） | 稼働中の SURF が `auto-<時刻>.json` として一定間隔で書き出す `surf-restore-access` 形式の控え。既定の置き場所は会社なしの開発で `.local/ledgers/auto`、会社別で `.local/companies/<ID>/ledgers/auto`、`SURF_PERSIST` 指定時はそのパスの後に `-ledgers` を付けたフォルダ。 | 元データの権限状態の自動の控え。手動の控えと同じく適用でき、稼働中の SURF が残す数を整理する。 |
 | 集計転送の履歴 `history.sqlite` | `local/summary-transfer.mjs` が出力先に作る別 SQLite。表は `binding`（接続先の範囲）と `attempts`（送信結果・再試行時刻・件数・相関ID）。 | 会社DBの表ではない。監査・実行の記録であり、再送制御に使う。 |
 | ブラウザの `localStorage` | テーマ、UI の言語キャッシュ、New Ticket のローカル下書き、Teams 返信の控え。 | サーバーの正本ではない。消えると未送信の画面下書き等は失われる。記事下書きはサーバーの `article_drafts` と別。 |
 | ローカル埋め込みのプロセス内キャッシュ | `local/policy-embeddings.mjs` が Swift で作る条項ベクトルの `Map`（最大4096件）。 | 会社DBにもファイルにも保存しない一時キャッシュ。`POLICY_EMBEDDINGS` が無い・失敗時はポータブル採点に戻る。 |
