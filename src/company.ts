@@ -3,6 +3,7 @@ import type { ExternalClient } from './external-auth.js';
 import { forbidden, HttpError, json, missing, uuid } from './http.js';
 import type { Actor } from './identity.js';
 import { describeAccess, recordRejectedAccess } from './access-audit.js';
+import { assertReturnAllowed, externalStopped, isReturnStopped } from './external-stops.js';
 
 export interface DraftPolicy {
   client:string; itemId:string; mode:'open'|'paused'; fields:string[];
@@ -206,6 +207,7 @@ export async function externalSummary(db: D1DatabaseSession, company: Company | 
   const url = new URL(request.url);
   await checkInput(request, url);
   if (!hasEntrypoint(request.method, url.pathname) || url.search) forbidden();
+  await assertReturnAllowed(db,'summary',client.id);
   // Admission and its audit receipt are one conditional write. Retries use
   // new correlation IDs and count towards the same rolling quota.
   const receipt = await db.prepare(`INSERT INTO surf_report_reads(id,occurred_at,client_id,purpose)
@@ -219,5 +221,6 @@ export async function externalSummary(db: D1DatabaseSession, company: Company | 
   const counts = await db.prepare(`SELECT status,count(*) AS count FROM tickets
     WHERE parent_ticket_id IS NULL AND merged_into_id IS NULL GROUP BY status ORDER BY status`).all();
   await requireLive(db,company,client.expiresAt);
+  if (await isReturnStopped(db,'summary',client.id)) externalStopped();
   return json({ schemaVersion:1, company:company.id, correlationId:correlation, counts:counts.results });
 }

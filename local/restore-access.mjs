@@ -49,6 +49,7 @@ export const STATE_TABLE_KEYS = Object.freeze([
   'catalog_approval_delegations', 'governance_auditor_revocations',
   'assist_external_approvals', 'assist_modes', 'policy_withdrawals', 'articles_published',
   'assist_reply_policies', 'assist_routing_policies', 'assist_watch_stops',
+  'external_stops',
   'policy_reply_grants', 'policy_reply_stops',
   'agent_absences', 'report_recipients', 'integration_ai_preferences',
   'surf_request_drafts', 'surf_request_read_holds',
@@ -200,6 +201,24 @@ async function collectStateTables(db) {
     };
   }
 
+  const stopColumns = await tableColumns(db, 'external_stops');
+  if (!stopColumns) {
+    tables.external_stops = { present: false, columns: [], rows: [] };
+  } else {
+    const rows = (await db.prepare(`SELECT s.version,s.kind,s.target,s.stopped,s.created_at
+      FROM external_stops s
+      WHERE s.version=(SELECT max(x.version) FROM external_stops x WHERE x.kind=s.kind AND x.target=s.target)
+      ORDER BY s.kind,s.target`).all()).results ?? [];
+    tables.external_stops = {
+      present: true,
+      columns: stopColumns,
+      rows: rows.map((row) => ({
+        version: row.version, kind: row.kind, target: row.target,
+        stopped: row.stopped, created_at: row.created_at,
+      })),
+    };
+  }
+
   tables.policy_withdrawals = await rowsFor(db, 'policy_withdrawals',
     ['code', 'version_id', 'actor_id', 'withdrawn_at']);
 
@@ -319,6 +338,8 @@ export function validateLedger(raw) {
     throw new BackupError('LEDGER_FORMAT', '控えに状態の表がありません。');
   }
   for (const table of STATE_TABLE_KEYS) {
+    // Ledgers made before this table existed do not have the key at all.
+    if (table === 'external_stops' && !(table in raw.tables)) continue;
     if (!(table in raw.tables)) {
       throw new BackupError('LEDGER_TABLE_MISSING', `控えに ${table} の表がありません。`, { table });
     }
@@ -529,6 +550,12 @@ async function inspectAux(db) {
       'SELECT coalesce(max(version),0) AS version FROM assist_modes').first();
     aux.assistMaxVersion = Number(row?.version ?? 0);
   }
+  aux.externalStopMaxVersion = 0;
+  if (await tableColumns(db, 'external_stops')) {
+    const row = await db.prepare(
+      'SELECT coalesce(max(version),0) AS version FROM external_stops').first();
+    aux.externalStopMaxVersion = Number(row?.version ?? 0);
+  }
   return aux;
 }
 
@@ -565,6 +592,8 @@ function assertTableLedger(ledgerTable, restoredTable, name) {
 
 function assertAllTables(ledger, restored) {
   for (const table of STATE_TABLE_KEYS) {
+    // Older ledgers predate external stops and remain readable.
+    if (table === 'external_stops' && !ledger.tables?.[table]?.present) continue;
     assertTableLedger(ledger.tables[table], restored.state.tables[table], table);
   }
   for (const table of Object.keys(DELETED_ROW_TABLES)) {
@@ -613,6 +642,11 @@ function ledgerTracksIdentity(ledger) {
 // value here would bring the old identity back at the next synchronization.
 function ledgerTracksScimExternal(ledger) {
   return ledger.tables.surf_scim_users.rows.every((row) => Object.hasOwn(row, 'external_id'));
+}
+
+function ledgerTracksExternalStops(ledger) {
+  const table = ledger?.tables?.external_stops;
+  return table?.present === true && Array.isArray(table.rows);
 }
 
 // Only purposes approved for the same destination and the same items count.
@@ -749,6 +783,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     auditorRevocationsAdded: [],
     externalApprovals: [],
     assistPause: null,
+    externalStops: [],
     policyWithdrawals: [],
     articlesUnpublished: [],
     draftsDiscarded: [],
@@ -962,6 +997,24 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
       actions.assistPause = { version: aux.assistMaxVersion + 1 };
     }
   }
+  const ledgerStops = ledgerTracksExternalStops(ledger) ? ledger.tables.external_stops.rows : [];
+  const restoredStops = new Map((state.tables.external_stops?.rows ?? [])
+    .map((row) => [`${row.kind}\0${row.target}`, Number(row.stopped) === 1]));
+  let nextStopVersion = Math.max(
+    Number(aux.externalStopMaxVersion ?? 0),
+    ...ledgerStops.map((row) => Number(row.version) || 0),
+  );
+  for (const row of sortByKey(ledgerStops.filter((item) => Number(item.stopped) === 1), ['kind', 'target'])) {
+    if (restoredStops.get(`${row.kind}\0${row.target}`) === true) continue;
+    nextStopVersion += 1;
+    actions.externalStops.push({
+      version: nextStopVersion, kind: String(row.kind), target: String(row.target),
+    });
+  }
+  if (actions.externalStops.length && !state.tables.external_stops?.present) {
+    throw new BackupError('RESTORE_SCHEMA_MISMATCH',
+      '復元先に外部の停止を記録する表がないため、控えの停止を反映できません。', { table: 'external_stops' });
+  }
   actions.absencesCancelled = turnedOffAbsences(ledger, state).map((row) => ({ id: row.id }));
   actions.recipientsStopped = turnedOffRecipients(ledger, state).map((row) => ({ user_id: row.user_id }));
   actions.preferencesStopped = turnedOffPreferences(ledger, state).map((row) => ({ user_id: row.user_id }));
@@ -1115,6 +1168,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     auditor_revocations_added: actions.auditorRevocationsAdded.length,
     external_approvals_changed: actions.externalApprovals.length,
     assist_paused: actions.assistPause ? 1 : 0,
+    external_stops_added: actions.externalStops.length,
     absences_cancelled: actions.absencesCancelled.length,
     report_recipients_stopped: actions.recipientsStopped.length,
     ai_preferences_stopped: actions.preferencesStopped.length,
@@ -1149,6 +1203,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     auditor_revocations_added: keyStringList(actions.auditorRevocationsAdded, ['grant_id']),
     external_approvals: actions.externalApprovals
       .map((row) => ({ provider: row.provider, purposes: [...row.purposes] })),
+    external_stops: actions.externalStops.map((row) => ({ kind: row.kind, target: row.target })),
     absences_cancelled: keyStringList(actions.absencesCancelled, ['id']),
     report_recipients_stopped: keyStringList(actions.recipientsStopped, ['user_id']),
     ai_preferences_stopped: keyStringList(actions.preferencesStopped, ['user_id']),
@@ -1407,6 +1462,15 @@ function buildApplyStatements(db, {
     statements.push(db.prepare(`INSERT INTO assist_modes(version,mode,scopes,event_id,created_at)
       VALUES (?,?,?,?,?)`).bind(
       actions.assistPause.version, 'paused', null, eventId, nowText,
+    ));
+  }
+
+  for (const item of actions.externalStops) {
+    const eventId = newEvent('restore.access.external.stop',
+      item.kind + (item.target ? ':' + item.target : ''), { kind: item.kind, target: item.target });
+    statements.push(db.prepare(`INSERT INTO external_stops(version,kind,target,stopped,event_id,created_at)
+      VALUES (?,?,?,?,?,?)`).bind(
+      item.version, item.kind, item.target, 1, eventId, nowText,
     ));
   }
 
@@ -1800,6 +1864,15 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
   }
   if (automationMustStop(ledger, state) && latestMode(state.tables)?.mode !== 'paused') {
     fail('assist_pause');
+  }
+  if (ledgerTracksExternalStops(ledger)) {
+    const restoredStops = new Map((state.tables.external_stops?.rows ?? [])
+      .map((row) => [`${row.kind}\0${row.target}`, Number(row.stopped) === 1]));
+    for (const row of ledger.tables.external_stops.rows) {
+      if (Number(row.stopped) === 1 && restoredStops.get(`${row.kind}\0${row.target}`) !== true) {
+        fail('external_stop', { kind: row.kind, target: row.target });
+      }
+    }
   }
   for (const row of turnedOffAbsences(ledger, state)) fail('absence', { id: row.id });
   for (const row of turnedOffRecipients(ledger, state)) fail('report_recipient', { id: row.user_id });

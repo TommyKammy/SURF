@@ -116,6 +116,7 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   delivery_work_job_results: { kind: 'ticket', follow: 'delivery_work_jobs' },
   delivery_work_jobs: { kind: 'ticket', follow: 'tickets' },
   departments: { kind: 'current', follow: null },
+  external_stops: { kind: 'settings', follow: '次の版の created_at' },
   feedback: { kind: 'knowledge', follow: 'article_versions' },
   fulfillment_templates: { kind: 'settings', follow: '次の版の created_at' },
   governance_access_events: { kind: 'audit', follow: 'occurred_at' },
@@ -423,7 +424,7 @@ export const OPERATION_REFERENCES: ReadonlyArray<readonly [string, string]> = [
   ['assist_dialog_turns', 'event_id'],
   ['assist_escalation_receipts', 'event_id'], ['assist_escalations', 'followup_event'],
   ['assist_external_approvals', 'event_id'], ['assist_knowledge_runs', 'event_id'],
-  ['assist_modes', 'event_id'], ['assist_reply_evaluations', 'event_id'],
+  ['assist_modes', 'event_id'], ['assist_reply_evaluations', 'event_id'], ['external_stops', 'event_id'],
   ['assist_reply_outcomes', 'event_id'], ['assist_reply_policies', 'event_id'],
   ['assist_reply_reviews', 'event_id'], ['assist_routing_policies', 'event_id'],
   ['assist_shadow_cases', 'human_event'], ['assist_watch_reviews', 'event_id'],
@@ -698,6 +699,15 @@ export function rootParts(
     ] as const) {
       add(versionPart(table, timeColumn, keyColumn));
     }
+    add({
+      sql: `SELECT 'external_stops' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
+        SELECT CAST(v.version AS TEXT) AS id,
+          (SELECT n.created_at FROM external_stops n
+            WHERE n.version=(SELECT min(x.version) FROM external_stops x
+              WHERE x.kind=v.kind AND x.target=v.target AND x.version>v.version)) AS ended_at
+        FROM external_stops v
+      ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
+    });
     add({
       sql: `SELECT 'catalog_revisions' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
         SELECT v.item_id || ':' || v.revision AS id,

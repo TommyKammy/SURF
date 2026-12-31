@@ -1003,7 +1003,7 @@ const NON_TARGET_FIELDS_BY_REASON = Object.freeze({
     'resolveTickets', 'restoredFrom', 'restored_from', 'result', 'returnTo', 'revision', 'risk', 'role',
     'seats', 'section', 'seq', 'shadowVersion', 'shiftDays', 'skipIfOpen', 'slack', 'source',
     'sourceVersion', 'sources', 'stage', 'stale', 'start', 'startIndex', 'startsAt', 'startsOn',
-    'starts_at', 'state', 'status', 'step', 'stock', 'subcategory', 'subjectField', 'targetType',
+    'starts_at', 'state', 'status', 'step', 'stock', 'stopped', 'subcategory', 'subjectField', 'targetType',
     'targetVersion', 'teams', 'ticketCategory', 'ticketKind', 'ticket_category', 'time', 'to', 'today',
     'topic', 'ttlSeconds', 'type', 'urgency', 'verdict', 'verified', 'version', 'view', 'visibility',
     'warrantyEnd', 'weekdays', 'yearEndClosure', 'year_end_closure',

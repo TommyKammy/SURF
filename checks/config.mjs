@@ -185,6 +185,7 @@ export default {
       { path: "src/entra-sync.ts", reason: "ディレクトリ同期の業務処理" },
       { path: "src/equipment-loans.ts", reason: "機器貸出の業務処理" },
       { path: "src/export-audit.ts", reason: "書き出し監査の記録" },
+      { path: "src/external-stops.ts", reason: "外部への返却・送信の停止状態の判定と追記" },
       { path: "src/external-cases.ts", reason: "外部クライアント向けの案件処理" },
       { path: "src/external-intake.ts", reason: "外部受付の実行条件の確認" },
       { path: "src/fulfillment.ts", reason: "入退社タスクの業務処理" },

@@ -20,6 +20,8 @@ export interface ContractorExecutionOutcome {
   observedState?: AccountState;
   /** surf_mock_accounts.last_ticket を更新すべき実変更または照合完了か */
   recordTicket?: boolean;
+  /** 停止を確認して次の通信を送らなかった */
+  stopped?: boolean;
 }
 
 export type ContractorMode = 'execute' | 'reconcile' | 'manual';
@@ -31,6 +33,23 @@ export class OktaUnreachableError extends Error {
     this.name = 'OktaUnreachableError';
     this.transport = transport;
   }
+}
+
+export class OktaStopError extends Error {
+  constructor() {
+    super('External identity sending is stopped');
+    this.name = 'OktaStopError';
+  }
+}
+
+/** Checked before every request. `sent` tells whether a changing request may have gone out. */
+export interface StopWatch {
+  stopped: () => Promise<boolean>;
+  sent: boolean;
+}
+
+async function checkStop(watch?: StopWatch) {
+  if (watch && await watch.stopped()) throw new OktaStopError();
 }
 
 export interface OktaObservation {
@@ -88,7 +107,9 @@ interface OktaRequestOptions {
   body?: unknown;
 }
 
-async function oktaFetch(config: OktaProvisioningConfig, path: string, options: OktaRequestOptions = {}, deadline?: number) {
+async function oktaFetch(config: OktaProvisioningConfig, path: string, options: OktaRequestOptions = {}, deadline?: number,
+  watch?: StopWatch) {
+  await checkStop(watch);
   const remaining = deadline === undefined
     ? config.timeoutMs
     : Math.min(config.timeoutMs, deadline - Date.now());
@@ -112,6 +133,7 @@ async function oktaFetch(config: OktaProvisioningConfig, path: string, options: 
       signal: controller.signal,
       redirect: 'error',
     };
+    if (watch && init.method !== 'GET') watch.sent = true;
     let response: Response;
     try {
       response = await fetch(config.baseUrl + path, init);
@@ -121,6 +143,7 @@ async function oktaFetch(config: OktaProvisioningConfig, path: string, options: 
       if (error instanceof TypeError && String(error).includes('Invalid redirect')) {
         // Some runtimes gate the 'error' redirect mode behind a compatibility
         // flag. Keep the same no-follow guarantee by rejecting 3xx manually.
+        await checkStop(watch);
         try {
           response = await fetch(config.baseUrl + path, { ...init, redirect: 'manual' });
         } catch {
@@ -161,8 +184,9 @@ export async function observeOkta(
   config: OktaProvisioningConfig,
   login: string,
   deadline?: number,
+  watch?: StopWatch,
 ): Promise<OktaObservation> {
-  const user = await oktaFetch(config, `/api/v1/users/${encodeURIComponent(login)}`, {}, deadline);
+  const user = await oktaFetch(config, `/api/v1/users/${encodeURIComponent(login)}`, {}, deadline, watch);
   if (user.status === 404) {
     return { state: 'missing', oktaUserId: null, oktaStatus: null, inGroup: false };
   }
@@ -179,7 +203,7 @@ export async function observeOkta(
   }
   const oktaUserId = parsedUser.id;
   const oktaStatus = parsedUser.status;
-  const groups = await oktaFetch(config, `/api/v1/users/${encodeURIComponent(oktaUserId)}/groups`, {}, deadline);
+  const groups = await oktaFetch(config, `/api/v1/users/${encodeURIComponent(oktaUserId)}/groups`, {}, deadline, watch);
   if (groups.status !== 200) throw new OktaUnreachableError(false);
   let parsedGroups: unknown;
   try {
@@ -227,15 +251,21 @@ export async function executeOktaContractor(
   job: ContractorJobContext,
   mode: ContractorMode,
   deadline?: number,
+  watch?: StopWatch,
 ): Promise<ContractorExecutionOutcome> {
   if (job.lastTicket > job.number) {
     return { before: job.cachedState, after: job.cachedState, status: 'manual', result: 'superseded' };
   }
   const login = `${job.externalId}@${config.loginDomain}`;
+  const stoppedOutcome = (before: AccountState): ContractorExecutionOutcome => ({
+    before, after: before, status: 'check',
+    result: watch?.sent ? 'unknown' : 'unreachable', stopped: true,
+  });
   let observation: OktaObservation;
   try {
-    observation = await observeOkta(config, login, deadline);
-  } catch {
+    observation = await observeOkta(config, login, deadline, watch);
+  } catch (error) {
+    if (error instanceof OktaStopError) return stoppedOutcome(job.cachedState);
     return { before: job.cachedState, after: job.cachedState, status: 'check', result: 'unreachable' };
   }
   const before = observation.state;
@@ -287,8 +317,10 @@ export async function executeOktaContractor(
           `/api/v1/users?activate=${config.activateOnCreate ? 'true' : 'false'}`,
           { method: 'POST', body: { profile } },
           deadline,
+          watch,
         );
       } catch (error) {
+        if (error instanceof OktaStopError) return stoppedOutcome(before);
         const transport = error instanceof OktaUnreachableError && error.transport;
         return {
           before, after: before, status: 'check',
@@ -319,8 +351,10 @@ export async function executeOktaContractor(
         `/api/v1/groups/${encodeURIComponent(config.contractorGroupId)}/users/${encodeURIComponent(oktaUserId)}`,
         { method: 'PUT' },
         deadline,
+        watch,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof OktaStopError) return stoppedOutcome(before);
       return { before, after: before, status: 'check', result: 'unknown' };
     }
     if (!groupResult || (groupResult.status !== 204 && groupResult.status !== 200)) {
@@ -331,8 +365,9 @@ export async function executeOktaContractor(
     }
     let readback: OktaObservation;
     try {
-      readback = await observeOkta(config, login, deadline);
-    } catch {
+      readback = await observeOkta(config, login, deadline, watch);
+    } catch (error) {
+      if (error instanceof OktaStopError) return stoppedOutcome(before);
       return { before, after: before, status: 'check', result: 'unknown' };
     }
     if (readback.oktaUserId !== oktaUserId) {
@@ -367,8 +402,10 @@ export async function executeOktaContractor(
         `/api/v1/groups/${encodeURIComponent(config.contractorGroupId)}/users/${encodeURIComponent(oktaUserId)}`,
         { method: 'DELETE' },
         deadline,
+        watch,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof OktaStopError) return stoppedOutcome(before);
       removed = null;
     }
     if (!removed || ![200, 204, 404].includes(removed.status)) {
@@ -383,8 +420,10 @@ export async function executeOktaContractor(
         `/api/v1/users/${encodeURIComponent(oktaUserId)}/lifecycle/deactivate`,
         { method: 'POST' },
         deadline,
+        watch,
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof OktaStopError) return stoppedOutcome(before);
       deactivated = null;
     }
     if (!deactivated || (deactivated.status !== 200 && deactivated.status !== 204)) {
@@ -393,8 +432,9 @@ export async function executeOktaContractor(
   }
   let readback: OktaObservation;
   try {
-    readback = await observeOkta(config, login, deadline);
-  } catch {
+    readback = await observeOkta(config, login, deadline, watch);
+  } catch (error) {
+    if (error instanceof OktaStopError) return stoppedOutcome(before);
     return { before, after: before, status: 'check', result: 'unknown' };
   }
   if (readback.oktaUserId !== oktaUserId) {

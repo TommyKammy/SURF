@@ -343,6 +343,8 @@ SURF が受け付ける HTTP の入口、MCP、定時の処理、保守用のコ
 | `GET /api/v1/governance/restore` | 照会 | 管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `restoreOverview` |
 | `POST /api/v1/governance/restore/verify` | 更新 | 管理者（監査者を除く） | `src/governance.ts` の `restoreVerify` |
 | `GET /api/v1/governance/external-returns` | 照会 | 会社別環境の管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `externalReturns` |
+| `GET /api/v1/governance/external-stops` | 照会 | 管理者、監査権限の付与を受けた利用者（監査者は付与期間内） | `src/governance.ts` の `externalStopsRead` |
+| `PUT /api/v1/governance/external-stops` | 更新 | 管理者（監査者を除く） | `src/governance.ts` の `externalStopSet` |
 | `GET /api/v1/restore-reports` | 照会 | 管理者 | `src/restore-report.ts` の `restoreReportList` |
 | `GET /api/v1/restore-reports/{uuid}` | 照会 | 管理者 | `src/restore-report.ts` の `restoreReportRead` |
 | `GET /api/v1/catalog-designer` | 照会 | 管理者 | `src/catalog-publication.ts` の `catalogDesignerList` |

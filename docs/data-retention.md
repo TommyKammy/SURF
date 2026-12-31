@@ -175,6 +175,7 @@ SURF が保存するデータごとの保持期間、数え始める日、期限
 | `ci_change_activity` | `audit` | operations | 件数だけを数える（自動削除は未実装） |
 | `delivery_attempts` | `record` | delivery_messages | 件数だけを数える（自動削除は未実装） |
 | `delivery_destinations` | `settings` | retention_ends（無効にした日） | 件数だけを数える（自動削除は未実装） |
+| `external_stops` | `settings` | 次の版の created_at | 件数だけを数える（自動削除は未実装） |
 | `delivery_event_dispatches` | `record` | delivery_events | 件数だけを数える（自動削除は未実装） |
 | `delivery_events` | `record` | created_at（元のデータがある間は数えない） | 件数だけを数える（自動削除は未実装） |
 | `delivery_messages` | `record` | delivered_at か updated_at（配送が終わったもの。元のデータがある間は数えない） | 件数だけを数える（自動削除は未実装） |

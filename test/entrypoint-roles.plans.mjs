@@ -739,6 +739,16 @@ export const OVERRIDES = {
   'GET /api/v1/asset-review/export': (world) => ({ query: { campaign: world.ids.campaign } }),
   'GET /api/v1/reports/reply-effect': { query: { replyId: 'invalid' } },
   'GET /api/v1/governance/external-returns': (world) => ({ query: { target: world.ids.genericUuid } }),
+  'PUT /api/v1/governance/external-stops': async (world) => {
+    const row = await dbFirst(world, `SELECT version,stopped FROM external_stops
+      WHERE kind='email' AND target='' ORDER BY version DESC LIMIT 1`);
+    return {
+      body: {
+        version: Number(row?.version ?? 0), kind: 'email', target: '',
+        stopped: Number(row?.stopped ?? 0) !== 1,
+      },
+    };
+  },
   'GET /api/v1/changes/conflicts': (world) => ({
     query: {
       from: new Date(Date.now() + 86_400_000).toISOString(),

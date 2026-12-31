@@ -780,6 +780,112 @@ test('data from an older version without a recorded table can still take the led
   assert.match((await planAccessApply({ data, ledger, actor: 'admin' })).plan_sha256, /^[a-f0-9]{64}$/);
 });
 
+async function latestExternalStops(data) {
+  return await withDataCopy(data, {}, async ({ db }) => {
+    const rows = (await db.prepare(`SELECT s.kind,s.target,s.stopped FROM external_stops s
+      WHERE s.version=(SELECT max(x.version) FROM external_stops x
+        WHERE x.kind=s.kind AND x.target=s.target)`).all()).results;
+    return Object.fromEntries(rows.map((row) => [row.kind + '\0' + row.target, row.stopped]));
+  });
+}
+
+async function restoreOperations(data, action) {
+  return await withDataCopy(data, {}, async ({ db }) =>
+    (await db.prepare('SELECT target_id,detail FROM operations WHERE action=? ORDER BY target_id')
+      .bind(action).all()).results);
+}
+
+async function insertRestoredStop(data, kind, target, stopped, version) {
+  const eventId = randomUUID();
+  await withPersistence(data, {}, async ({ db }) => {
+    const now = new Date().toISOString();
+    await db.batch([
+      db.prepare(`INSERT INTO operations
+        (event_id,actor_id,operation_id,action,target_id,request_hash,detail,correlation_id,occurred_at)
+        VALUES (?, 'admin', ?, ?, ?, ?, ?, ?, ?)`).bind(
+        eventId, randomUUID(), stopped ? 'external.stop' : 'external.resume',
+        kind + (target ? ':' + target : ''), 'restore-test',
+        JSON.stringify({ kind, target }), randomUUID(), now,
+      ),
+      db.prepare(`INSERT INTO external_stops(version,kind,target,stopped,event_id,created_at)
+        VALUES (?,?,?,?,?,?)`).bind(version, kind, target, stopped ? 1 : 0, eventId, now),
+    ]);
+  });
+  return eventId;
+}
+
+test('restore access restores stopped external integrations without resuming newer stops', async () => {
+  {
+    const { data } = await copyTarget(normal, 'restore-stops-ledger');
+    const ledger = await writeLedger(normal.ledgerPath, join(normal.dir, 'ledgers'), 'stops.json', (raw) => {
+      raw.tables.external_stops.rows = [
+        { version: 1, kind: 'case', target: 'restore-desk', stopped: 1, created_at: '2026-12-01T00:00:00.000Z' },
+        { version: 2, kind: 'email', target: '', stopped: 1, created_at: '2026-12-01T00:00:00.000Z' },
+        { version: 3, kind: 'slack', target: '', stopped: 0, created_at: '2026-12-01T00:00:00.000Z' },
+      ];
+    });
+    const plan = await planAccessApply({ data, ledger, actor: 'admin' });
+    assert.equal(plan.counts.external_stops_added, 2);
+    assert.deepEqual(plan.target_ids.external_stops, [
+      { kind: 'case', target: 'restore-desk' },
+      { kind: 'email', target: '' },
+    ]);
+    const applied = await applyAccessApply({
+      data, ledger, actor: 'admin', confirm: plan.plan_sha256,
+    });
+    assert.equal(applied.ok, true);
+    assert.equal(applied.counts.external_stops_added, 2);
+    assert.deepEqual(await latestExternalStops(data), {
+      'case\0restore-desk': 1,
+      'email\0': 1,
+    });
+    const audits = await restoreOperations(data, 'restore.access.external.stop');
+    assert.deepEqual(audits.map((row) => row.target_id), ['case:restore-desk', 'email']);
+  }
+
+  {
+    const { data } = await copyTarget(normal, 'restore-stops-kept');
+    const stopEvents = [
+      await insertRestoredStop(data, 'case', 'already-stopped', true, 4),
+      await insertRestoredStop(data, 'summary', 'resumed-ledger', true, 5),
+    ];
+    const ledger = await writeLedger(normal.ledgerPath, join(normal.dir, 'ledgers'), 'kept-stops.json', (raw) => {
+      raw.operation_ids.push(...stopEvents);
+      raw.tables.external_stops.rows = [
+        { version: 8, kind: 'case', target: 'already-stopped', stopped: 1, created_at: '2026-12-01T00:00:00.000Z' },
+        { version: 9, kind: 'summary', target: 'resumed-ledger', stopped: 0, created_at: '2026-12-01T00:00:00.000Z' },
+      ];
+    });
+    const plan = await planAccessApply({ data, ledger, actor: 'admin' });
+    assert.equal(plan.counts.external_stops_added, 0);
+    assert.deepEqual(plan.target_ids.external_stops, []);
+    const applied = await applyAccessApply({
+      data, ledger, actor: 'admin', confirm: plan.plan_sha256,
+    });
+    assert.equal(applied.ok, true);
+    assert.deepEqual(await latestExternalStops(data), {
+      'case\0already-stopped': 1,
+      'summary\0resumed-ledger': 1,
+    });
+    assert.deepEqual(await restoreOperations(data, 'restore.access.external.stop'), []);
+  }
+
+  {
+    const { data } = await copyTarget(normal, 'restore-stops-legacy-ledger');
+    const ledger = await writeLedger(normal.ledgerPath, join(normal.dir, 'ledgers'), 'no-stops-table.json', (raw) => {
+      delete raw.tables.external_stops;
+    });
+    const plan = await planAccessApply({ data, ledger, actor: 'admin' });
+    assert.equal(plan.counts.external_stops_added, 0);
+    assert.deepEqual(plan.target_ids.external_stops, []);
+    const applied = await applyAccessApply({
+      data, ledger, actor: 'admin', confirm: plan.plan_sha256,
+    });
+    assert.equal(applied.ok, true);
+    assert.deepEqual(await restoreOperations(data, 'restore.access.external.stop'), []);
+  }
+});
+
 test('pending restore refuses start for marker file, D1 marker, interrupted copy, verification failure and backup data', async () => {
   const baselineData = join(normal.baseline, 'data');
   await assert.rejects(start({ persist: baselineData }), /権限の控え/);

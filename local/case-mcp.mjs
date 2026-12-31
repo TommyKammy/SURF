@@ -163,14 +163,15 @@ function projectList(def,data,limit) {
 
 const failures={400:'INVALID_ARGUMENT',401:'AUTH_REQUIRED',403:'FORBIDDEN',404:'UNAVAILABLE',
   409:'CHANGED',429:'RATE_LIMITED',503:'UNAVAILABLE'};
+const stoppedMessage='管理者が外部への返却を止めています。';
 export async function lookup(cfg,params,signal,timeout=5000) {
   const start=performance.now();
   const def=definitions.find(d=>d.name===params.name);
   const args=params.arguments;
   const log={tool:def?.name ?? 'unknown',client:cfg.client,result:'UNKNOWN',count:0,correlationId:randomUUID()};
-  const fail=code=>{
+  const fail=(code,message)=>{
     log.result=code;
-    return {isError:true,content:[{type:'text',text:JSON.stringify({code,correlationId:log.correlationId})}]};
+    return {isError:true,content:[{type:'text',text:message ?? JSON.stringify({code,correlationId:log.correlationId})}]};
   };
   const deadline=AbortSignal.timeout(timeout);
   try {
@@ -193,6 +194,7 @@ export async function lookup(cfg,params,signal,timeout=5000) {
     });
     const data=await smallJson(response,def.mode==='list'?20480:4096);
     if (matches(uuid,data?.correlationId)) log.correlationId=data.correlationId;
+    if (response.status===403 && data?.code==='EXTERNAL_STOPPED') return fail('EXTERNAL_STOPPED',stoppedMessage);
     if (response.status!==200) return fail(failures[response.status] ?? 'UNKNOWN');
     if (def.mode==='list') {
       const {items,nextCursor}=projectList(def,data,requestedLimit);

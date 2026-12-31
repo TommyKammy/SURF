@@ -316,7 +316,7 @@ async function mapPool(items, limit, worker) {
 const EXTERNAL_RECEIPTS = ['surf_case_reads', 'surf_proposal_access', 'surf_draft_access'];
 
 test('all audited entrypoints reject undefined query and body names over HTTP', async () => {
-  assert.equal(AUDITED.length, 393);
+  assert.equal(AUDITED.length, 395);
   const excludedTables = new Map([
     ['access_events', '拒否の記録先として要求ごとに1行増える。増分は要求ごとに別に確認する'],
     ['surf_case_admissions', '外部クライアントの認証後の呼出上限枠だけで使う表'],

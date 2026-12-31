@@ -2,6 +2,9 @@
 
 会社別環境（`mode: 'locked'` / `'demo'`）の委託者ID発行・解除の作業票から、Okta Management API v1 を SSWS トークンで呼び出す会社別アダプタを追加する。外部 npm 依存は追加せず、Workers 標準の `fetch`・`AbortController`・D1 SQLite のみで動作する。プロバイダ境界は `src/contractor-provider.ts` に分離し、既存の模擬モード（`contractorDemo` + `surf_mock_accounts`）の動作は変更しない。`company.oktaProvisioning` が未設定の環境では従来の会社別動作を一切変えない。
 
+
+ID 管理サービスへの送信は、管理者が「外部との連携」または `PUT /api/v1/governance/external-stops` の `identity` で止められる。停止中の `runContract`、実行中に次の通信を止めた場合の状態と照合、再開の手順は[外部とのやり取りと停止](../docs/external-stops.md)を参照する。
+
 ## 起動設定
 
 `SURF_COMPANY_ID` と `SURF_OKTA_PROVISIONING`（JSON 文字列）を指定する。`SURF_OKTA_PROVISIONING` だけを指定して `SURF_COMPANY_ID` がない場合は `SURF_COMPANY_ID is required for company settings` で起動を拒否する。設定は起動時に `companyOptions()` で厳格検証され、不正なら `Invalid SURF Okta provisioning settings` で失敗する。JSON 環境変数の構文が不正な場合は、値やパーサー出力を含めず固定メッセージ `Invalid <環境変数名> JSON` で失敗する。`apiToken` は会社バインディング内だけに保持し、ログ・API 応答・監査記録には出力しない。

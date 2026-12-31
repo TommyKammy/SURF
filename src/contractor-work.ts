@@ -1,11 +1,13 @@
-import { choice, conflict, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
+import { choice, conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, staffTicket, statement, type Context } from './store.js';
 import { ticketParticipant, type Company } from './company.js';
 import { noteReadSql, noteWrite, reasonRecorded } from './audit-notes.js';
+import { externalStopped, notStoppedSinceSql, runningVersion, wasStoppedSince } from './external-stops.js';
 import {
   executeOktaContractor,
   simulateContractor,
   type AccountState,
+  type ContractorExecutionOutcome,
   type ContractorJobContext,
 } from './contractor-provider.js';
 
@@ -131,6 +133,11 @@ export async function runContract(ctx:Context,id:string) {
   const input=[id,version,mode,fault,reason];
   const replay=await replayed(ctx,'contract.work',input);
   if (replay) return json(replay);
+  // A stop during this run counts even when it is resumed before the run ends.
+  const startedAt=await runningVersion(ctx.db,'identity');
+  if (startedAt===null) externalStopped(409);
+  const stoppedMeanwhile=()=>wasStoppedSince(ctx.db,'identity','',startedAt);
+  const running=notStoppedSinceSql('identity','',startedAt);
   const job=await contractJob(ctx,id);
   if (!job) return missing();
   if (job.version!==version || job.status==='verified') conflict();
@@ -188,15 +195,16 @@ export async function runContract(ctx:Context,id:string) {
       if (locked[1]?.results?.length!==1) conflict();
       lockToken=token;
     }
-    const step=okta
-      ?await executeOktaContractor(okta,context,mode,deadline)
+    const watch={stopped:stoppedMeanwhile,sent:false};
+    const outcome=okta
+      ?await executeOktaContractor(okta,context,mode,deadline,watch)
       :simulateContractor(context,mode,fault);
     const expectedLastTicket=recordedOrder?Math.max(job.last_ticket,job.number):job.last_ticket;
     const expectedStatus=recordedOrder?'check':job.status;
     const expectedResult=recordedOrder?'unknown':job.result;
     const oktaLatest=latestTicketSql(Boolean(okta));
     const orderJoin=okta?'LEFT JOIN surf_contract_order o ON o.external_id=j.external_id':'';
-    const result=await commit(ctx,{
+    const save=(step:ContractorExecutionOutcome)=>commit(ctx,{
       action:'contract.work',target:id,input,
       gate:`SELECT 1 FROM surf_contract_jobs j JOIN catalog_requests r ON r.id=j.request_id
         JOIN tickets t ON t.id=j.ticket_id JOIN users u ON ${activeActor}
@@ -204,10 +212,11 @@ export async function runContract(ctx:Context,id:string) {
         ${orderJoin}
         WHERE j.ticket_id=? AND j.version=? AND COALESCE(a.version,0)=? AND ${oktaLatest}=? AND ${canWork}
           AND j.status=? AND j.result=?
-          ${okta?'AND EXISTS (SELECT 1 FROM surf_contract_locks l WHERE l.external_id=j.external_id AND l.token=? AND l.expires_at > ?)':''}`,
+          ${okta?'AND EXISTS (SELECT 1 FROM surf_contract_locks l WHERE l.external_id=j.external_id AND l.token=? AND l.expires_at > ?)':''}
+          ${step.stopped?'':'AND '+running.sql}`,
       gateArgs:[ctx.actor.id,id,version,job.provider_version,expectedLastTicket,expectedStatus,expectedResult,
-        ...(okta&&lockToken?[lockToken,Date.now()]:[])],
-      detail:`json_object('requestId',?,'mode',?,'fault',?,'result',?${reasonRecorded(reason)})`,
+        ...(okta&&lockToken?[lockToken,Date.now()]:[]),...(step.stopped?[]:running.args)],
+      detail:`json_object('requestId',?,'mode',?,'fault',?,'result',?${step.stopped?",'stopped',json('true')":''}${reasonRecorded(reason)})`,
       detailArgs:[job.request_id,mode,fault,step.result],
       write:(event,at)=>{
         const writes:D1PreparedStatement[]=[];
@@ -243,14 +252,21 @@ export async function runContract(ctx:Context,id:string) {
             key,id,ctx.actor.id,step.result,key,at,event));
         }
         if (okta&&lockToken) {
-          writes.push(statement(ctx,`DELETE FROM surf_contract_locks WHERE external_id=? AND token=?`,
-            job.external_id,lockToken));
+          writes.push(statement(ctx,`DELETE FROM surf_contract_locks WHERE external_id=? AND token=? AND ${committed}`,
+            job.external_id,lockToken,event));
         }
         writes.push(...noteWrite(ctx,event,at,reason));
         return writes;
       },
     });
-    return json(result);
+    try {
+      return json(await save(outcome));
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status!==409 || outcome.stopped || !await stoppedMeanwhile()) throw error;
+      if (!okta) externalStopped(409);
+      // Stopped before the result was saved: a person reconciles it after the resume.
+      return json(await save({...outcome,status:'check',result:watch.sent?'unknown':'unreachable',stopped:true}));
+    }
   } catch (error) {
     failure=error;
     throw error;

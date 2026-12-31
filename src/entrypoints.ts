@@ -403,6 +403,8 @@ export const ENTRYPOINTS: readonly Entrypoint[] = Object.freeze([
   e('GET', '/api/v1/governance/restore', 'session', ['limit']),
   e('POST', '/api/v1/governance/restore/verify', 'session', [], ['reportId', 'report_id']),
   e('GET', '/api/v1/governance/external-returns', 'session', ['target', 'before']),
+  e('GET', '/api/v1/governance/external-stops', 'session', []),
+  e('PUT', '/api/v1/governance/external-stops', 'session', [], ['version', 'kind', 'target', 'stopped']),
   e('GET', '/api/v1/restore-reports', 'session', ['limit', 'cursor']),
   e('GET', '/api/v1/restore-reports/{uuid}', 'session', []),
   e('GET', '/api/v1/catalog-designer', 'session', ['q']),
