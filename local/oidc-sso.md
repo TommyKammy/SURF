@@ -25,7 +25,7 @@ SURF_OIDC='{
 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
-実テナントのシークレットや利用者情報はコマンドライン・リポジトリ・チャットに残さない。検証には `mock-idp` の合成テナントだけを使う。
+実テナントのシークレットや利用者情報はコマンドライン・リポジトリ・チャットに残さない。検証には `mock-idp` の合成テナントだけを使う。秘密の最低の長さと本番で止まる条件は[秘密の扱い](../docs/secrets.md)を参照。
 
 ### `SURF_OIDC` の項目
 
@@ -34,7 +34,7 @@ SURF_ENVIRONMENT=development node local/start.mjs
 |`provider`|はい|—|`okta` / `entra` / `oidc`|
 |`issuer`|はい|—|Discovery の `issuer` と ID トークンの `iss` に完全一致させる。`https://...`、またはテスト用の `http://127.0.0.1:<port>/...` / `http://localhost:<port>/...` のみ。ユーザー情報・クエリ・フラグメントは不可。|
 |`clientId`|はい|—|非空文字列、最大 200 文字|
-|`clientSecret`|任意|なし|Confidential client 用。Public client では省略する。最大 1000 文字、制御文字不可。応答・ログ・監査には出さない。|
+|`clientSecret`|任意|なし|Confidential client 用。Public client（公開クライアント）では省略できる。設定時は最大 1000 文字、制御文字不可。本番では32文字以上かつ弱い値でないこと（`SURF_ENVIRONMENT=development` のときだけ32文字未満も許す）。応答・ログ・監査には出さない。|
 |`subjectClaim`|任意|`entra` は `oid_tid`、その他は `sub`|`sub` は `sub`、`oid_tid` は `oid` と `tid` から `tid:oid` を作る。|
 |`tenantId`|任意|なし|指定時は ID トークンの `tid === tenantId` を必須にする（Entra ID 用）。|
 |`scopes`|任意|`["openid","profile","email"]`|文字列配列、最大 20 件、`openid` 必須、重複不可|

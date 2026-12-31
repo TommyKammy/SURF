@@ -102,7 +102,7 @@
 | 保持期間と削除 | docs/data-retention.md（既定値、`SURF_RETENTION`、削除コマンド） | 既定値は同文書「決まった値」。会社ごとに `SURF_RETENTION` で変える |
 | 復元の目標時間、バックアップ、取消と削除の記録の書き出し | docs/environments.md、README.md「ローカルデータのバックアップと復元」、docs/data-retention.md、docs/export-audit.md | 復元の目標時間は docs/environments.md の宣言（4時間以内）。バックアップの保存先と頻度は導入組織が決める。取消と削除の記録は15分以内ごとに書き出す（4章） |
 | 企業IdP、使える人の割り当て、取消が効くまでの時間 | docs/environments.md、local/oidc-sso.md、local/scim-v2.md | docs/environments.md の宣言に従う。割り当てと取消の運用は導入組織が決める |
-| 本番の秘密の一覧と、作成、登録、更新、失効の手順 | docs/monitoring.md、local/company.md、README.md | 鍵の発行・入れ替え・停止は各文書の手順。秘密の保存場所と担当は導入組織が決める |
+| 本番の秘密の一覧と、作成、登録、更新、失効の手順 | docs/secrets.md、docs/monitoring.md、local/company.md、README.md | 鍵の発行・入れ替え・停止は各文書の手順。秘密の保存場所と担当は導入組織が決める |
 | 最初の管理者と役割 | local/company.md「本番で最初の管理者を登録する」 | 最初の管理者は同手順で登録する。役割の割り当ては導入組織が決める |
 | 扱うデータと使う人（レベルの上限） | docs/environments.md | 扱うデータと使える人は導入組織が決め、docs/environments.md の承認を受ける。L2 に当たる使い方は対象外（4章） |
 | AIなど外部への送信、IPアドレスの記録（初期設定は無効） | README.md「外部送信と再確認」、docs/environments.md「外部とのやり取り」 | 外部AIは初期設定で無効。管理者が送信先・モデル・目的・項目を承認する。IPアドレスの記録は行わない（4章） |
@@ -142,7 +142,7 @@
 | 2 | 運用体制の様式の記入と、止まっていても開ける非公開の場所での保管 | docs/environments.md「本番を始める前に」と docs/operations-form.md | 本番の承認前 | まだ頼んでいない |
 | 3 | SURFとは別の機械で動く外部の監視ツールと通知先、異常・復旧通知の到達確認 | docs/environments.md「本番を始める前に」、docs/monitoring.md | 本番の承認前 | まだ頼んでいない |
 | 4 | 企業IdPとSCIMの設定、接続に必要な情報、利用者の割り当て、試験用の利用者 | docs/environments.md（企業IdP、取消15分以内）、local/oidc-sso.md、local/scim-v2.md | 企業IdPでの確認前 | まだ頼んでいない |
-| 5 | 本番の秘密の値の用意と登録（監視、定時処理、外部AI、IdP/SCIM、暗号化した控え、外部連携） | docs/monitoring.md、local/company.md、README.md | 本番の配備前 | まだ頼んでいない |
+| 5 | 本番の秘密の値の用意と登録（監視、定時処理、外部AI、IdP/SCIM、暗号化した控え、外部連携） | docs/secrets.md、docs/monitoring.md、local/company.md、README.md | 本番の配備前 | まだ頼んでいない |
 | 6 | 復元の目標時間に合わせたバックアップ・権限の控えの保管と、復元の確認 | docs/environments.md（復元4時間以内）、README.md「ローカルデータのバックアップと復元」、docs/data-retention.md | L1の利用開始前 | まだ頼んでいない |
 | 7 | 想定する規模（4章の2）の確認 | 規模が大きければ、DBの選び方が変わるため | L1の利用開始前 | まだ頼んでいない |
 

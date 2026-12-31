@@ -16,6 +16,7 @@
 // existing src/module-routes.ts for /sla/alerts/scan).
 
 import { readFile, stat } from 'node:fs/promises';
+import { WeakSecretError, weakSecret } from '../src/secrets.ts';
 
 const options = parseArgs(process.argv.slice(2));
 const base = options.url.replace(/\/$/, '');
@@ -88,6 +89,9 @@ async function readSchedulerKey() {
   const key = (await readFile(file, 'utf8').catch(() => {
     throw new Error('SURF_SCHEDULER_KEY_FILE の鍵ファイルを読み取れません。');
   })).trim();
+  if (process.env.SURF_ENVIRONMENT !== 'development' && weakSecret(key)) {
+    throw new WeakSecretError(['SURF_SCHEDULER_KEY_FILE']);
+  }
   return key;
 }
 

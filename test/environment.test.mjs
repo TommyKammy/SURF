@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { globSync, existsSync, readFileSync, statSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -202,7 +202,7 @@ async function sqliteBatch(db, sql, source) {
 }
 
 async function standaloneWorker(environment) {
-  const bindings = { ATTACHMENT_SIGNING_KEY: 'local-test-only-signing-key-32-bytes-minimum' };
+  const bindings = { ATTACHMENT_SIGNING_KEY: randomBytes(32).toString('hex') };
   if (environment !== undefined) bindings.SURF_ENVIRONMENT = environment;
   const mf = new Miniflare({
     ...convertV4MiniflareOptions({

@@ -199,7 +199,7 @@ async function prepareProductionStore(t, idp) {
 async function rawProductionWorker(dir, company, idp, environment) {
   const bindings = {
     SURF_COMPANY: JSON.stringify(company),
-    ATTACHMENT_SIGNING_KEY: 'local-test-only-signing-key-32-bytes-minimum',
+    ATTACHMENT_SIGNING_KEY: randomBytes(32).toString('hex'),
     CHAT_SIGNING_SECRET: randomBytes(32).toString('hex'),
   };
   if (environment !== undefined) bindings.SURF_ENVIRONMENT = environment;

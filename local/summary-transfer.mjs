@@ -45,6 +45,24 @@ function secret(dir,file) {
   return readFileSync(path,'utf8');
 }
 
+// Read and checked once before the transfer starts, because later errors are
+// reported only as a result code. The TLS key is a PEM file and is left to the
+// TLS library.
+async function readReportKey(dir) {
+  const { WeakSecretError, weakSecret } = await import('../src/secrets.ts');
+  let token;
+  try {
+    token = secret(dir,'report.key');
+  } catch {
+    return { ok: false, token: null };
+  }
+  if (process.env.SURF_ENVIRONMENT !== 'development' && weakSecret(token)) {
+    throw new WeakSecretError(['report.key']);
+  }
+  if (!/^[0-9a-f]{64}$/.test(token)) return { ok: false, token: null };
+  return { ok: true, token };
+}
+
 const identity = (cfg,role) => [role,cfg.client,cfg.company,'surf.internal'].join('.');
 function credentials(dir,cfg) {
   const ca = readFileSync(join(dir,'ca.pem'));
@@ -119,9 +137,7 @@ function exchange(request,options,payload) {
   });
 }
 
-async function collect(cfg,dir) {
-  const token = secret(dir,'report.key');
-  check(/^[0-9a-f]{64}$/.test(token));
+async function collect(cfg,dir,token) {
   const {code,body} = await exchange(httpRequest,{
     hostname:'127.0.0.1',port:cfg.surfPort,method:'GET',path:'/api/v1/external/summary',
     headers:{authorization:'Bearer '+token,'x-surf-report-company':cfg.company,'x-surf-report-client':cfg.client},
@@ -152,6 +168,7 @@ async function deliver(cfg,dir,message) {
 export async function send(dir) {
   const cfg = settings(dir);
   check(cfg.role === 'send');
+  const report = await readReportKey(dir);
   const db = history(dir,cfg);
   const id = randomUUID(), started = Date.now();
   try {
@@ -160,8 +177,9 @@ export async function send(dir) {
       .run(id,started,started+60000,started);
     if (!admitted.changes) return 'WAIT';
     let read;
-    try { read = await collect(cfg,dir); }
-    catch { read = {result:'SOURCE',correlation:null,counts:null}; }
+    try {
+      read = report.ok ? await collect(cfg,dir,report.token) : {result:'SOURCE',correlation:null,counts:null};
+    } catch { read = {result:'SOURCE',correlation:null,counts:null}; }
     const observed = Date.now();
     const {company,client} = cfg;
     let result = read.result;
@@ -256,5 +274,12 @@ if (import.meta.main) {
       }
       console.log(JSON.stringify(status(dir)));
     }
-  } catch { fail(); }
+  } catch (error) {
+    if (error instanceof Error && error.name === 'WeakSecretError') {
+      console.error(error.message);
+      process.exitCode = 1;
+    } else {
+      fail();
+    }
+  }
 }

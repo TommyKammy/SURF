@@ -4,7 +4,7 @@
 
 ## 起動設定
 
-`SURF_COMPANY_ID` と `SURF_SCIM`（JSON 文字列）を指定する。`SURF_COMPANY_ID` なしで `SURF_SCIM` だけを指定すると `SURF_COMPANY_ID is required for company settings` で起動を拒否する。`SURF_SCIM` は起動時に `companyOptions()` で厳格検証され、不正なら `Invalid SURF SCIM settings` で失敗する。トークンの生値やキーはログ・応答・監査に出力しない。
+`SURF_COMPANY_ID` と `SURF_SCIM`（JSON 文字列）を指定する。`SURF_COMPANY_ID` なしで `SURF_SCIM` だけを指定すると `SURF_COMPANY_ID is required for company settings` で起動を拒否する。`SURF_SCIM` は起動時に `companyOptions()` で厳格検証され、不正なら `Invalid SURF SCIM settings` で失敗する。トークンの生値やキーはログ・応答・監査に出力しない。秘密の最低の長さと本番で止まる条件は[秘密の扱い](../docs/secrets.md)を参照。
 
 ```sh
 TOKEN="$(openssl rand -hex 24)"
@@ -29,7 +29,7 @@ SURF_ENVIRONMENT=development node local/start.mjs
 |項目|必須|既定|検証内容|
 |---|---|---|---|
 |`provider`|任意|`scim`|`okta` / `entra` / `scim`。方言はクライアント挙動の基準で、サーバーは両方言を常に受理する。|
-|`keys`|はい|—|長さ 1〜2 の配列。各要素は `{ "digest": "<64文字小文字hex>", "expiresAt": <正の安全整数 epoch ms> }`。`digest = SHA-256(company.id + ':' + rawToken)`。配列内の digest 重複不可、余分なキー不可。有効期限は `expiresAt > Date.now()` を必須とする。|
+|`keys`|はい|—|長さ 1〜2 の配列。各要素は `{ "digest": "<64文字小文字hex>", "expiresAt": <正の安全整数 epoch ms> }`。`digest = SHA-256(company.id + ':' + rawToken)`。配列内の digest 重複不可、余分なキー不可。有効期限は `expiresAt > Date.now()` を必須とする。元のトークンは本番で32文字以上かつ弱い値でないこと（`SURF_ENVIRONMENT=development` のときだけ16文字以上で許す）。起動時は既知の固定値・見本値のハッシュと照合する。|
 |`perMinute`|任意|`120`|認証成功後の直近 60 秒あたりの上限（整数 `1..600`）。|
 |`linkOidc`|任意|`Boolean(oidc)`|`true` には `company.oidc` が必要（未設定なら設定エラー）。`subjectClaim: 'oid_tid'`（Entra）で連携する場合は `oidc.tenantId` も必須（未設定なら設定エラー）。`false` の場合は `externalId` があっても OIDC と連携しない。|
 |`allowReactivation`|任意|`false`|`false` では SCIM からの `active: 0 → 1` 復帰を 403 で拒否する。|
@@ -38,7 +38,7 @@ SURF_ENVIRONMENT=development node local/start.mjs
 
 ## 認証・レート制限
 
-- すべての SCIM エンドポイントで `Authorization: Bearer <token>` が必須。トークンは 16〜256 文字の印字可能 ASCII（空白不可）。`Cookie` ヘッダ付きのリクエストは常に 401（ブラウザセッションと混在させない）。
+- すべての SCIM エンドポイントで `Authorization: Bearer <token>` が必須。トークンは 16〜256 文字の印字可能 ASCII（空白不可）。本番では32文字以上かつ弱い値でないことを認証時にも確認し、弱い値はハッシュが一致しても 401 にする。`SURF_ENVIRONMENT=development` では16文字以上を受け付ける。`Cookie` ヘッダ付きのリクエストは常に 401（ブラウザセッションと混在させない）。
 - 全 `keys` を `crypto.subtle.timingSafeEqual` で定数時間照合し、一致かつ期限内の鍵だけを受け付ける（2 キーによるローテーション対応）。
 - 認証失敗は `access_events` に `action = 'scim.auth'`、`reason_code = 'SCIM_AUTH_INVALID' | 'SCIM_AUTH_LIMIT'` で記録する。直近 60 秒の失敗が 10 件を超えると 429 + `Retry-After: 60`（SCIM Error スキーマ）。認証失敗の `request_targets` はUUIDだけを残し、表の存在確認はしない（`members[].value`、`manager.value`、PatchOp の `value` と `members[value eq "<UUID>"]` のパスを含む）。
 - 認証成功後は `surf_scim_requests` に記録し、直近 60 秒が `perMinute` 以上なら 429 + `Retry-After: 60`。

@@ -34,7 +34,7 @@ npm run dev
 
 合成データは `SURF_ENVIRONMENT=development` の初回起動時のみ投入します。`production` で作った保存先を `development` で起動したり、`development` で作った保存先を `production` で起動したりすると、環境の取り違えとして起動しません。変更は `.local/data/` に保存されます。通常の停止は Ctrl+C です。ポートを変更する場合は `SURF_PORT=8795 npm run dev` で起動できます。リッスン先は常に `127.0.0.1` です。検証用アカウントにはパスワードがないため、入力は合成データに限ります。
 
-どの環境で、どのデータを使ってよいかは[環境の宣言](docs/environments.md)で決めています。障害に対応する人と知らせ方は、同じ文書の[運用担当者と、障害時の対応](docs/environments.md#運用担当者と障害時の対応)にあります。HTTP・MCP・定時処理・保守コマンドの入口は[入口の一覧](docs/entrypoints.md)、業務データと会社DB全テーブルの所有・分類は[データの所有と保存先](docs/data-ownership.md)で確認できます。環境の種類は `SURF_ENVIRONMENT` で指定します。値は `development` と `production` の2つで、指定がなければ `production` とみなします。`production` では、パスワードのない検証用アカウントなど開発用の設定が1つでも有効なら起動しません。`npm run dev` などのコマンドは `development` を指定済みです。`node` で直接起動するときは、先頭に `SURF_ENVIRONMENT=development` を付けます。
+秘密の一覧と本番で止まる条件は[秘密の扱い](docs/secrets.md)にあります。どの環境で、どのデータを使ってよいかは[環境の宣言](docs/environments.md)で決めています。障害に対応する人と知らせ方は、同じ文書の[運用担当者と、障害時の対応](docs/environments.md#運用担当者と障害時の対応)にあります。HTTP・MCP・定時処理・保守コマンドの入口は[入口の一覧](docs/entrypoints.md)、業務データと会社DB全テーブルの所有・分類は[データの所有と保存先](docs/data-ownership.md)で確認できます。環境の種類は `SURF_ENVIRONMENT` で指定します。値は `development` と `production` の2つで、指定がなければ `production` とみなします。`production` では、パスワードのない検証用アカウントなど開発用の設定が1つでも有効なら起動しません。`npm run dev` などのコマンドは `development` を指定済みです。`node` で直接起動するときは、先頭に `SURF_ENVIRONMENT=development` を付けます。
 
 画面ファイルを更新したら、起動中のサーバーを停止して `npm run dev` で再起動します。Miniflareが静的アセットのETagを更新し、ブラウザの通常の再読み込みで新しい画面を取得できます。
 

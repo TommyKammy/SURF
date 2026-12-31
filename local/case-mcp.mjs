@@ -5,6 +5,7 @@ import { constants, open } from 'node:fs/promises';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { WeakSecretError, weakSecret } from '../src/secrets.ts';
 
 const uuid=/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const reference=/^[A-Za-z0-9_-]{1,128}$/;
@@ -89,6 +90,12 @@ export async function settings(args) {
   if (!matches(/^surf_ext_v1_[a-f0-9]{64}$/,key) || !exact(viewer,['origin','company','client','token','expiresAt'])
     || viewer.origin!==origin || viewer.client!==client || viewer.company!==company
     || !matches(/^surf_view_v1_[a-f0-9]{64}$/,viewer.token) || !Number.isSafeInteger(viewer.expiresAt)) throw Error();
+  if (process.env.SURF_ENVIRONMENT !== 'development') {
+    const weak=[];
+    if (weakSecret(key)) weak.push('caseMcp.clientKey');
+    if (weakSecret(viewer.token)) weak.push('caseMcp.viewerToken');
+    if (weak.length) throw new WeakSecretError(weak);
+  }
   return Object.freeze({origin,company,client,key,token:viewer.token,expiresAt:viewer.expiresAt});
 }
 
@@ -215,8 +222,8 @@ if (import.meta.main) {
     server.setRequestHandler(ListToolsRequestSchema,()=>({tools}));
     server.setRequestHandler(CallToolRequestSchema,({params},{signal})=>lookup(cfg,params,signal));
     await server.connect(new StdioServerTransport());
-  } catch {
-    console.error('SURF_MCP_CONFIGURATION_ERROR');
+  } catch (error) {
+    console.error(error instanceof WeakSecretError ? error.message : 'SURF_MCP_CONFIGURATION_ERROR');
     process.exitCode=1;
   }
 }

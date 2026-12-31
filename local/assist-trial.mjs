@@ -4,7 +4,13 @@ import { defaultModels, efforts, knowledgeDraft, providerAdvice } from '../src/a
 import { assistConfig } from './assist-config.mjs';
 import { fixture } from './assist-fixture.mjs';
 
-const config = assistConfig();
+let config;
+try {
+  config = assistConfig();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+}
 const knowledge = process.argv[2] === '--knowledge';
 const selected = process.argv[knowledge ? 3 : 2];
 if (process.argv.length > (knowledge ? 4 : 3) || (selected && !Object.hasOwn(defaultModels, selected))) {

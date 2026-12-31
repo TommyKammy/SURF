@@ -12,6 +12,7 @@ import { withDataCopy, withPersistence } from './backup-snapshot.mjs';
 import { checkCompany, companyOptions } from './company.mjs';
 import { companyFromEnv } from './company-env.mjs';
 import { developmentSettings } from '../src/environment.ts';
+import { WeakSecretError, weakSecrets } from '../src/secrets.ts';
 
 export const FIRST_ADMIN_PLAN_FORMAT = 'surf-first-admin-plan';
 export const FIRST_ADMIN_RESULT_FORMAT = 'surf-first-admin-result';
@@ -69,7 +70,7 @@ function checkOptionKeys(options, allowed) {
   }
 }
 
-function normalizeCompanyInput(company) {
+async function normalizeCompanyInput(company) {
   if (company === undefined || company === null || company === '') {
     fail('COMPANY_REQUIRED', 'SURF_COMPANY_ID と会社の設定を指定してください。');
   }
@@ -87,12 +88,17 @@ function normalizeCompanyInput(company) {
   }
   // A server with these settings never starts in production, so an admin tied to
   // them could not sign in, and this command cannot be used a second time.
-  const blocked = developmentSettings({
+  const productionBindings = {
     SURF_ENVIRONMENT: 'production', SURF_COMPANY: JSON.stringify(normalized),
-  });
+  };
+  const blocked = developmentSettings(productionBindings);
   if (blocked.length) {
     fail('COMPANY_NOT_PRODUCTION',
       `本番環境では使えない設定があります（${blocked.join('、')}）。本番の起動と同じ設定を指定してください。`);
+  }
+  const weak = await weakSecrets(productionBindings, { companyOnly: true });
+  if (weak.length) {
+    fail('COMPANY_NOT_PRODUCTION', new WeakSecretError(weak).message);
   }
   return normalized;
 }
@@ -112,7 +118,7 @@ function subjectFromInput(normalized, rawSubject) {
   return { issuer: oidc.issuer, subject: inputSubject, inputSubject };
 }
 
-function validateOptions(options, { apply: isApply }) {
+async function validateOptions(options, { apply: isApply }) {
   const allowed = new Set(isApply
     ? ['company', 'data', 'subject', 'name', 'email', 'executor', 'approver', 'reason',
       'confirm', 'hooks', 'now', 'd1Name', 'r2Bucket']
@@ -129,7 +135,7 @@ function validateOptions(options, { apply: isApply }) {
   if (normalizedPerson(executor) === normalizedPerson(approver)) {
     fail('EXECUTOR_APPROVER_SAME', '実行者と承認者には別の人を指定してください。');
   }
-  const normalized = normalizeCompanyInput(options.company);
+  const normalized = await normalizeCompanyInput(options.company);
   const { issuer, subject } = subjectFromInput(normalized, subjectRaw);
   let confirm;
   let hooks = {};
@@ -493,7 +499,7 @@ function verifyApplied(db, plan, built) {
 }
 
 export async function planFirstAdmin(options = {}) {
-  const ctx = validateOptions(options, { apply: false });
+  const ctx = await validateOptions(options, { apply: false });
   const files = await listSqliteFiles(ctx.dataRoot);
   await assertNotBackup(ctx.dataRoot);
   await assertStorageReady(files);
@@ -507,7 +513,7 @@ export async function planFirstAdmin(options = {}) {
 }
 
 export async function applyFirstAdmin(options = {}) {
-  const ctx = validateOptions(options, { apply: true });
+  const ctx = await validateOptions(options, { apply: true });
   const files = await listSqliteFiles(ctx.dataRoot);
   await assertNotBackup(ctx.dataRoot);
   await assertStorageReady(files);

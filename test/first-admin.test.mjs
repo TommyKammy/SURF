@@ -45,7 +45,7 @@ function signJwt(claims) {
 async function startOidcStub() {
   const stub = {
     clientId: 'client-first-admin',
-    clientSecret: 'secret-first-admin',
+    clientSecret: randomBytes(32).toString('hex'),
     subject: 'sub-admin',
     claims: {},
     codes: new Map(),

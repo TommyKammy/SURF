@@ -115,6 +115,7 @@ export default {
       { path: "src/identity.ts", reason: "Env と Actor の型定義だけを持つ" },
       { path: "src/input-limits.ts", reason: "入口ごとの本文サイズ上限の定数だけを持つ" },
       { path: "src/environment.ts", reason: "起動環境の設定を読んで拒否理由を返すだけを持つ" },
+      { path: "src/secrets.ts", reason: "秘密の一覧と弱さの判定、起動時の確認だけを持つ" },
     ],
     // Authentication or scheduled components allowed to write only the listed tables.
     limited: [

@@ -30,7 +30,7 @@ SURF_OKTA_PROVISIONING='{
 SURF_ENVIRONMENT=development node local/start.mjs
 ```
 
-実テナントのトークンや利用者情報はコマンドライン・リポジトリ・チャットに残さない。検証には合成テナントまたはローカルのスタブだけを使う。
+実テナントのトークンや利用者情報はコマンドライン・リポジトリ・チャットに残さない。検証には合成テナントまたはローカルのスタブだけを使う。秘密の最低の長さと本番で止まる条件は[秘密の扱い](../docs/secrets.md)を参照。
 
 ### `SURF_OKTA_PROVISIONING` の項目
 
@@ -39,7 +39,7 @@ SURF_ENVIRONMENT=development node local/start.mjs
 |項目|必須|既定|検証内容|
 |---|---|---|---|
 |`baseUrl`|はい|—|`https://...`、またはテスト用の `http://127.0.0.1:<port>` / `http://localhost:<port>` のみ。テナントのオリジンのみを許可し、パス付き URL（`/oauth2/default` など）は拒否する。ユーザー情報・クエリ・フラグメント・空白・制御文字は不可。最大500文字。末尾の `/` は取り除いて正規化する。|
-|`apiToken`|はい|—|16〜512文字。空白・制御文字は不可。`Authorization: SSWS` ヘッダにだけ使用し、応答・ログ・監査に含めない。|
+|`apiToken`|はい|—|16〜512文字。空白・制御文字は不可。本番では32文字以上かつ弱い値でないこと（`SURF_ENVIRONMENT=development` のときだけ16文字以上で許す）。`Authorization: SSWS` ヘッダにだけ使用し、応答・ログ・監査に含めない。|
 |`contractorGroupId`|はい|—|`/^[A-Za-z0-9_-]{1,64}$/`。対象の委託者グループID。|
 |`loginDomain`|はい|—|有効なドメイン名（各ラベルは英数字と内部ハイフン、最大253文字）。小文字に正規化する。ログインIDは `${externalId}@${loginDomain}`。|
 |`activateOnCreate`|任意|`true`|boolean。ユーザー作成時の `activate=true` / `false` を決める。|

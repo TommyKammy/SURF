@@ -1,5 +1,6 @@
 import type { Company, ScimConfig } from './company.js';
 import { describeAccess, recordRejectedAccess } from './access-audit.js';
+import { weakSecret } from './secrets.js';
 
 const SCHEMA_USER = 'urn:ietf:params:scim:schemas:core:2.0:User';
 const SCHEMA_ENTERPRISE = 'urn:ietf:params:scim:schemas:extension:enterprise:2.0:User';
@@ -150,7 +151,9 @@ async function auditFailure(db: D1DatabaseSession, correlation: string, request:
   );
 }
 
-async function authenticate(db: D1DatabaseSession, company: Company, request: Request, correlation: string) {
+async function authenticate(
+  db: D1DatabaseSession, company: Company, request: Request, correlation: string, production: boolean,
+) {
   const scim = company.scim;
   if (!scim) throw new ScimError(404, undefined, 'SCIM is not configured');
   if (request.headers.has('cookie')) {
@@ -159,7 +162,7 @@ async function authenticate(db: D1DatabaseSession, company: Company, request: Re
   }
   const authorization = request.headers.get('authorization') ?? '';
   const supplied = /^Bearer ([\x21-\x7E]{16,256})$/i.exec(authorization);
-  if (!supplied) {
+  if (!supplied || (production && (supplied[1]!.length < 32 || weakSecret(supplied[1]!)))) {
     await auditFailure(db, correlation, request);
     return;
   }
@@ -1883,11 +1886,12 @@ export async function scimRoute(
   url: URL,
   correlation: string,
   routes?: ScimRouteLookup,
+  production = true,
 ): Promise<Response> {
   try {
     const scim = company.scim;
     if (!scim) throw new ScimError(404, undefined, 'SCIM is not configured');
-    await authenticate(db, company, request, correlation);
+    await authenticate(db, company, request, correlation, production);
     await limitRequests(db, scim);
     return await dispatch(request, db, company, url, correlation, routes);
   } catch (error) {
