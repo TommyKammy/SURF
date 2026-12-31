@@ -79,6 +79,7 @@ export default {
   '記事案を作成済み': 'Article draft already created',
   '外部AIの利用上限に達しました。閉じてローカル抽出をお試しください。': 'External AI usage limit reached. Close this dialog and try local extraction.',
   '緊急停止中のため、外部AIは使えません。': 'External AI is unavailable during the emergency stop.',
+  '管理者が外部との連携を停止しています。': 'An administrator has stopped external integration.',
   '管理者が承認していないため、外部AIは使えません。': 'External AI cannot be used because an administrator has not approved it.',
   'この送信先と目的は、管理者が承認していません。': 'An administrator has not approved this destination and purpose.',
   '記事案を作成できませんでした。下書きは保存されていません。': 'Could not create the article draft. No draft was saved.',

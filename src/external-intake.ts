@@ -1,6 +1,7 @@
 import type { Company } from './company.js';
 import type { Grant } from './external-contract.js';
 import { conflict, HttpError, json, missing } from './http.js';
+import { refuseIfStopped, returnAllowedSql, returnState } from './external-stops.js';
 
 export const clock = "CAST(unixepoch('subsec')*1000 AS INTEGER)";
 export const run = 'EXISTS (SELECT 1 FROM surf_company WHERE singleton=1 AND company=? AND run=?)';
@@ -47,11 +48,25 @@ export function rejected(correlation:string,result:unknown,message:string) {
 export async function emptyLookup(db:D1DatabaseSession,company:Company,grant:Grant,correlation:string,
   receipt:string,id?:string) {
   const args=[company.id,company.run,grant.expiresAt];
+  const allowed=returnAllowedSql('case',grant.client);
   if (id) {
-    if (!await db.prepare(`SELECT 1 WHERE ${live}`).bind(...args).first()) conflict();
+    const [open,stopState]=await db.batch([
+      db.prepare(`SELECT 1 WHERE ${live} AND ${allowed.sql}`).bind(...args,...allowed.args),
+      returnState(db,'case',grant.client),
+    ]);
+    if (!open.results.length) {
+      refuseIfStopped(stopState);
+      conflict();
+    }
     missing();
   }
-  const audit=await db.prepare(`${receipt} SELECT ?,?,'read',NULL,'EMPTY',? WHERE ${live}`)
-    .bind(correlation,grant.client,grant.purpose,...args).run();
-  if (audit.meta.changes!==1) conflict();
+  const [audit,stopState]=await db.batch([
+    db.prepare(`${receipt} SELECT ?,?,'read',NULL,'EMPTY',? WHERE ${live} AND ${allowed.sql}`)
+      .bind(correlation,grant.client,grant.purpose,...args,...allowed.args),
+    returnState(db,'case',grant.client),
+  ]);
+  if (audit.meta.changes!==1) {
+    refuseIfStopped(stopState);
+    conflict();
+  }
 }

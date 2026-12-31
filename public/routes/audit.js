@@ -29,6 +29,7 @@ const actions = {
   'change.schedule':'変更日程の確定','change.start':'変更実施の開始','change.result':'変更結果の記録','change.backout':'変更の切戻し','change.review':'変更の事後レビュー','change.cancel':'変更計画の取消',
   'governance.auditor.grant':'監査権限の付与','governance.auditor.revoke':'監査権限の取消','governance.review.create':'権限棚卸しの作成',
   'governance.review.snapshot':'棚卸し対象のスナップショット','governance.review.decision':'棚卸しの判断','governance.review.complete':'棚卸しの完了','governance.review.cancel':'棚卸しの取消','governance.restore.verify':'復元照合の記録',
+  'external.stop':'外部連携の停止','external.resume':'外部連携の再開',
   'integration.connection.update':'ローカル連携の有効化・無効化','integration.test.run':'ローカル契約試験',
   'draflow.save':'ノーコード自動化の保存','draflow.publish':'ノーコード自動化の公開',
   'draflow.restore':'ノーコード自動化の復元','draflow.pause':'ノーコード自動化の停止','draflow.run':'ノーコード自動化の実行判定',
@@ -200,9 +201,11 @@ export async function render() {
     ? `<div class="impact-box" role="note"><strong>${e(t('監査者として読取専用です。'))}</strong>
         ${window.from ? `<span>${e(t('ログ範囲'))}: ${e(range(window))}</span>` : ''}</div>`
     : '';
+  const externalLabel = document.documentElement.lang === 'en' ? 'External integrations' : '外部との連携';
   const tabs = `<nav class="tabs" aria-label="${e(t('監査画面の表示'))}">
     <a href="#audit" aria-current="page">${e(t('監査ログ'))}</a>
     <a href="#governance">${e(t('権限棚卸し'))}</a>
+    <a href="#governance?view=external">${e(externalLabel)}</a>
   </nav>`;
   const html = tabs + notice +
     header(t('監査ログ'), '確定した操作の直近100件を参照できます。') +

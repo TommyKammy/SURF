@@ -8,6 +8,7 @@ import { selection } from './external-cases.js';
 import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
 import { definitions, intakeRoute, proxyRequester, proxyTargets } from './incident-intake.js';
 import { commit, committed, requestHash, statement, type Context, type Value } from './store.js';
+import { assertReturnAllowed, refuseIfStopped, returnAllowedSql, returnState } from './external-stops.js';
 import { ticketCreate } from './tickets.js';
 
 const editable = ['title','description','impact','urgency'];
@@ -66,40 +67,43 @@ async function submitProposal(db:D1DatabaseSession, company:Company, grant:Grant
   const id = crypto.randomUUID();
   const current = [company.id,company.run,grant.expiresAt];
   const gate = live;
+  const allowed = returnAllowedSql('case',grant.client);
   // Serialize the two independent uniqueness tests and record the lookup
   // result in the same transaction. No writes on a conflicting operation.
   const batch = await db.batch<Record<string,Value>>([
     db.prepare(`INSERT INTO surf_incident_proposals
       (id,source,external_ref,group_id,client_id,correlation_id,initial_hash,input_hash,created_at,updated_at,expires_at)
       SELECT ?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'),${clock}+86400000
-      WHERE ?=1 AND ${gate} AND EXISTS (SELECT 1 FROM support_groups WHERE id=? AND active=1)
+      WHERE ?=1 AND ${allowed.sql} AND ${gate} AND EXISTS (SELECT 1 FROM support_groups WHERE id=? AND active=1)
         AND NOT EXISTS (SELECT 1 FROM surf_proposal_operations WHERE client_id=? AND operation_id=?)
         AND NOT EXISTS (SELECT 1 FROM surf_draft_operations WHERE client_id=? AND operation_id=?)
         AND NOT EXISTS (SELECT 1 FROM surf_request_drafts WHERE source=? AND external_ref=?)
         AND NOT EXISTS (SELECT 1 FROM surf_case_links WHERE source=? AND external_ref=?)
       ON CONFLICT(source,external_ref) DO NOTHING`)
-      .bind(id,source,ref,group,client,correlation,hash,hash,Number(!replayOnly && company.proposals==='open'),...current,group,client,key,client,key,source,ref,source,ref),
+      .bind(id,source,ref,group,client,correlation,hash,hash,Number(!replayOnly && company.proposals==='open'),...allowed.args,...current,group,client,key,client,key,source,ref,source,ref),
     db.prepare(`INSERT INTO surf_proposal_payloads SELECT id,? FROM surf_incident_proposals WHERE id=?`)
       .bind(JSON.stringify(body),id),
     db.prepare(`INSERT INTO surf_proposal_operations
       SELECT ?,?,p.id FROM surf_incident_proposals p WHERE p.source=? AND p.external_ref=? AND p.initial_hash=?
         AND NOT EXISTS (SELECT 1 FROM surf_draft_operations WHERE client_id=? AND operation_id=?)
-        AND ${permittedGroup} AND (p.id=? OR (${gate}))
-      ON CONFLICT(client_id,operation_id) DO NOTHING`).bind(client,key,source,ref,hash,client,key,JSON.stringify(grant.groups),id,...current),
+        AND ${permittedGroup} AND (p.id=? OR (${gate})) AND ${allowed.sql}
+      ON CONFLICT(client_id,operation_id) DO NOTHING`).bind(client,key,source,ref,hash,client,key,JSON.stringify(grant.groups),id,...current,...allowed.args),
     db.prepare(`${receipt}
       SELECT ?,?,'create',p.id,CASE WHEN p.id=? THEN 'NEW' ELSE 'REPLAY' END,?
       FROM surf_incident_proposals p JOIN surf_proposal_operations o ON o.proposal_id=p.id
       WHERE o.client_id=? AND o.operation_id=? AND p.source=? AND p.external_ref=? AND p.initial_hash=?
-        AND ${permittedGroup} AND (p.id=? OR (${gate})) RETURNING proposal_id,result`)
-      .bind(correlation,client,id,grant.purpose,client,key,source,ref,hash,JSON.stringify(grant.groups),id,...current),
+        AND ${permittedGroup} AND (p.id=? OR (${gate})) AND ${allowed.sql} RETURNING proposal_id,result`)
+      .bind(correlation,client,id,grant.purpose,client,key,source,ref,hash,JSON.stringify(grant.groups),id,...current,...allowed.args),
     db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
       SELECT ?, 'proposal', a.proposal_id, unixepoch() FROM surf_proposal_access a
       WHERE a.correlation_id=? AND a.operation='create'
-        AND a.result IN ('NEW','REPLAY') AND a.proposal_id IS NOT NULL`)
-      .bind(correlation,correlation),
+        AND a.result IN ('NEW','REPLAY') AND a.proposal_id IS NOT NULL AND ${allowed.sql}`)
+      .bind(correlation,correlation,...allowed.args),
+    returnState(db,'case',grant.client),
   ]);
   const row = batch[3].results[0];
   if (!row) {
+    refuseIfStopped(batch.at(-1));
     if (company.proposals!=='open') {
       if (!await reserved(db,client,key,source,ref)) throw new HttpError(503,'INTAKE_PAUSED','新規受付を停止しています。');
     }
@@ -114,6 +118,7 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,url:URL,c
   const value = id ?? externalReference(url.searchParams.get('externalRef'));
   const where = `p.source=? AND p.${id?'id':'external_ref'}=? AND ${permittedGroup} AND ${run} AND ${clock}<?`;
   const args = [grant.source,value,JSON.stringify(grant.groups),company.id,company.run,grant.expiresAt];
+  const allowed = returnAllowedSql('case',grant.client);
   // The incident itself may have moved since confirmation. Apply the same
   // current, linked case selection as /incidents, in the audit transaction.
   const candidate = await db.prepare(`SELECT p.ticket_id FROM surf_incident_proposals p WHERE ${where}`)
@@ -124,12 +129,12 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,url:URL,c
     db.prepare(`SELECT p.id,p.version,p.ticket_id,p.updated_at,
       CASE WHEN p.state='pending' AND p.expires_at<=${clock} THEN 'expired' ELSE p.state END status
       FROM surf_incident_proposals p WHERE ${where}`).bind(...args),
-    db.prepare(`${receipt} SELECT ?,?,'read',p.id,'OK',? FROM surf_incident_proposals p WHERE ${where}`)
-      .bind(correlation,grant.client,grant.purpose,...args),
+    db.prepare(`${receipt} SELECT ?,?,'read',p.id,'OK',? FROM surf_incident_proposals p WHERE ${where} AND ${allowed.sql}`)
+      .bind(correlation,grant.client,grant.purpose,...args,...allowed.args),
     db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
       SELECT ?, 'proposal', a.proposal_id, unixepoch() FROM surf_proposal_access a
-      WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK' AND a.proposal_id IS NOT NULL`)
-      .bind(correlation,correlation),
+      WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK' AND a.proposal_id IS NOT NULL AND ${allowed.sql}`)
+      .bind(correlation,correlation,...allowed.args),
   ];
   let incidentTargetIndex: number | null = null;
   if (match) {
@@ -142,15 +147,20 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,url:URL,c
       )
       AND EXISTS (
         SELECT 1 FROM json_each((${match.sql})) j WHERE json_extract(j.value,'$.id')=?
-      )`)
-      .bind(correlation,candidate,correlation,candidate,...match.args,candidate));
+      )
+      AND ${allowed.sql}`)
+      .bind(correlation,candidate,correlation,candidate,...match.args,candidate,...allowed.args));
   }
+  statements.push(returnState(db,'case',grant.client));
   const results = await db.batch(statements);
   type LookupRow = { id:string; status:string; version:number; updated_at:string; ticket_id:string|null };
   const row = results[0].results[0] as LookupRow | undefined;
   if (!row) {
     await emptyLookup(db,company,grant,correlation,receipt,id);
-  } else if (results[1].meta.changes!==1) conflict();
+  } else if (results[1].meta.changes!==1) {
+    refuseIfStopped(results.at(-1));
+    conflict();
+  }
   const reveal = incidentTargetIndex!==null && results[incidentTargetIndex].meta.changes===1;
   const item = row ? {id:row.id,status:row.status,version:row.version,updatedAt:row.updated_at,
     ...(reveal ? {incidentId:candidate,acceptedAt:row.updated_at} : {})} : null;
@@ -171,6 +181,7 @@ export async function externalProposals(db:D1DatabaseSession,company:Company,req
   const {grant} = client;
   try {
     await admitCase(db,company,grant,client.perMinute,correlation);
+    await assertReturnAllowed(db,'case',grant.client);
     const url = new URL(request.url);
     if ((create ? id : request.method!=='GET') ||
       !permits(grant,create?'proposal.create':'proposal.read',company.id,null,Date.now())) forbidden();

@@ -87,7 +87,7 @@
 | 正本から作り直すデータ（C-01c） | docs/data-ownership.md「作り直せるデータ」を参照 |
 | 業務処理を通さない更新（C-02b。保守用のコマンド、DBの構造の変更、合成データの投入、認証の部品） | docs/entrypoints.md「HTTP 以外の入口」の保守用のコマンドと直接実行するファイル、および「更新の手順」を参照 |
 | 成功の監査を省く、途中の記録（C-06a。操作と、結果を監査に残す操作） | docs/export-audit.md「対象外」と docs/entrypoints.md「読み方」を参照 |
-| 外部送信の宛先と、止める操作（C-08a、C-08d） | docs/environments.md「外部とのやり取り」、docs/external-api.md、README.md「外部送信と再確認」を参照 |
+| 外部送信の宛先と、止める操作（C-08a、C-08d） | docs/environments.md「外部とのやり取り」、docs/external-api.md、docs/external-stops.md、README.md「外部送信と再確認」を参照 |
 | 企業IdPの通知の間隔と、利用者を結び付ける値（4章「試験用IdP」） | 通知の間隔は、実際のIdPで確かめてから決める（4章）。結び付ける値は docs/data-ownership.md 表2「ログインの紐付け」を参照 |
 | 取消と削除の記録の書き出し先と間隔（C-10d） | 間隔は15分以内とする（4章）。自動の書き出しは、まだない。今は権限の控えを人が書き出す（local/company.md）。記録と削除は docs/data-retention.md、監査の書き出しは docs/export-audit.md を参照 |
 | 対応待ちの脆弱性（C-11b。検査のひな形を使うなら `docs/vulnerabilities.json` に書き、ここには書かない） | まだ確かめていない。L1へ進む前に検査を加える |

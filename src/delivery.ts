@@ -29,6 +29,7 @@ import {
   type Context, type Value,
 } from './store.js';
 import { reasonRecorded } from './audit-notes.js';
+import { channelAllowedSql, isExternalStopped } from './external-stops.js';
 
 export const notificationKinds = [
   'public_reply', 'status_change', 'approval_request', 'support_proposal', 'work_result', 'sla_alert',
@@ -1153,6 +1154,10 @@ async function messageAuthorized(db: Db, message: MessageRow, now: string, scope
     .bind(message.id, ...messageAuthorizationArgs(message, now,scoped)).first());
 }
 
+function waitingStatus(message: MessageRow) {
+  return message.status === 'pending' ? 'pending' : 'retry';
+}
+
 async function commitDelivered(
   db: Db, message: MessageRow, consumer: string, now: string, detail: Record<string, unknown>, scoped: boolean,
 ) {
@@ -1166,12 +1171,15 @@ async function commitDelivered(
   const guidance = scoped && message.event_id.startsWith(guidancePrefix);
   const confirm = guidance ? 'changes()=1' :
     `EXISTS (SELECT 1 FROM delivery_messages m WHERE m.id = ? AND ${authorized})`;
+  const allowed = channelAllowedSql('m.channel');
+  const stillAllowed = channelAllowedSql('delivery_messages.channel');
   const result = await db.batch([
     db.prepare(`INSERT OR IGNORE INTO delivery_sink
       (id,message_id,channel,address,subject,body,detail,created_at)
       SELECT ?,?,?,?,?,?,?,? FROM delivery_messages m
       WHERE m.id = ? AND m.status = 'processing' AND m.lease_owner = ?
         AND (m.lease_until IS NULL OR m.lease_until > ?)
+        AND ${allowed.sql}
         AND ${authorized}`).bind(
       sinkId, message.id, message.channel, message.address, message.subject, message.body,
       JSON.stringify(detail), now, message.id, consumer, now, ...authorizedArgs,
@@ -1180,6 +1188,7 @@ async function commitDelivered(
       lease_owner = NULL,lease_until = NULL,last_error = NULL,updated_at = ?
       WHERE id = ? AND status = 'processing' AND lease_owner = ?
         AND (lease_until IS NULL OR lease_until > ?)
+        AND ${stillAllowed.sql}
         AND EXISTS (SELECT 1 FROM delivery_sink WHERE id = ? AND message_id = ?)
         AND ${confirm}`).bind(
       attempt, now, now, message.id, consumer, now, sinkId, message.id,
@@ -1196,8 +1205,14 @@ async function commitDelivered(
       message.id, attempt, now, sinkId, message.id, message.id, attempt,
     ),
     ...(guidance ? resolveGuidance(db,message.id,now) : []),
+    // Refused by a stop: back to waiting in the same transaction, without an attempt.
+    db.prepare(`UPDATE delivery_messages SET status = ?,lease_owner = NULL,lease_until = NULL,updated_at = ?
+      WHERE id = ? AND status = 'processing' AND lease_owner = ? AND NOT (${stillAllowed.sql})`).bind(
+      waitingStatus(message), message.updated_at, message.id, consumer,
+    ),
   ]);
-  return result[1]?.meta.changes === 1;
+  if (result[1]?.meta.changes === 1) return 'delivered';
+  return result.at(-1)?.meta.changes === 1 ? 'stopped' : 'refused';
 }
 
 function authorizationFailure(message: MessageRow) {
@@ -1285,13 +1300,15 @@ export async function processDeliveryMessages(db: Db, options: DeliveryCycleOpti
   const maxAttempts = Math.max(1, Math.min(20, options.maxAttempts ?? 5));
   const leaseMs = Math.max(1_000, options.leaseMs ?? 60_000);
   const leaseUntil = new Date(Date.parse(now) + leaseMs).toISOString();
+  const queueAllowed = channelAllowedSql('m.channel');
   const queue = await rows<MessageRow>(db.prepare(`SELECT m.id,m.event_id,m.channel,m.recipient_user_id,
     m.recipient_name,m.address,m.subject,m.body,m.target_type,m.target_id,m.target_label,m.status,m.attempts,
     m.next_attempt_at,m.lease_owner,m.lease_until,m.last_error,m.delivered_at,m.created_at,m.updated_at,
     e.event_type AS event_type,e.created_at AS event_created_at
     FROM delivery_messages m JOIN delivery_events e ON e.id = m.event_id
-    WHERE (m.status IN ('pending','retry') AND m.next_attempt_at <= ?)
-      OR (m.status = 'processing' AND (m.lease_until IS NULL OR m.lease_until <= ?))
+    WHERE ${queueAllowed.sql}
+      AND ((m.status IN ('pending','retry') AND m.next_attempt_at <= ?)
+        OR (m.status = 'processing' AND (m.lease_until IS NULL OR m.lease_until <= ?)))
     ORDER BY m.next_attempt_at,m.id LIMIT ?`).bind(now, now, limit));
   let claimed = 0;
   let delivered = 0;
@@ -1299,19 +1316,34 @@ export async function processDeliveryMessages(db: Db, options: DeliveryCycleOpti
   let failed = 0;
   let suppressed = 0;
   const scoped = queue.length > 0 && await companyDelivery(db);
+  const claimAllowed = channelAllowedSql('delivery_messages.channel');
   for (const message of queue) {
     const claim = await db.prepare(`UPDATE delivery_messages SET status = 'processing',
       lease_owner = ?,lease_until = ?,updated_at = ?
-      WHERE id = ? AND ((status IN ('pending','retry') AND next_attempt_at <= ?)
-        OR (status = 'processing' AND (lease_until IS NULL OR lease_until <= ?)))`).bind(
+      WHERE id = ? AND ${claimAllowed.sql}
+        AND ((status IN ('pending','retry') AND next_attempt_at <= ?)
+          OR (status = 'processing' AND (lease_until IS NULL OR lease_until <= ?)))`).bind(
       consumer, leaseUntil, now, message.id, now, now,
     ).run();
     if (claim.meta.changes !== 1) continue;
     claimed += 1;
+    const restoreMessage = () => db.prepare(`UPDATE delivery_messages SET status = ?,
+      lease_owner = NULL,lease_until = NULL,updated_at = ?
+      WHERE id = ? AND status = 'processing' AND lease_owner = ?`).bind(
+      waitingStatus(message), message.updated_at, message.id, consumer,
+    ).run();
+    if (await isExternalStopped(db, message.channel, '')) {
+      await restoreMessage();
+      continue;
+    }
     if (!await messageAuthorized(db, message, now,scoped)) {
       const denied = authorizationFailure(message);
       await suppressMessage(db, message, consumer, now, denied.error, denied.reason);
       suppressed += 1;
+      continue;
+    }
+    if (await isExternalStopped(db, message.channel, '')) {
+      await restoreMessage();
       continue;
     }
     try {
@@ -1323,10 +1355,12 @@ export async function processDeliveryMessages(db: Db, options: DeliveryCycleOpti
         targetId: message.target_id,
         ...custom.detail,
       };
-      if (await commitDelivered(db, message, consumer, now, detail,scoped)) {
+      const saved = await commitDelivered(db, message, consumer, now, detail,scoped);
+      if (saved === 'delivered') {
         delivered += 1;
         continue;
       }
+      if (saved === 'stopped') continue;
       // The final authorization and lease guard rejected the write. Record a
       // suppression only while this consumer still owns an unexpired lease;
       // otherwise leave the message to the consumer that took it over.

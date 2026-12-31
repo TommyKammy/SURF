@@ -14,6 +14,8 @@ const SNAPSHOT_TARGET_LIMIT = 200;
 const activeRoles = ['agent', 'admin', 'requester'];
 
 let uiPromise;
+let externalModule = null;
+let externalCleanup = null;
 let unbind = null;
 let currentOverview = null;
 let currentReviewId = null;
@@ -153,10 +155,12 @@ function canonicalizeReviewUrl(params, id) {
   return canonical;
 }
 
-function pageLinks({ audit = true } = {}) {
+function pageLinks({ audit = true, view = 'governance' } = {}) {
+  const externalLabel = document.documentElement.lang === 'en' ? 'External integrations' : '外部との連携';
   return `<nav class="tabs" aria-label="${e(t('監査画面の表示'))}">
-    <a href="#governance" aria-current="page">${e(t('権限棚卸し'))}</a>
-    ${audit ? `<a href="#audit">${e(t('監査ログ'))}</a>` : ''}
+    <a href="#governance"${view === 'governance' ? ' aria-current="page"' : ''}>${e(t('権限棚卸し'))}</a>
+    ${audit ? `<a href="#audit"${view === 'audit' ? ' aria-current="page"' : ''}>${e(t('監査ログ'))}</a>` : ''}
+    ${audit ? `<a href="#governance?view=external"${view === 'external' ? ' aria-current="page"' : ''}>${e(externalLabel)}</a>` : ''}
   </nav>`;
 }
 
@@ -207,6 +211,16 @@ export async function render() {
   await loadTranslationPart('governance');
   const ui = await governanceUi();
   if (!canManageGovernance()) return renderSupervisor(params, signal, ui);
+  if (params.get('view') === 'external') {
+    currentReviewId = null;
+    currentDetail = null;
+    closeDetail(false);
+    externalModule = await import('../views/external-stops.js');
+    const body = await externalModule.render();
+    if (signal.aborted) return null;
+    return pageLinks({ view: 'external' }) + body;
+  }
+  externalModule = null;
   const overview = await api('governance', { signal });
   if (signal.aborted) return null;
   const [retention, restore] = await Promise.all([
@@ -424,6 +438,10 @@ export async function mount() {
   };
   localizeOperations(document.querySelector('#main'));
   localizeOperations(document.querySelector('#item-detail'));
+  if (externalModule && state.params.get('view') === 'external') {
+    externalCleanup?.();
+    externalCleanup = externalModule.mount(document.querySelector('#main'));
+  }
   if (currentReviewId) {
     clearFocusMemory();
   } else {
@@ -435,6 +453,9 @@ export async function mount() {
 export function dispose() {
   unbind?.();
   unbind = null;
+  externalCleanup?.();
+  externalCleanup = null;
+  externalModule = null;
   const page = (location.hash.slice(1).split('?')[0] || 'home').split('/')[0];
   if (page !== 'governance') clearFocusMemory();
   currentReviewId = null;
@@ -471,5 +492,5 @@ export function submitForm(form, values) {
 }
 
 export const governanceRoute = Object.freeze({
-  hashes: ['#governance', '#governance?review=', '#governance?id='],
+  hashes: ['#governance', '#governance?review=', '#governance?id=', '#governance?view=external'],
 });

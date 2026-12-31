@@ -1194,7 +1194,7 @@ test('operations writes never add free-text keys (static)', async () => {
     routeDigest routeVersion routingSource rows rules runs scope seatId seats sequence serialChanged sha sha256
     shiftDays skipped slaProfile snapshotHash source sourceId sourceNumber sourceTicketId sources stage
     stagingKey standInId start started startedAt startsAt state status step stepIndex stepKey steps
-    subjectCount subjectId suggestionId summaryHash supervisorId tagChanged tagsChanged targetId
+    subjectCount subjectId suggestionId summaryHash supervisorId tagChanged tagsChanged target targetId
     targetNumber targetType tasks ticketId ticketNumber titleChanged to total transition type unchanged
     unknownAssignee unknownGroup update updateId updated urgency userId verdict version viewer visibility
     warnings withheld workTicketId workflowDigest workflowRevision workflowState yearEndClosure

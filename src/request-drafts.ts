@@ -7,6 +7,7 @@ import { caseQuery, externalReference, ingressKeys, permits, type Grant } from '
 import { selection, project } from './external-cases.js';
 import { conflict, forbidden, HttpError, integer, invalid, json, jsonInput, missing, uuid } from './http.js';
 import { requestHash, type Value } from './store.js';
+import { assertReturnAllowed, refuseIfStopped, returnAllowedSql, returnState } from './external-stops.js';
 import { normalizeCatalogSubmission, type CatalogFormField } from './catalog-publication.js';
 import { runtimeFormView } from './workflow-runtime.js';
 import { supportsDraft } from './draft-submission.js';
@@ -32,10 +33,15 @@ async function catalog(db:D1DatabaseSession,company:Company,grant:Grant,policy:D
     ON i.item_id=v.item_id AND i.current_revision=v.revision WHERE i.item_id=?`).bind(policy.itemId).first<Revision>();
   if (!row || !row.form_json || !grant.groups.includes(row.fulfillment_group_id)) missing();
   const fields=projection((await runtimeFormView(row)).form_fields,policy);
-  const saved=await db.prepare(`${receipt} SELECT ?,?,'catalog',NULL,'OK',? FROM catalog_items i
-    JOIN support_groups g ON g.id=? AND g.active=1 WHERE i.item_id=? AND i.current_revision=? AND ${live}`)
-    .bind(correlation,grant.client,grant.purpose,row.fulfillment_group_id,policy.itemId,row.revision,company.id,company.run,grant.expiresAt).run();
-  if (saved.meta.changes!==1) missing();
+  const allowed=returnAllowedSql('case',grant.client);
+  const [saved,stopState]=await db.batch([db.prepare(`${receipt} SELECT ?,?,'catalog',NULL,'OK',? FROM catalog_items i
+    JOIN support_groups g ON g.id=? AND g.active=1 WHERE i.item_id=? AND i.current_revision=? AND ${live} AND ${allowed.sql}`)
+    .bind(correlation,grant.client,grant.purpose,row.fulfillment_group_id,policy.itemId,row.revision,company.id,company.run,grant.expiresAt,...allowed.args),
+    returnState(db,'case',grant.client)]);
+  if (saved.meta.changes!==1) {
+    refuseIfStopped(stopState);
+    missing();
+  }
   return json({schemaVersion:1,correlationId:correlation,itemId:policy.itemId,revision:row.revision,fields});
 }
 
@@ -59,6 +65,7 @@ async function create(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
     recipient.ref,recipient.userId,recipient.department,answers]);
   const id=crypto.randomUUID();
   const current=[company.id,company.run,grant.expiresAt];
+  const allowed=returnAllowedSql('case',grant.client);
   const batch=await db.batch<Record<string,Value>>([
     db.prepare(`INSERT INTO surf_request_drafts
       (id,source,client_id,external_ref,correlation_id,initial_hash,item_id,revision,group_id,recipient_ref,
@@ -66,7 +73,7 @@ async function create(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
       SELECT ?,?,?,?,?,?,i.item_id,i.current_revision,g.id,?,u.id,u.authz_version,u.department,?,${now},${clock}+86400000,${now}
       FROM catalog_items i JOIN support_groups g ON g.id=? AND g.active=1
       JOIN users u ON u.id=? AND u.active=1 AND u.role='requester' AND u.department=?
-      WHERE i.item_id=? AND i.current_revision=? AND ?=1 AND ${live}
+      WHERE i.item_id=? AND i.current_revision=? AND ?=1 AND ${allowed.sql} AND ${live}
         AND NOT EXISTS (SELECT 1 FROM surf_draft_operations WHERE client_id=? AND operation_id=?)
         AND NOT EXISTS (SELECT 1 FROM surf_proposal_operations WHERE client_id=? AND operation_id=?)
         AND NOT EXISTS (SELECT 1 FROM surf_incident_proposals WHERE source=? AND external_ref=?)
@@ -74,27 +81,30 @@ async function create(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
       ON CONFLICT(source,external_ref) DO NOTHING`)
       .bind(id,source,client,ref,correlation,hash,recipient.ref,JSON.stringify(Object.keys(answers)),
         row.fulfillment_group_id,recipient.userId,recipient.department,policy.itemId,revision,Number(policy.mode==='open'),
-        ...current,client,key,client,key,source,ref,source,ref),
+        ...allowed.args,...current,client,key,client,key,source,ref,source,ref),
     db.prepare('INSERT INTO surf_draft_payloads SELECT id,? FROM surf_request_drafts WHERE id=?')
       .bind(JSON.stringify(answers),id),
     db.prepare(`INSERT INTO surf_draft_operations
       SELECT ?,?,d.id FROM surf_request_drafts d JOIN support_groups g ON g.id=d.group_id AND g.active=1
       WHERE d.source=? AND d.external_ref=? AND d.initial_hash=? AND (d.id=? OR (${live}))
         AND NOT EXISTS (SELECT 1 FROM surf_proposal_operations WHERE client_id=? AND operation_id=?)
-      ON CONFLICT(client_id,operation_id) DO NOTHING`).bind(client,key,source,ref,hash,id,...current,client,key),
+        AND ${allowed.sql}
+      ON CONFLICT(client_id,operation_id) DO NOTHING`).bind(client,key,source,ref,hash,id,...current,client,key,...allowed.args),
     db.prepare(`${receipt} SELECT ?,?,'create',d.id,CASE WHEN d.id=? THEN 'NEW' ELSE 'REPLAY' END,?
       FROM surf_draft_operations o JOIN surf_request_drafts d ON d.id=o.draft_id
       JOIN support_groups g ON g.id=d.group_id AND g.active=1
       WHERE o.client_id=? AND o.operation_id=? AND d.initial_hash=? AND (d.id=? OR (${live}))
-      RETURNING draft_id,result`).bind(correlation,client,id,grant.purpose,client,key,hash,id,...current),
+        AND ${allowed.sql} RETURNING draft_id,result`).bind(correlation,client,id,grant.purpose,client,key,hash,id,...current,...allowed.args),
     db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
       SELECT ?, 'draft', a.draft_id, unixepoch() FROM surf_draft_access a
       WHERE a.correlation_id=? AND a.operation='create'
-        AND a.result IN ('NEW','REPLAY') AND a.draft_id IS NOT NULL`)
-      .bind(correlation,correlation),
+        AND a.result IN ('NEW','REPLAY') AND a.draft_id IS NOT NULL AND ${allowed.sql}`)
+      .bind(correlation,correlation,...allowed.args),
+    returnState(db,'case',grant.client),
   ]);
   const log=batch[3].results[0];
   if (!log) {
+    refuseIfStopped(batch.at(-1));
     if (policy.mode==='paused') {
       if (!await reserved(db,client,key,source,ref)) throw new HttpError(503,'INTAKE_PAUSED','新規受付を停止しています。');
     }
@@ -111,6 +121,7 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
     AND d.group_id IN (SELECT id FROM support_groups WHERE active=1 AND id IN (SELECT value FROM json_each(?)))
     AND ${live}`;
   const args=[grant.client,grant.source,policy.itemId,value,JSON.stringify(grant.groups),company.id,company.run,grant.expiresAt];
+  const allowed=returnAllowedSql('case',grant.client);
   // Require this draft's exact link without changing the coverage that
   // the administrator approved for the client after a transfer.
   const draft=await db.prepare(`SELECT request_id,external_ref FROM surf_request_drafts d WHERE ${where}`)
@@ -123,12 +134,12 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
     db.prepare(`SELECT d.id,d.version,d.request_id,d.updated_at,
       CASE WHEN d.state='draft' AND d.expires_at<=${clock} THEN 'expired' ELSE d.state END status
       FROM surf_request_drafts d WHERE ${where}`).bind(...args),
-    db.prepare(`${receipt} SELECT ?,?,'read',d.id,'OK',? FROM surf_request_drafts d WHERE ${where}`)
-      .bind(correlation,grant.client,grant.purpose,...args),
+    db.prepare(`${receipt} SELECT ?,?,'read',d.id,'OK',? FROM surf_request_drafts d WHERE ${where} AND ${allowed.sql}`)
+      .bind(correlation,grant.client,grant.purpose,...args,...allowed.args),
     db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
       SELECT ?, 'draft', a.draft_id, unixepoch() FROM surf_draft_access a
-      WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK' AND a.draft_id IS NOT NULL`)
-      .bind(correlation,correlation),
+      WHERE a.correlation_id=? AND a.operation='read' AND a.result='OK' AND a.draft_id IS NOT NULL AND ${allowed.sql}`)
+      .bind(correlation,correlation,...allowed.args),
   ];
   let matchIndex: number | null = null;
   let requestTargetIndex: number | null = null;
@@ -144,17 +155,22 @@ async function lookup(db:D1DatabaseSession,company:Company,grant:Grant,policy:Dr
         AND d.request_id=?
         AND EXISTS (
           SELECT 1 FROM json_each((${match.sql})) j WHERE json_extract(j.value,'$.id')=?
-        )`)
-      .bind(correlation,target,correlation,target,...match.args,target));
+        )
+        AND ${allowed.sql}`)
+      .bind(correlation,target,correlation,target,...match.args,target,...allowed.args));
     ticketIndex=statements.length;
     statements.push(db.prepare(`SELECT t.status,t.version,t.updated_at FROM catalog_requests r JOIN tickets t ON t.id=r.ticket_id WHERE r.id=?`).bind(target));
   }
+  statements.push(returnState(db,'case',grant.client));
   const results=await db.batch(statements);
   type DraftLookupRow = { id:string; status:string; version:number; updated_at:string; request_id:string|null };
   const row=results[0].results[0] as DraftLookupRow | undefined;
   if (!row) {
     await emptyLookup(db,company,grant,correlation,receipt,id);
-  } else if (results[1].meta.changes!==1) conflict();
+  } else if (results[1].meta.changes!==1) {
+    refuseIfStopped(results.at(-1));
+    conflict();
+  }
   const visible=requestTargetIndex!==null && results[requestTargetIndex].meta.changes===1;
   const snapshotRow=visible && matchIndex!==null
     ? results[matchIndex].results[0] as {snapshot?:unknown} | undefined : undefined;
@@ -182,6 +198,7 @@ export async function externalDrafts(db:D1DatabaseSession,company:Company,reques
   const {grant}=client;
   try {
     await admitCase(db,company,grant,client.perMinute,correlation);
+    await assertReturnAllowed(db,'case',grant.client);
     const policy=company.requestDrafts?.find(p=>p.client===grant.client);
     if (!policy || !permits(grant,scope,company.id,null,Date.now())) forbidden();
     const url=new URL(request.url);

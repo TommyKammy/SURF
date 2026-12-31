@@ -10,6 +10,7 @@ import { caseQuery, caseView, permits, type Case, type Grant, type Kind } from '
 import { checkEntrypointInput } from './entrypoint-input.js';
 import { findEntrypoint } from './entrypoints.js';
 import { conflict, forbidden, HttpError, invalid, json, missing, uuid } from './http.js';
+import { assertReturnAllowed, refuseIfStopped, returnAllowedSql, returnState } from './external-stops.js';
 
 type Query = ReturnType<typeof caseQuery>;
 type Position = { updatedAt:string; id:string; until:number };
@@ -174,6 +175,7 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
   let viewer:BoundViewer|null=null;
   try {
     await admitCase(db,company,grant,perMinute,correlation);
+    await assertReturnAllowed(db,'case',grant.client);
     viewer=await boundViewer(db,company,grant,request.headers);
     if (request.method!=='GET' || !permits(grant,kind==='incident'?'incident.read':'request.read',
       company.id,viewer,Date.now())) forbidden();
@@ -203,18 +205,24 @@ export async function externalCases(db:D1DatabaseSession, company:Company, reque
     // the very statement that authorizes release. No snapshot goes into logs.
     const deadline = Math.min(grant.expiresAt, viewer?.expiresAt ?? grant.expiresAt,
       after?.until ?? grant.expiresAt);
-    const [accepted] = await db.batch([
+    const allowed = returnAllowedSql('case',grant.client);
+    const [accepted,,stopState] = await db.batch([
       db.prepare(`${readAudit} SELECT ?,?,?,?,?,?,'OK',?,unixepoch(),?
-        WHERE ${activeRun} AND ${clock}<? ${viewer?'AND EXISTS ('+validViewer+')':''} AND (${sql})=?`)
-        .bind(...receipt,viewer?.userId ?? null,items.length,grant.purpose,...run,deadline,
+        WHERE ${activeRun} AND ${allowed.sql} AND ${clock}<? ${viewer?'AND EXISTS ('+validViewer+')':''} AND (${sql})=?`)
+        .bind(...receipt,viewer?.userId ?? null,items.length,grant.purpose,...run,...allowed.args,deadline,
           ...(viewer?[viewer.client,viewer.userId,viewer.hash]:[]),...args,snapshot),
       // Same transaction: IDs exist only together with their admitted read.
       db.prepare(`INSERT INTO surf_external_targets(correlation_id,kind,target_id,occurred_at)
         SELECT ?,?,value,unixepoch() FROM json_each(?)
-        WHERE EXISTS (SELECT 1 FROM surf_case_reads WHERE correlation_id=? AND result='OK')`)
-        .bind(correlation,kind,JSON.stringify(items.map(item=>item.id)),correlation),
+        WHERE EXISTS (SELECT 1 FROM surf_case_reads WHERE correlation_id=? AND result='OK')
+          AND ${allowed.sql}`)
+        .bind(correlation,kind,JSON.stringify(items.map(item=>item.id)),correlation,...allowed.args),
+      returnState(db,'case',grant.client),
     ]);
-    if (accepted.meta.changes!==1) conflict();
+    if (accepted.meta.changes!==1) {
+      refuseIfStopped(stopState);
+      conflict();
+    }
     const envelope = {schemaVersion:1,correlationId:correlation,
       ...(viewer?{delegated:true,retrievedAt:new Date().toISOString()}: {})};
     return json(id ? {...envelope,...items[0]} : {...envelope,items,nextCursor});

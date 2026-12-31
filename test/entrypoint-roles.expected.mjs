@@ -631,6 +631,8 @@ export const EXPECTED = Object.freeze({
   'GET /api/v1/governance/restore': ADMIN_AUDITOR_200,
   'POST /api/v1/governance/restore/verify': ADMIN_201,
   'GET /api/v1/governance/external-returns': ADMIN_AUDITOR_200,
+  'GET /api/v1/governance/external-stops': ADMIN_AUDITOR_200,
+  'PUT /api/v1/governance/external-stops': ADMIN_200,
   'GET /api/v1/restore-reports': ADMIN_200,
   'GET /api/v1/restore-reports/{uuid}': ADMIN_200,
   'GET /api/v1/catalog-designer': ADMIN_200,

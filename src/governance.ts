@@ -28,6 +28,9 @@ import {
   createBusinessCalendar, createSlaPolicies, evaluateSla, SlaConfigError,
   type BusinessCalendar, type SlaPolicyTable,
 } from './sla-calendar.js';
+import {
+  EXTERNAL_STOP_KINDS, FLAT_EXTERNAL_STOP_KINDS, insertExternalStopSql, type ExternalStopKind,
+} from './external-stops.js';
 
 type Row = Record<string, unknown>;
 
@@ -1640,6 +1643,183 @@ async function externalReturns(ctx: Context, url: URL) {
     next: last ? `${last.occurred_at}_${last.correlation_id}` : null });
 }
 
+function stopConfigured(ctx: Context, kind: string, target: string) {
+  if (kind === 'return') return Boolean(ctx.company);
+  if (kind === 'case') return Boolean(ctx.company?.caseClients?.some((client) => client.grant.client === target));
+  if (kind === 'summary') return Boolean(ctx.company?.clients?.some((client) => client.id === target));
+  return (FLAT_EXTERNAL_STOP_KINDS as readonly string[]).includes(kind) && target === '';
+}
+
+function stopItem(row: Row | undefined, kind: string, target: string, configured: boolean) {
+  return {
+    kind,
+    target,
+    configured,
+    stopped: Number(row?.stopped ?? 0) === 1,
+    version: Number(row?.version ?? 0),
+    changedAt: row?.created_at ?? null,
+    changedBy: row?.actor_name ?? row?.actor_id ?? null,
+  };
+}
+
+async function latestStopRows(ctx: Context, access: { logFrom: string | null; logTo: string | null }) {
+  // One transaction, so the state and the history never disagree.
+  const [current, changes] = await ctx.db.batch<Row>([
+    statement(ctx, `SELECT s.version,s.kind,s.target,s.stopped,s.created_at,
+        o.actor_id,u.name AS actor_name
+      FROM external_stops s
+      LEFT JOIN operations o ON o.event_id = s.event_id
+      LEFT JOIN users u ON u.id = o.actor_id
+      WHERE s.version = (SELECT max(x.version) FROM external_stops x
+        WHERE x.kind = s.kind AND x.target = s.target)
+      ORDER BY s.kind,s.target`),
+    statement(ctx, `SELECT s.version,s.kind,s.target,s.stopped,s.created_at,
+        o.actor_id,u.name AS actor_name
+      FROM external_stops s
+      LEFT JOIN operations o ON o.event_id = s.event_id
+      LEFT JOIN users u ON u.id = o.actor_id
+      WHERE (? IS NULL OR s.created_at >= ?) AND (? IS NULL OR s.created_at <= ?)
+      ORDER BY s.version DESC LIMIT 50`,
+    access.logFrom, access.logFrom, access.logTo, access.logTo),
+  ]);
+  const latest = current.results;
+  const history = changes.results;
+  // The current state stays readable. Who changed it and when follow the
+  // auditor's log range.
+  for (const row of latest) {
+    const at = String(row.created_at);
+    if ((access.logFrom !== null && at < access.logFrom) || (access.logTo !== null && at > access.logTo)) {
+      row.created_at = row.actor_id = row.actor_name = null;
+    }
+  }
+  return { latest, history };
+}
+
+async function externalStopsRead(ctx: Context) {
+  const access = await readContext(ctx);
+  const { latest, history } = await latestStopRows(ctx, access);
+  // The grant that allowed this read has to be in force still after it.
+  if ((await readContext(ctx)).grant?.id !== access.grant?.id) forbidden();
+  const byKey = new Map<string, Row>();
+  for (const row of latest) byKey.set(`${String(row.kind)}\0${String(row.target)}`, row);
+  const descriptors: Array<{ kind: ExternalStopKind; target: string; configured: boolean }> = [];
+  if (ctx.company) {
+    descriptors.push({ kind: 'return', target: '', configured: true });
+    const caseIds = [...new Set((ctx.company.caseClients ?? []).map((client) => client.grant.client))].sort();
+    for (const target of caseIds) descriptors.push({ kind: 'case', target, configured: true });
+    const summaryIds = [...new Set((ctx.company.clients ?? []).map((client) => client.id))].sort();
+    for (const target of summaryIds) descriptors.push({ kind: 'summary', target, configured: true });
+  }
+  for (const kind of ['identity', 'email', 'slack', 'teams'] as const) {
+    descriptors.push({ kind, target: '', configured: true });
+  }
+  if (ctx.company) {
+    const known = new Set(descriptors.map((item) => `${item.kind}\0${item.target}`));
+    for (const row of latest) {
+      const kind = String(row.kind);
+      const target = String(row.target);
+      if ((kind === 'case' || kind === 'summary') && Number(row.stopped) === 1
+        && !known.has(`${kind}\0${target}`)) {
+        descriptors.push({ kind: kind as ExternalStopKind, target, configured: false });
+      }
+    }
+  }
+  const items = descriptors.map(({ kind, target, configured }) =>
+    stopItem(byKey.get(`${kind}\0${target}`), kind, target, configured));
+  await recordRead(ctx, access, 'governance.external-stops.read', 'external_stops', null,
+    access.logFrom, access.logTo, { items: items.length });
+  return json({
+    items,
+    history: history.map((row) => ({
+      version: Number(row.version),
+      at: row.created_at,
+      by: row.actor_name ?? row.actor_id ?? null,
+      kind: row.kind,
+      target: row.target,
+      stopped: Number(row.stopped) === 1,
+      action: Number(row.stopped) === 1 ? 'stop' : 'resume',
+    })),
+    can_edit: !access.readOnly && access.admin,
+    read_only: access.readOnly,
+  });
+}
+
+async function externalStopSet(ctx: Context) {
+  await adminWriteContext(ctx);
+  const body = await jsonInput(ctx.request, ['version', 'kind', 'target', 'stopped']);
+  const version = integer(body.version, 0, 2147483647);
+  const kind = choice(body.kind, EXTERNAL_STOP_KINDS);
+  if (typeof body.stopped !== 'boolean') invalid('停止状態を指定してください。');
+  let target: string;
+  if ((FLAT_EXTERNAL_STOP_KINDS as readonly string[]).includes(kind)) {
+    if (body.target !== '') invalid('利用先を確認してください。');
+    target = '';
+  } else {
+    target = field(body.target, '利用先', 80);
+  }
+  if (kind === 'return' && !ctx.company) invalid('利用先を確認してください。');
+  if ((kind === 'case' || kind === 'summary') && !stopConfigured(ctx, kind, target)) {
+    const known = await statement(ctx, `SELECT 1 FROM external_stops
+      WHERE kind = ? AND target = ? LIMIT 1`, kind, target).first();
+    if (!known) invalid('利用先を確認してください。');
+  }
+  const stopped = body.stopped;
+  const action = stopped ? 'external.stop' : 'external.resume';
+  const input = [version, kind, target, stopped];
+  const prior = await replayed(ctx, action, input);
+  if (prior) {
+    const receipt = await statement(ctx, `SELECT o.event_id,o.occurred_at,u.name AS actor_name
+      FROM operations o LEFT JOIN users u ON u.id = o.actor_id
+      WHERE o.actor_id = ? AND o.operation_id = ?`, ctx.actor.id, prior.operationId).first<Row>();
+    const row = receipt?.event_id ? await statement(ctx, `SELECT version,kind,target,stopped,created_at
+      FROM external_stops WHERE event_id = ?`, String(receipt.event_id)).first<Row>() : undefined;
+    const configured = stopConfigured(ctx, kind, target);
+    return json({
+      ...prior,
+      event_id: receipt?.event_id ?? null,
+      audit_link: auditLink(receipt?.event_id ? String(receipt.event_id) : null),
+      item: stopItem(row ? { ...row, actor_name: receipt?.actor_name } : undefined, kind, target, configured),
+    });
+  }
+  const result = await commit(ctx, {
+    action,
+    target: kind + (target ? ':' + target : ''),
+    input,
+    gate: `SELECT 1 FROM users viewer
+      WHERE viewer.id = ? AND viewer.role = 'admin' AND viewer.active = 1
+        AND NOT EXISTS (SELECT 1 FROM governance_auditor_grants g
+          LEFT JOIN governance_auditor_revocations r ON r.grant_id = g.id
+          WHERE g.id = (SELECT x.id FROM governance_auditor_grants x WHERE x.user_id = viewer.id
+              ORDER BY x.granted_at DESC,x.id DESC LIMIT 1)
+            AND r.grant_id IS NULL AND g.expires_at > ?)
+        AND COALESCE((SELECT s.version FROM external_stops s
+          WHERE s.kind = ? AND s.target = ? ORDER BY s.version DESC LIMIT 1),0) = ?
+        AND COALESCE((SELECT s.stopped FROM external_stops s
+          WHERE s.kind = ? AND s.target = ? ORDER BY s.version DESC LIMIT 1),0) <> ?`,
+    gateArgs: [ctx.actor.id, new Date().toISOString(), kind, target, version, kind, target, stopped ? 1 : 0],
+    detail: `json_object('kind',?,'target',?)`,
+    detailArgs: [kind, target],
+    write: (event, now) => [statement(ctx, insertExternalStopSql(),
+      kind, target, stopped ? 1 : 0, event, now, event)],
+  }).catch(async (error: unknown) => {
+    // Refused because the administrator became a read-only auditor meanwhile.
+    await auditorReadOnlyGate(ctx);
+    throw error;
+  });
+  const receipt = await statement(ctx, `SELECT o.event_id,o.occurred_at,u.name AS actor_name
+    FROM operations o LEFT JOIN users u ON u.id = o.actor_id
+    WHERE o.actor_id = ? AND o.operation_id = ?`, ctx.actor.id, result.operationId).first<Row>();
+  const row = receipt?.event_id ? await statement(ctx, `SELECT version,kind,target,stopped,created_at
+    FROM external_stops WHERE event_id = ?`, String(receipt.event_id)).first<Row>() : undefined;
+  return json({
+    ...result,
+    event_id: receipt?.event_id ?? null,
+    audit_link: auditLink(receipt?.event_id ? String(receipt.event_id) : null),
+    item: stopItem(row ? { ...row, actor_name: receipt?.actor_name } : undefined,
+      kind, target, stopConfigured(ctx, kind, target)),
+  });
+}
+
 export function governanceRoute(
   ctx: Context, url: URL,
 ): Response | Promise<Response> | undefined {
@@ -1694,6 +1874,11 @@ export function governanceRoute(
   if (collection === 'external-returns' && parts.length === 1 && method === 'GET') {
     return externalReturns(ctx, url);
   }
+  if (collection === 'external-stops' && parts.length === 1) {
+    if (method === 'GET') return externalStopsRead(ctx);
+    if (method === 'PUT') return externalStopSet(ctx);
+    return undefined;
+  }
   return undefined;
 }
 
@@ -1712,4 +1897,5 @@ export const governanceApiRoutes = Object.freeze([
   'GET /api/v1/governance/restore',
   'POST /api/v1/governance/restore/verify',
   'GET /api/v1/governance/external-returns',
+  'GET/PUT /api/v1/governance/external-stops',
 ]);

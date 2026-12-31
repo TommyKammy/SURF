@@ -222,6 +222,8 @@ export default {
   '外部AI': 'External AI',
   '外部AIの承認': 'External AI approval',
   '外部AIの承認の取消': 'External AI approval revoked',
+  '外部連携の停止': 'External integration stopped',
+  '外部連携の再開': 'External integration resumed',
 
   // External returns investigation
   '利用者本人への状況の案内': 'Status updates for the user',

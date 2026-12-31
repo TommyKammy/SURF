@@ -61,8 +61,8 @@ function requestFor(entry, path, init = {}) {
 test('entrypoints declare audited query/body names and exclusion reasons', () => {
   const audited = ENTRYPOINTS.filter((entry) => !EXCLUDED_AUTH.has(entry.auth));
   const excluded = ENTRYPOINTS.filter((entry) => EXCLUDED_AUTH.has(entry.auth));
-  assert.equal(ENTRYPOINTS.length, 421);
-  assert.equal(audited.length, 393);
+  assert.equal(ENTRYPOINTS.length, 423);
+  assert.equal(audited.length, 395);
   for (const entry of audited) {
     assert.ok(Array.isArray(entry.query), `${entry.method} ${entry.path} query`);
     assert.ok(Array.isArray(entry.body) || entry.body === 'bytes', `${entry.method} ${entry.path} body`);

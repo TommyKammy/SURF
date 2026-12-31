@@ -454,6 +454,14 @@ test('knowledge, asset, settings, draft, user, audit and record roots use record
     .bind(901, 'normal', null, at(-2 * DAY)).run();
   await db.prepare("INSERT INTO assist_modes(version,mode,event_id,created_at) VALUES (?,?,?,?)")
     .bind(902, 'normal', null, CUTOFF).run();
+  // A later change of another item does not end an earlier one.
+  for (const [version, kind, stopped] of [[9001, 'email', 1], [9002, 'slack', 1], [9003, 'slack', 0]]) {
+    await db.prepare(`INSERT INTO operations(event_id,actor_id,operation_id,action,target_id,request_hash,
+      detail,correlation_id,occurred_at) VALUES (?,'admin',?,'external.stop',?,'h','{}',?,?)`)
+      .bind(tag + version, tag + version, kind, tag + version, CUTOFF).run();
+    await db.prepare(`INSERT INTO external_stops(version,kind,target,stopped,event_id,created_at)
+      VALUES (?,?,'',?,?,?)`).bind(version, kind, stopped, tag + version, CUTOFF).run();
+  }
   const templateId = tag + 'template';
   await db.prepare(`INSERT INTO reply_templates
     (id,scope,owner_id,group_id,title,body,active,created_by,created_at,updated_by,updated_at)
@@ -469,6 +477,7 @@ test('knowledge, asset, settings, draft, user, audit and record roots use record
   const settingsIds = new Set((await mod.expiredRoots(db, 'settings', CUTOFF)).map((row) => row.id));
   assert.ok(settingsIds.has('901'));
   assert.equal(settingsIds.has('902'), false);
+  assert.deepEqual(['9001', '9002', '9003'].filter((id) => settingsIds.has(id)), ['9002']);
   assert.ok(settingsIds.has(templateId));
   assert.ok(settingsIds.has(labelId));
 

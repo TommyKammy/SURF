@@ -256,6 +256,8 @@ test('stdio distinguishes unavailable, unknown and timeout, refuses redirects an
     calls.push(req.url);
     if (mode==='timeout') return;
     if (mode==='redirect') return res.writeHead(302,{location:'/private'}).end();
+    if (mode==='stopped') return res.writeHead(403,{'content-type':'application/json'})
+      .end(JSON.stringify({code:'EXTERNAL_STOPPED',correlationId:randomUUID()}));
     const response={schemaVersion:1,delegated:true,correlationId:randomUUID(),retrievedAt:new Date().toISOString(),
       id,kind:'incident',status:'working',version:2,updatedAt:new Date().toISOString(),note:'nonpublic'};
     if (mode==='wrong') response.id=randomUUID();
@@ -278,7 +280,13 @@ test('stdio distinguishes unavailable, unknown and timeout, refuses redirects an
     mode=state;
     error(await call('get_incident',{id}),code);
   }
-  assert.deepEqual(calls,Array(8).fill('/api/v1/external/incidents/'+id));
+  mode='stopped';
+  const stopped=await call('get_incident',{id});
+  assert.equal(stopped.isError,true);
+  assert.equal(stopped.structuredContent,undefined);
+  assert.equal(stopped.content[0].text,'管理者が外部への返却を止めています。');
+  assert.equal(logRows(logs()).at(-1).result,'EXTERNAL_STOPPED');
+  assert.deepEqual(calls,Array(9).fill('/api/v1/external/incidents/'+id));
   assert.doesNotMatch(logs(),/nonpublic|surf_view|surf_ext/);
 });
 
