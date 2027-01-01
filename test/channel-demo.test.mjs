@@ -214,6 +214,17 @@ test('Teams case selection does not reopen resolved incidents or carry a reply a
   assert.equal(await s.db.prepare('SELECT count(*) n FROM surf_channel_messages').first('n'),0);
 });
 
+test('Teams continuation is refused, even as a retry, after the incident is merged into another one',async t=>{
+  const s=await setup(t);
+  const {ticket}=await ok(await s.create(issue));
+  const {ticket:survivor}=await ok(await s.create({...issue,title:'まとめ先'}));
+  const input=reply('teams','continue','case:'+ticket.id+':'+ticket.version);
+  await ok(await s.respond(input));
+  await s.db.prepare('UPDATE tickets SET merged_into_id=? WHERE id=?').bind(survivor.id,ticket.id).run();
+  assert.equal((await s.respond(input)).status,404);
+  assert.equal(await s.db.prepare('SELECT count(*) n FROM replies WHERE ticket_id=?').bind(ticket.id).first('n'),1);
+});
+
 test('Teams case ranking prefers an explicit number and never infers a match for another number',async()=>{
   const {teamsMatches}=await import('../public/views/teams-cases.js');
   const rows=[{number:2,title:'VPN 接続不可'},{number:10,title:'VPN 接続時のエラー'}];

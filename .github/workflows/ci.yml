@@ -40,6 +40,8 @@ jobs:
         run: npm run build
       - name: Run repository checks
         run: npm run check
+      - name: Check that every guard has a recorded result
+        run: npm run check:guards -- --check
       - name: Run static syntax, migration, vendor and test-classification checks
         run: npm run ci:verify
 
