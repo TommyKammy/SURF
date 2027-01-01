@@ -7,8 +7,9 @@
 `SURF_COMPANY_ID` と `SURF_OIDC`（JSON 文字列）を両方指定する。`SURF_OIDC` は起動時に `companyOptions()` で検証され、不正ならプロセスが起動しない。`SURF_OIDC` だけを指定して `SURF_COMPANY_ID` がない場合も設定エラーになる。`SURF_OIDC` はログ・API 応答・D1 の監査記録に出力しない。
 
 ```sh
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-npm run build
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+npm run build &&
 SURF_COMPANY_ID=alpha \
 SURF_COMPANY_MODE=locked \
 SURF_PORT=8811 \
@@ -180,8 +181,9 @@ BEGIN DELETE FROM surf_oidc_sessions WHERE token=OLD.token; END;
 ### ローカル単体・結合（Docker 不要）
 
 ```sh
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-npm run build
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+npm run build &&
 node test/run-suite.mjs --files test/oidc-sso.test.mjs --concurrency=1 --forbid-skip
 ```
 
@@ -200,9 +202,10 @@ node test/run-suite.mjs --files test/oidc-sso.test.mjs --concurrency=1 --forbid-
 `ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14` をローカルの Docker コンテキストで `--pull=never` 起動し、`127.0.0.1` の空きポートだけを公開する。コンテナは `--read-only`・`--cap-drop=ALL`・`--security-opt no-new-privileges` で実行し、テスト終了時に `docker rm -f` で削除する。Docker デーモンとイメージが必要。
 
 ```sh
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-export SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-docker pull ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+export SURF_CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" &&
+docker pull ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14 &&
 npm run test:oidc-docker
 ```
 
@@ -217,7 +220,7 @@ npm run test:oidc-docker
 - ログイン後に SURF 側で利用者を `active = 0` にすると即時 401、ログアウト後も即時 401 になる。
 - `httpStatus: 503` はトークンエンドポイント障害（コールバックが 503 `OIDC_UPSTREAM_UNAVAILABLE`）と認可エンドポイント障害の両方を確認する。
 
-CI では `.github/workflows/docker-oidc.yml` が Node.js 24 でビルド後に同じテストを `--forbid-skip` で実行する。
+CI では `.github/workflows/docker-oidc.yml` が Node.js 26 でビルド後に同じテストを `--forbid-skip` で実行する。
 
 ## 実 Okta / Entra ID テストテナントへ差替えるときの確認項目
 

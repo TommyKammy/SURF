@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { checkTestClassification } from '../local/ci-verify.mjs';
 import { classifyTests, parseTapSummary, shardFiles, shardTotalInWorkflow } from './run-suite.mjs';
@@ -76,6 +76,38 @@ test('verification fails when the shards in the CI workflow do not cover a suite
   for (const [label, change] of cases) {
     assert.throws(() => checkTestClassification(workflowWith(change)), /CI (?:shards|job) for core/, label);
   }
+});
+
+test('every workflow and package.json use the Node version in .node-version', () => {
+  const version = readFileSync('.node-version', 'utf8').trim();
+  assert.match(version, /^\d+\.\d+\.\d+$/);
+  assert.equal(JSON.parse(readFileSync('package.json', 'utf8')).engines.node, `>=${version}`);
+  assert.equal(JSON.parse(readFileSync('package-lock.json', 'utf8')).packages[''].engines.node, `>=${version}`);
+  const names = readdirSync('.github/workflows');
+  for (const name of ['ci.yml', 'docker-oidc.yml', 'docker-scim.yml', 'docker-transfer.yml', 'guards.yml']) {
+    assert.ok(names.includes(name), name);
+  }
+  for (const name of names) {
+    const workflow = readFileSync(`.github/workflows/${name}`, 'utf8');
+    // Every job that runs Node sets it up from the version file.
+    const jobs = workflow.slice(workflow.indexOf('\njobs:\n')).split(/^(?=  [\w-]+:$)/m).slice(1);
+    const users = jobs.filter((job) => /\b(?:npm|npx|node) /.test(job));
+    assert.ok(users.length > 0, `${name} runs Node`);
+    for (const job of users) {
+      assert.match(job, /uses: actions\/setup-node@.*\n {8}with:\n {10}node-version-file: \.node-version\n/,
+        `${name} ${job.split('\n')[0].trim()}`);
+    }
+    assert.doesNotMatch(workflow, /\bnode-version:|\bnode:\d/, name);
+    // A workflow that runs only for some files also runs when the version changes.
+    if (/^ +paths:$/m.test(workflow)) assert.match(workflow, /^ +- '\.node-version'$/m, name);
+  }
+  // The isolated receiver is pulled and started with the same version.
+  assert.match(readFileSync('.github/workflows/docker-transfer.yml', 'utf8'),
+    /docker pull "node:\$\(cat \.node-version\)-alpine"/);
+  const receiver = readFileSync('test/summary-transfer-docker.mjs', 'utf8');
+  assert.match(receiver, /const image = `node:\$\{readFileSync\('\.node-version','utf8'\)\.trim\(\)\}-alpine`;/);
+  assert.match(receiver, /'127\.0\.0\.1::8443',image,/);
+  assert.doesNotMatch(receiver, /\bnode:\d/);
 });
 
 test('parseTapSummary extracts final counts and skipped test entries', () => {

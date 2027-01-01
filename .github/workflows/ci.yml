@@ -17,9 +17,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-env:
-  NODE_VERSION: '24'
-
 jobs:
   build-and-verify:
     name: Build & Static Verify
@@ -32,7 +29,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
@@ -60,7 +57,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - name: Install dependencies
         run: npm ci --no-audit --no-fund
@@ -84,7 +81,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - name: Locate Google Chrome
         shell: bash
@@ -114,7 +111,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - name: Locate Google Chrome
         shell: bash
@@ -133,7 +130,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: local/policy-ocr/node_modules
-          key: policy-ocr-${{ runner.os }}-node${{ env.NODE_VERSION }}-${{ hashFiles('local/policy-ocr/package-lock.json') }}
+          key: policy-ocr-${{ runner.os }}-node-${{ hashFiles('.node-version', 'local/policy-ocr/package-lock.json') }}
       - name: Install Policy OCR dependencies
         if: steps.ocr-cache.outputs.cache-hit != 'true'
         run: npm run setup:policy-ocr
@@ -153,7 +150,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          node-version-file: .node-version
           cache: npm
       - name: Locate Google Chrome
         shell: bash

@@ -90,7 +90,7 @@ before(async () => {
     bundle: true,
     platform: 'node',
     format: 'esm',
-    target: 'node24',
+    target: 'node26',
     outfile: join(bundleDir, 'bridge.mjs'),
     logLevel: 'silent',
   });

@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const startScript = join(root, 'local/start.mjs');
 
 const loaderSource = `
-export async function resolve(specifier, context, nextResolve) {
+export function resolve(specifier, context, nextResolve) {
   if (context.parentURL && context.parentURL.endsWith('/local/start.mjs')) {
     if (specifier === './runtime.mjs') {
       return { url: process.env.SURF_TEST_RUNTIME_STUB, shortCircuit: true };
@@ -62,11 +62,11 @@ export function startAccessLedgerExports() {
 const preloadSource = `
 import fs from 'node:fs';
 import childProcess from 'node:child_process';
-import { syncBuiltinESMExports, register } from 'node:module';
+import { syncBuiltinESMExports, registerHooks } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { appendFileSync } from 'node:fs';
 
-register(process.env.SURF_TEST_LOADER);
+registerHooks(await import(process.env.SURF_TEST_LOADER));
 const log = (event, detail = {}) => appendFileSync(
   process.env.SURF_TEST_EVENTS, JSON.stringify({ event, ...detail }) + '\\n');
 

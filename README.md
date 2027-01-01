@@ -14,7 +14,7 @@
 
 [別ホストへの状態集計の配送](local/summary-transfer.md)は任意の追加構成です。会社別の集計結果を相互 TLS で送ります。SURF の待受は localhost のままです。
 
-Node.js 24 LTS で実行します。依存をインストールしたあとはローカルで動作します。
+Node.js 26 LTS で実行します。使う版は `.node-version` にあり、CI と Docker の試験も同じ版を使います。手元の版は `node -v` で確かめ、違う時はその版を入れてください。セキュリティ修正が出たら、このファイルと `package.json` の `engines` を上げます。依存をインストールしたあとはローカルで動作します。
 
 ```sh
 npm ci
@@ -641,7 +641,7 @@ swift local/policy-text.swift "/path/to/standard.docx"
 
 開発用の独立したベンチマークです。合成した規程だけを一時プロファイルの Chrome で処理します。実際の規程の登録方法、承認、AI の参照範囲に変更はありません。
 
-Node.js 24 以上と Chrome を用意し、必要に応じて環境変数 `SURF_CHROME_BIN` に実行ファイルのパスを指定します。リポジトリのルートで実行します。
+Node.js 26 と Chrome を用意し、必要に応じて環境変数 `SURF_CHROME_BIN` に実行ファイルのパスを指定します。リポジトリのルートで実行します。
 
 ```sh
 npm ci --prefix local/policy-ocr --ignore-scripts --omit=optional --no-audit

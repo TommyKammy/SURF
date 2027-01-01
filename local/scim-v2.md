@@ -9,8 +9,9 @@
 ```sh
 TOKEN="$(openssl rand -hex 24)"
 DIGEST="$(printf '%s' "alpha:${TOKEN}" | shasum -a 256 | awk '{print $1}')"
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-npm run build
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+npm run build &&
 SURF_COMPANY_ID=alpha \
 SURF_COMPANY_MODE=locked \
 SURF_PORT=8811 \
@@ -167,8 +168,9 @@ CREATE TABLE surf_scim_gates (
 ### ローカル単体・結合（Docker 不要）
 
 ```sh
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-npm run build
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+npm run build &&
 node test/run-suite.mjs --files test/scim-v2.test.mjs --concurrency=1 --forbid-skip
 ```
 
@@ -187,8 +189,9 @@ node test/run-suite.mjs --files test/scim-v2.test.mjs --concurrency=1 --forbid-s
 `ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14` をローカルの Docker コンテキストで `--pull=never` 起動し、`127.0.0.1` の空きポートだけを公開する。コンテナは `--read-only`・`--cap-drop=ALL`・`--security-opt no-new-privileges`・`--add-host=host.docker.internal:host-gateway` で実行し、テスト終了時に `docker rm -f` で削除する。Docker デーモンとイメージが必要。
 
 ```sh
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-docker pull ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+docker pull ghcr.io/ssojet/mock-idp@sha256:d92068e81b94fe465953dc198080ce9005a53518a3e1637bb953349deab76f14 &&
 npm run test:scim-docker
 ```
 
@@ -200,4 +203,4 @@ npm run test:scim-docker
 - 各テナントのユーザーを実 `mock-idp` SCIM Sync で SURF に作成し、SCIM PATCH で `externalId` を OIDC の `sub`（Okta）または `oid`（Entra `oid_tid`）に連携する。続いて実 `mock-idp` の OIDC SSO にログインし、`GET /api/v1/me` が 200 になること、`mock-idp` 側でユーザーを無効化して SCIM Sync すると既存セッションが即時 401（`local_sessions` / `surf_oidc_sessions` が 0 件）になり、再ログインも 401 になることを確認する。
 - `alpha` のトークンで `bravo` の SCIM エンドポイントを叩くと 401 で拒否されること（会社間トークン隔離）を確認する。
 
-CI では `.github/workflows/docker-scim.yml` が Node.js 24 でビルド後に同じテストを `--forbid-skip` で実行する。
+CI では `.github/workflows/docker-scim.yml` が Node.js 26 でビルド後に同じテストを `--forbid-skip` で実行する。
