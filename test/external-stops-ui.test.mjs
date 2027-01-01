@@ -43,6 +43,11 @@ const stopButton = (kind, target = '') =>
 const rowState = (kind, target = '') =>
   `document.querySelector('[data-external-stop-row][data-kind="${kind}"][data-target="${target}"] [data-external-stop-state]')?.textContent`;
 
+// The result is reported first. The state and history are then read again, and
+// the pressed switch gets the focus back once every switch is available.
+const settled = (kind, target = '') =>
+  `document.activeElement === ${stopButton(kind, target)} && !document.activeElement.disabled`;
+
 test('external stops screen stops once, confirms resume, handles conflicts and shows global notes', {
   skip: !chromeAvailable,
   timeout: 120_000,
@@ -86,6 +91,7 @@ test('external stops screen stops once, confirms resume, handles conflicts and s
     await evaluate("window.__confirmCalls=0; window.confirm=()=>{window.__confirmCalls++; return false;}");
     await press(stopButton('email'));
     await until("document.querySelector('[data-external-stops-status]')?.textContent === '「メール通知」を停止しました。'");
+    await until(settled('email'));
     assert.equal(await evaluate('window.__confirmCalls'), 0);
     assert.equal(await evaluate(rowState('email')), '停止中');
     assert.equal(await evaluate("document.querySelector('[data-external-stops-status]').getAttribute('role')"), 'status');
@@ -110,6 +116,7 @@ test('external stops screen stops once, confirms resume, handles conflicts and s
     await evaluate("window.confirm=()=>{window.__confirmCalls++; return true;}");
     await press(stopButton('email'));
     await until("document.querySelector('[data-external-stops-status]')?.textContent === '「メール通知」を再開しました。'");
+    await until(settled('email'));
     assert.equal(await evaluate(rowState('email')), '動いています');
     assert.equal(await s.db.prepare(
       "SELECT stopped FROM external_stops WHERE kind='email' AND target='' ORDER BY version DESC LIMIT 1",
@@ -118,6 +125,7 @@ test('external stops screen stops once, confirms resume, handles conflicts and s
     // The global return stop marks destination rows without changing their own switch.
     await press(stopButton('return'));
     await until("document.querySelector('[data-external-stops-status]')?.textContent === '「外部への返却すべて」を停止しました。'");
+    await until(settled('return'));
     await until("!!document.querySelector('[data-kind=\"case\"][data-target=\"desk\"] [data-global-stop-note]')");
     assert.equal(await evaluate("document.querySelector('[data-kind=\"case\"][data-target=\"desk\"] [data-global-stop-note]').textContent"),
       '全体の停止により止まっています');
@@ -137,6 +145,7 @@ test('external stops screen stops once, confirms resume, handles conflicts and s
       type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
     });
     await until("document.querySelector('[data-external-stops-status]')?.textContent === '「Teams 通知」を停止しました。'");
+    await until(settled('teams'));
     assert.equal(await evaluate(rowState('teams')), '停止中');
 
     // A stale screen reloads on conflict and keeps focus on the row.
@@ -146,6 +155,7 @@ test('external stops screen stops once, confirms resume, handles conflicts and s
     assert.equal(raced.status, 200, await raced.clone().text());
     await press(stopButton('slack'));
     await until("document.querySelector('[data-external-stops-status]')?.textContent === '別の人が先に変更しました。最新の状態を読み直しました。'");
+    await until(settled('slack'));
     await until(rowState('slack') + " === '停止中'");
     assert.equal(await evaluate("document.activeElement?.dataset?.kind"), 'slack');
     assert.equal(await evaluate(stopButton('slack') + '.textContent'), '再開する');
@@ -224,6 +234,7 @@ test('external stops screen uses English copy and fits at 390px in dark mode', {
     assert.equal(await evaluate("document.documentElement.dataset.theme"), 'dark');
     await press(stopButton('return'));
     await until("document.querySelector('[data-external-stops-status]')?.textContent === 'Stopped \"All external returns\".'");
+    await until(settled('return'));
     await until("!!document.querySelector('[data-kind=\"case\"][data-target=\"desk\"] [data-global-stop-note]')");
     assert.equal(await evaluate("document.querySelector('[data-kind=\"case\"][data-target=\"desk\"] [data-global-stop-note]').textContent"),
       'Stopped by the all external returns stop');
@@ -239,6 +250,7 @@ test('external stops screen uses English copy and fits at 390px in dark mode', {
     await evaluate("window.confirm=()=>true");
     await press(stopButton('return'));
     await until("document.querySelector('[data-external-stops-status]')?.textContent === 'Resumed \"All external returns\".'");
+    await until(settled('return'));
     assert.equal(await evaluate("!!document.querySelector('[data-global-stop-note]')"), false);
     assert.equal(await evaluate("document.querySelector('[data-external-stop-history]').innerText.includes('Stop')"), true);
     assert.equal(await evaluate("document.querySelector('[data-external-stop-history]').innerText.includes('Resume')"), true);

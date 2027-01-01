@@ -1121,6 +1121,8 @@ node local/restore-access.mjs apply --data .local/restored-before-update/data --
 SURF_PERSIST="$PWD/.local/restored-before-update/data" SURF_PORT=8795 npm run dev
 ```
 
+`apply` が途中で止まった時は、同じ計画のSHA-256でやり直します。適用が済んでいれば、データは変えずに結果だけを返します。適用した計画と違う値は断ります。結果のファイル（`restore-access.json`）がない時は、データベースに残る適用の記録から作り直します。この時、対象のID（`target_ids`）は記録にないため空になります。
+
 適用すると、次のようになります。
 
 - 利用者、ログインの紐付け、グループ、所属、上長、承認の担当を控えの状態に合わせます。
