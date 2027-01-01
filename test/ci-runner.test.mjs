@@ -20,7 +20,7 @@ test('classifyTests partitions every test/*.test.mjs file into core, browser, or
 
 test('shardFiles deterministically partitions files across shards without dropping or duplicating entries', () => {
   const groups = classifyTests();
-  for (const [suite, total] of [['core', 3], ['browser', 4], ['ocr', 3]]) {
+  for (const [suite, total] of [['core', 4], ['browser', 4], ['ocr', 3]]) {
     const shards = Array.from({ length: total }, (_, idx) => shardFiles(groups[suite], idx + 1, total));
     for (const shard of shards) assert.ok(shard.length > 0, `${suite} shard empty`);
     assert.deepEqual(shards.flat().sort(), [...groups[suite]].sort());
@@ -46,7 +46,7 @@ function workflowWith({
 
 test('the CI workflow runs every shard of each suite', () => {
   const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
-  assert.equal(shardTotalInWorkflow(workflow, 'core'), 3);
+  assert.equal(shardTotalInWorkflow(workflow, 'core'), 4);
   assert.equal(shardTotalInWorkflow(workflow, 'browser'), 4);
   assert.doesNotThrow(() => checkTestClassification());
   for (const list of ['[1, 2, 3]', '[1,2,3]', '[3, 2, 1]']) {
