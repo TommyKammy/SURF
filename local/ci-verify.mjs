@@ -10,7 +10,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { classifyTests, shardFiles } from '../test/run-suite.mjs';
+import { classifyTests, verifyShards } from '../test/run-suite.mjs';
 
 const execFileAsync = promisify(execFile);
 const here = dirname(fileURLToPath(import.meta.url));
@@ -138,18 +138,10 @@ async function checkVendorIntegrity() {
   console.log(`[ci-verify] Vendor integrity OK (${VENDOR_OUTPUTS.length} bundles rebuilt and scanned)`);
 }
 
-function checkTestClassification() {
+/** Every test file belongs to one suite, and the shards in the CI workflow run all of them. */
+export function checkTestClassification(workflow) {
   const groups = classifyTests();
-  for (const [suite, total] of [['core', 2], ['browser', 4]]) {
-    const combined = Array.from(
-      { length: total },
-      (_, idx) => shardFiles(groups[suite], idx + 1, total),
-    ).flat().sort();
-    const expected = [...groups[suite]].sort();
-    if (JSON.stringify(combined) !== JSON.stringify(expected)) {
-      throw new Error(`Sharding partition check failed for ${suite}/${total}`);
-    }
-  }
+  verifyShards(groups, workflow);
   console.log(
     `[ci-verify] Test classification OK (total=${groups.all.length}: `
     + `core=${groups.core.length}, browser=${groups.browser.length}, ocr=${groups.ocr.length})`,
@@ -164,7 +156,9 @@ async function main() {
   console.log('[ci-verify] All static and integrity checks passed.');
 }
 
-main().catch((error) => {
-  console.error(`[ci-verify] ERROR: ${error.message}`);
-  process.exit(1);
-});
+if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(`[ci-verify] ERROR: ${error.message}`);
+    process.exit(1);
+  });
+}

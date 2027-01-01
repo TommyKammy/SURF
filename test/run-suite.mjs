@@ -90,6 +90,38 @@ export function shardFiles(files, index, total) {
   return buckets[index - 1].files.sort();
 }
 
+/** The shard count a CI job uses for a suite. Every shard must run, and the job's name must agree. */
+export function shardTotalInWorkflow(workflow, suite) {
+  // Blank lines and comments mean nothing in YAML, so they must not end a block here either.
+  const text = workflow.split(/\r?\n/).filter((line) => !/^\s*(?:#|$)/.test(line))
+    .map((line) => `${line.replace(/\s+(?:#.*)?$/, '')}\n`).join('');
+  const jobs = text.split(/^(?=  [\w-]+:\s*$)/m)
+    .filter((job) => job.includes(`run-suite.mjs ${suite} `));
+  if (jobs.length !== 1) throw new Error(`Expected one CI job for ${suite}, found ${jobs.length}`);
+  const total = Number(/--shard=\$\{\{ *matrix\.shard *\}\}\/(\d+)\s/.exec(jobs[0])?.[1]);
+  const named = Number(/^    name: +.*\(\$\{\{ *matrix\.shard *\}\}\/(\d+)\)$/m.exec(jobs[0])?.[1]);
+  // Only a plain list is accepted: include and exclude would change which shards really run.
+  const matrix = /^      matrix:\n((?: {8,}.*\n)+)/m.exec(jobs[0])?.[1] ?? '';
+  const shards = (/^ +shard: +\[([\d, ]+)\]\s*$/.exec(matrix)?.[1].split(',').map(Number) ?? [])
+    .sort((a, b) => a - b);
+  const expected = Array.from({ length: total || 0 }, (_, index) => index + 1);
+  if (!total || named !== total || JSON.stringify(shards) !== JSON.stringify(expected)) {
+    throw new Error(`CI shards for ${suite} do not match: run ${shards.join(',')} of ${total}, named ${named}`);
+  }
+  return total;
+}
+
+/** The shards CI runs must form an exact partition of each suite. */
+export function verifyShards(groups, workflow = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8')) {
+  for (const name of ['core', 'browser']) {
+    const total = shardTotalInWorkflow(workflow, name);
+    const shards = Array.from({ length: total }, (_, idx) => shardFiles(groups[name], idx + 1, total));
+    if (JSON.stringify(shards.flat().sort()) !== JSON.stringify([...groups[name]].sort())) {
+      throw new Error(`Shard partition mismatch for ${name}/${total}`);
+    }
+  }
+}
+
 function parseArgs(argv) {
   const opts = {
     suite: null,
@@ -207,14 +239,7 @@ async function main() {
   const groups = classifyTests();
 
   if (opts.verifyClassification) {
-    // Also verify LPT sharding forms exact partitions for standard shard counts.
-    for (const [name, total] of [['core', 2], ['browser', 4]]) {
-      const shards = Array.from({ length: total }, (_, idx) => shardFiles(groups[name], idx + 1, total));
-      const flat = shards.flat().sort();
-      if (JSON.stringify(flat) !== JSON.stringify([...groups[name]].sort())) {
-        throw new Error(`Shard partition mismatch for ${name}/${total}`);
-      }
-    }
+    verifyShards(groups);
     console.log(
       `Test classification OK: total=${groups.all.length} `
       + `(core=${groups.core.length}, browser=${groups.browser.length}, ocr=${groups.ocr.length})`,
