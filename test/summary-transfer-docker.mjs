@@ -12,6 +12,7 @@ import { status } from '../local/summary-transfer.mjs';
 const modulePath = 'local/summary-transfer.mjs';
 const docker = (...args)=>execFileSync('docker',args,{encoding:'utf8',timeout:20000,stdio:'pipe'}).trim();
 const inbox = '/inbox';
+const image = `node:${readFileSync('.node-version','utf8').trim()}-alpine`;
 
 test('macOS host to isolated Linux receiver: disconnect, keep working locally, reconnect', {timeout:120000},async t=>{
   const context = docker('context','inspect','--format','{{.Endpoints.docker.Host}}');
@@ -28,7 +29,7 @@ test('macOS host to isolated Linux receiver: disconnect, keep working locally, r
   const cookie = await s.login('requester');
   const id = docker('run','-d','--rm','--pull=never','--user','1000:1000','--read-only','--cap-drop=ALL',
     '--security-opt','no-new-privileges','--tmpfs',inbox+':rw,noexec,nosuid,nodev,uid=1000,gid=1000,mode=0700,size=8m',
-    '-p','127.0.0.1::8443','node:24-alpine','node','-e','setInterval(()=>{},60000)');
+    '-p','127.0.0.1::8443',image,'node','-e','setInterval(()=>{},60000)');
   t.after(()=>docker('rm','-f',id));
   const remote = (...args)=>docker('exec',id,'node',...args);
   const mapped = docker('port',id,'8443/tcp');

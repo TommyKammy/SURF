@@ -10,8 +10,9 @@ ID 管理サービスへの送信は、管理者が「外部との連携」ま�
 `SURF_COMPANY_ID` と `SURF_OKTA_PROVISIONING`（JSON 文字列）を指定する。`SURF_OKTA_PROVISIONING` だけを指定して `SURF_COMPANY_ID` がない場合は `SURF_COMPANY_ID is required for company settings` で起動を拒否する。設定は起動時に `companyOptions()` で厳格検証され、不正なら `Invalid SURF Okta provisioning settings` で失敗する。JSON 環境変数の構文が不正な場合は、値やパーサー出力を含めず固定メッセージ `Invalid <環境変数名> JSON` で失敗する。`apiToken` は会社バインディング内だけに保持し、ログ・API 応答・監査記録には出力しない。
 
 ```sh
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-npm run build
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+npm run build &&
 SURF_COMPANY_ID=alpha \
 SURF_COMPANY_MODE=locked \
 SURF_OIDC='{
@@ -235,8 +236,9 @@ CREATE TABLE surf_contract_order (
 ### ローカル単体・結合（Docker 不要）
 
 ```sh
-export PATH="/opt/homebrew/opt/node@24/bin:$PATH"
-npm run build
+# 版が違う時は、ここで止まる。`.node-version` の版に切り替えてからやり直す
+test "$(node -v)" = "v$(cat .node-version)" &&
+npm run build &&
 node test/run-suite.mjs --files test/okta-provisioning.test.mjs --concurrency=1 --forbid-skip
 ```
 
