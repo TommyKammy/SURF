@@ -1149,12 +1149,22 @@ test('apply finishes when the batch completed but the pending file remains', asy
   assert.equal(await pathExists(join(data, RESTORE_PENDING_FILE)), true);
   assert.equal(await pathExists(join(data, '..', 'restore-access.json')), false);
   await assert.rejects(start({ persist: data }), /権限の控え/);
+  // Another plan neither finishes the apply nor leaves a result.
+  await assert.rejects(
+    () => applyAccessApply({
+      data, ledger: normal.ledgerPath, actor: 'admin', confirm: '0'.repeat(64),
+    }),
+    (error) => error.code === 'RESTORE_ACCESS_PLAN_MISMATCH',
+  );
+  assert.equal(await pathExists(join(data, RESTORE_PENDING_FILE)), true);
+  assert.equal(await pathExists(join(data, '..', 'restore-access.json')), false);
   const resumed = await applyAccessApply({
     data, ledger: normal.ledgerPath, actor: 'admin', confirm: plan.plan_sha256,
   });
   assert.equal(resumed.ok, true);
   assert.equal(resumed.finished_only, true);
   assert.deepEqual(resumed.counts, plan.counts);
+  assert.equal(resumed.plan_sha256, plan.plan_sha256);
   assert.equal(await pathExists(join(data, RESTORE_PENDING_FILE)), false);
   const site = await launch({ persist: data, assist: normal.assist });
   try {
@@ -1162,6 +1172,27 @@ test('apply finishes when the batch completed but the pending file remains', asy
   } finally {
     await site.close();
   }
+});
+
+test('apply finishes with the saved result when only the pending file remains', async () => {
+  const { data } = await copyTarget(normal, 'retry-saved-result');
+  const plan = await planAccessApply({ data, ledger: normal.ledgerPath, actor: 'admin' });
+  await assert.rejects(
+    () => applyAccessApply({
+      data, ledger: normal.ledgerPath, actor: 'admin', confirm: plan.plan_sha256,
+      hooks: { beforeMarkerRemoval() { throw new Error('stop before marker removal'); } },
+    }),
+    /stop before marker removal/,
+  );
+  const file = join(data, '..', 'restore-access.json');
+  const saved = await readFile(file, 'utf8');
+  assert.deepEqual(JSON.parse(saved).target_ids, plan.target_ids);
+  const resumed = await applyAccessApply({
+    data, ledger: normal.ledgerPath, actor: 'admin', confirm: plan.plan_sha256,
+  });
+  assert.deepEqual(resumed, { ...JSON.parse(saved), finished_only: true, replay: false });
+  assert.equal(await readFile(file, 'utf8'), saved);
+  assert.equal(await pathExists(join(data, RESTORE_PENDING_FILE)), false);
 });
 
 test('the access ledger excludes names, emails, ticket text, reasons and sessions', async () => {

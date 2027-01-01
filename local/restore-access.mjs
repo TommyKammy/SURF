@@ -2236,8 +2236,9 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
   return true;
 }
 
+// The apply batch records the plan it applied as the correlation ID.
 function appliedOperation(db, ledger, backup) {
-  return db.prepare(`SELECT event_id,actor_id,detail FROM operations
+  return db.prepare(`SELECT event_id,actor_id,detail,correlation_id,occurred_at FROM operations
     WHERE action='restore.access.apply' ORDER BY occurred_at DESC,event_id DESC LIMIT 1`)
     .first().then((row) => {
       if (!row) return null;
@@ -2362,6 +2363,13 @@ export async function applyAccessApply({
   });
 
   if (precheck.mode === 'finish' || precheck.mode === 'complete') {
+    const { applied } = precheck;
+    if (applied.correlation_id !== confirm) {
+      throw new BackupError('RESTORE_ACCESS_PLAN_MISMATCH',
+        '適用した計画の SHA-256 と一致しません。', {
+          expected: applied.correlation_id, received: confirm,
+        });
+    }
     const resultPath = resultPathFor(dataRoot);
     let result = null;
     if (await pathExists(resultPath)) {
@@ -2378,10 +2386,10 @@ export async function applyAccessApply({
         });
     }
     if (!result) {
-      const detail = precheck.applied?.parsed ?? {};
+      // Rebuilt from the record of the apply, not from this retry.
       result = makeResult({
-        ledger: normalizedLedger, backup, actor, confirm, detail,
-        appliedAt: nowIso(now), now,
+        ledger: normalizedLedger, backup, actor: applied.actor_id, confirm, detail: applied.parsed,
+        appliedAt: applied.occurred_at, now: Date.parse(applied.occurred_at),
       });
       await writeJsonAtomic(resultPath, result);
     }

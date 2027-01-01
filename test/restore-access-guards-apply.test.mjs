@@ -154,12 +154,15 @@ async function dropPendingTable(db) {
   await db.prepare('DROP TABLE surf_restore_pending').run();
 }
 
-async function insertAppliedOperation(db, detail) {
+const APPLIED_PLAN = 'b'.repeat(64);
+const APPLIED_AT = '2026-02-02T00:00:00.000Z';
+
+async function insertAppliedOperation(db, detail, { actor = 'admin' } = {}) {
   await db.prepare(`INSERT INTO operations
     (event_id,actor_id,operation_id,action,target_id,request_hash,detail,correlation_id,occurred_at)
     VALUES (?,?,?,?,?,?,?,?,?)`).bind(
-    'event-applied', 'admin', 'op-applied', 'restore.access.apply', BACKUP_ID,
-    'hash', JSON.stringify(detail), 'corr-applied', '2026-02-02T00:00:00.000Z',
+    'event-applied', actor, 'op-applied', 'restore.access.apply', BACKUP_ID,
+    'hash', JSON.stringify(detail), APPLIED_PLAN, APPLIED_AT,
   ).run();
 }
 
@@ -289,7 +292,7 @@ test('already applied restore replays without touching the restored data set twi
   });
   await t.test('complete branch is entered when marker and pending table are absent', async () => {
     const variant = await cloneVariant(valid, 'complete-branch');
-    const confirm = 'b'.repeat(64);
+    const confirm = APPLIED_PLAN;
     const result = await applyAccessApply({
       data: variant.data,
       ledger: fixture.ledger,
@@ -303,23 +306,58 @@ test('already applied restore replays without touching the restored data set twi
     assert.equal(result.ledger_sha256, fixture.ledger.sha256);
     assert.equal(await pathExists(join(variant.directory, ACCESS_RESULT_FILE)), true);
   });
-  await t.test('complete mode keeps the replay response for an already completed apply', async () => {
+  await t.test('complete mode returns the saved result and leaves the file as it is', async () => {
     const variant = await cloneVariant(valid, 'complete-mode');
-    const confirm = 'c'.repeat(64);
+    const file = join(variant.directory, ACCESS_RESULT_FILE);
+    const saved = `${JSON.stringify({
+      ok: true, plan_sha256: APPLIED_PLAN, actor: 'admin', target_ids: { users_updated: ['bob'] },
+    })}\n`;
+    await writeFile(file, saved);
     const result = await applyAccessApply({
       data: variant.data,
       ledger: fixture.ledger,
       actor: 'admin',
-      confirm,
+      confirm: APPLIED_PLAN,
     });
-    assert.equal(result.ok, true);
-    assert.equal(result.replay, true);
-    assert.equal(result.plan_sha256, confirm);
+    assert.deepEqual(result, { ...JSON.parse(saved), finished_only: false, replay: true });
+    assert.equal(await readFile(file, 'utf8'), saved);
+  });
+  await t.test('a hash other than the applied plan is rejected with and without a result file', async () => {
+    const received = 'c'.repeat(64);
+    for (const stored of [null, { ok: true }, { ok: true, plan_sha256: received }]) {
+      const variant = await cloneVariant(valid, `complete-other-plan-${stored ? Object.keys(stored).length : 0}`);
+      if (stored) {
+        await writeFile(join(variant.directory, ACCESS_RESULT_FILE), `${JSON.stringify(stored)}\n`);
+      }
+      await expectRejectNoWrites(variant.directory, () => applyAccessApply({
+        data: variant.data, ledger: fixture.ledger, actor: 'admin', confirm: received,
+      }), {
+        code: 'RESTORE_ACCESS_PLAN_MISMATCH',
+        message: '適用した計画の SHA-256 と一致しません。',
+        details: { expected: APPLIED_PLAN, received },
+      });
+    }
+  });
+  await t.test('a rebuilt result names who applied the plan and when, not this retry', async () => {
+    const variant = await completeVariant('complete-other-actor', async (db) => {
+      await insertAppliedOperation(db, {
+        ledger_sha256: fixture.ledger.sha256, backup_id: BACKUP_ID, counts: { users_updated: 2 },
+      }, { actor: 'former-admin' });
+    });
+    await applyAccessApply({
+      data: variant.data, ledger: fixture.ledger, actor: 'admin', confirm: APPLIED_PLAN,
+    });
+    const saved = JSON.parse(await readFile(join(variant.directory, ACCESS_RESULT_FILE), 'utf8'));
+    assert.equal(saved.plan_sha256, APPLIED_PLAN);
+    assert.equal(saved.actor, 'former-admin');
+    assert.equal(saved.applied_at, APPLIED_AT);
+    assert.equal(saved.blank_period.to, APPLIED_AT);
+    assert.deepEqual(saved.counts, { users_updated: 2 });
   });
   await t.test('result file with another plan hash is rejected', async () => {
     const variant = await cloneVariant(valid, 'complete-result-mismatch');
     const storedHash = 'd'.repeat(64);
-    const confirm = 'e'.repeat(64);
+    const confirm = APPLIED_PLAN;
     await writeFile(join(variant.directory, ACCESS_RESULT_FILE), `${JSON.stringify({
       ok: true, plan_sha256: storedHash,
     }, null, 2)}\n`);
