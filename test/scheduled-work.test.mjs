@@ -1073,8 +1073,11 @@ test('delivery runner key mode reads the key file, recovers after 401, continues
   });
   let stdout = '';
   let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const closed = new Promise((resolve) => { child.once('close', resolve); });
   t.after(() => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   });
@@ -1107,11 +1110,11 @@ test('delivery runner key mode reads the key file, recovers after 401, continues
   const deliveries = calls.find((call) => call.path === '/api/v1/scheduled/deliveries'
     && call.headers.authorization === 'Bearer ' + replacement);
   assert.deepEqual(JSON.parse(deliveries.body), { limit: 50 });
+  child.kill('SIGTERM');
+  assert.equal(await settles(closed), true, 'runner did not stop');
   assert.equal(stdout.includes(initial) || stdout.includes(replacement), false);
   assert.equal(stderr.includes(initial) || stderr.includes(replacement), false);
   assert.equal((stderr.match(/"error"/g) ?? []).length >= 2, true, stderr);
-  child.kill('SIGTERM');
-  await once(child, 'exit');
 
   // --once with a 401 exits 1 and emits one error line.
   const onceCalls = [];
@@ -1155,15 +1158,31 @@ test('delivery runner key mode reads the key file, recovers after 401, continues
   assert.equal(looseCalls.length, 0);
 });
 
+// A child's output is complete at 'close'; 'exit' can come before the last of it.
+async function settles(closed, limit = 20000) {
+  let timer;
+  const late = new Promise((resolve) => { timer = setTimeout(resolve, limit, false); });
+  try {
+    return await Promise.race([closed.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function runRunner(args, env) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (chunk) => { stdout += chunk; });
-    child.stderr.on('data', (chunk) => { stderr += chunk; });
-    child.on('exit', (code, signal) => resolve({ code, signal, stdout, stderr }));
-  });
+  const child = spawn(process.execPath, args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => { stdout += chunk; });
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const closed = new Promise((resolve) => { child.once('close', resolve); });
+  if (!await settles(closed)) {
+    child.kill('SIGKILL');
+    assert.fail(`runner did not stop: ${stdout} ${stderr}`);
+  }
+  return { code: child.exitCode, signal: child.signalCode, stdout, stderr };
 }
 
 test('production start.mjs with locked company and key mode runs scheduled work without exposing the key', async (t) => {
@@ -1251,13 +1270,18 @@ test('production start.mjs with locked company and key mode runs scheduled work 
   });
   let stdout = '';
   let stderr = '';
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   child.stderr.on('data', (chunk) => { stderr += chunk; });
+  const closed = new Promise((resolve) => { child.once('close', resolve); });
   t.after(() => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   });
+  let stopped = false;
   try {
-    await waitFor(() => stdout.includes('SURF ITSM  |'), 30000,
+    // The expiry is on the last start line, which comes after a disk check.
+    await waitFor(() => /^自動処理 .*\n/m.test(stdout), 30000,
       () => `start.mjs did not start: ${stdout} ${stderr}`);
     assert.match(stdout, /本番/);
     assert.match(stdout, /alpha \/ locked/);
@@ -1271,8 +1295,9 @@ test('production start.mjs with locked company and key mode runs scheduled work 
     assert.equal(stdout.includes(key) || stderr.includes(key), false);
   } finally {
     child.kill('SIGTERM');
-    await Promise.race([once(child, 'exit'), new Promise((resolve) => setTimeout(resolve, 5000))]);
+    stopped = await settles(closed);
   }
+  assert.equal(stopped, true, `start.mjs did not stop: ${stdout} ${stderr}`);
   const finalStdout = stdout;
   const finalStderr = stderr;
   assert.equal(finalStderr.includes('"error"'), false, finalStderr);

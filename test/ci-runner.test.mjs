@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { classifyTests, parseTapSummary, shardFiles } from './run-suite.mjs';
+import { checkTestClassification } from '../local/ci-verify.mjs';
+import { classifyTests, parseTapSummary, shardFiles, shardTotalInWorkflow } from './run-suite.mjs';
 
 test('classifyTests partitions every test/*.test.mjs file into core, browser, or ocr without overlap', () => {
   const groups = classifyTests();
@@ -18,13 +20,62 @@ test('classifyTests partitions every test/*.test.mjs file into core, browser, or
 
 test('shardFiles deterministically partitions files across shards without dropping or duplicating entries', () => {
   const groups = classifyTests();
-  for (const [suite, total] of [['core', 2], ['browser', 4], ['ocr', 3]]) {
+  for (const [suite, total] of [['core', 4], ['browser', 4], ['ocr', 3]]) {
     const shards = Array.from({ length: total }, (_, idx) => shardFiles(groups[suite], idx + 1, total));
     for (const shard of shards) assert.ok(shard.length > 0, `${suite} shard empty`);
     assert.deepEqual(shards.flat().sort(), [...groups[suite]].sort());
   }
   assert.throws(() => shardFiles(groups.core, 0, 2));
   assert.throws(() => shardFiles(groups.core, 3, 2));
+});
+
+// A CI workflow with the two sharded suites, written out so each case changes one thing.
+function workflowWith({
+  name = 3, command = 3, matrix = ['        shard: [1, 2, 3]'], suite = 'core',
+} = {}) {
+  const job = (id, title, total, lines, tests, count) => [
+    `  ${id}:`, `    name: ${title} (\${{ matrix.shard }}/${total})`, '    strategy:', '      matrix:', ...lines,
+    '    steps:', `      - run: node test/run-suite.mjs ${tests} --shard=\${{ matrix.shard }}/${count} --forbid-skip`, '',
+  ];
+  return [
+    'name: CI', 'jobs:',
+    ...job('test-core', 'Core Tests', name, matrix, suite, command),
+    ...job('test-browser', 'Browser E2E', 4, ['        shard: [1, 2, 3, 4]'], 'browser', 4),
+  ].join('\n');
+}
+
+test('the CI workflow runs every shard of each suite', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  assert.equal(shardTotalInWorkflow(workflow, 'core'), 4);
+  assert.equal(shardTotalInWorkflow(workflow, 'browser'), 4);
+  assert.doesNotThrow(() => checkTestClassification());
+  for (const list of ['[1, 2, 3]', '[1,2,3]', '[3, 2, 1]']) {
+    assert.equal(shardTotalInWorkflow(workflowWith({ matrix: [`        shard: ${list}`] }), 'core'), 3, list);
+  }
+  const spaced = workflowWith({ matrix: ['', '        # every shard', '        shard:  [1, 2, 3]  # three', ''] });
+  assert.equal(shardTotalInWorkflow(spaced, 'core'), 3);
+  assert.equal(shardTotalInWorkflow(spaced.replaceAll('\n', '\r\n'), 'core'), 3);
+  assert.equal(shardTotalInWorkflow(workflowWith().replaceAll('{{ matrix.shard }}', '{{matrix.shard}}'), 'core'), 3);
+});
+
+test('verification fails when the shards in the CI workflow do not cover a suite', () => {
+  const shard = '        shard: [1, 2, 3]';
+  const cases = [
+    ['a shard is missing', { matrix: ['        shard: [1, 2]'] }],
+    ['a shard is repeated', { matrix: ['        shard: [1, 2, 2]'] }],
+    ['a shard is excluded', { matrix: [shard, '        exclude:', '          - shard: 3'] }],
+    ['a shard is excluded after a blank line', { matrix: [shard, '', '        exclude:', '          - shard: 3'] }],
+    ['a shard is excluded after a comment', { matrix: [shard, '# note', '        exclude:', '          - shard: 3'] }],
+    ['a shard is excluded first', { matrix: ['        exclude:', '          - shard: 3', shard] }],
+    ['a shard is added', { matrix: [shard, '        include:', '          - shard: 4'] }],
+    ['the command has another total', { command: 4 }],
+    ['the name has another total', { name: 2 }],
+    ['the suite is not run', { suite: 'ocr' }],
+  ];
+  assert.doesNotThrow(() => checkTestClassification(workflowWith()));
+  for (const [label, change] of cases) {
+    assert.throws(() => checkTestClassification(workflowWith(change)), /CI (?:shards|job) for core/, label);
+  }
 });
 
 test('parseTapSummary extracts final counts and skipped test entries', () => {

@@ -5,7 +5,10 @@
 // chat delivery address and acts through the same handlers as the screen.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { chatButton, chatMessage, postChatEvent, signChatEvent } from '../local/chat-signature.mjs';
 import { publishDrillItem, runChatDrill } from '../local/chat-drill.mjs';
 import { start } from '../local/runtime.mjs';
@@ -96,7 +99,9 @@ test('only signed events within five minutes are read, and refusals leave no rec
   assert.equal((await tampered.json()).code, 'CHAT_SIGNATURE_INVALID');
 
   const now = Math.floor(Date.now() / 1000);
-  for (const stamp of [now - 301, now + 301]) {
+  // The future stamp leaves room for the clock to move on before it is checked.
+  // The exact limits are checked with a fixed clock in the next test.
+  for (const stamp of [now - 301, now + 360]) {
     const stale = await post(signChatEvent(secret, 'slack', raw, stamp));
     assert.equal(stale.status, 401);
     assert.equal((await stale.json()).code, 'CHAT_TIMESTAMP_EXPIRED');
@@ -105,11 +110,44 @@ test('only signed events within five minutes are read, and refusals leave no rec
   assert.ok(await count(`SELECT count(*) AS n FROM access_events
     WHERE reason_code IN ('CHAT_SIGNATURE_INVALID','CHAT_TIMESTAMP_EXPIRED')`) >= 6);
 
-  // Within the window the same event is accepted, and the handshake answers.
-  const fresh = await post(signChatEvent(secret, 'slack', raw, now - 290));
+  // Signed now, the same event is accepted, and the handshake answers.
+  const fresh = await post(signChatEvent(secret, 'slack', raw));
   assert.ok(fresh.status < 300);
   const handshake = await send({ type: 'url_verification', challenge: 'challenge-value' });
   assert.deepEqual(handshake.body, { challenge: 'challenge-value' });
+});
+
+test('the signed time is accepted up to 300 seconds either way and refused from 301', async (t) => {
+  // The check is not exported: the bundle adds an export to the real source, and
+  // loads the app's entry first because the modules refer to each other.
+  const bundle = await build({
+    stdin: {
+      contents: "import './index'; export { verifySignature } from './integrations/chat';",
+      loader: 'ts', resolveDir: fileURLToPath(new URL('../src/', import.meta.url)),
+    },
+    bundle: true, write: false, format: 'esm', target: 'es2024', external: ['cloudflare:*'],
+    plugins: [{
+      name: 'export-signature-check',
+      setup: ({ onLoad }) => onLoad({ filter: /[\\/]integrations[\\/]chat\.ts$/ }, async ({ path }) => ({
+        contents: `${await readFile(path, 'utf8')}\nexport { verifySignature };\n`, loader: 'ts',
+      })),
+    }],
+  });
+  const { verifySignature } = await import('data:text/javascript;base64,'
+    + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+  const now = 1_800_000_000;
+  t.mock.timers.enable({ apis: ['Date'], now: now * 1000 });
+  const raw = JSON.stringify({ type: 'event_callback' });
+  for (const source of ['slack', 'teams']) {
+    const verify = (offset) => verifySignature(new Request('http://surf.test/', {
+      method: 'POST', headers: signChatEvent(secret, source, raw, now + offset),
+    }), source, raw, secret);
+    for (const offset of [-300, 0, 300]) await verify(offset);
+    for (const offset of [-301, 301]) {
+      await assert.rejects(verify(offset),
+        (error) => error.status === 401 && error.code === 'CHAT_TIMESTAMP_EXPIRED', `${source} ${offset}`);
+    }
+  }
 });
 
 test('unknown and disabled senders are refused and recorded; nothing is created', async () => {
