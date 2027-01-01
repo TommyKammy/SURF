@@ -9,6 +9,7 @@
   "scripts": {
     "build": "tsc --noEmit && esbuild src/index.ts --bundle --platform=browser --format=esm --target=es2023 --minify --charset=utf8 --tree-shaking=true --outfile=dist/index.js",
     "check": "node checks/run.mjs",
+    "check:guards": "node checks/guards.mjs",
     "ci:verify": "node local/ci-verify.mjs",
     "dev": "npm run build && SURF_ENVIRONMENT=development node local/start.mjs",
     "test": "npm run build && SURF_ENVIRONMENT=development node --test test/*.test.mjs",

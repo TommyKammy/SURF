@@ -30,6 +30,8 @@ node_modules/
 # Local process, editor and OS files
 *.pid
 *.log
+/checks/guards/.state.json
+/checks/guards/.progress.jsonl
 .DS_Store
 Thumbs.db
 .idea/
