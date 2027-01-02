@@ -2812,6 +2812,7 @@ function collectStop(project, config, model, allCodeFiles) {
 
   const webKeys = project.reach(["src/index.ts"].filter((f) => project.fileSet.has(f)), () => {}, {
     skip: new Set(["src/scheduled.ts", ...excludedSet]),
+    exportLists: false,
   });
 
   const own = new Set(entryFiles);

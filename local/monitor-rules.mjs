@@ -9,7 +9,7 @@ export const TASK_NAMES = Object.freeze([
 
 export const ALERT_KINDS = Object.freeze([
   'service', 'monitor-access', 'scheduled', 'errors', 'deliveries',
-  'work-jobs', 'integrations', 'access-ledger', 'scheduler-key', 'monitor-key',
+  'work-jobs', 'integrations', 'access-ledger', 'retention', 'scheduler-key', 'monitor-key',
 ]);
 
 export const KEY_STAGES = Object.freeze(['14d', '3d', 'expired']);
@@ -23,6 +23,7 @@ export const THRESHOLDS = Object.freeze({
   scheduledMaxAgeMs: 10 * 60 * 1000,
   accessLedgerMaxAgeMs: 15 * 60 * 1000,
   accessLedgerAheadMs: 60 * 1000,
+  retentionPendingFileMs: 3 * 24 * 60 * 60 * 1000,
   errorsWindowSeconds: 300,
   errorsThreshold: 5,
   deliveriesOverdueMs: 15 * 60 * 1000,
@@ -44,9 +45,10 @@ const STATE_KEYS = [
 ];
 const DETAIL_KEYS = [
   'count', 'tasks', 'dueCount', 'failedLastHour', 'attention',
-  'waitingCount', 'stage', 'expiresAt',
+  'waitingCount', 'stage', 'expiresAt', 'clockBlocked', 'failed', 'pendingFiles',
 ];
-const DETAIL_NUMBERS = ['count', 'dueCount', 'failedLastHour', 'attention', 'waitingCount'];
+const DETAIL_NUMBERS = ['count', 'dueCount', 'failedLastHour', 'attention', 'waitingCount',
+  'clockBlocked', 'failed', 'pendingFiles'];
 
 const KIND_INFO = Object.freeze({
   service: { label: '停止・DBの異常', heading: '停止・DBの異常' },
@@ -57,6 +59,7 @@ const KIND_INFO = Object.freeze({
   'work-jobs': { label: '承認済み作業の滞留', heading: '承認済み作業の滞留' },
   integrations: { label: '外部連携の滞留・失敗', heading: '外部連携の滞留・失敗' },
   'access-ledger': { label: '権限の控えの書き出し', heading: '権限の控えの書き出し' },
+  retention: { label: '保持データの自動削除', heading: '保持データの自動削除' },
   'scheduler-key': { label: '定時の鍵の期限', heading: '定時の鍵の期限' },
   'monitor-key': { label: '監視の鍵の期限', heading: '監視の鍵の期限' },
 });
@@ -141,7 +144,7 @@ function validEvent(event) {
 export function validateStatus(value) {
   if (!isObject(value)) return false;
   const top = ['schemaVersion', 'now', 'scheduled', 'monitorKeyExpiresAt', 'errors',
-    'deliveries', 'workJobs', 'integrations', 'accessLedger'];
+    'deliveries', 'workJobs', 'integrations', 'accessLedger', 'retention'];
   if (Object.keys(value).some((key) => !top.includes(key))) return false;
   if (!top.every((key) => key in value)) return false;
   if (value.schemaVersion !== 1 || parseInstant(value.now) === null) return false;
@@ -177,6 +180,17 @@ export function validateStatus(value) {
   if (Object.keys(value.accessLedger).some((key) => key !== 'lastExportedAt')) return false;
   if (!Object.hasOwn(value.accessLedger, 'lastExportedAt')) return false;
   if (value.accessLedger.lastExportedAt !== null && parseInstant(value.accessLedger.lastExportedAt) === null) return false;
+  if (!isObject(value.retention)) return false;
+  if (Object.keys(value.retention).some((key) => ![
+    'deletion', 'clockBlockedAt', 'lastDeletedAt', 'lastFailedAt',
+    'pendingFiles', 'oldestPendingFileAt', 'restorePending',
+  ].includes(key))) return false;
+  if (!['off', 'on', 'clock_blocked'].includes(value.retention.deletion)) return false;
+  for (const key of ['clockBlockedAt', 'lastDeletedAt', 'lastFailedAt', 'oldestPendingFileAt']) {
+    const raw = value.retention[key];
+    if (raw !== null && parseInstant(raw) === null) return false;
+  }
+  if (!isCount(value.retention.pendingFiles) || typeof value.retention.restorePending !== 'boolean') return false;
   return true;
 }
 
@@ -488,6 +502,25 @@ export function evaluateMonitor({
       || ledgerAge <= -THRESHOLDS.accessLedgerAheadMs;
     updateCondition(state, 'access-ledger', ledgerStale, { count: 1 }, statusNowIso, clockMs, events);
 
+    // Retention deletion: missing clock confirmation, a failure that no later
+    // full pass has settled (the server clears lastFailedAt then), or R2 pending
+    // files older than three days.
+    const retention = status.retention;
+    const retentionClockBlocked = retention.deletion === 'clock_blocked';
+    const lastFailed = parseInstant(retention.lastFailedAt);
+    const retentionFailed = retention.deletion !== 'off' && lastFailed !== null;
+    const oldestPending = parseInstant(retention.oldestPendingFileAt);
+    const retentionPending = retention.pendingFiles > 0 && oldestPending !== null
+      && statusNowMs - oldestPending >= THRESHOLDS.retentionPendingFileMs;
+    const retentionProblems = Number(retentionClockBlocked) + Number(retentionFailed)
+      + Number(retentionPending);
+    updateCondition(state, 'retention', retentionProblems > 0, {
+      count: Math.max(1, retentionProblems),
+      clockBlocked: retentionClockBlocked ? 1 : 0,
+      failed: retentionFailed ? 1 : 0,
+      pendingFiles: retention.pendingFiles,
+    }, statusNowIso, clockMs, events);
+
     // Key expiry stages, measured against SURF's own clock.
     for (const [kind, rawExpiry] of [
       ['scheduler-key', status.scheduled.keyExpiresAt],
@@ -562,6 +595,8 @@ function detailText(event) {
       return `件数: ${count}件（未処理 ${fixedNumber(detail.dueCount)}件、要対応 ${fixedNumber(detail.attention)}件）`;
     case 'integrations':
       return `件数: ${count}件（待機 ${fixedNumber(detail.waitingCount)}件、要対応 ${fixedNumber(detail.attention)}件）`;
+    case 'retention':
+      return `件数: ${count}件（時計停止 ${fixedNumber(detail.clockBlocked)}件、失敗 ${fixedNumber(detail.failed)}件、R2の残り ${fixedNumber(detail.pendingFiles)}件）`;
     case 'scheduler-key':
     case 'monitor-key': {
       const stage = KEY_STAGES.includes(detail.stage) ? STAGE_LABELS[detail.stage] : '期限';

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { indexClauses } from '../src/policy-clauses.ts';
+import { runRestoreRetentionDeletion } from '../dist/index.js';
 import { developmentSettings } from '../src/environment.ts';
 import { WeakSecretError, weakSecrets } from '../src/secrets.ts';
 import { splitSqlStatements } from './sql-statements.mjs';
@@ -148,13 +149,14 @@ export async function start({
   }), telemetry: { enabled: false }, enableDevRegistry: false });
   try {
     const db = await mf.getD1Database('DB');
+    const bucket = await mf.getR2Bucket('ATTACHMENTS');
     if (persistPath && await db.prepare(
       `SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`,
     ).bind(RESTORE_PENDING_TABLE).first()) {
       throw new Error(`復元したデータは権限の控えを適用するまで起動できません。先に node local/restore-access.mjs plan --data ${persistPath} --ledger <控え> --actor <管理者ID> を実行し、表示された SHA-256 を --confirm に付けて node local/restore-access.mjs apply --data ${persistPath} --ledger <控え> --actor <管理者ID> --confirm <SHA-256> を実行してください。`);
     }
     await checkStorageEnvironment(db, normalizedEnvironment);
-    await checkCompany(db, await mf.getR2Bucket('ATTACHMENTS'), company, {initialize:true});
+    await checkCompany(db, bucket, company, {initialize:true});
     await db.prepare('CREATE TABLE IF NOT EXISTS local_migrations (version TEXT PRIMARY KEY NOT NULL)').run();
     if (normalizedEnvironment === 'production') {
       await db.prepare("INSERT OR IGNORE INTO local_migrations(version) VALUES ('local-production-v1')").run();
@@ -248,6 +250,9 @@ export async function start({
         .bind(JSON.stringify(groups)).first()) throw new Error('Unknown or inactive SURF case group');
       if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retention_ends'").first()) {
         await apply(db, new URL('./retention-tables.sql', import.meta.url), 'local-retention-tables-v1');
+        if (await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='retention_expired'").first()) {
+          await apply(db, new URL('./retention-delete.sql', import.meta.url), 'local-retention-delete-v1');
+        }
       }
       await db.batch([
         db.prepare("CREATE INDEX IF NOT EXISTS surf_intake_history ON operations(target_id) WHERE action='ticket.create'"),
@@ -276,6 +281,28 @@ export async function start({
           .bind(Number(company.intake && (company.mode === 'demo' || Boolean(company.oidc))),JSON.stringify(company.approvers)),
         db.prepare('UPDATE surf_company SET run=? WHERE singleton=1 AND company=?').bind(company.run,company.id),
       ]);
+      if (company.retention?.delete === true) {
+        const hasRetentionState = await db.prepare(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retention_state'",
+        ).first();
+        if (hasRetentionState) {
+          let pending;
+          try {
+            pending = await db.prepare(
+              'SELECT restore_pending FROM retention_state WHERE singleton=1',
+            ).first();
+          } catch (error) {
+            throw new Error('復元後の保持削除の状態を読み取れません。retention_state を確認してください。', { cause: error });
+          }
+          if ((pending?.restore_pending ?? null) === null) {
+            throw new Error('復元後の保持削除の状態が見つかりません。retention_state を確認してください。');
+          }
+          if (Number(pending.restore_pending) === 1) {
+            // Use the same bundled internal function as the Worker; no new HTTP entrypoint.
+            await runRestoreRetentionDeletion({ db, company, bucket });
+          }
+        }
+      }
     }
     if (native) {
       const dispose=mf.dispose.bind(mf);

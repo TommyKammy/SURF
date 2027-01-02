@@ -28,6 +28,10 @@ test('policy submission is private, idempotent and bound to a named second revie
   assert.equal((await request('admin','policies',{...example,edition:'changed'},'POST',key)).status,409);
   assert.equal((await request('admin','policies',example)).status,409);
   assert.equal((await bucket.list()).objects.length,1);
+  assert.equal((await request('admin','policies',{
+    ...example,code:'NO-PREVIOUS',previousId:crypto.randomUUID(),
+  })).status,409);
+  assert.equal((await bucket.list()).objects.length,1);
   assert.deepEqual((await api('requester','policies?view=manage')).items,[]);
   assert.equal((await request('requester',path)).status,404);
   assert.equal((await request('requester',path+'/original')).status,404);

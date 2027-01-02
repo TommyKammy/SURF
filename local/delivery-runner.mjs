@@ -267,7 +267,21 @@ function retentionSummary(result) {
     counted += Number(entry.counted ?? 0);
     deleted += Number(entry.deleted ?? 0);
   }
-  return { retention: { counted, deleted, clockSkipped: Boolean(result.clockSkipped) } };
+  const summary = { counted, deleted, clockSkipped: Boolean(result.clockSkipped) };
+  if (result.deletion && typeof result.deletion === 'object') {
+    const deletion = result.deletion;
+    summary.deletion = {
+      state: deletion.state ?? 'off',
+      deleted: deletion.deleted ?? {},
+      held: Number(deletion.held ?? 0),
+      failed: Number(deletion.failed ?? 0),
+      files: {
+        deleted: Number(deletion.files?.deleted ?? 0),
+        pending: Number(deletion.files?.pending ?? 0),
+      },
+    };
+  }
+  return { retention: summary };
 }
 
 function wait(ms) {

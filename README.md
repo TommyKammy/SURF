@@ -325,7 +325,7 @@ SURF Assist の返信の下に「自動返信で解決しましたか？」と�
 3. 担当者の最初の公開返信か、担当グループを変更する操作の後に「更新」で比較できます。内部メモ、依頼者の追記、担当者だけの変更は初動に数えません。返信は記事 ID と版、転送はグループ ID が一致した場合に「一致」です。どちらも返信で担当者が引用しなかった場合は「引用なし」です。AI が担当者に委ねて人が返信・転送した場合は「相違」です。AI と担当者の違いから回答本文の正しさや解決率は判定できません。
 4. 「停止」は自動返信・転送と新規比較を停止します。「全対象」に戻すと新規案件に保存済みの設定が適用されるため、事前に両方の設定を確認してください。切替は処理中の自動対応を無効にし、切替前の自動返信に対する未解決申告もヘルプデスクに残します。送信済みの外部リクエストは取り消せません。
 
-管理者専用の `GET /api/v1/assist/mode`、版とモードを指定する `PUT /api/v1/assist/mode`、`GET /api/v1/reports/shadow` を使用します。レポートは15件ずつで、`result` に `all / matched / different / uncited / waiting / skipped / failed`、`page` に1からのページ番号を指定します。30日は表示期間です。比較用の記録は自動削除されません。
+管理者専用の `GET /api/v1/assist/mode`、版とモードを指定する `PUT /api/v1/assist/mode`、`GET /api/v1/reports/shadow` を使用します。レポートは15件ずつで、`result` に `all / matched / different / uncited / waiting / skipped / failed`、`page` に1からのページ番号を指定します。30日は表示期間です。比較用の記録の保持と削除は [docs/data-retention.md](docs/data-retention.md) に従い、期限切れは会社設定 `SURF_RETENTION` の `delete:true` で削除します（残っている参照がある間は保持）。
 
 #### 合成データで比較する
 
@@ -382,7 +382,7 @@ SURF Assist の返信の下に「自動返信で解決しましたか？」と�
 
 Web の外部 AI 呼び出しについて、モデル別に直近30日の呼び出し、失敗、入力・キャッシュ入力・出力トークン、使用量不明件数と参考額を表示します。担当者が依頼した回答案・規程の確認と、解決後の記事案が対象です。自動返信・自動転送の判定は外部AIを使いません。過去に自動返信・自動転送で記録した外部使用量も履歴として表示します。使用量がない応答や不整合のある応答は参考額から除外し、不明に計上します。24時間の予約枠には送信直前に中止した処理も含まれます。CLI のモデル試験は別集計です。
 
-単価は Phase 8 の固定参考値を `src/assist-usage.ts` で共有します。キャッシュ内訳がない場合は通常入力として計算します。Go の参考換算を含み、請求額や契約残高を示すものではありません。使用量台帳に問い合わせ本文、外部応答本文、キーは記録しません。30日は表示・判定期間で、履歴の自動削除期間ではありません。
+単価は Phase 8 の固定参考値を `src/assist-usage.ts` で共有します。キャッシュ内訳がない場合は通常入力として計算します。Go の参考換算を含み、請求額や契約残高を示すものではありません。使用量台帳に問い合わせ本文、外部応答本文、キーは記録しません。30日は表示・判定期間です。使用量の記録は [docs/data-retention.md](docs/data-retention.md) の `record` に従い、元の業務データがない期限切れは削除の対象になります。
 
 管理者専用の `GET /api/v1/reports/monitor?page=1`、`PUT /api/v1/assist/review-stop`（停止版 `version` と `cause`）、`PUT /api/v1/assist/wrong-route`（現在のモード版 `version` と `ticketId`）を使用します。変更には `Idempotency-Key` が必要です。
 
@@ -1053,7 +1053,7 @@ npm run chat:drill
 - 自由記述は、理由・コメント・要約をはじめ、件名、氏名、メールアドレス、部署の新設名、ラベル名、製品名・型番、設置場所、ファイル名、連絡先、ライセンス名、申請の自由入力など、監査の `detail` に含めません。受付内容はチケットの業務用スナップショット（`ticket_intakes`）に保存し、旧形式のチケットは従来どおり `operations.detail` の受付情報を業務画面で参照します。
 - 理由など専用の記録先がない文は `operation_notes` に保存します。監査の `detail` には、文が入力されたときだけ `reasonRecorded: true` を入れます。監査のイベントIDから業務の記録をたどれます。
 - 以前の操作記録に入っている文や、未知の操作に付いた自由記述風の項目は、書き換えも移行もせず、監査APIと画面では表示しません（非表示にした項目名を `redactedFields` に返す場合があります）。業務の画面では引き続き表示します。
-- `operation_notes` の行は変更できません。保持期間と削除の扱いは [docs/data-retention.md](docs/data-retention.md) に定めています（業務データ・監査・記録の自動削除は、まだ動きません）。
+- `operation_notes` の行は変更できません。保持期間と削除の扱いは [docs/data-retention.md](docs/data-retention.md) に定めています。期限切れの業務データ・監査・記録・利用者は、会社設定 `SURF_RETENTION` の `delete:true` と定時処理の設定時に毎日削除します（`delete` が無効でも一時データは30日固定で毎日削除します。利用者は氏名などを消してから参照がなくなった時に消します）。
 - 集計・月次・棚卸の CSV の書き出し、添付のダウンロード用 URL の発行とダウンロード、規程の原本のダウンロードも、成功の直前に `operations` へ残してから渡します。記録できない時はファイルも URL も返しません。操作、残す内容、対象外は [docs/export-audit.md](docs/export-audit.md) に定めています。監査ログの画面では「種類」で書き出しとダウンロードに絞れます。
 
 拒否された要求は `access_events` に1件ずつ残ります。
@@ -1084,14 +1084,14 @@ node local/backup.mjs verify --backup .local/backups/before-update
 - 書き出し先は `SURF_LEDGER_DIR` です。指定しない場合は、会社なしの開発では `.local/ledgers/auto`、会社別では `.local/companies/<会社ID>/ledgers/auto`、`SURF_PERSIST` を指定した時は `<SURF_PERSIST>-ledgers` です。ファイル名は `auto-<控えの作成時刻>.json` で、手動の `restore-access.mjs export` と同じ形です。この形の名前は自動の控え専用で、手動の保存先には指定できません。フォルダは 0700、ファイルは 0600 で書き、元のデータの中、バックアップの中、バックアップを並べたフォルダの直下には置けません。
 - 自動の控えは、いま書いたもの、新しい順に 12 個、過去 30 日の各日（日本時間）の最後の 1 個を残し、古いものを整理します。壊れたデータや空のデータから作られた控えで上書きしないよう、前の日の控えも残します。手動の控え、壊れた控え、シンボリックリンクには触れません。詳しい規則は [docs/data-retention.md](docs/data-retention.md) にあります。
 - 元のデータが壊れた時は、壊れる前のいちばん新しい自動の控えを使います。復元して `plan` を実行し、バックアップにあったデータや権限が `plan` の件数で極端に減っていないかを確かめてから `apply` します。自動の控えは一定間隔ごとなので、最後の書き出しから壊れるまでの取消と削除は反映できません。
-- 計画的な復元では、従来どおり復元の直前に手動で控えを作ります。サーバーを停止してから実行します。手動の控えには、最も新しいものを使います。控えを作った後の取消と削除は反映できません。自動の書き出しの成否は、監視の `GET /api/v1/monitoring/status` の `accessLedger.lastExportedAt` で確かめられます。詳しくは [docs/monitoring.md](docs/monitoring.md) を参照してください。
+- 計画的な復元では、従来どおり復元の直前に手動で控えを作ります。サーバーを停止してから実行します。手動の控えには、最も新しいものを使います。控えを作った後の取消と削除は反映できません。自動の書き出しの成否は、監視の `GET /api/v1/monitoring/status` の `accessLedger.lastExportedAt` で確かめられます。同じ状態の `retention` で削除の方式、時計停止、最後の削除・失敗、R2 の残り、復元後の保留を確かめられます。詳しくは [docs/monitoring.md](docs/monitoring.md) を参照してください。
 
 ```sh
 node local/restore-access.mjs export --source .local/data --out .local/ledgers/before-restore.json
 node local/restore.mjs --backup .local/backups/before-update --target .local/restored-before-update
 ```
 
-古いバックアップと権限の控えは、作成日から30日を過ぎたものを削除できます。予定を確認してから `--apply` を付けます。最新の壊れていないバックアップ（控え）は1つ必ず残ります。詳しい規則は [docs/data-retention.md](docs/data-retention.md) にあります。
+古いバックアップと権限の控えは、作成日から30日（推奨。保存先と期間は導入組織が決め、コマンドの既定は30日）を過ぎたものを削除できます。予定を確認してから `--apply` を付けます。最新の壊れていないバックアップ（控え）は1つ必ず残ります。R2 の添付・規程原本の実体は、DB の行を削除した時に待ち行列 `retention_files` から同じ削除処理で消します。動作ログは SURF では消さず、保存先で30日を上限にローテーションします。監査の期間を1825日（5年）より短く設定する場合は組織の承認を記録してください。詳しい規則と削除の方式（`daily_temporary` / `daily` / `clock_blocked`）、時計のずれ、1日の上限と続き位置、参照の扱いは [docs/data-retention.md](docs/data-retention.md) にあります。
 
 ```sh
 node local/backup.mjs prune --dir .local/backups
@@ -1132,7 +1132,7 @@ SURF_PERSIST="$PWD/.local/restored-before-update/data" SURF_PORT=8795 npm run de
 - 削除したデータを、復元先からも削除します。
 - すべてのログインを無効にします。
 
-控えがない時は再開せず、POに相談してください。通知の配送、外部システムへの作業、定期チケット、自動化ルールは控えの対象外です。再開する前に別に確認してください。バックアップの `data/` を手でコピーして使わず、必ず `restore.mjs` で復元してください。
+控えがない時は再開せず、POに相談してください。通知の配送、外部システムへの作業、定期チケット、自動化ルールは控えの対象外です。再開する前に別に確認してください。バックアップの `data/` を手でコピーして使わず、必ず `restore.mjs` で復元してください。適用時には保持削除の保留（`retention_state.restore_pending=1`）も同じ batch で記録します。会社の起動時に `retention.delete:true` なら、1日の上限を無視して期限切れの保持削除と R2 の待ち行列を片付けてから受け付けを始めます。R2 の削除に失敗した時や時計のずれで止まった時は起動を止め、`delete` が無効な時は保留を残します。消去済みの利用者は再復元できません。
 
 復元したコピーは [localhost:8795](http://127.0.0.1:8795/) で開けます。管理者が「権限棚卸し」で復元結果を開くと、D1の件数・履歴、添付のハッシュ、閲覧権限の照合結果を確認できます。会社別の手順は [local/company.md](local/company.md) にあります。
 

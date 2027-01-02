@@ -125,7 +125,7 @@ async function showUser(id, signal) {
       ? { ...detail.identity, self: detail.user.id === state.user?.id }
       : null;
     state.current = { person, assetView };
-    showDetail({ label:'ユーザー管理', id:person.id, title:person.name,
+    showDetail({ label:'ユーザー管理', id:person.id, title:t(person.name),
       body:view.userPanel(person, assetView.panel(person)) });
   } catch (error) {
     if (signal.aborted || error.status === 401) throw error;
@@ -514,7 +514,7 @@ export function input(event) {
 function updateUserSelects(form, users) {
   for (const select of form.querySelectorAll('select[data-user-select]')) {
     const eligible = select.name === 'head_user_id' ? users : users.filter((user) => user.role !== 'requester');
-    const entries = Object.fromEntries(eligible.map((user) => [user.id, `${user.name} · ${user.department ?? ''}`]));
+    const entries = Object.fromEntries(eligible.map((user) => [user.id, `${t(user.name)} · ${user.department ?? ''}`]));
     const current = select.value;
     if (current && !entries[current]) {
       const label = select.selectedOptions[0]?.textContent?.trim() || current;
@@ -530,6 +530,6 @@ function updateMemberResults(form, users) {
   if (!container) return;
   const checked = new Set(new FormData(form).getAll('member_ids'));
   container.innerHTML = users.length
-    ? users.map((user) => `<label data-member-row><input type="checkbox" name="member_ids" value="${e(user.id)}" ${checked.has(user.id) ? 'checked' : ''}>${e(user.name)} · ${e(user.department ?? '')}</label>`).join('')
+    ? users.map((user) => `<label data-member-row><input type="checkbox" name="member_ids" value="${e(user.id)}" ${checked.has(user.id) ? 'checked' : ''}>${e(t(user.name))} · ${e(user.department ?? '')}</label>`).join('')
     : `<p class="muted">${e(t('該当するユーザーはありません。'))}</p>`;
 }

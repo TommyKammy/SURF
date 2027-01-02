@@ -16,7 +16,7 @@ export function usersPage(params, users, departments, selectedId = '', truncated
       </form>
       <div class="list">${users.length ? users.map((user) => operationRow({
         id: user.id,
-        title: user.name,
+        title: t(user.name),
         subtitle: `${e(user.email ?? '—')} · ${e(user.department ?? t('未設定'))} · ${e(t(roleLabel(user.role)))} · ${e(t('利用資産'))} ${Number(user.asset_count ?? 0)}`,
         state: statusChip(user.active),
         selected: user.id === selectedId,
@@ -50,7 +50,7 @@ export function userPanel(user, assetsPanel = '') {
       <dt>${e(t('メールアドレス'))}</dt><dd>${e(user.email ?? '—')}</dd>
       <dt>${e(t('所属部署'))}</dt><dd>${e(user.department ?? t('未設定'))}</dd>
       <dt>${e(t('役職'))}</dt><dd>${e(user.job_title ?? t('未設定'))}</dd>
-      <dt>${e(t('上長'))}</dt><dd>${e(user.manager_name ?? user.manager_id ?? t('未設定'))}</dd>
+      <dt>${e(t('上長'))}</dt><dd>${e(t(user.manager_name ?? user.manager_id ?? '')) || e(t('未設定'))}</dd>
       <dt>${e(t('ロール'))}</dt><dd>${e(t(roleLabel(user.role)))}</dd>
       <dt>${e(t('状態'))}</dt><dd>${statusChip(user.active)}</dd>
     </dl>
@@ -171,12 +171,12 @@ export function userForm(user = {}, context) {
     ${dirSelectField('所属部署', 'department', Object.fromEntries(departments.map((department) => [department.name, department.name])), user.department, '未設定')}
     ${dirField('役職', 'job_title', user.job_title, 'text', false)}
     <label>${e(t('候補者を検索'))}<input type="search" data-user-search autocomplete="off" placeholder="${e(t('氏名・メールで検索'))}"></label>
-    ${dirSelectField('上長', 'manager_id', Object.fromEntries(people.map((person) => [person.id, person.name])), user.manager_id, '未設定', 'data-user-select')}
+    ${dirSelectField('上長', 'manager_id', Object.fromEntries(people.map((person) => [person.id, t(person.name)])), user.manager_id, '未設定', 'data-user-select')}
     ${dirSelectField('ロール', 'role', { requester:'リクエスタ', agent:'エージェント', admin:'管理者' }, user.role)}
     ${dirSelectField('状態', 'status', { active:'有効', inactive:'無効' }, user.active === false ? 'inactive' : 'active')}
     <fieldset class="check-list"><legend>${e(t('所属グループ'))}</legend>${groups.map((group) => `<label><input type="checkbox" name="group_ids" value="${e(group.id)}" ${memberIds.has(group.id) ? 'checked' : ''}>${e(group.name)}</label>`).join('') || `<p class="muted">${e(t('グループはありません'))}</p>`}</fieldset>
     ${user.id ? `<div class="impact-box"><strong>${e(t('異動・無効化時の引継ぎ'))}</strong><br>${impact.length ? e(impact.map((item) => `${t(item.label)} ${item.count}${t('件')}`).join(' ／ ')) : e(t('引継ぎ対象はありません。'))}</div>
-      ${dirSelectField('引継ぎ先', 'successor_id', Object.fromEntries(eligible.map((person) => [person.id, `${person.name} · ${person.department ?? ''}`])), '', '選択してください', 'data-user-select')}` : ''}
+      ${dirSelectField('引継ぎ先', 'successor_id', Object.fromEntries(eligible.map((person) => [person.id, `${t(person.name)} · ${person.department ?? ''}`])), '', '選択してください', 'data-user-select')}` : ''}
     <p class="form-error" role="alert" hidden></p>
     <div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button><button class="button primary">${e(t('保存'))}</button></div>
   </form>`;
@@ -192,7 +192,7 @@ export function groupForm(group = {}, context) {
     ${dirSelectField('状態', 'status', { active:'有効', inactive:'無効' }, group.active === false ? 'inactive' : 'active')}
     <fieldset class="check-list"><legend>${e(t('所属メンバー'))}</legend>
       <label>${e(t('候補者を検索'))}<input type="search" data-member-search autocomplete="off"></label>
-      <div data-member-results>${users.map((person) => `<label data-member-row><input type="checkbox" name="member_ids" value="${e(person.id)}" ${memberIds.has(person.id) ? 'checked' : ''}>${e(person.name)} · ${e(person.department ?? '')}</label>`).join('')}</div>
+      <div data-member-results>${users.map((person) => `<label data-member-row><input type="checkbox" name="member_ids" value="${e(person.id)}" ${memberIds.has(person.id) ? 'checked' : ''}>${e(t(person.name))} · ${e(person.department ?? '')}</label>`).join('')}</div>
     </fieldset>
     ${group.id ? `<div class="impact-box"><strong>${e(t('異動・無効化時の引継ぎ'))}</strong><br>${impact.length ? e(impact.map((item) => `${t(item.label)} ${item.count}${t('件')}`).join(' ／ ')) : e(t('引継ぎ対象はありません。'))}</div>
       ${dirSelectField('引継ぎ先', 'successor_id', Object.fromEntries(eligible.map((item) => [item.id, item.name])), '', '選択してください')}` : ''}
@@ -208,7 +208,7 @@ export function departmentForm(department = {}, context) {
     ${department.id ? `<label>${e(t('部署名'))}<input value="${e(department.name)}" readonly></label>` : dirField('部署名', 'name', department.name)}
     ${dirSelectField('親部署', 'parent_id', Object.fromEntries(departments.map((item) => [item.id, item.name])), department.parent_id ?? '', '最上位')}
     <label>${e(t('候補者を検索'))}<input type="search" data-user-search autocomplete="off" placeholder="${e(t('氏名・メールで検索'))}"></label>
-    ${dirSelectField('部署長', 'head_user_id', Object.fromEntries(people.map((person) => [person.id, person.name])), department.head_user_id ?? '', '未設定', 'data-user-select')}
+    ${dirSelectField('部署長', 'head_user_id', Object.fromEntries(people.map((person) => [person.id, t(person.name)])), department.head_user_id ?? '', '未設定', 'data-user-select')}
     <p class="form-error" role="alert" hidden></p>
     <div class="form-actions"><button type="button" class="button secondary" data-action="close">${e(t('キャンセル'))}</button><button class="button primary">${e(t('保存'))}</button></div>
   </form>`;
@@ -218,7 +218,7 @@ export function userIdentityForm(person, { changing = false, input = 'sub', draf
   const value = draft?.external_id ?? (changing ? person.identity?.external_id ?? '' : '');
   const reason = draft?.reason ?? '';
   return `<form id="user-identity-form" class="form-stack" data-id="${e(person.id)}" data-changing="${changing ? '1' : '0'}">
-    <div class="profile-summary"><strong>${e(person.name)}</strong><small>${e(person.email ?? '')}</small></div>
+    <div class="profile-summary"><strong>${e(t(person.name))}</strong><small>${e(person.email ?? '')}</small></div>
     <label>${e(t('IdPの固有ID'))}<input name="external_id" type="text" maxlength="255" autocomplete="off" required autofocus value="${e(value)}"><small class="muted">${e(t(input === 'oid' ? 'Entra ID の oid' : 'IdP の sub'))}</small></label>
     ${changing ? `<label>${e(t('理由（必須）'))}<textarea name="reason" required maxlength="500" rows="3">${e(reason)}</textarea></label>` : ''}
     <p class="form-error" role="alert" hidden></p>
@@ -231,7 +231,7 @@ export function userIdentityConfirm(person, { changing = false, external_id = ''
     <input type="hidden" name="external_id" value="${e(external_id)}">
     <input type="hidden" name="reason" value="${e(reason)}">
     <dl class="props">
-      <dt>${e(t('氏名'))}</dt><dd>${e(person.name)}</dd>
+      <dt>${e(t('氏名'))}</dt><dd>${e(t(person.name))}</dd>
       <dt>${e(t('メールアドレス'))}</dt><dd>${e(person.email ?? '')}</dd>
       <dt>${e(t('固有ID'))}</dt><dd class="mono">${e(external_id)}</dd>
     </dl>

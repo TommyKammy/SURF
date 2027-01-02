@@ -336,7 +336,7 @@ export async function absenceScan(ctx: Context) {
       WHERE handover = 1 AND state = 'active' AND handed_over_at IS NULL AND starts_at <= ? AND ends_at > ?
       ORDER BY starts_at, id LIMIT ${scanLimit}`, now, now),
     statement(ctx, `SELECT id FROM agent_absences
-      WHERE handed_over_at IS NOT NULL AND returned_at IS NULL AND ends_at <= ?
+      WHERE handed_over_at IS NOT NULL AND returned_at IS NULL AND (state = 'cancelled' OR ends_at <= ?)
       ORDER BY ends_at, id LIMIT ${scanLimit}`, now),
   ]);
   const starts = starting.results.map((row) => row.id);

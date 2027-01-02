@@ -153,20 +153,39 @@ const retentionKinds = new Set([
   'draft', 'user', 'audit', 'record',
 ]);
 
+function validCalendarDate(value) {
+  // Only a string in this exact form comes back unchanged.
+  const date = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 function retentionOptions(input) {
   const invalid = () => { throw new Error('Invalid SURF retention settings'); };
   if (!input || typeof input !== 'object' || Array.isArray(input)
-      || Object.keys(input).some(key => key !== 'days')) invalid();
-  const { days } = input;
-  if (!days || typeof days !== 'object' || Array.isArray(days)) invalid();
-  const entries = Object.entries(days);
-  if (!entries.length) invalid();
-  const normalizedDays = {};
-  for (const [kind, value] of entries) {
-    if (!retentionKinds.has(kind) || !Number.isInteger(value) || value < 30 || value > 36500) invalid();
-    normalizedDays[kind] = value;
+      || Object.keys(input).some(key => !['days', 'delete', 'clockConfirmed'].includes(key))) invalid();
+  const { days, delete: remove, clockConfirmed } = input;
+  if (!('days' in input) && !('delete' in input) && !('clockConfirmed' in input)) invalid();
+  const normalized = {};
+  if ('days' in input) {
+    if (!days || typeof days !== 'object' || Array.isArray(days)) invalid();
+    const entries = Object.entries(days);
+    if (!entries.length) invalid();
+    const normalizedDays = {};
+    for (const [kind, value] of entries) {
+      if (!retentionKinds.has(kind) || !Number.isInteger(value) || value < 30 || value > 36500) invalid();
+      normalizedDays[kind] = value;
+    }
+    normalized.days = normalizedDays;
   }
-  return { days: normalizedDays };
+  if ('delete' in input) {
+    if (typeof remove !== 'boolean') invalid();
+    normalized.delete = remove;
+  }
+  if ('clockConfirmed' in input) {
+    if (!validCalendarDate(clockConfirmed)) invalid();
+    normalized.clockConfirmed = clockConfirmed;
+  }
+  return normalized;
 }
 
 const scimFields = new Set(['provider','keys','perMinute','linkOidc','allowReactivation']);

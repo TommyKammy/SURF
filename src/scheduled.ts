@@ -54,7 +54,7 @@ async function recordScheduledRun(
 
 export async function scheduledRoute(
   request: Request, db: D1DatabaseSession, company: Company | undefined,
-  url: URL, correlation: string,
+  url: URL, correlation: string, bucket?: R2Bucket,
 ): Promise<Response> {
   if (!company?.scheduler) missing();
   const entry = findEntrypoint(request.method, url.pathname);
@@ -134,7 +134,7 @@ export async function scheduledRoute(
       response = await deliveryProcess(ctx);
       break;
     case '/api/v1/scheduled/retention':
-      response = await retentionScan(ctx);
+      response = await retentionScan(ctx, { bucket });
       break;
     default:
       throw forbidden();

@@ -58,7 +58,7 @@ export function ticketRow(ticket, selectedId = '', options = {}) {
       ${bulk}${options.due ? dueCell(ticket) : ''}<td><a class="ticket-title" href="#tickets?id=${e(ticket.id)}" data-open="${e(ticket.id)}" aria-expanded="${selected}">
         <span class="ticket-subject"><strong>${e(ticket.title)}</strong>${ticketBadge(ticket)}</span>
         <small>${number(ticket.number, ticket.kind)} <span>・</span> ${e(t(categories[ticket.category]))} <span>・</span> P${e(ticket.priority)}
-          ${ticket.assignee ? ` <span>・</span> <span class="ticket-assignee">${personAvatar(ticket.assignee)}<span>${e(ticket.assignee)}</span></span>` : ''}
+          ${ticket.assignee ? ` <span>・</span> <span class="ticket-assignee">${personAvatar(ticket.assignee)}<span>${e(t(ticket.assignee))}</span></span>` : ''}
           ${mergeSummary(ticket)}</small>
       </a></td>
       <td class="row-labels">${labelChips(ticket.labels)}</td>

@@ -1,6 +1,7 @@
 // English labels for ticket lists, ticket detail, inbox and request screens.
 // Loaded on demand by ui.js only for an English session.
 export default {
+  '削除済みの利用者':'Deleted user',
   '該当件数': 'Matching items',
   '委託者ID作業（模擬）':'Contractor identity (simulation)',
   '委託者ID作業（Okta）':'Contractor identity (Okta)',

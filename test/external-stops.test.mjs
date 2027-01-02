@@ -944,7 +944,10 @@ test('an existing database gets the stop table and its retention kind without lo
     before = await settings(app);
     assert.equal(before.includes('external_stops'), false);
   } finally { await app.mf.dispose(); }
-  app = await start({ persist, environment: 'development' });
+  // Only the migration under test: later ones change the same list again.
+  const added = (await readdir(join(root, 'migrations'))).find((file) => file.startsWith('0078_'));
+  await copyFile(join(root, 'migrations', added), join(old, added));
+  app = await start({ persist, migrationsDir: old, environment: 'development' });
   try {
     assert.deepEqual(await settings(app), [...before, 'external_stops']);
     assert.equal(await app.db.prepare('SELECT count(*) AS n FROM external_stops').first('n'), 0);

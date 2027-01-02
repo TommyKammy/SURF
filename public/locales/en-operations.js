@@ -1,6 +1,7 @@
 // English labels for assets, SLA, changes, reports, audit, governance and
 // integrations. Loaded on demand by ui.js only for an English session.
 export default {
+  '削除済みの利用者':'Deleted user',
   // Stage 5/6 operations screens
   '変更一覧': 'Change list',
   '変更予定・作業受信箱': 'Scheduled changes & work inbox',

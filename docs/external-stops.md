@@ -16,7 +16,7 @@ SURF が外部とやり取りする機能の一覧と、管理者が再起動せ
 
 - `return` と利用先ごとの停止は独立です。`return` を再開しても、個別に止めた利用先は止まったままです。逆に、`return` が止まっている間も、利用先ごとの停止・再開は変えられます。
 - 変更は版（`version`）の楽観的ロックです。同じ状態への変更と古い版は 409 になります。同じ `Idempotency-Key` での再送は、既存の操作の決まりに従って同じ受付を返します。
-- 画面と API は `external.stop` / `external.resume` を操作履歴に残し、`detail` に `kind` と `target` を入れます。追加だけの表で、行の更新・削除はできません。
+- 画面と API は `external.stop` / `external.resume` を操作履歴に残し、`detail` に `kind` と `target` を入れます。`external_stops` は追加だけで、画面や API から行の更新・削除はできません。期限切れの行は保持削除の対象（`settings`、`retention_expired` の印がある時だけ削除）になり、その監査記録は `operations` の保持期間に従います。
 - 外部AIはこの表ではなく、既存の AI 運用の緊急停止（`assist_modes` と「AI 運用」の「緊急停止」）で止めます。
 - ログイン（OIDC）と SCIM の受け取りは止めません。管理者がログインできなくなることと、IdP からの無効化・異動が届かなくなることを避けるためです。止めたい時は IdP 側の対象アプリ・プロビジョニングを止めるか、会社の OIDC/SCIM 設定を見直し、必要なら SURF を止めます。
 
@@ -28,7 +28,7 @@ SURF が外部とやり取りする機能の一覧と、管理者が再起動せ
 | 外部API（個票・申請の一覧と単件、本人確認、起票候補、申請下書き、品目の確認） | 会社の `caseClients` の利用先（`grant.client`） | 返却 | 実物（会社別の設定時。ローカル試用環境で提供） | 画面の「外部との連携」、または `PUT /api/v1/governance/external-stops` の `return`（全体）か `case`（利用先） | 認証と利用枠の記録の後、データを読む前に 403 `EXTERNAL_STOPPED` になる。最後の監査文と同じトランザクションでも確認するため、途中で止めた場合も返却しない。結果は 0 件で、既存の監査表に `result=EXTERNAL_STOPPED` を残す。更新の入口は保存しない。再開後は同じ操作IDで送り直せる。認証失敗の応答は従来のまま |
 | MCP `local/case-mcp.mjs` | 同じホストの SURF `/api/v1/external/incidents`・`requests`（localhost の HTTP） | 返却 | 開発の試験だけ（ローカル MCP と会社別デモ） | SURF 側は `return` / `case`。道具だけ止めるなら MCP クライアントの登録停止、プロセス終了、本人確認の失効・ログアウト、専用クライアントの無効化 | SURF の 403 `EXTERNAL_STOPPED` を受けると、`isError: true` と固定文「管理者が外部への返却を止めています。」を返す。ほかの失敗は従来のコードのまま。案件データは返らない |
 | 集計API `GET /api/v1/external/summary` | 会社の集計クライアント（`company.clients`、`SURF_REPORT_CLIENTS`） | 返却 | 実物（会社別の設定時） | 画面または API の `return`（全体）か `summary`（利用先ID） | 認証の後、受付の前と集計を読んだ後の最後に確認する。停止中は 403 `EXTERNAL_STOPPED` で件数を返さない。監査の記録は従来の表に残る |
-| 集計送信ツール `local/summary-transfer.mjs` | A: 同じホストの SURF の集計API（localhost、集計キー）、B: 連携先ホスト（相互 TLS） | 返却の受け取りと送信 | 開発の試験だけ（明示起動の単発送信と常駐受信） | SURF 側は `return` / `summary`。SURF を通らない送信は、A のタイマーと `send` を止め、B を SIGTERM または Ctrl+C で止め、必要なら通信許可を外す（`local/summary-transfer.md` の「停止・再開」） | SURF が 403 `EXTERNAL_STOPPED` を返すと、A は取得失敗として件数なしの通知を B に送り、履歴に `DENIED` を残す。B を先に止めた場合は配送失敗として `DELIVERY` などを残す。履歴は自動削除しない |
+| 集計送信ツール `local/summary-transfer.mjs` | A: 同じホストの SURF の集計API（localhost、集計キー）、B: 連携先ホスト（相互 TLS） | 返却の受け取りと送信 | 開発の試験だけ（明示起動の単発送信と常駐受信） | SURF 側は `return` / `summary`。SURF を通らない送信は、A のタイマーと `send` を止め、B を SIGTERM または Ctrl+C で止め、必要なら通信許可を外す（`local/summary-transfer.md` の「停止・再開」） | SURF が 403 `EXTERNAL_STOPPED` を返すと、A は取得失敗として件数なしの通知を B に送り、履歴に `DENIED` を残す。B を先に止めた場合は配送失敗として `DELIVERY` などを残す。履歴 `history.sqlite` は会社 DB の外なので保持削除の対象外。保存先で30日を上限に扱う（[data-retention.md](data-retention.md)） |
 | ID管理サービス（委託者IDの発行・停止） | Okta Management API（`company.oktaProvisioning.baseUrl`）。模擬は `surf_mock_accounts` | 送信 | 実物（Okta 設定時）／模擬（`contractorDemo`） | `identity` の停止 | 入口の `runContract` はロックや状態の変更前に 409 `EXTERNAL_STOPPED` を返し、作業の状態・版・記録を変えない。`execute`・`reconcile`・`manual` と模擬でも同じ。処理中は通信のたびに読み直し、相手を変える通信をまだ送っていなければ `check` / `unreachable`、1 回でも送っていれば `check` / `unknown` にして自動ではやり直さない。監査の `detail` に `stopped: true` を残す。送信済みの 1 回は取り消さず応答か時間切れを待つ。再開後に人が照合する |
 | メール通知 | ローカルの模擬メールボックス（`delivery_destinations` / `surf_destinations`、控えは `delivery_sink`） | 送信 | 模擬（実メールは送らない） | `email` の停止 | 配送処理は止まっている種類のメッセージを取り出さない。処理直前の読み直しで止まっていたら、試行回数を増やさず元の待ち（`pending` / `retry`）へ戻してロックを外す。戻した件数は再試行にも失敗にも数えない。メッセージは作られて待ち、再開後の処理から順に送る。手動の再送は待ち行列に戻すだけ |
 | Slack 通知 | ローカルの模擬チャット（控えは `delivery_sink`） | 送信 | 模擬 | `slack` の停止 | メールと同じ。止めていない種類は上限まで処理する |

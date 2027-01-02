@@ -1,6 +1,7 @@
 // English labels for user, group and department administration. Loaded on
 // demand by ui.js only for an English session.
 export default {
+  '削除済みの利用者':'Deleted user',
   // Admin directory
   'Entra ID 同期（模擬）':'Entra ID sync (simulation)',
   '合成データ専用です。承認途中の申請は再確認が必要になる場合があります。':'Synthetic data only. Pending requests may require a new approval route.',

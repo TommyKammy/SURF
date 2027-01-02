@@ -355,7 +355,7 @@ test('monitor status counts every boundary, excludes suppressed deliveries, hide
   const initial = await status(s);
   assert.deepEqual(Object.keys(initial), [
     'schemaVersion', 'now', 'scheduled', 'monitorKeyExpiresAt',
-    'errors', 'deliveries', 'workJobs', 'integrations', 'accessLedger',
+    'errors', 'deliveries', 'workJobs', 'integrations', 'accessLedger', 'retention',
   ]);
   assert.equal(initial.schemaVersion, 1);
   assert.ok(Number.isFinite(Date.parse(initial.now)));
@@ -368,6 +368,13 @@ test('monitor status counts every boundary, excludes suppressed deliveries, hide
   assert.deepEqual(initial.workJobs, { oldestDueAt: null, dueCount: 0, attention: 0 });
   assert.deepEqual(initial.integrations, { oldestWaitingAt: null, waitingCount: 0, attention: 0 });
   assert.deepEqual(initial.accessLedger, { lastExportedAt: null });
+  assert.equal(initial.retention.deletion, 'off');
+  assert.equal(initial.retention.clockBlockedAt, null);
+  assert.equal(initial.retention.lastDeletedAt, null);
+  assert.equal(initial.retention.lastFailedAt, null);
+  assert.equal(initial.retention.pendingFiles, 0);
+  assert.equal(initial.retention.oldestPendingFileAt, null);
+  assert.equal(initial.retention.restorePending, false);
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM access_events'), beforeEvents);
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM operations'), beforeOps);
   assert.equal(await count(s.db, 'SELECT count(*) AS n FROM surf_ledger_exports'), beforeLedger);
@@ -980,6 +987,11 @@ function statusFixture(nowMs, patch = {}) {
     workJobs: { oldestDueAt: null, dueCount: 0, attention: 0, ...(patch.workJobs ?? {}) },
     integrations: { oldestWaitingAt: null, waitingCount: 0, attention: 0, ...(patch.integrations ?? {}) },
     accessLedger: { lastExportedAt: iso(nowMs), ...(patch.accessLedger ?? {}) },
+    retention: {
+      deletion: 'off', clockBlockedAt: null, lastDeletedAt: null, lastFailedAt: null,
+      pendingFiles: 0, oldestPendingFileAt: null, restorePending: false,
+      ...(patch.retention ?? {}),
+    },
   };
   return base;
 }

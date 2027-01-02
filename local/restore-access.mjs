@@ -12,6 +12,7 @@ import {
 import { reportIsVerified, withDataCopy, withPersistence } from './backup-snapshot.mjs';
 import { checkCompany, companyOptions } from './company.mjs';
 import { runPrune } from './prune-common.mjs';
+import { expiredRoots as retentionExpiredRoots } from '../dist/index.js';
 
 export const ACCESS_LEDGER_FORMAT = 'surf-restore-access';
 export const ACCESS_LEDGER_VERSION = 1;
@@ -46,16 +47,25 @@ export const RETAINED_TABLE_KEYS = Object.freeze({
 
 export const STATE_TABLE_KEYS = Object.freeze([
   'users', 'support_groups', 'memberships', 'catalog_owners', 'catalog_managers',
-  'catalog_approval_delegations', 'governance_auditor_revocations',
+  'catalog_approval_delegations', 'governance_auditor_grants',
+  'governance_auditor_revocations',
   'assist_external_approvals', 'assist_modes', 'policy_withdrawals', 'articles_published',
   'assist_reply_policies', 'assist_routing_policies', 'assist_watch_stops',
-  'external_stops',
+  'external_stops', 'delivery_destinations',
+  'integration_connections', 'integration_external_ids',
   'policy_reply_grants', 'policy_reply_stops',
   'agent_absences', 'report_recipients', 'integration_ai_preferences',
   'surf_request_drafts', 'surf_request_read_holds',
   'surf_scim_users', 'surf_scim_groups', 'surf_scim_group_members',
   'surf_request_read_releases',
 ]);
+
+// New ledgers carry these snapshots. Older ledgers may omit the key and are
+// handled as legacy ledgers by the checks that need each snapshot.
+const OPTIONAL_STATE_TABLE_KEYS = Object.freeze(new Set([
+  'external_stops', 'governance_auditor_grants', 'delivery_destinations',
+  'integration_connections', 'integration_external_ids',
+]));
 
 // Decisions about automatic AI replies and transfers. They only ever grow, so a
 // row found only in the ledger is a decision the restored data does not know.
@@ -73,6 +83,9 @@ export const LOGIN_TABLES = Object.freeze([
 ]);
 
 export const EXCLUDED_DELETE_TABLES = Object.freeze({
+  users: '利用者の行は保持削除の専用段階で参照を確かめて消す表。復元では控えの状態と照合する',
+  report_recipients: '月次レポートの宛先として利用者の消去と復元の適用で状態に合わせて扱う表',
+  surf_scim_users: 'SCIM の写しとして利用者の消去と復元の適用で扱う表',
   catalog_managers: '承認の担当として控えの状態に合わせて同期する表',
   catalog_owners: '承認の担当として控えの状態に合わせて同期する表',
   memberships: '所属として控えの状態に合わせて同期する表',
@@ -82,7 +95,12 @@ export const EXCLUDED_DELETE_TABLES = Object.freeze({
   surf_oidc_states: 'ログイン情報として適用時に削除する表',
   integration_idp_sessions: 'ログイン情報として適用時に削除し、期限切れを保持処理で消す表',
   integration_idp_assertions: 'ログイン情報として適用時に削除し、期限切れを保持処理で消す表',
+  retention_checks: '保持期間の削除処理の途中で条件を確かめる一時表で、同じ処理の最後に消す表',
   retention_ends: '保持期間の数え始めを記録する内部台帳で、対象行の削除に合わせて消す表',
+  retention_expired: '保持期間の削除処理の途中で使う削除対象の一時一覧で、同じ処理の最後に消す表',
+  retention_files: 'R2 から消した添付・規程原本の待ち行列から、消し終えた行を除く表',
+  retention_erased: '保持期間を過ぎて氏名などを消した利用者の内部記録で、利用者の行を消す時に合わせて消す表',
+  retention_state: '保持削除の時計停止・続き位置・最後の削除と失敗・復元後の保留を持つ内部状態の表',
   surf_request_read_releases: '照会の再承認として控えに合わせて取消を適用する表',
   surf_scim_group_members: 'SCIMのグループ所属として控えに合わせて削除する表',
   surf_scim_groups: 'SCIMのグループとして控えに合わせて削除する表',
@@ -163,8 +181,12 @@ const STATE_TABLE_WANTED = Object.freeze({
   memberships: [['user_id', 'group_id'], {}],
   catalog_owners: [['item_id', 'approver_id'], {}],
   catalog_managers: [['user_id', 'approver_id'], {}],
-  catalog_approval_delegations: [['id', 'state'], {}],
+  catalog_approval_delegations: [['id', 'state', 'ends_at', 'cancelled_at'], {}],
+  governance_auditor_grants: [['id', 'user_id', 'expires_at', 'effective'], { expires_at: null, effective: 1 }],
   governance_auditor_revocations: [['grant_id', 'user_id', 'revoked_by', 'revoked_at'], {}],
+  delivery_destinations: [['user_id', 'channel', 'active'], { active: 1 }],
+  integration_connections: [['source', 'status'], { status: 'available' }],
+  integration_external_ids: [['source', 'resource_type', 'external_id', 'active'], { active: 1 }],
   policy_withdrawals: [['code', 'version_id', 'actor_id', 'withdrawn_at'], {}],
   agent_absences: [['id', 'state'], {}],
   report_recipients: [['user_id', 'active'], {}],
@@ -176,6 +198,114 @@ const STATE_TABLE_WANTED = Object.freeze({
   surf_scim_group_members: [['group_id', 'scim_user_id'], {}],
   surf_request_read_releases: [['request_id', 'client', 'source', 'viewer', 'coverage', 'authz'], {}],
 });
+
+const RETENTION_LEDGER_KINDS = Object.freeze([
+  'ticket', 'request', 'change', 'knowledge', 'asset',
+  'settings', 'draft', 'user', 'audit', 'record',
+]);
+
+const RETENTION_ROOT_KINDS = Object.freeze({
+  tickets: 'ticket',
+  catalog_requests: 'request',
+  assets: 'asset',
+  articles: 'knowledge',
+  policy_versions: 'knowledge',
+});
+
+function validateDeletedCutoffs(value, label = 'deleted_cutoffs') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new BackupError('LEDGER_FORMAT', `控えの ${label} の形式が不正です。`);
+  }
+  for (const [kind, at] of Object.entries(value)) {
+    if (!RETENTION_LEDGER_KINDS.includes(kind) ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(at) ||
+        !Number.isFinite(Date.parse(at)) || new Date(at).toISOString() !== at) {
+      throw new BackupError('LEDGER_FORMAT',
+        `控えの ${label} の値が不正です。`, { kind });
+    }
+  }
+  return value;
+}
+
+// Tables whose active state comes from the ledger. The day a row was turned off
+// must come from the same place, or a row turned on and off again after the
+// backup would count from the older day.
+const RETENTION_ENDED_TABLES = Object.freeze([
+  'users', 'support_groups', 'delivery_destinations', 'report_recipients', 'integration_external_ids',
+]);
+
+function validateRetentionEnded(value) {
+  if (!Array.isArray(value) || value.some((row) => !Array.isArray(row) || row.length !== 3
+      || !RETENTION_ENDED_TABLES.includes(row[0]) || typeof row[1] !== 'string' || !row[1]
+      || typeof row[2] !== 'string' || !Number.isFinite(Date.parse(row[2])))) {
+    throw new BackupError('LEDGER_FORMAT', '控えの終わりの日の形式が不正です。');
+  }
+  return value;
+}
+
+function ledgerDeletedCutoffs(ledger) {
+  return ledger.retention?.deleted_cutoffs ?? {};
+}
+
+function retentionMissingRowChecker(ledger, restored) {
+  const cutoffs = ledgerDeletedCutoffs(ledger);
+  const retainedPolicyVersionIds = (ledger.remaining_ids.retained.policy_versions?.rows ?? [])
+    .map((row) => String(row.id));
+  const cache = new Map();
+  const expiredSet = async (kind) => {
+    if (!cache.has(kind)) {
+      const cutoff = cutoffs[kind];
+      try {
+        const rows = cutoff ? await retentionExpiredRoots(restored.db, kind, cutoff, undefined,
+          { retainedPolicyVersionIds }) : [];
+        cache.set(kind, new Set(rows.map((row) => `${row.table}\u0000${row.id}`)));
+      } catch {
+        // An old schema that cannot be evaluated must keep the row rejected.
+        cache.set(kind, new Set());
+      }
+    }
+    return cache.get(kind);
+  };
+  const rootExpired = async (table, id) => {
+    const expired = await expiredSet(RETENTION_ROOT_KINDS[table]);
+    return expired.has(`${table}\u0000${String(id)}`);
+  };
+  const ledgerIds = new Map();
+  for (const table of Object.keys(RETAINED_TABLE_KEYS)) {
+    ledgerIds.set(table, new Set((ledger.remaining_ids.retained[table]?.rows ?? [])
+      .map((row) => String(row.id))));
+  }
+  const childParent = async (table, id) => {
+    try {
+      if (table === 'replies') {
+        const row = await restored.db.prepare(
+          'SELECT ticket_id FROM replies WHERE id=?').bind(String(id)).first();
+        return row ? { table: 'tickets', id: String(row.ticket_id) } : null;
+      }
+      if (table === 'attachments') {
+        const row = await restored.db.prepare(
+          'SELECT target_type,target_id FROM attachments WHERE id=?').bind(String(id)).first();
+        const parentTable = row?.target_type === 'ticket' ? 'tickets'
+          : row?.target_type === 'request' ? 'catalog_requests' : null;
+        return parentTable ? { table: parentTable, id: String(row.target_id) } : null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  };
+  return async (table, row) => {
+    const id = String(row.id);
+    if (RETENTION_ROOT_KINDS[table]) return rootExpired(table, id);
+    if (table === 'replies' || table === 'attachments') {
+      const parent = await childParent(table, id);
+      if (!parent) return false;
+      if (ledgerIds.get(parent.table)?.has(parent.id)) return false;
+      return rootExpired(parent.table, parent.id);
+    }
+    return false;
+  };
+}
 
 function neededTables({ state, remaining, operations }) {
   const names = new Set();
@@ -192,6 +322,7 @@ function neededTables({ state, remaining, operations }) {
     for (const table of Object.keys(RETAINED_TABLE_KEYS)) names.add(table);
   }
   if (operations) names.add('operations');
+  if (state && remaining && operations) for (const table of ['retention_state', 'retention_ends']) names.add(table);
   return [...names].sort();
 }
 
@@ -211,16 +342,19 @@ async function loadAccessSchema(db, options) {
   return columns;
 }
 
-async function readAccessParts(db, columns, { state, remaining, operations }) {
+async function readAccessParts(db, columns, { state, remaining, operations, auditorAt }) {
   const statements = [];
   const statePlans = state ? {} : null;
   const deletedPlans = remaining ? {} : null;
   const retainedPlans = remaining ? {} : null;
+  let auditorGrants = null;
   let externalApprovals = null;
   let modes = null;
   let stops = null;
   let articlePublished = null;
   let operationPlan = null;
+  let retentionPlan = null;
+  let endedPlan = null;
 
   if (state) {
     const addRows = (table) => {
@@ -231,6 +365,51 @@ async function readAccessParts(db, columns, { state, remaining, operations }) {
       'users', 'support_groups', 'memberships', 'catalog_owners', 'catalog_managers',
       'catalog_approval_delegations', 'governance_auditor_revocations',
     ]) addRows(table);
+
+    const grantColumns = columns.get('governance_auditor_grants');
+    if (grantColumns) {
+      const fields = ['id', 'user_id', 'expires_at', 'effective'];
+      const projections = fields.slice(0, 3).map((name) =>
+        grantColumns.includes(name) ? `g.${name}` : `NULL AS ${name}`);
+      // Only the newest grant of a person counts, even when it was revoked.
+      projections.push(grantColumns.includes('granted_at')
+        ? `NOT EXISTS (SELECT 1 FROM governance_auditor_grants n WHERE n.user_id=g.user_id
+            AND (n.granted_at > g.granted_at OR (n.granted_at = g.granted_at AND n.id > g.id))) AS effective`
+        : '1 AS effective');
+      const where = [];
+      const args = [];
+      if (auditorAt !== undefined) {
+        const revokeColumns = columns.get('governance_auditor_revocations');
+        if (revokeColumns?.includes('grant_id')) {
+          where.push('NOT EXISTS (SELECT 1 FROM governance_auditor_revocations r WHERE r.grant_id=g.id)');
+        }
+        if (grantColumns.includes('expires_at')) {
+          where.push('g.expires_at > ?');
+          args.push(auditorAt);
+        }
+        if (grantColumns.includes('granted_at')) {
+          where.push('g.granted_at <= ?');
+          args.push(auditorAt);
+        }
+      }
+      const index = statements.length;
+      statements.push({
+        sql: `SELECT ${projections.join(',')} FROM governance_auditor_grants g
+          ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+          ORDER BY ${grantColumns.includes('id') ? 'g.id' : 'g.rowid'}`,
+        args,
+      });
+      auditorGrants = {
+        present: true,
+        columns: grantColumns.includes('expires_at') ? fields : ['id', 'user_id', 'effective'],
+        wanted: fields,
+        defaults: { expires_at: null },
+        presentColumns: new Set([...grantColumns, 'effective']),
+        index,
+      };
+    } else {
+      auditorGrants = { present: false, columns: [], rows: [] };
+    }
 
     const externalColumns = columns.get('assist_external_approvals');
     if (externalColumns) {
@@ -283,6 +462,7 @@ async function readAccessParts(db, columns, { state, remaining, operations }) {
     }
     for (const table of [
       'agent_absences', 'report_recipients', 'integration_ai_preferences',
+      'delivery_destinations', 'integration_connections', 'integration_external_ids',
       'surf_request_drafts', 'surf_request_read_holds', 'surf_scim_users',
       'surf_scim_groups', 'surf_scim_group_members', 'surf_request_read_releases',
     ]) addRows(table);
@@ -306,10 +486,32 @@ async function readAccessParts(db, columns, { state, remaining, operations }) {
     } else {
       operationPlan = { index: null };
     }
+    if (state && remaining) {
+      const retentionColumns = columns.get('retention_state');
+      // Only a database from before the table has no record. A table without the
+      // column cannot say what was deleted.
+      if (retentionColumns && !retentionColumns.includes('deleted_cutoffs')) {
+        throw new BackupError('LEDGER_FORMAT', '保持削除の期限の記録を読み取れません。');
+      }
+      if (retentionColumns) {
+        const index = statements.length;
+        statements.push('SELECT deleted_cutoffs FROM retention_state WHERE singleton=1');
+        retentionPlan = { index };
+      } else {
+        retentionPlan = { index: null };
+      }
+      if (columns.get('retention_ends')) {
+        endedPlan = { index: statements.length };
+        statements.push(`SELECT table_name,target_id,ended_at FROM retention_ends
+          WHERE table_name IN (${RETENTION_ENDED_TABLES.map((table) => `'${table}'`).join(',')})
+          ORDER BY table_name,target_id`);
+      }
+    }
   }
 
   const results = statements.length
-    ? await db.batch(statements.map((sql) => db.prepare(sql)))
+    ? await db.batch(statements.map((entry) => typeof entry === 'string'
+      ? db.prepare(entry) : db.prepare(entry.sql).bind(...entry.args)))
     : [];
 
   let tables = null;
@@ -321,6 +523,18 @@ async function readAccessParts(db, columns, { state, remaining, operations }) {
     tables.catalog_owners = rowsResult(statePlans.catalog_owners, results);
     tables.catalog_managers = rowsResult(statePlans.catalog_managers, results);
     tables.catalog_approval_delegations = rowsResult(statePlans.catalog_approval_delegations, results);
+    tables.governance_auditor_grants = auditorGrants.present
+      ? {
+        present: true,
+        columns: auditorGrants.columns,
+        rows: (results[auditorGrants.index]?.results ?? []).map((row) => ({
+          id: row.id,
+          user_id: row.user_id,
+          expires_at: row.expires_at ?? null,
+          effective: Number(row.effective),
+        })),
+      }
+      : { present: false, columns: [], rows: [] };
     tables.governance_auditor_revocations = rowsResult(
       statePlans.governance_auditor_revocations, results,
     );
@@ -387,6 +601,9 @@ async function readAccessParts(db, columns, { state, remaining, operations }) {
     tables.agent_absences = rowsResult(statePlans.agent_absences, results);
     tables.report_recipients = rowsResult(statePlans.report_recipients, results);
     tables.integration_ai_preferences = rowsResult(statePlans.integration_ai_preferences, results);
+    tables.delivery_destinations = rowsResult(statePlans.delivery_destinations, results);
+    tables.integration_connections = rowsResult(statePlans.integration_connections, results);
+    tables.integration_external_ids = rowsResult(statePlans.integration_external_ids, results);
     tables.surf_request_drafts = rowsResult(statePlans.surf_request_drafts, results);
     tables.surf_request_read_holds = rowsResult(statePlans.surf_request_read_holds, results);
     tables.surf_scim_users = rowsResult(statePlans.surf_scim_users, results);
@@ -409,16 +626,39 @@ async function readAccessParts(db, columns, { state, remaining, operations }) {
 
   const operationResult = operations
     ? (() => {
-      if (operationPlan.index === null) return { operation_ids: [], last_operation_at: null };
+      if (operationPlan.index === null) {
+        return { operation_ids: [], last_operation_at: null, entries: [] };
+      }
       const rows = results[operationPlan.index]?.results ?? [];
       return {
         operation_ids: rows.map((row) => row.event_id),
         last_operation_at: rows.length ? rows[rows.length - 1].occurred_at : null,
+        entries: rows.map((row) => ({
+          event_id: String(row.event_id), occurred_at: String(row.occurred_at),
+        })),
       };
     })()
     : null;
 
-  return { tables, remaining_ids: remainingIds, operations: operationResult };
+  let retention = { deleted_cutoffs: {} };
+  if (retentionPlan?.index !== null && retentionPlan?.index !== undefined) {
+    const row = results[retentionPlan.index]?.results?.[0];
+    // An empty record would be taken as "nothing was ever deleted".
+    let parsed;
+    try {
+      parsed = JSON.parse(row?.deleted_cutoffs ?? '');
+    } catch {
+      throw new BackupError('LEDGER_FORMAT', '保持削除の期限の記録を読み取れません。');
+    }
+    retention = {
+      deleted_cutoffs: { ...validateDeletedCutoffs(parsed, 'retention_state.deleted_cutoffs') },
+    };
+  }
+  if (endedPlan) {
+    retention.ended = (results[endedPlan.index]?.results ?? [])
+      .map((row) => [String(row.table_name), String(row.target_id), String(row.ended_at)]);
+  }
+  return { tables, remaining_ids: remainingIds, operations: operationResult, retention };
 }
 
 async function collectAccessParts(db, options) {
@@ -448,7 +688,9 @@ export async function buildAccessLedger(db, { company = null, now } = {}) {
   const options = { state: true, remaining: true, operations: true };
   const columns = await loadAccessSchema(db, options);
   const createdAt = now === undefined ? Date.now() : now;
-  const { tables, remaining_ids, operations } = await readAccessParts(db, columns, options);
+  const { tables, remaining_ids, operations, retention } = await readAccessParts(db, columns, {
+    ...options, auditorAt: nowIso(createdAt),
+  });
   const payload = {
     format: ACCESS_LEDGER_FORMAT,
     format_version: ACCESS_LEDGER_VERSION,
@@ -458,6 +700,7 @@ export async function buildAccessLedger(db, { company = null, now } = {}) {
     operation_ids: operations.operation_ids,
     tables,
     remaining_ids,
+    retention,
   };
   return { ...payload, sha256: digestJson(payload) };
 }
@@ -505,12 +748,21 @@ export function validateLedger(raw) {
   if (!Array.isArray(raw.operation_ids) || raw.operation_ids.some((id) => typeof id !== 'string')) {
     throw new BackupError('LEDGER_FORMAT', '控えの操作一覧が不正です。');
   }
+  if (Object.hasOwn(raw, 'retention')) {
+    if (!raw.retention ||
+        Object.keys(raw.retention).some((key) => !['deleted_cutoffs', 'ended'].includes(key)) ||
+        !Object.hasOwn(raw.retention, 'deleted_cutoffs')) {
+      throw new BackupError('LEDGER_FORMAT', '控えの保持削除の形式が不正です。');
+    }
+    validateDeletedCutoffs(raw.retention.deleted_cutoffs);
+    if (Object.hasOwn(raw.retention, 'ended')) validateRetentionEnded(raw.retention.ended);
+  }
   if (!raw.tables || typeof raw.tables !== 'object' || Array.isArray(raw.tables)) {
     throw new BackupError('LEDGER_FORMAT', '控えに状態の表がありません。');
   }
   for (const table of STATE_TABLE_KEYS) {
-    // Ledgers made before this table existed do not have the key at all.
-    if (table === 'external_stops' && !(table in raw.tables)) continue;
+    // Ledgers made before these tables existed do not have the key at all.
+    if (OPTIONAL_STATE_TABLE_KEYS.has(table) && !(table in raw.tables)) continue;
     if (!(table in raw.tables)) {
       throw new BackupError('LEDGER_TABLE_MISSING', `控えに ${table} の表がありません。`, { table });
     }
@@ -733,8 +985,25 @@ export async function exportAccessLedger({
   };
 }
 
+/** A read hold of a request made after the backup would have nothing to protect. */
+function requestIsRestored(aux, hold) {
+  return !aux.requestIds || aux.requestIds.has(hold.request_id);
+}
+
 async function inspectAux(db) {
-  const aux = {};
+  const aux = { personalTables: [] };
+  for (const table of PERSONAL_TABLES) {
+    if (await tableColumns(db, table)) aux.personalTables.push(table);
+  }
+  aux.erasedPersonalRows = [];
+  if ((await tableColumns(db, 'users'))?.includes('issuer')) {
+    for (const table of aux.personalTables) {
+      const rows = (await db.prepare(`SELECT DISTINCT user_id FROM ${quoteIdent(table)}
+        WHERE user_id IN (SELECT id FROM users WHERE issuer=?) ORDER BY user_id`)
+        .bind(ERASED_USER_ISSUER).all()).results ?? [];
+      for (const row of rows) aux.erasedPersonalRows.push({ table, user_id: row.user_id });
+    }
+  }
 
   const companyColumns = await tableColumns(db, 'surf_company');
   if (companyColumns) {
@@ -758,6 +1027,18 @@ async function inspectAux(db) {
   if (await tableColumns(db, 'catalog_items')) {
     for (const row of (await db.prepare('SELECT item_id FROM catalog_items').all()).results ?? []) {
       aux.catalogItemIds.add(row.item_id);
+    }
+  }
+
+  // Requests without a manager exist only in the second table.
+  aux.requestIds = null;
+  if (await tableColumns(db, 'catalog_requests')) {
+    aux.requestIds = new Set();
+    for (const table of ['catalog_requests', 'surf_manager_queue']) {
+      if (!await tableColumns(db, table)) continue;
+      for (const row of (await db.prepare(`SELECT id FROM ${table}`).all()).results ?? []) {
+        aux.requestIds.add(row.id);
+      }
     }
   }
 
@@ -837,7 +1118,7 @@ async function inspectRestored(db, r2, expectedCompany) {
         expected: expectedCompany, actual: company,
       });
   }
-  return { state, operations, aux, company };
+  return { state, operations, aux, company, db };
 }
 
 function assertTableLedger(ledgerTable, restoredTable, name) {
@@ -854,8 +1135,9 @@ function assertTableLedger(ledgerTable, restoredTable, name) {
 
 function assertAllTables(ledger, restored) {
   for (const table of STATE_TABLE_KEYS) {
-    // Older ledgers predate external stops and remain readable.
-    if (table === 'external_stops' && !ledger.tables?.[table]?.present) continue;
+    // Older ledgers predate these snapshots and remain readable.
+    if (OPTIONAL_STATE_TABLE_KEYS.has(table) &&
+        !(ledger.tables && Object.hasOwn(ledger.tables, table))) continue;
     assertTableLedger(ledger.tables[table], restored.state.tables[table], table);
   }
   for (const table of Object.keys(DELETED_ROW_TABLES)) {
@@ -892,6 +1174,38 @@ function keyStringList(rows, columns = ['id']) {
 
 const IDENTITY_CONFLICT_MESSAGE = '控えにない利用者が、控えの利用者と同じログインの紐付けを持っています。バックアップより後に作った控えを指定してください。';
 
+const ERASED_USER_NAME = '削除済みの利用者';
+const ERASED_USER_ISSUER = 'urn:surf:deleted';
+const ERASED_USER_ENDED_AT = '1970-01-01T00:00:00.000Z';
+// Tables with an address or an outside id of one person. Erasing the person
+// deletes these rows, so applying the ledger does the same.
+const PERSONAL_TABLES = Object.freeze([
+  'delivery_destinations', 'delivery_preferences', 'surf_entra_bindings',
+]);
+
+const PROTECTED_USER_IDS = new Set(['system-scheduler', 'surf-assist']);
+
+function erasedUserAssignments(columns, id) {
+  const set = [];
+  const values = [];
+  if (columns.has('name')) {
+    set.push('name = ?');
+    values.push(ERASED_USER_NAME);
+  }
+  for (const column of ['email', 'job_title', 'department', 'manager_id']) {
+    if (columns.has(column)) set.push(`${column} = NULL`);
+  }
+  if (columns.has('issuer')) {
+    set.push('issuer = ?');
+    values.push(ERASED_USER_ISSUER);
+  }
+  if (columns.has('subject')) {
+    set.push('subject = ?');
+    values.push(id);
+  }
+  return { set, values };
+}
+
 function ledgerTracksIdentity(ledger) {
   const table = ledger?.tables?.users;
   if (!table || !Array.isArray(table.columns) || !Array.isArray(table.rows)) return false;
@@ -909,6 +1223,29 @@ function ledgerTracksScimExternal(ledger) {
 function ledgerTracksExternalStops(ledger) {
   const table = ledger?.tables?.external_stops;
   return table?.present === true && Array.isArray(table.rows);
+}
+
+function ledgerTracksStateTable(ledger, table) {
+  return Boolean(ledger?.tables && Object.hasOwn(ledger.tables, table));
+}
+
+function ledgerTracksActiveAuditorGrants(ledger) {
+  return ledgerTracksStateTable(ledger, 'governance_auditor_grants');
+}
+
+// Grants that would give auditor access here although the ledger does not say
+// so. `removed` marks a grant the ledger no longer carries at all.
+function auditorGrantsToRevoke(ledger, state, now) {
+  if (!ledgerTracksActiveAuditorGrants(ledger)) return [];
+  const recorded = new Map(ledger.tables.governance_auditor_grants.rows.map((row) => [row.id, row]));
+  return sortByKey(state.tables.governance_auditor_grants?.rows ?? [], ['id']).flatMap((grant) => {
+    if (grantExpired(grant, now)) return [];
+    const row = recorded.get(grant.id);
+    if (!row) return [{ ...grant, removed: true }];
+    const same = row.user_id === grant.user_id && row.expires_at === grant.expires_at;
+    if (same && (Number(row.effective) === 1 || Number(grant.effective) !== 1)) return [];
+    return [{ ...grant, removed: false }];
+  });
 }
 
 // Only purposes approved for the same destination and the same items count.
@@ -946,10 +1283,12 @@ function articlesToUnpublish(ledger, state) {
 
 const RELEASE_COLUMNS = ['request_id', 'client', 'source', 'viewer', 'coverage', 'authz'];
 
-// Rows in the restored data that the ledger records as turned off.
+// Rows in the restored data that the ledger records as turned off or no longer
+// carries. A row removed by retention must not become active again on restore.
 function turnedOff(ledger, state, table, key, on) {
-  const off = new Set(ledger.tables[table].rows.filter((row) => !on(row)).map((row) => row[key]));
-  return state.tables[table].rows.filter((row) => on(row) && off.has(row[key]));
+  const ledgerMap = new Map(ledger.tables[table].rows.map((row) => [row[key], row]));
+  return state.tables[table].rows.filter((row) =>
+    on(row) && (!ledgerMap.has(row[key]) || !on(ledgerMap.get(row[key]))));
 }
 const turnedOffAbsences = (ledger, state) =>
   turnedOff(ledger, state, 'agent_absences', 'id', (row) => row.state === 'active');
@@ -957,6 +1296,42 @@ const turnedOffRecipients = (ledger, state) =>
   turnedOff(ledger, state, 'report_recipients', 'user_id', (row) => Number(row.active) === 1);
 const turnedOffPreferences = (ledger, state) =>
   turnedOff(ledger, state, 'integration_ai_preferences', 'user_id', (row) => Number(row.enabled) === 1);
+
+// A tracked row the ledger no longer carries was removed by retention, so its
+// period had already ended by that cutoff. Dating it now would keep it longer.
+function removedRowEnd(ledger, kind, now) {
+  const cutoff = ledgerDeletedCutoffs(ledger)[kind];
+  return cutoff && Date.parse(cutoff) <= now ? cutoff : nowIso(now);
+}
+
+const grantExpired = (grant, now) =>
+  typeof grant.expires_at === 'string' && Date.parse(grant.expires_at) <= now;
+
+function turnedOffDestinations(ledger, state) {
+  if (!ledgerTracksStateTable(ledger, 'delivery_destinations')) return [];
+  const keyOfDestination = (row) => keyOf(row, ['user_id', 'channel']);
+  const active = new Set(ledger.tables.delivery_destinations.rows
+    .filter((row) => Number(row.active) === 1).map(keyOfDestination));
+  return state.tables.delivery_destinations.rows.filter((row) =>
+    Number(row.active) === 1 && !active.has(keyOfDestination(row)));
+}
+
+function turnedOffConnections(ledger, state) {
+  if (!ledgerTracksStateTable(ledger, 'integration_connections')) return [];
+  const available = new Set(ledger.tables.integration_connections.rows
+    .filter((row) => row.status === 'available').map((row) => row.source));
+  return state.tables.integration_connections.rows.filter((row) =>
+    row.status === 'available' && !available.has(row.source));
+}
+
+function turnedOffExternalIds(ledger, state) {
+  if (!ledgerTracksStateTable(ledger, 'integration_external_ids')) return [];
+  const keyOfExternalId = (row) => keyOf(row, ['source', 'resource_type', 'external_id']);
+  const active = new Set(ledger.tables.integration_external_ids.rows
+    .filter((row) => Number(row.active) === 1).map(keyOfExternalId));
+  return state.tables.integration_external_ids.rows.filter((row) =>
+    Number(row.active) === 1 && !active.has(keyOfExternalId(row)));
+}
 
 // Users and groups created after the backup are not recreated. An approver,
 // manager or successor that does not exist here is left empty, never replaced.
@@ -985,24 +1360,38 @@ function resolveReferences(ledger, state) {
   };
 }
 
-function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
+async function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
   assertAllTables(recorded, restored);
   const { ledger, unresolved } = resolveReferences(recorded, restored.state);
   const aux = restored.aux;
   const state = restored.state;
+  const retentionAllowed = retentionMissingRowChecker(ledger, restored);
   const backupCreated = Date.parse(backup.backup_created_at);
   const ledgerCreated = Date.parse(ledger.created_at);
   if (!Number.isFinite(backupCreated) || ledgerCreated < backupCreated) {
     throw new BackupError('RESTORE_ACCESS_LEDGER_OLD',
       '権限の控えの作成時刻がバックアップの作成時刻より前です。');
   }
+  const retentionCutoffs = ledgerDeletedCutoffs(ledger);
+  if (!ledgerTracksActiveAuditorGrants(ledger) && retentionCutoffs.audit) {
+    throw new BackupError('RESTORE_ACCESS_LEDGER_OLD',
+      '権限の控えに監査権限の付与の記録がなく、監査の保持削除の期限があるため、有効な付与を判定できません。');
+  }
   const ledgerOperationIds = new Set(ledger.operation_ids);
-  const missingOperations = restored.operations.operation_ids
-    .filter((id) => !ledgerOperationIds.has(id));
-  if (missingOperations.length) {
+  const missingOperationIds = [];
+  const retentionDeletedOperations = [];
+  for (const entry of restored.operations.entries) {
+    if (ledgerOperationIds.has(entry.event_id)) continue;
+    if (retentionCutoffs.audit && entry.occurred_at <= retentionCutoffs.audit) {
+      retentionDeletedOperations.push(entry.event_id);
+    } else {
+      missingOperationIds.push(entry.event_id);
+    }
+  }
+  if (missingOperationIds.length) {
     throw new BackupError('RESTORE_ACCESS_LINEAGE',
       '復元先の操作履歴が権限の控えに含まれていません。同じ系統の控えではありません。', {
-        missing: missingOperations.slice(0, 20), count: missingOperations.length,
+        missing: missingOperationIds.slice(0, 20), count: missingOperationIds.length,
       });
   }
 
@@ -1032,6 +1421,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     userUpdates: [],
     userDeactivations: [],
     userIdentitiesUpdated: [],
+    userErasedRestored: [],
     usersOnlyInLedger: ledgerUsers.filter((row) => !restoredUserIds.has(row.id)),
     groupUpdates: [],
     groupsOnlyInLedger: [],
@@ -1043,6 +1433,9 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     managersUpserted: [],
     delegationsCancelled: [],
     auditorRevocationsAdded: [],
+    destinationsStopped: [],
+    connectionsDisabled: [],
+    externalIdsDisabled: [],
     externalApprovals: [],
     assistPause: null,
     externalStops: [],
@@ -1050,14 +1443,18 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     articlesUnpublished: [],
     draftsDiscarded: [],
     holdsUpserted: [],
+    scimUsersErased: [],
     scimUsersUpdated: [],
     scimExternalUpdated: [],
     scimGroupsRemoved: [],
     scimMembersRemoved: [],
     releasesRemoved: [],
     deletedRows: {},
+    retentionDeletedOperations,
+    retentionDeletedRows: {},
     unassignedTickets: [],
     loginTables: [...aux.loginTables],
+    personalTables: [...aux.personalTables],
   };
 
   const restoredColumns = new Set(restoredUsersTable.columns);
@@ -1069,6 +1466,10 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
       inactiveResultUsers.add(restoredUser.id);
       if (Number(restoredUser.active) !== 0) {
         actions.userDeactivations.push({ id: restoredUser.id });
+      }
+      if (identityTracked && ledgerCreated >= backupCreated
+          && !PROTECTED_USER_IDS.has(restoredUser.id)) {
+        actions.userErasedRestored.push({ id: restoredUser.id });
       }
       continue;
     }
@@ -1113,8 +1514,10 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
       }
       targetIdentities.add(key);
     }
+    // Erased people give up their login link before the others are updated.
+    const erased = new Set(actions.userErasedRestored.map((row) => row.id));
     for (const row of restoredUsers) {
-      if (ledgerUserMap.has(row.id)) continue;
+      if (ledgerUserMap.has(row.id) || erased.has(row.id)) continue;
       if (targetIdentities.has(`${row.issuer}\u0000${row.subject}`)) {
         throw new BackupError('RESTORE_ACCESS_IDENTITY_CONFLICT',
           IDENTITY_CONFLICT_MESSAGE);
@@ -1203,21 +1606,30 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     }
   }
 
-  const restoredDelegations = new Map(
-    state.tables.catalog_approval_delegations.rows.map((row) => [row.id, row.state]));
+  const ledgerDelegations = new Map(
+    ledger.tables.catalog_approval_delegations.rows.map((row) => [row.id, row]));
   for (const row of sortByKey(ledger.tables.catalog_approval_delegations.rows, ['id'])) {
     if (!['active', 'cancelled'].includes(row.state)) {
       throw new BackupError('LEDGER_FORMAT', '控えの委任の状態が不正です。');
     }
-    if (row.state === 'cancelled' && restoredDelegations.get(row.id) === 'active') {
-      actions.delegationsCancelled.push({ id: row.id });
+  }
+  for (const row of sortByKey(state.tables.catalog_approval_delegations.rows, ['id'])) {
+    if (row.state !== 'active') continue;
+    const recorded = ledgerDelegations.get(row.id);
+    if (recorded?.state !== 'active') {
+      const ends = [
+        recorded ? recorded.cancelled_at : removedRowEnd(ledger, 'settings', now), row.ends_at,
+      ].filter((at) => typeof at === 'string' && Date.parse(at) <= now)
+        .sort((left, right) => Date.parse(left) - Date.parse(right));
+      actions.delegationsCancelled.push({ id: row.id, cancelled_at: ends[0] ?? nowIso(now) });
     }
   }
 
-  const restoredRevocations = new Map(
-    state.tables.governance_auditor_revocations.rows.map((row) => [row.grant_id, row]));
+  const restoredRevocations = new Set(
+    state.tables.governance_auditor_revocations.rows.map((row) => row.grant_id));
+  const plannedRevocations = new Set(restoredRevocations);
   for (const row of sortByKey(ledger.tables.governance_auditor_revocations.rows, ['grant_id'])) {
-    if (restoredRevocations.has(row.grant_id)) continue;
+    if (plannedRevocations.has(row.grant_id)) continue;
     if (!aux.auditorGrants.has(row.grant_id)) continue;
     const grantUser = aux.auditorGrants.get(row.grant_id);
     const userId = typeof row.user_id === 'string' && restoredUserIds.has(row.user_id)
@@ -1231,6 +1643,17 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
       revoked_by: revokedBy,
       revoked_at: row.revoked_at,
     });
+    plannedRevocations.add(row.grant_id);
+  }
+  for (const grant of auditorGrantsToRevoke(ledger, state, now)) {
+    if (plannedRevocations.has(grant.id) || !restoredUserIds.has(grant.user_id)) continue;
+    actions.auditorRevocationsAdded.push({
+      grant_id: grant.id,
+      user_id: grant.user_id,
+      revoked_by: actor,
+      revoked_at: grant.removed ? removedRowEnd(ledger, 'audit', now) : nowIso(now),
+    });
+    plannedRevocations.add(grant.id);
   }
 
   const ledgerApprovals = new Map(
@@ -1280,6 +1703,12 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
   actions.absencesCancelled = turnedOffAbsences(ledger, state).map((row) => ({ id: row.id }));
   actions.recipientsStopped = turnedOffRecipients(ledger, state).map((row) => ({ user_id: row.user_id }));
   actions.preferencesStopped = turnedOffPreferences(ledger, state).map((row) => ({ user_id: row.user_id }));
+  actions.destinationsStopped = turnedOffDestinations(ledger, state)
+    .map((row) => ({ user_id: row.user_id, channel: row.channel }));
+  actions.connectionsDisabled = turnedOffConnections(ledger, state)
+    .map((row) => ({ source: row.source }));
+  actions.externalIdsDisabled = turnedOffExternalIds(ledger, state)
+    .map((row) => ({ source: row.source, resource_type: row.resource_type, external_id: row.external_id }));
 
   const restoredWithdrawals = new Map(
     state.tables.policy_withdrawals.rows.map((row) => [row.code, row]));
@@ -1311,7 +1740,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
   const restoredHolds = new Map(
     state.tables.surf_request_read_holds.rows.map((row) => [row.request_id, row]));
   for (const row of sortByKey(ledger.tables.surf_request_read_holds.rows, ['request_id'])) {
-    if (!restoredUserIds.has(row.requester_id)) continue;
+    if (!restoredUserIds.has(row.requester_id) || !requestIsRestored(aux, row)) continue;
     const current = restoredHolds.get(row.request_id);
     if (!current || current.requester_id !== row.requester_id ||
         Number(current.version) < Number(row.version)) {
@@ -1331,10 +1760,17 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     if (!current || current.deleted_at !== null) continue;
     actions.scimUsersUpdated.push({ id: row.id, deleted_at: row.deleted_at });
   }
+  // The synchronized copy of an erased person holds their name and login id.
+  const erasedPeople = new Set([...actions.userErasedRestored, ...actions.userIdentitiesUpdated
+    .filter((row) => row.issuer === ERASED_USER_ISSUER)].map((row) => row.id));
+  const recordedScimIds = new Set(ledger.tables.surf_scim_users.rows.map((row) => row.id));
+  actions.scimUsersErased = sortByKey(state.tables.surf_scim_users.rows, ['id'])
+    .filter((row) => erasedPeople.has(row.user_id) && !recordedScimIds.has(row.id))
+    .map((row) => ({ id: row.id }));
   if (ledgerTracksScimExternal(ledger)) {
-    const recordedScimIds = new Set(ledger.tables.surf_scim_users.rows.map((row) => row.id));
+    const erasedScimIds = new Set(actions.scimUsersErased.map((row) => row.id));
     const heldElsewhere = new Set(state.tables.surf_scim_users.rows
-      .filter((row) => !recordedScimIds.has(row.id) && row.deleted_at === null && row.external_id !== null)
+      .filter((row) => !erasedScimIds.has(row.id) && !recordedScimIds.has(row.id) && row.deleted_at === null && row.external_id !== null)
       .map((row) => row.external_id));
     for (const row of sortByKey(ledger.tables.surf_scim_users.rows, ['id'])) {
       const current = restoredScimUsers.get(row.id);
@@ -1394,11 +1830,23 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     const ledgerKeys = new Set(
       (ledger.remaining_ids.retained[table]?.rows ?? []).map((row) => keyOf(row, columns)));
     const missing = restoredRows.filter((row) => !ledgerKeys.has(keyOf(row, columns)));
-    if (missing.length) {
+    const disallowed = [];
+    const allowed = [];
+    for (const row of missing) {
+      if (await retentionAllowed(table, row)) {
+        allowed.push(rowKeyValues(row, columns));
+      } else {
+        disallowed.push(row);
+      }
+    }
+    if (disallowed.length) {
       throw new BackupError('RESTORE_ACCESS_RETAINED_DATA_MISSING',
-        `控えにない ${table} のデータが復元先にあります。`, {
-          table, ids: keyStringList(missing, columns), count: missing.length,
+        `控えにない ${table} のデータが復元先にあります。バックアップが保持期間より古い可能性があります。`, {
+          table, ids: keyStringList(disallowed, columns), count: disallowed.length,
         });
+    }
+    if (allowed.length) {
+      actions.retentionDeletedRows[table] = sortByKey(allowed, columns);
     }
   }
 
@@ -1428,6 +1876,9 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     catalog_managers_changed: actions.managersRemoved.length + actions.managersUpserted.length,
     delegations_cancelled: actions.delegationsCancelled.length,
     auditor_revocations_added: actions.auditorRevocationsAdded.length,
+    delivery_destinations_stopped: actions.destinationsStopped.length,
+    integration_connections_disabled: actions.connectionsDisabled.length,
+    integration_external_ids_disabled: actions.externalIdsDisabled.length,
     external_approvals_changed: actions.externalApprovals.length,
     assist_paused: actions.assistPause ? 1 : 0,
     external_stops_added: actions.externalStops.length,
@@ -1441,12 +1892,17 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     drafts_discarded: actions.draftsDiscarded.length,
     read_holds_changed: actions.holdsUpserted.length,
     scim_users_updated: actions.scimUsersUpdated.length,
+    scim_users_erased: actions.scimUsersErased.length,
     scim_external_ids_updated: actions.scimExternalUpdated.length,
     scim_groups_removed: actions.scimGroupsRemoved.length,
     scim_group_members_removed: actions.scimMembersRemoved.length,
     read_releases_removed: actions.releasesRemoved.length,
     unassigned_tickets: actions.unassignedTickets.length,
     deleted_rows: deletedCounts,
+    retention_deleted_operations: actions.retentionDeletedOperations.length,
+    retention_deleted_rows: Object.fromEntries(
+      Object.entries(actions.retentionDeletedRows).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([table, rows]) => [table, rows.length])),
     login_rows_removed: Object.values(aux.loginCounts).reduce((sum, value) => sum + value, 0),
   };
   const target_ids = {
@@ -1463,6 +1919,14 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
       .map(({ user_id, approver_id }) => (approver_id ? { user_id, approver_id } : { user_id })),
     delegations_cancelled: keyStringList(actions.delegationsCancelled, ['id']),
     auditor_revocations_added: keyStringList(actions.auditorRevocationsAdded, ['grant_id']),
+    delivery_destinations_stopped: sortByKey(actions.destinationsStopped, ['user_id', 'channel'])
+      .map((row) => ({ user_id: row.user_id, channel: row.channel })),
+    integration_connections_disabled: keyStringList(actions.connectionsDisabled, ['source']),
+    integration_external_ids_disabled: sortByKey(actions.externalIdsDisabled,
+      ['source', 'resource_type', 'external_id'])
+      .map((row) => ({
+        source: row.source, resource_type: row.resource_type, external_id: row.external_id,
+      })),
     external_approvals: actions.externalApprovals
       .map((row) => ({ provider: row.provider, purposes: [...row.purposes] })),
     external_stops: actions.externalStops.map((row) => ({ kind: row.kind, target: row.target })),
@@ -1476,6 +1940,7 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     drafts_discarded: keyStringList(actions.draftsDiscarded, ['id']),
     read_holds_changed: keyStringList(actions.holdsUpserted, ['request_id']),
     scim_users_updated: keyStringList(actions.scimUsersUpdated, ['id']),
+    scim_users_erased: keyStringList(actions.scimUsersErased, ['id']),
     scim_external_ids_updated: keyStringList(actions.scimExternalUpdated, ['id']),
     scim_groups_removed: keyStringList(actions.scimGroupsRemoved, ['id']),
     scim_group_members_removed: sortByKey(actions.scimMembersRemoved, ['group_id', 'scim_user_id'])
@@ -1484,6 +1949,10 @@ function analyzeState({ ledger: recorded, restored, actor, backup, now }) {
     unassigned_tickets: keyStringList(actions.unassignedTickets, ['id']),
     deleted_rows: Object.fromEntries(
       Object.entries(actions.deletedRows).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    retention_deleted_operations: [...actions.retentionDeletedOperations].sort(),
+    retention_deleted_rows: Object.fromEntries(
+      Object.entries(actions.retentionDeletedRows).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([table, rows]) => [table, sortByKey(rows, RETAINED_TABLE_KEYS[table])])),
   };
   const core = {
     format: ACCESS_PLAN_FORMAT,
@@ -1646,7 +2115,7 @@ export async function planAccessApply({
     assertMarkerMatches({ meta, marker, restored });
     assertCompanyMatch({ ledger: normalizedLedger, restored, expectedCompany });
     const backup = backupFromMeta(meta);
-    const analysis = analyzeState({
+    const analysis = await analyzeState({
       ledger: normalizedLedger, restored, actor, backup,
       now,
     });
@@ -1666,11 +2135,32 @@ function operationStatement(db, {
   );
 }
 
+// A backup from before retention deletion records clearing the department of an
+// erased person as a transfer. Use the current trigger for the apply as well.
+async function erasureTriggers(db) {
+  const row = await db.prepare(
+    "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='surf_move_on_directory'").first();
+  if (!row || String(row.sql).includes(ERASED_USER_ISSUER)) return [];
+  const source = await readFile(new URL('./retention-delete.sql', import.meta.url), 'utf8');
+  const create = /CREATE TRIGGER surf_move_on_directory[\s\S]*?\nEND;/.exec(source)[0];
+  return [db.prepare('DROP TRIGGER surf_move_on_directory'), db.prepare(create)];
+}
+
 function buildApplyStatements(db, {
-  analysis, actor, backup, now,
+  analysis, actor, backup, now, hasRetentionEnds = false,
 }) {
   const { plan, actions, ledger } = analysis;
   const statements = [];
+  if (!hasRetentionEnds) {
+    // Old backups may not have the retention table yet. Their restored
+    // triggers reference it, so create it before any row updates.
+    statements.push(db.prepare(`CREATE TABLE IF NOT EXISTS retention_ends (
+      table_name TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      ended_at TEXT NOT NULL,
+      PRIMARY KEY (table_name, target_id)
+    )`));
+  }
   const nowText = nowIso(now);
   const mainEventId = crypto.randomUUID();
   const mainDetail = {
@@ -1741,7 +2231,7 @@ function buildApplyStatements(db, {
     statements.push(db.prepare(`UPDATE catalog_approval_delegations SET
       state='cancelled',cancelled_at=?,cancel_reason=?,cancel_event_id=?,
       version=version+1,updated_at=? WHERE id=? AND state='active'`).bind(
-      nowText, '', eventId, nowText, item.id,
+      item.cancelled_at ?? nowText, '', eventId, nowText, item.id,
     ));
   }
 
@@ -1775,7 +2265,9 @@ function buildApplyStatements(db, {
     const eventId = newEvent('restore.access.absence.cancel', row.id, {});
     statements.push(db.prepare(`UPDATE agent_absences SET state='cancelled',cancelled_at=?,
       cancelled_by=?,cancel_event_id=?,version=version+1,updated_at=?
-      WHERE id=? AND state='active'`).bind(nowText, actor, eventId, nowText, row.id));
+      WHERE id=? AND state='active'`).bind(
+      ledger.tables.agent_absences.rows.some((item) => item.id === row.id)
+        ? nowText : removedRowEnd(ledger, 'user', now), actor, eventId, nowText, row.id));
   }
   for (const row of actions.recipientsStopped) {
     statements.push(db.prepare(`UPDATE report_recipients SET active=0,version=version+1,
@@ -1785,7 +2277,46 @@ function buildApplyStatements(db, {
     statements.push(db.prepare(`UPDATE integration_ai_preferences SET enabled=0,updated_at=?
       WHERE user_id=? AND enabled=1`).bind(nowText, row.user_id));
   }
+  for (const row of actions.destinationsStopped) {
+    const cols = restoredColumns('delivery_destinations');
+    const set = ['active=0'];
+    const values = [];
+    if (cols.has('updated_at')) {
+      set.push('updated_at=?');
+      values.push(nowText);
+    }
+    statements.push(db.prepare(`UPDATE delivery_destinations SET ${set.join(', ')}
+      WHERE user_id=? AND channel=? AND active=1`).bind(...values, row.user_id, row.channel));
+  }
+  for (const row of actions.connectionsDisabled) {
+    const cols = restoredColumns('integration_connections');
+    const set = ["status='disabled'"];
+    const values = [];
+    if (cols.has('version')) set.push('version=version+1');
+    if (cols.has('updated_at')) {
+      set.push('updated_at=?');
+      values.push(nowText);
+    }
+    statements.push(db.prepare(`UPDATE integration_connections SET ${set.join(', ')}
+      WHERE source=? AND status='available'`).bind(...values, row.source));
+  }
+  for (const row of actions.externalIdsDisabled) {
+    const cols = restoredColumns('integration_external_ids');
+    const set = ['active=0'];
+    const values = [];
+    if (cols.has('updated_at')) {
+      set.push('updated_at=?');
+      values.push(nowText);
+    }
+    statements.push(db.prepare(`UPDATE integration_external_ids SET ${set.join(', ')}
+      WHERE source=? AND resource_type=? AND external_id=? AND active=1`)
+      .bind(...values, row.source, row.resource_type, row.external_id));
+  }
 
+  for (const row of actions.scimUsersErased) {
+    statements.push(db.prepare('DELETE FROM surf_scim_group_members WHERE scim_user_id=?').bind(row.id));
+    statements.push(db.prepare('DELETE FROM surf_scim_users WHERE id=?').bind(row.id));
+  }
   for (const row of actions.scimUsersUpdated) {
     const cols = restoredColumns('surf_scim_users');
     if (cols.has('updated_at')) {
@@ -1882,6 +2413,14 @@ function buildApplyStatements(db, {
   }
 
   const userColumns = restoredColumns('users');
+  const erasedRestored = actions.userErasedRestored
+    .filter((row) => !PROTECTED_USER_IDS.has(row.id))
+    .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+  const erasedRestoredIds = new Set(erasedRestored.map((row) => row.id));
+  // The department of these people is cleared together with the identity below,
+  // because on its own it would be recorded as a transfer.
+  const becomingErased = new Set(actions.userIdentitiesUpdated
+    .filter((row) => row.issuer === ERASED_USER_ISSUER).map((row) => row.id));
   const userStatements = [];
   const promotions = [];
   const ordinary = [];
@@ -1890,6 +2429,7 @@ function buildApplyStatements(db, {
     const set = [];
     const values = [];
     for (const field of ['active', 'role', 'department', 'manager_id']) {
+      if (field === 'department' && becomingErased.has(row.id)) continue;
       if (field in row.changes && userColumns.has(field)) {
         set.push(`${field}=?`);
         values.push(row.changes[field]);
@@ -1910,6 +2450,7 @@ function buildApplyStatements(db, {
     else ordinary.push(target);
   }
   for (const row of actions.userDeactivations) {
+    if (erasedRestoredIds.has(row.id)) continue;
     if (actions.userUpdates.some((item) => item.id === row.id && item.changes.active === 0)) continue;
     const set = ['active=0'];
     const values = [];
@@ -1927,11 +2468,24 @@ function buildApplyStatements(db, {
   userStatements.push(...promotions.map((item) => item.statement));
   userStatements.push(...ordinary.map((item) => item.statement));
   userStatements.push(...deactivations.map((item) => item.statement));
+  for (const row of erasedRestored) {
+    const assignments = erasedUserAssignments(userColumns, row.id);
+    const set = [...(userColumns.has('active') ? ['active = 0'] : []), ...assignments.set];
+    const values = [...assignments.values];
+    if (userColumns.has('updated_at')) {
+      set.push('updated_at = ?');
+      values.push(nowText);
+    }
+    if (userColumns.has('version')) set.push('version = version + 1');
+    userStatements.push(db.prepare(`UPDATE users SET ${set.join(', ')} WHERE id = ?`)
+      .bind(...values, row.id));
+  }
   statements.push(...userStatements);
 
   const identityUpdates = actions.userIdentitiesUpdated
     .filter((row) => row.id !== 'surf-assist')
     .sort((left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+  const erasedIds = new Set(erasedRestored.map((row) => row.id));
   if (identityUpdates.length && userColumns.has('issuer') && userColumns.has('subject')) {
     // UNIQUE(issuer, subject) may form swaps or cycles. Move every changed
     // row to a non-overlapping temporary pair before writing the final pairs.
@@ -1957,8 +2511,20 @@ function buildApplyStatements(db, {
         .bind(row.issuer, row.subject, row.id));
     }
     for (const row of identityUpdates) {
-      const set = ['issuer = ?', 'subject = ?'];
-      const values = [row.issuer, row.subject];
+      // The ledger says this person was erased after the backup: use the same
+      // erased shape as retention deletion, and let startup deletion finish.
+      const erased = row.issuer === ERASED_USER_ISSUER;
+      const set = [];
+      const values = [];
+      if (erased) {
+        const assignments = erasedUserAssignments(userColumns, row.id);
+        set.push(...assignments.set);
+        values.push(...assignments.values);
+        erasedIds.add(row.id);
+      } else {
+        set.push('issuer = ?', 'subject = ?');
+        values.push(row.issuer, row.subject);
+      }
       if (userColumns.has('updated_at')) {
         set.push('updated_at = ?');
         values.push(nowText);
@@ -1967,6 +2533,58 @@ function buildApplyStatements(db, {
       statements.push(db.prepare(`UPDATE users SET ${set.join(', ')} WHERE id = ?`)
         .bind(...values, row.id));
     }
+  }
+  if (userColumns.has('issuer')) {
+    for (const table of actions.personalTables) {
+      statements.push(db.prepare(`DELETE FROM ${quoteIdent(table)}
+        WHERE user_id IN (SELECT id FROM users WHERE issuer=?)`).bind(ERASED_USER_ISSUER));
+    }
+  }
+  // The state above is the ledger's, so the day it began is too. Without that
+  // record the ledger's own time is used: later than the truth, never earlier.
+  const ended = ledger.retention?.ended;
+  if (ended) {
+    for (let index = 0; index < ended.length; index += 2000) {
+      statements.push(db.prepare(`UPDATE retention_ends SET ended_at=x.at
+        FROM (SELECT json_extract(value,'$[0]') AS name,json_extract(value,'$[1]') AS id,
+          json_extract(value,'$[2]') AS at FROM json_each(?)) x
+        WHERE retention_ends.table_name=x.name AND retention_ends.target_id=x.id`)
+        .bind(JSON.stringify(ended.slice(index, index + 2000))));
+    }
+  } else {
+    statements.push(db.prepare(`UPDATE retention_ends SET ended_at=?1 WHERE ended_at<?1
+      AND table_name IN (SELECT value FROM json_each(?2))`)
+      .bind(nowIso(Date.parse(ledger.created_at)), JSON.stringify(RETENTION_ENDED_TABLES)));
+  }
+  if (erasedIds.size) {
+    for (const id of [...erasedIds].sort()) {
+      statements.push(db.prepare(`INSERT INTO retention_ends(table_name,target_id,ended_at)
+        VALUES ('users',?,?)
+        ON CONFLICT(table_name,target_id) DO UPDATE SET ended_at=excluded.ended_at`)
+        .bind(id, ERASED_USER_ENDED_AT));
+    }
+  }
+
+  // Rows turned off above because retention had removed them keep their old end.
+  const rowsRemoved = (table, rows, key) => {
+    const kept = new Set((ledger.tables[table]?.rows ?? []).map(key));
+    return rows.map(key).filter((id) => !kept.has(id)).map((id) => [table, id]);
+  };
+  for (const [table, id] of [
+    ...rowsRemoved('support_groups',
+      actions.groupUpdates.filter((row) => row.changes.active === 0), (row) => row.id),
+    ...rowsRemoved('delivery_destinations',
+      actions.destinationsStopped.filter((row) => !erasedIds.has(row.user_id)),
+      (row) => `${row.user_id}:${row.channel}`),
+    ...rowsRemoved('report_recipients', actions.recipientsStopped, (row) => row.user_id),
+    ...rowsRemoved('integration_connections', actions.connectionsDisabled, (row) => row.source),
+    ...rowsRemoved('integration_external_ids', actions.externalIdsDisabled,
+      (row) => `${row.source}:${row.resource_type}:${row.external_id}`),
+  ]) {
+    statements.push(db.prepare(`INSERT INTO retention_ends(table_name,target_id,ended_at)
+      VALUES (?,?,?)
+      ON CONFLICT(table_name,target_id) DO UPDATE SET ended_at=excluded.ended_at`)
+      .bind(table, id, removedRowEnd(ledger, 'settings', now)));
   }
 
   // After the user rows: a department change adds holds of its own.
@@ -2003,14 +2621,49 @@ function buildApplyStatements(db, {
     }
   }
 
+  // Restored data must run the retention deletion once before serving, even
+  // when the backup predates the retention state table. The migration keeps an
+  // existing table, so this must have the same columns as in 0079.
+  statements.push(db.prepare(`CREATE TABLE IF NOT EXISTS retention_state (
+    singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+    clock_blocked_at TEXT,
+    scan_cursor TEXT,
+    laps TEXT,
+    last_deleted_at TEXT,
+    last_failed_at TEXT,
+    deleted_cutoffs TEXT NOT NULL DEFAULT '{}',
+    clock_confirmed_at TEXT,
+    restore_pending INTEGER NOT NULL DEFAULT 0 CHECK(restore_pending IN (0,1)),
+    updated_at TEXT NOT NULL
+  )`));
+  statements.push(db.prepare(`INSERT OR IGNORE INTO retention_state(singleton,updated_at)
+    VALUES (1,?)`).bind(nowText));
+  const ledgerCutoffs = Object.entries(ledger.retention?.deleted_cutoffs ?? {})
+    .sort(([left], [right]) => left.localeCompare(right));
+  if (ledgerCutoffs.length) {
+    const base = 'deleted_cutoffs';
+    const fields = [];
+    const args = [];
+    for (const [kind, at] of ledgerCutoffs) {
+      fields.push(`'${kind}', CASE WHEN json_extract(${base}, '$.${kind}') IS NOT NULL
+        AND json_extract(${base}, '$.${kind}') >= ? THEN json_extract(${base}, '$.${kind}') ELSE ? END`);
+      args.push(at, at);
+    }
+    statements.push(db.prepare(`UPDATE retention_state
+      SET deleted_cutoffs=json_patch(${base}, json_object(${fields.join(',')})), updated_at=?
+      WHERE singleton=1`).bind(...args, nowText));
+  }
+  statements.push(db.prepare(`UPDATE retention_state
+    SET restore_pending=1,updated_at=? WHERE singleton=1`).bind(nowText));
   statements.push(db.prepare(`DROP TABLE IF EXISTS ${RESTORE_PENDING_TABLE}`));
   return { statements, mainEventId };
 }
 
-function verifyAppliedState({ ledger: recorded, restored, actor }) {
-  const state = restored.state;
-  const { ledger } = resolveReferences(recorded, state);
+async function verifyAppliedState({ ledger: recorded, restored, actor }) {
+  const { ledger } = resolveReferences(recorded, restored.state);
   const aux = restored.aux;
+  const state = restored.state;
+  const retentionAllowed = retentionMissingRowChecker(ledger, restored);
   const problems = [];
   const fail = (code, details) => problems.push({ code, ...details });
   if (restored.company !== ledger.company) fail('company', { expected: ledger.company, actual: restored.company });
@@ -2097,21 +2750,29 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
     fail('catalog_managers');
   }
 
-  const restoredDelegations = new Map(
-    state.tables.catalog_approval_delegations.rows.map((row) => [row.id, row.state]));
-  for (const row of ledger.tables.catalog_approval_delegations.rows) {
-    if (row.state === 'cancelled' && restoredDelegations.has(row.id) &&
-        restoredDelegations.get(row.id) !== 'cancelled') {
+  const ledgerDelegations = new Map(
+    ledger.tables.catalog_approval_delegations.rows.map((row) => [row.id, row.state]));
+  for (const row of state.tables.catalog_approval_delegations.rows) {
+    if (row.state === 'active' && ledgerDelegations.get(row.id) !== 'active') {
       fail('delegation', { id: row.id });
     }
   }
 
   const restoredRevocations = new Set(
     state.tables.governance_auditor_revocations.rows.map((row) => row.grant_id));
+  const ledgerRevocationGrants = new Set(
+    ledger.tables.governance_auditor_revocations.rows.map((row) => row.grant_id));
   for (const row of ledger.tables.governance_auditor_revocations.rows) {
     if (aux.auditorGrants.has(row.grant_id) && !restoredRevocations.has(row.grant_id)) {
       fail('auditor_revocation', { grant_id: row.grant_id });
     }
+  }
+  for (const grant of auditorGrantsToRevoke(ledger, state, Date.now())) {
+    if (ledgerRevocationGrants.has(grant.id) || !restoredUserIds.has(grant.user_id)) continue;
+    if (!restoredRevocations.has(grant.id)) fail('auditor_revocation', { grant_id: grant.id });
+  }
+  if (!ledgerTracksActiveAuditorGrants(ledger) && ledgerDeletedCutoffs(ledger).audit) {
+    fail('auditor_grants_unknown');
   }
 
   const ledgerApprovals = new Map(
@@ -2139,6 +2800,17 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
   for (const row of turnedOffAbsences(ledger, state)) fail('absence', { id: row.id });
   for (const row of turnedOffRecipients(ledger, state)) fail('report_recipient', { id: row.user_id });
   for (const row of turnedOffPreferences(ledger, state)) fail('ai_preference', { id: row.user_id });
+  for (const row of turnedOffDestinations(ledger, state)) {
+    fail('delivery_destination', { user_id: row.user_id, channel: row.channel });
+  }
+  for (const row of turnedOffConnections(ledger, state)) {
+    fail('integration_connection', { source: row.source });
+  }
+  for (const row of turnedOffExternalIds(ledger, state)) {
+    fail('integration_external_id', {
+      source: row.source, resource_type: row.resource_type, external_id: row.external_id,
+    });
+  }
 
   const restoredWithdrawals = new Set(state.tables.policy_withdrawals.rows.map((row) => row.code));
   for (const row of ledger.tables.policy_withdrawals.rows) {
@@ -2163,7 +2835,7 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
     state.tables.surf_request_read_holds.rows.map((row) => [row.request_id, row]));
   for (const row of ledger.tables.surf_request_read_holds.rows) {
     const current = restoredHolds.get(row.request_id);
-    if (restoredUserIds.has(row.requester_id) && (!current ||
+    if (restoredUserIds.has(row.requester_id) && requestIsRestored(aux, row) && (!current ||
         current.requester_id !== row.requester_id ||
         Number(current.version) < Number(row.version))) {
       fail('read_hold', { request_id: row.request_id });
@@ -2172,6 +2844,15 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
 
   const restoredScimUsers = new Map(
     state.tables.surf_scim_users.rows.map((row) => [row.id, row]));
+  const erasedPeople = new Set(state.tables.users.rows
+    .filter((row) => row.issuer === ERASED_USER_ISSUER).map((row) => row.id));
+  const ledgerScimIds = new Set(ledger.tables.surf_scim_users.rows.map((row) => row.id));
+  for (const row of state.tables.surf_scim_users.rows) {
+    if (erasedPeople.has(row.user_id) && !ledgerScimIds.has(row.id)) {
+      fail('scim_user_erased', { id: row.id });
+    }
+  }
+  for (const row of aux.erasedPersonalRows) fail('personal_row_erased', row);
   if (ledgerTracksScimExternal(ledger)) {
     const actualScimUsers = new Map(state.tables.surf_scim_users.rows.map((row) => [row.id, row]));
     for (const row of ledger.tables.surf_scim_users.rows) {
@@ -2218,7 +2899,8 @@ function verifyAppliedState({ ledger: recorded, restored, actor }) {
     const ledgerKeys = new Set(
       (ledger.remaining_ids.retained[table]?.rows ?? []).map((row) => keyOf(row, columns)));
     for (const row of state.remaining_ids.retained[table]?.rows ?? []) {
-      if (!ledgerKeys.has(keyOf(row, columns))) {
+      if (!ledgerKeys.has(keyOf(row, columns)) &&
+          !await retentionAllowed(table, row)) {
         fail('retained_row', { table, key: keyOf(row, columns) });
       }
     }
@@ -2311,8 +2993,19 @@ export async function applyAccessApply({
         tickets: restored.state.remaining_ids.retained.tickets,
       } },
       actor, backup, now,
+      hasRetentionEnds: Boolean(await db.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retention_ends'").first()),
     });
-    await db.batch(built.statements);
+    const triggers = await erasureTriggers(db);
+    try {
+      await db.batch([...triggers, ...built.statements]);
+    } catch (error) {
+      if (String(error).includes('USER_ERASED')) {
+        throw new BackupError('USER_ERASED',
+          '削除済みの利用者は復元できません。控えの状態を確認してください。');
+      }
+      throw error;
+    }
     return built;
   };
 
@@ -2326,7 +3019,7 @@ export async function applyAccessApply({
         throw new BackupError('RESTORE_ACCESS_NOT_PENDING',
           'この復元先は権限の控えの適用待ちではありません。');
       }
-      verifyAppliedState({ ledger: normalizedLedger, restored, actor });
+      await verifyAppliedState({ ledger: normalizedLedger, restored, actor });
       return { mode: 'complete', restored, applied };
     }
     if (marker && !hasPending) {
@@ -2335,7 +3028,7 @@ export async function applyAccessApply({
           'D1 に保留の印がありません。');
       }
       assertMarkerFields(marker, meta);
-      verifyAppliedState({ ledger: normalizedLedger, restored, actor });
+      await verifyAppliedState({ ledger: normalizedLedger, restored, actor });
       return { mode: 'finish', restored, applied };
     }
     if (!marker && hasPending) {
@@ -2343,7 +3036,7 @@ export async function applyAccessApply({
         '保留の印ファイルがありません。');
     }
     assertMarkerMatches({ meta, marker, restored });
-    const analysis = analyzeState({
+    const analysis = await analyzeState({
       ledger: normalizedLedger, restored, actor, backup,
       now,
     });
@@ -2356,7 +3049,7 @@ export async function applyAccessApply({
     // Rehearse on this copy, so a batch that cannot reach the recorded state is
     // refused before the restored data changes.
     await runApplyBatch(db, restored, analysis);
-    verifyAppliedState({
+    await verifyAppliedState({
       ledger: normalizedLedger, restored: await inspectRestored(db, r2, expectedCompany), actor,
     });
     return { mode: 'apply', restored, analysis };
@@ -2405,7 +3098,7 @@ export async function applyAccessApply({
   }, async ({ db, r2 }) => {
     const restored = await inspectRestored(db, r2, expectedCompany);
     assertMarkerMatches({ meta, marker, restored });
-    const analysis = analyzeState({
+    const analysis = await analyzeState({
       ledger: normalizedLedger, restored, actor, backup,
       now,
     });
@@ -2433,7 +3126,7 @@ export async function applyAccessApply({
       throw new BackupError('RESTORE_ACCESS_VERIFY_FAILED',
         '適用後に保留の印が残っています。');
     }
-    verifyAppliedState({ ledger: normalizedLedger, restored, actor });
+    await verifyAppliedState({ ledger: normalizedLedger, restored, actor });
   });
 
   const result = makeResult({

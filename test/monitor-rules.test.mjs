@@ -31,6 +31,11 @@ function makeStatus(nowMs, patch = {}) {
     workJobs: { oldestDueAt: null, dueCount: 0, attention: 0, ...(patch.workJobs ?? {}) },
     integrations: { oldestWaitingAt: null, waitingCount: 0, attention: 0, ...(patch.integrations ?? {}) },
     accessLedger: { lastExportedAt: iso(nowMs), ...(patch.accessLedger ?? {}) },
+    retention: {
+      deletion: 'off', clockBlockedAt: null, lastDeletedAt: null, lastFailedAt: null,
+      pendingFiles: 0, oldestPendingFileAt: null, restorePending: false,
+      ...(patch.retention ?? {}),
+    },
   };
 }
 
@@ -655,4 +660,94 @@ test('a combined unsent notice ends with the current state of each kind', async 
   step(9);
   assert.equal(kinds(last.notification).at(-1), 'errors:anomaly');
   assert.match(formatNotificationText(last.notification.events).split('\n').at(-1), /異常: .*9件/);
+});
+
+
+test('retention alerts on clock block, failure after last deletion and pending files for three days', () => {
+  const retentionStatus = (nowMs, retention) => makeStatus(nowMs, { retention });
+  {
+    const { state: base } = initialState(true);
+    const initial = check(base, { now: T0, keyMode: true, statusChecked: true, status: retentionStatus(T0, {}) });
+    assert.deepEqual(kinds(initial.notification), []);
+    const blocked = check(initial.state, {
+      now: T0 + 1000, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0 + 1000, { deletion: 'clock_blocked', clockBlockedAt: iso(T0 + 900) }),
+    });
+    assert.ok(kinds(blocked.notification).includes('retention:anomaly'));
+    assert.match(notificationText(blocked.notification), /保持データの自動削除/);
+    const sent = confirmNotification(blocked.state, T0 + 1000);
+    let state = sent;
+    for (let i = 0; i < THRESHOLDS.recoveryChecks; i += 1) {
+      state = check(state, {
+        now: T0 + 2000 + i * 1000, keyMode: true, statusChecked: true,
+        status: retentionStatus(T0 + 2000 + i * 1000, { deletion: 'on', lastDeletedAt: iso(T0 + 2000) }),
+      }).state;
+    }
+    const recovered = check(state, {
+      now: T0 + 9000, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0 + 9000, { deletion: 'on', lastDeletedAt: iso(T0 + 9000) }),
+    });
+    assert.ok(kinds(recovered.notification).includes('retention:recovery'));
+  }
+  {
+    const { state: base } = initialState(true);
+    const failed = check(base, {
+      now: T0, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0, {
+        deletion: 'on', lastDeletedAt: iso(T0 - HOUR), lastFailedAt: iso(T0 - MINUTE),
+      }),
+    });
+    assert.deepEqual(kinds(failed.notification), ['retention:anomaly']);
+    // Later deletions of other rows do not settle it; the server clears lastFailedAt.
+    const olderFailure = check(base, {
+      now: T0, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0, {
+        deletion: 'on', lastDeletedAt: iso(T0), lastFailedAt: iso(T0 - HOUR),
+      }),
+    });
+    assert.deepEqual(kinds(olderFailure.notification), ['retention:anomaly']);
+    // Other groups deleted by the same run carry the same time.
+    const sameRun = check(base, {
+      now: T0, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0, { deletion: 'on', lastDeletedAt: iso(T0), lastFailedAt: iso(T0) }),
+    });
+    assert.deepEqual(kinds(sameRun.notification), ['retention:anomaly']);
+    const turnedOff = check(base, {
+      now: T0, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0, { deletion: 'off', lastFailedAt: iso(T0) }),
+    });
+    assert.deepEqual(kinds(turnedOff.notification), []);
+    const neverDeleted = check(base, {
+      now: T0, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0, { deletion: 'on', lastFailedAt: iso(T0) }),
+    });
+    assert.deepEqual(kinds(neverDeleted.notification), ['retention:anomaly']);
+  }
+  {
+    const { state: base } = initialState(true);
+    const justBefore = check(base, {
+      now: T0, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0, {
+        deletion: 'on', pendingFiles: 1,
+        oldestPendingFileAt: iso(T0 - THRESHOLDS.retentionPendingFileMs + 1),
+      }),
+    });
+    assert.deepEqual(kinds(justBefore.notification), []);
+    const at = check(justBefore.state, {
+      now: T0 + 1000, keyMode: true, statusChecked: true,
+      status: retentionStatus(T0 + 1000, {
+        deletion: 'on', pendingFiles: 1,
+        oldestPendingFileAt: iso(T0 + 1000 - THRESHOLDS.retentionPendingFileMs),
+      }),
+    });
+    assert.deepEqual(kinds(at.notification), ['retention:anomaly']);
+  }
+  {
+    const good = makeStatus(T0);
+    assert.equal(validateStatus(good), true);
+    assert.equal(validateStatus({ ...good, retention: undefined }), false);
+    assert.equal(validateStatus({ ...good, retention: { ...good.retention, deletion: 'bad' } }), false);
+    assert.equal(validateStatus({ ...good, retention: { ...good.retention, pendingFiles: -1 } }), false);
+    assert.equal(validateStatus({ ...good, retention: { ...good.retention, restorePending: 1 } }), false);
+  }
 });

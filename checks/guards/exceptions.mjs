@@ -8,6 +8,22 @@ export const except = [
     reason: "空の値は、直後の署名の確認の各段階が同じ応答で断る。各段階は別の場所として確かめている",
   },
   {
+    id: "stop:src/retention.ts:runRestoreRetentionDeletion:condition:kind === 'temporary'#1",
+    reason: "一時データは直前の専用の処理で消し、業務データの削除はこの種類の期限を使わない",
+  },
+  {
+    id: "stop:src/retention.ts:runRestoreRetentionDeletion:condition:deletedTemporary === 0#1",
+    reason: "繰り返しを終える条件で、外すと起動が終わらない。先へ進むことはなく、試験も時間切れで止まる",
+  },
+  {
+    id: "stop:src/retention.ts:runRestoreRetentionDeletion:condition:!changed#1",
+    reason: "繰り返しを終える条件で、外すと起動が終わらない。先へ進むことはなく、試験も時間切れで止まる",
+  },
+  {
+    id: "stop:local/restore-access.mjs:erasureTriggers:condition:String(row.sql).includes(ERASED_USER_ISSUER)#1",
+    reason: "新しい定義がすでにある時に作り直しを省くだけで、作り直しても同じ定義になる",
+  },
+  {
     id: "stop:local/restore-access.mjs:readAccessParts:condition:operationPlan.index === null#1",
     reason: "読む表がない時に早く返すだけで、続けても同じ空の結果になる",
   },

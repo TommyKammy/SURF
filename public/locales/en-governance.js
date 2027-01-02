@@ -1,11 +1,19 @@
 // English labels for the governance retention report. Loaded on demand only
 // for an English session; never imported by the home first-load bundle.
 export default {
+  '削除済みの利用者':'Deleted user',
+  '期限切れのデータを毎日削除します。': 'Expired data is deleted every day.',
+  '一時データだけを毎日削除します。ほかのデータは件数だけを表示します。':
+    'Only temporary data is deleted every day; other data shows counts only.',
+  '時計のずれで、一時データ以外の自動削除を止めています。時計と clockConfirmed の確認をしてください。':
+    'Automatic deletion, except for temporary data, is stopped because of a clock difference. Check the clock and clockConfirmed.',
+  '最後に削除': 'Last deleted',
+  '最後の削除で失敗': 'Last deletion failed',
+  'R2 の削除待ち': 'Pending R2 deletions',
+  '削除済み': 'Deleted',
+  '毎日の保持処理で削除されます。': 'Deleted by the daily retention process.',
+  '件数だけを表示します。': 'Counts only.',
   '保持条件': 'Retention policy',
-  '期限を過ぎたデータの自動削除はまだ動きません。件数だけを表示しています。':
-    'Automatic deletion of expired data is not running yet. Only counts are shown.',
-  '一時データは、期限切れのものを毎日削除します。':
-    'Expired temporary data is deleted once a day.',
   '数え始める日': 'Starts counting',
   '期限切れ': 'Expired',
   '最後に数えた日': 'Last counted',
@@ -14,8 +22,6 @@ export default {
   '日': ' days',
   '既定': 'Default',
   '会社の設定': 'Company setting',
-  '一時データは毎日の保持処理で削除されます。':
-    'Temporary data is deleted by the daily retention scan.',
   '保持方針がありません。': 'No retention policies.',
   '追記専用ガード': 'Append-only guard',
   '更新': 'Update',

@@ -24,6 +24,7 @@ import {
   RETENTION_KINDS, START_RULES, TABLE_RETENTION, effectiveRetentionPolicy,
   type RetentionKind, type RetentionPolicyRow,
 } from './retention.js';
+import { pendingRetentionFiles } from './retention-delete.js';
 import {
   createBusinessCalendar, createSlaPolicies, evaluateSla, SlaConfigError,
   type BusinessCalendar, type SlaPolicyTable,
@@ -1109,6 +1110,70 @@ async function retentionReport(ctx: Context) {
     tablesByKind.set(entry.kind, list);
   }
 
+  const stateRow = await statement(ctx, `SELECT clock_blocked_at,last_deleted_at,last_failed_at,
+    restore_pending FROM retention_state WHERE singleton=1`)
+    .first<{ clock_blocked_at: string | null; last_deleted_at: string | null;
+      last_failed_at: string | null; restore_pending: number }>();
+  const deleteWindow = (at: string | null) => Boolean(at) && (!access.grant || (
+    at !== null && at >= window.from && at <= window.to));
+  const latestDelete = await statement(ctx, `SELECT correlation_id,occurred_at FROM operations
+    WHERE action='retention.delete' AND occurred_at <= ?
+    ORDER BY occurred_at DESC,event_id DESC LIMIT 1`, now.toISOString())
+    .first<{ correlation_id: string; occurred_at: string }>();
+  // A daily scan records its temporary deletion in retention.run itself.
+  const latestTemporary = await statement(ctx, `SELECT correlation_id,occurred_at,
+      json_extract(detail,'$.temporary.deleted') AS n FROM operations
+    WHERE action='retention.run' AND occurred_at <= ?
+      AND CASE WHEN json_valid(detail) THEN json_extract(detail,'$.temporary.deleted')>0 ELSE 0 END
+    ORDER BY occurred_at DESC,event_id DESC LIMIT 1`, now.toISOString())
+    .first<{ correlation_id: string; occurred_at: string; n: number }>();
+  const sameRun = latestTemporary !== null && latestDelete !== null
+    && latestTemporary.correlation_id === latestDelete.correlation_id;
+  const temporaryOnly = latestTemporary !== null && !sameRun
+    && (latestDelete === null || latestTemporary.occurred_at > latestDelete.occurred_at);
+  const lastRun = temporaryOnly ? latestTemporary : latestDelete;
+  const latestDeleteVisible = Boolean(lastRun) && deleteWindow(lastRun?.occurred_at ?? null);
+  const deletedCounts: Record<string, number> = {};
+  if (latestDeleteVisible && latestTemporary && (sameRun || temporaryOnly)) {
+    deletedCounts.temporary = Number(latestTemporary.n);
+  }
+  if (latestDeleteVisible && latestDelete && !temporaryOnly) {
+    const rowsDelete = await rows<{ detail: string }>(statement(ctx, `SELECT detail FROM operations
+      WHERE action='retention.delete' AND correlation_id=? AND occurred_at <= ?`,
+    latestDelete.correlation_id, now.toISOString()));
+    for (const row of rowsDelete) {
+      try {
+        const parsed = JSON.parse(row.detail) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+        for (const [key, value] of Object.entries(parsed)) {
+          // erasedUserRows is the row-deletion breakdown of users already
+          // counted in erasedUsers for the same run.
+          if (key === 'files' || key === 'erasedUserRows') continue;
+          const number = Number(value);
+          if (Number.isFinite(number) && number > 0) {
+            deletedCounts[key] = (deletedCounts[key] ?? 0) + number;
+          }
+        }
+      } catch { /* unreadable detail is not counted */ }
+    }
+  }
+  const lastFailedAt = stateRow?.last_failed_at ?? null;
+  const lastFailedVisible = deleteWindow(lastFailedAt) ? lastFailedAt : null;
+  const pendingFiles = await pendingRetentionFiles(ctx);
+  const stateDeletedAt = stateRow?.last_deleted_at ?? null;
+  const stateDeletedVisible = deleteWindow(stateDeletedAt)
+    ? stateDeletedAt : null;
+  const latestDeletedAt = latestDeleteVisible ? lastRun?.occurred_at ?? null : stateDeletedVisible;
+  const latestDeletedCount = latestDeleteVisible
+    ? Object.values(deletedCounts).reduce((sum, value) => sum + value, 0)
+    : null;
+  const deleteEnabled = ctx.company?.retention?.delete === true;
+  const clockBlocked = Boolean(stateRow?.clock_blocked_at);
+  // Temporary data is deleted by every daily scan, whatever the setting.
+  const deletionMode: 'daily_temporary' | 'daily' | 'clock_blocked' = deleteEnabled
+    ? (clockBlocked ? 'clock_blocked' : 'daily')
+    : 'daily_temporary';
+
   const policies = RETENTION_KINDS.flatMap((kind: RetentionKind) => {
     const row = byId.get(kind);
     if (!row) return [];
@@ -1117,7 +1182,14 @@ async function retentionReport(ctx: Context) {
     const countEntry = entry && typeof entry === 'object' && !Array.isArray(entry)
       ? entry as Row : null;
     const counted = countEntry ? Number(countEntry.counted ?? 0) : null;
-    const deleted = countEntry ? Number(countEntry.deleted ?? 0) : null;
+    const runDeleted = countEntry ? Number(countEntry.deleted ?? 0) : null;
+    let deleted: number | null = runDeleted;
+    if (latestDeleteVisible) {
+      const kindDeleted = kind === 'user'
+        ? (deletedCounts.user ?? 0) + (deletedCounts.erasedUsers ?? 0)
+        : deletedCounts[kind] ?? 0;
+      deleted = kindDeleted;
+    }
     return [{
       id: kind,
       kind,
@@ -1137,8 +1209,9 @@ async function retentionReport(ctx: Context) {
       counted,
       deleted_count: deleted,
       last_counted_at: countEntry ? latest?.occurred_at ?? null : null,
-      automatic_deletion: kind === 'temporary',
-      deletion_mode: kind === 'temporary' ? 'daily_temporary' : 'not_implemented',
+      last_deleted_at: latestDeletedAt,
+      automatic_deletion: deletionMode === 'daily' || kind === 'temporary',
+      deletion_mode: deletionMode,
       eligible_for_disposition: counted,
       count: counted,
       table_names: (tablesByKind.get(kind) ?? []).slice().sort(),
@@ -1178,6 +1251,13 @@ async function retentionReport(ctx: Context) {
       bounded: window.bounded,
     },
     latest_counted_at: latestVisible ? latest?.occurred_at ?? null : null,
+    latest_deleted_at: latestDeletedAt,
+    latest_deleted_count: latestDeletedCount,
+    last_failed_at: lastFailedVisible,
+    pending_files: pendingFiles,
+    deletion_mode: deletionMode,
+    clock_blocked: clockBlocked,
+    restore_pending: Number(stateRow?.restore_pending ?? 0) === 1,
     clock_skipped: latestVisible && latestDetail.clockSkipped === true,
     company_retention: ctx.company?.retention ?? null,
     generated_at: now.toISOString(),

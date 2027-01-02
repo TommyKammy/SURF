@@ -55,7 +55,9 @@ import { home, homeMetrics, homePortal, homeRecent, homeToday } from './home.js'
 import { moduleRoute } from './module-routes.js';
 import { auditLog, report } from './reports.js';
 import { restoreReportRoute } from './restore-report.js';
-import { retentionScan } from './retention.js';
+import { retentionScan, runRestoreRetentionDeletion } from './retention.js';
+export { expiredRoots } from './retention.js';
+export { runRestoreRetentionDeletion };
 import { serviceOperationsRoute } from './service-operations-routes.js';
 import type { Context } from './store.js';
 import { channelReply, replyCreate, ticketCreate, ticketDetail, ticketList, ticketListRevision, ticketOptions, ticketViewCounts, ticketReplyPage, ticketUpdate, viewTicket } from './tickets.js';
@@ -84,7 +86,7 @@ async function route(ctx: Context, url: URL, env: Env, afterCreate: (task: () =>
   const path = url.pathname.slice('/api/v1/'.length).split('/');
   const [collection, id, action] = path;
   if (collection==='retention' && id==='scan' && path.length===2 && method==='POST' && !url.search)
-    return retentionScan(ctx);
+    return retentionScan(ctx, { bucket: env.ATTACHMENTS });
   if (collection==='case-viewers' && path.length===1 && method==='POST' && !url.search)
     return pairViewer(ctx);
   if (collection==='request-drafts' && ctx.company?.requestDrafts?.length && path.length<=3)
@@ -361,7 +363,7 @@ async function handleFetch(request: Request, env: Env, execution: ExecutionConte
     const company: Company | undefined = env.SURF_COMPANY ? JSON.parse(env.SURF_COMPANY) : undefined;
     if (company) await companyGate(db, company, url.pathname);
     if (scheduledPath.test(url.pathname)) {
-      return harden(await scheduledRoute(request, db, company, url, correlation));
+      return harden(await scheduledRoute(request, db, company, url, correlation, env.ATTACHMENTS));
     }
     if (request.method === 'GET' && url.pathname === '/api/v1/monitoring/status') {
       return harden(await monitoringRoute(request, db, company, url, correlation));

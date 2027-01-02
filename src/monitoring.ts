@@ -187,6 +187,16 @@ export async function monitoringRoute(
   const ledgerExportRow = await db.prepare(
     'SELECT exported_at FROM surf_ledger_exports WHERE singleton = 1',
   ).first<{ exported_at: string }>();
+  const retentionRow = await db.prepare(`SELECT clock_blocked_at,last_deleted_at,last_failed_at,
+    restore_pending FROM retention_state WHERE singleton = 1`)
+    .first<{ clock_blocked_at: string | null; last_deleted_at: string | null;
+      last_failed_at: string | null; restore_pending: number }>();
+  const retentionFilesRow = await db.prepare(`SELECT count(*) AS n, min(queued_at) AS oldest
+    FROM retention_files WHERE queued_at <= ?`).bind(new Date().toISOString())
+    .first<{ n: number; oldest: string | null }>();
+  const retentionDeletion = company.retention?.delete === true
+    ? (retentionRow?.clock_blocked_at ? 'clock_blocked' : 'on')
+    : 'off';
 
   return json({
     schemaVersion: 1,
@@ -217,6 +227,15 @@ export async function monitoringRoute(
     },
     accessLedger: {
       lastExportedAt: isoOrNull(ledgerExportRow?.exported_at),
+    },
+    retention: {
+      deletion: retentionDeletion,
+      clockBlockedAt: isoOrNull(retentionRow?.clock_blocked_at),
+      lastDeletedAt: isoOrNull(retentionRow?.last_deleted_at),
+      lastFailedAt: isoOrNull(retentionRow?.last_failed_at),
+      pendingFiles: numberOrZero(retentionFilesRow?.n),
+      oldestPendingFileAt: isoOrNull(retentionFilesRow?.oldest),
+      restorePending: Number(retentionRow?.restore_pending ?? 0) === 1,
     },
   });
 }

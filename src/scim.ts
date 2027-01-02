@@ -776,6 +776,9 @@ async function applyUserUpdate(
   origin: string,
 ) {
   const scim = company.scim!;
+  if (current.issuer === 'urn:surf:deleted') {
+    throw new ScimError(409, undefined, 'Deleted user cannot be restored');
+  }
   const oldActive = Number(current.active) === 1;
   if (!oldActive && state.active && !scim.allowReactivation) {
     throw new ScimError(403, undefined, 'Reactivation is not allowed');
@@ -886,6 +889,9 @@ async function applyUserUpdate(
     results = await db.batch(statements);
   } catch (error) {
     const text = String(error);
+    if (text.includes('USER_ERASED')) {
+      throw new ScimError(409, undefined, 'Deleted user cannot be restored');
+    }
     if (text.includes('SCIM_CONFLICT_DELETED')) notFound();
     if (text.includes('SCIM_CONFLICT_ADMIN')) {
       throw new ScimError(403, undefined, 'Privileged account cannot be modified through SCIM');
@@ -1238,6 +1244,9 @@ async function deleteUser(db: D1DatabaseSession, id: string, correlation: string
     results = await db.batch(statements);
   } catch (error) {
     const text = String(error);
+    if (text.includes('USER_ERASED')) {
+      throw new ScimError(409, undefined, 'Deleted user cannot be restored');
+    }
     if (text.includes('SCIM_CONFLICT_DELETED')) notFound();
     if (text.includes('SCIM_CONFLICT_ADMIN')) {
       throw new ScimError(403, undefined, 'Privileged account cannot be modified through SCIM');

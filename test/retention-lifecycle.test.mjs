@@ -523,6 +523,34 @@ test('retention.run stores only per-kind counts, never the underlying records', 
   assert.equal(later.latest_counted_at, report.latest_counted_at);
 });
 
+test('more expired logins than one batch holds are deleted over several days', async (t) => {
+  await loadRetention();
+  const s = await site(t, 'rt-temp-many');
+  const old = Math.floor(Date.now() / 1000) - 3600;
+  const iso = new Date().toISOString();
+  // The sessions sort opposite to their assertions, so the first batch of each differs.
+  const numbers = `WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i+1 FROM n WHERE i<1699)`;
+  await s.db.batch([
+    s.db.prepare(`${numbers} INSERT INTO integration_idp_assertions
+      (id,issuer,subject,audience,nonce,redirect_uri,email,display_name,expires_at,created_at)
+      SELECT 'a'||i,'iss','sub'||i,'aud','n','http://127.0.0.1/cb','a@example.test','A',?,? FROM n`).bind(old, iso),
+    s.db.prepare(`${numbers} INSERT INTO integration_idp_sessions
+      (token_hash,assertion_id,issuer,subject,audience,email,display_name,expires_at,created_at)
+      SELECT 's'||(5000-i),'a'||i,'iss','sub'||i,'aud','a@example.test','A',?,? FROM n`).bind(old, iso),
+  ]);
+  const left = async () => [
+    await s.db.prepare('SELECT count(*) AS n FROM integration_idp_sessions').first('n'),
+    await s.db.prepare('SELECT count(*) AS n FROM integration_idp_assertions').first('n'),
+  ];
+  const session = await sessionFor(s, 'admin');
+  for (const [day, deleted, expected] of [[0, 1000, [200, 200]], [1, 400, [0, 0]]]) {
+    const scan = await directScan(s, companyFor('rt-temp-many'), Date.now() + day * DAY, session);
+    assert.equal(scan.status, 200, JSON.stringify(scan.body));
+    assert.equal(scan.body.counts.temporary.deleted, deleted);
+    assert.deepEqual(await left(), expected);
+  }
+});
+
 test('the daily scan deletes only expired temporary rows and keeps active logins working', async (t) => {
   await loadRetention();
   const id = 'rt-temp';

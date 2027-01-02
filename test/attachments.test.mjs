@@ -200,6 +200,9 @@ async function bundleModule() {
   const entry = `
     export * from ${JSON.stringify(join(root, 'src/attachments.ts'))};
     export { replyCreate } from ${JSON.stringify(join(root, 'src/tickets.ts'))};
+    export { retentionScan } from ${JSON.stringify(join(root, 'src/retention.ts'))};
+    export { processQueuedFiles, reserveFile, settleFile } from ${JSON.stringify(join(root, 'src/retention-delete.ts'))};
+    export { policies } from ${JSON.stringify(join(root, 'src/policies.ts'))};
   `;
   await build({
     stdin: { contents: entry, resolveDir: root, sourcefile: 'attachment-test-entry.ts', loader: 'ts' },
@@ -500,8 +503,8 @@ test('handles retry, concurrent uploads, and concurrent inspection without dupli
   const sameRows = await db.prepare('SELECT count(*) AS count FROM attachments WHERE id = ?')
     .bind(operation).first();
   assert.equal(sameRows.count, 1);
-  const sameObject = await r2.head(`approved/ticket/${ticket}/${operation}`);
-  assert.ok(sameObject);
+  const sameObjects = await r2.list({ prefix: `approved/ticket/${ticket}/${operation}/` });
+  assert.equal(sameObjects.objects.length, 1);
 
   const [third, fourth] = await Promise.all([
     upload('agent', 'ticket', ticket, {
@@ -536,6 +539,269 @@ test('handles retry, concurrent uploads, and concurrent inspection without dupli
   assert.equal(objects.objects.length, 1);
 });
 
+test('concurrent clean inspections keep one promoted file and delete unreferenced zero-row writes', async () => {
+  const pending = await upload('agent', 'ticket', ticket, {
+    filename: 'barrier-inspect.txt',
+    inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+  });
+  assert.equal(pending.data.attachment.status, 'pending');
+  let waiting = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const barrier = {
+    name: 'barrier-clean',
+    async inspect() {
+      waiting += 1;
+      if (waiting === 2) release();
+      await gate;
+      return { outcome: 'clean' };
+    },
+  };
+  const [first, second] = await Promise.all([
+    inspect('agent', 'ticket', ticket, pending.data.attachment.id, { inspector: barrier }),
+    inspect('agent', 'ticket', ticket, pending.data.attachment.id, { inspector: barrier }),
+  ]);
+  assert.equal(first.response.status, 200);
+  assert.equal(second.response.status, 200);
+  assert.equal(first.data.attachment.status, 'approved');
+  assert.equal(second.data.attachment.status, 'approved');
+  const { object_key: keptKey } = await db.prepare('SELECT object_key FROM attachments WHERE id=?')
+    .bind(pending.data.attachment.id).first();
+  const kept = await r2.list({ prefix: `approved/ticket/${ticket}/${pending.data.attachment.id}/` });
+  assert.deepEqual(kept.objects.map((object) => object.key), [keptKey], 'only the recorded file stays');
+
+  const contextWithZeroRowUpdate = async (attachmentId) => {
+    const ctx = await contextFor('agent', {
+      method: 'POST',
+      path: `/api/v1/tickets/${ticket}/attachments/${attachmentId}/inspect`,
+      headers: { 'idempotency-key': crypto.randomUUID() },
+    });
+    const real = ctx.db;
+    const wrap = (sql, bound) => ({
+      raw: bound,
+      bind(...args) { return wrap(sql, bound.bind(...args)); },
+      run(...args) {
+        if (sql.includes("UPDATE attachments SET status = 'approved'")) {
+          return Promise.resolve({ success: true, results: [], meta: { changes: 0 } });
+        }
+        return bound.run(...args);
+      },
+      first(...args) { return bound.first(...args); },
+      all(...args) { return bound.all(...args); },
+    });
+    ctx.db = {
+      prepare(sql) { return wrap(sql, real.prepare(sql)); },
+      batch(statements) {
+        return real.batch(statements.map((statement) => statement.raw ?? statement));
+      },
+    };
+    return ctx;
+  };
+  const callZeroRowInspection = async (attachmentId, onPut = async () => {}) => {
+    const bucket = {
+      get: (...args) => r2.get(...args), delete: (...args) => r2.delete(...args),
+      async put(name, ...args) { await onPut(name); return r2.put(name, ...args); },
+    };
+    const ctx = await contextWithZeroRowUpdate(attachmentId);
+    const response = await attachments.attachmentInspect(
+      ctx, { ...env, ATTACHMENTS: bucket }, 'ticket', ticket, attachmentId,
+      { inspector: { name: 'zero-row-clean', async inspect() { return { outcome: 'clean' }; } } },
+    );
+    return { response, data: await response.json() };
+  };
+
+  const orphan = await upload('agent', 'ticket', ticket, {
+    filename: 'zero-row-orphan.txt',
+    inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+  });
+  assert.equal(orphan.data.attachment.status, 'pending');
+  let orphanKey;
+  const orphanResult = await callZeroRowInspection(orphan.data.attachment.id, async (name) => { orphanKey = name; });
+  assert.ok(orphanKey);
+  assert.equal(orphanResult.response.status, 200);
+  assert.equal(orphanResult.data.attachment.status, 'pending');
+  assert.equal(await r2.head(orphanKey), null);
+
+  const referenced = await upload('agent', 'ticket', ticket, {
+    filename: 'zero-row-referenced.txt',
+    inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+  });
+  assert.equal(referenced.data.attachment.status, 'pending');
+  let referencedKey;
+  const referenceId = crypto.randomUUID();
+  const now = new Date().toISOString();
+  try {
+    const referencedResult = await callZeroRowInspection(referenced.data.attachment.id, async (name) => {
+      referencedKey = name;
+      await db.prepare(`INSERT INTO attachments
+        (id,target_type,target_id,uploader_id,filename,content_type,byte_size,sha256,visibility,status,
+         staging_key,created_at)
+        VALUES (?,'ticket',?,'agent','reference.txt','text/plain',1,?,'public','pending',?,?)`)
+        .bind(referenceId, ticket, 'f'.repeat(64), name, now).run();
+    });
+    assert.equal(referencedResult.response.status, 200);
+    assert.equal(referencedResult.data.attachment.status, 'pending');
+    assert.ok(await r2.head(referencedKey), 'a referenced key must not be deleted');
+  } finally {
+    const row = await db.prepare('SELECT rowid AS rowid FROM attachments WHERE id = ?')
+      .bind(referenceId).first();
+    await db.batch([
+      db.prepare("INSERT INTO retention_expired(table_name,row_key) VALUES ('attachments',?)")
+        .bind(String(row.rowid)),
+      db.prepare('DELETE FROM attachments WHERE id = ?').bind(referenceId),
+      db.prepare("DELETE FROM retention_expired WHERE table_name='attachments' AND row_key=?")
+        .bind(String(row.rowid)),
+    ]);
+    await r2.delete(referencedKey);
+  }
+});
+
+test('a failed zero-row promotion cleanup stays queued for the next retention scan', async () => {
+  const pending = await upload('agent', 'ticket', ticket, {
+    filename: 'queued-cleanup.txt',
+    inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+  });
+  assert.equal(pending.data.attachment.status, 'pending');
+  const id = pending.data.attachment.id;
+  let key;
+  const ctx = await contextFor('agent', {
+    method: 'POST',
+    path: `/api/v1/tickets/${ticket}/attachments/${id}/inspect`,
+    headers: { 'idempotency-key': crypto.randomUUID() },
+  });
+  const real = ctx.db;
+  const wrap = (sql, bound) => ({
+    raw: bound,
+    bind(...args) { return wrap(sql, bound.bind(...args)); },
+    run(...args) {
+      if (sql.includes("UPDATE attachments SET status = 'approved'")) {
+        return Promise.resolve({ success: true, results: [], meta: { changes: 0 } });
+      }
+      return bound.run(...args);
+    },
+    first(...args) { return bound.first(...args); },
+    all(...args) { return bound.all(...args); },
+  });
+  ctx.db = {
+    prepare(sql) { return wrap(sql, real.prepare(sql)); },
+    batch(statements) {
+      return real.batch(statements.map((statement) => statement.raw ?? statement));
+    },
+  };
+  let deleteAttempts = 0;
+  const flaky = {
+    get(...args) { return r2.get(...args); },
+    put(name, ...args) { key = name; return r2.put(name, ...args); },
+    async delete(value) {
+      deleteAttempts += 1;
+      if (deleteAttempts === 1) throw new Error('simulated cleanup failure');
+      return r2.delete(value);
+    },
+  };
+  const flakyEnv = { ...env, ATTACHMENTS: flaky };
+  const response = await attachments.attachmentInspect(
+    ctx, flakyEnv, 'ticket', ticket, id,
+    { inspector: { name: 'queued-clean', async inspect() { return { outcome: 'clean' }; } } },
+  );
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).attachment.status, 'pending');
+  assert.ok(await db.prepare('SELECT 1 FROM retention_files WHERE object_key=?').bind(key).first());
+  assert.ok(await r2.head(key));
+
+  const yesterday = new Date(Date.now() - 2 * 86400000).toISOString();
+  await db.prepare('UPDATE retention_files SET queued_at=? WHERE object_key=?').bind(yesterday, key).run();
+  await db.prepare(`INSERT INTO operations
+    (event_id,actor_id,operation_id,action,target_id,request_hash,detail,correlation_id,occurred_at)
+    VALUES (?,'admin',?,'retention.run','retention:scan','h','{}',?,?)`)
+    .bind(crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), yesterday).run();
+  const scanCtx = await contextFor('admin', {
+    method: 'POST',
+    path: '/api/v1/retention/scan',
+    headers: { 'idempotency-key': crypto.randomUUID() },
+  });
+  scanCtx.company = {
+    id: 'attachments-local', mode: 'demo', retention: { delete: true },
+  };
+  const scanResponse = await attachments.retentionScan(scanCtx, {
+    now: Date.now(), bucket: env.ATTACHMENTS,
+  });
+  const scanBody = await scanResponse.json();
+  assert.equal(scanResponse.status, 200, JSON.stringify(scanBody));
+  assert.equal(scanBody.deletion.state, 'ran');
+  assert.equal(await db.prepare('SELECT 1 FROM retention_files WHERE object_key=?').bind(key).first(), null);
+  assert.equal(await r2.head(key), null);
+});
+
+test('a failed policy original cleanup survives in the retention queue until the next scan', async () => {
+  const ctx = await contextFor('admin', {
+    method: 'POST',
+    path: '/api/v1/policies',
+    headers: {
+      'content-type': 'application/json',
+      'idempotency-key': crypto.randomUUID(),
+    },
+    body: JSON.stringify({
+      code: 'RT-QUEUE-01', previousId: crypto.randomUUID(), edition: '1',
+      title: 'Queue policy', owner: 'IT', effective: '2026-01-01', expires: null,
+      classification: 'internal', audience: 'company', reviewer: 'agent',
+      ai: false, external: false, reply: false, filename: 'q.txt',
+      bytes: Buffer.from('queue policy').toString('base64'),
+    }),
+  });
+  let deleteAttempts = 0;
+  const flaky = {
+    get(...args) { return r2.get(...args); },
+    put(...args) { return r2.put(...args); },
+    async delete(key) {
+      deleteAttempts += 1;
+      if (deleteAttempts === 1) throw new Error('simulated policy cleanup failure');
+      return r2.delete(key);
+    },
+  };
+  let failure;
+  try {
+    await attachments.policies(
+      ctx, flaky, ['policies'], new URL(ctx.request.url),
+    );
+  } catch (error) {
+    failure = error;
+  }
+  assert.equal(failure?.status, 409);
+  assert.equal(deleteAttempts, 1);
+  const queued = (await db.prepare(
+    "SELECT object_key FROM retention_files WHERE object_key LIKE 'policies/%'").all()).results;
+  assert.equal(queued.length, 1);
+  const key = queued[0].object_key;
+  assert.ok(await r2.head(key));
+
+  const yesterday = new Date(Date.now() - 2 * 86400000).toISOString();
+  await db.prepare('UPDATE retention_files SET queued_at=? WHERE object_key=?').bind(yesterday, key).run();
+  await db.prepare(`INSERT INTO operations
+    (event_id,actor_id,operation_id,action,target_id,request_hash,detail,correlation_id,occurred_at)
+    VALUES (?,'admin',?,'retention.run','retention:scan','h','{}',?,?)`)
+    .bind(crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), yesterday).run();
+  const scanCtx = await contextFor('admin', {
+    method: 'POST',
+    path: '/api/v1/retention/scan',
+    headers: { 'idempotency-key': crypto.randomUUID() },
+  });
+  scanCtx.company = {
+    id: 'attachments-local', mode: 'demo', retention: { delete: true },
+  };
+  const scanResponse = await attachments.retentionScan(scanCtx, {
+    now: Date.now() + 86400000, bucket: env.ATTACHMENTS,
+  });
+  const scanBody = await scanResponse.json();
+  assert.equal(scanResponse.status, 200, JSON.stringify(scanBody));
+  assert.equal(scanBody.deletion.state, 'ran');
+  assert.equal(await db.prepare('SELECT 1 FROM retention_files WHERE object_key=?').bind(key).first(), null);
+  assert.equal(await r2.head(key), null);
+  // The scan ran on the next day so it would execute past the earlier
+  // same-day retention.run. Temporary sessions expired at that time, so let
+  // later tests in this file create fresh sessions.
+  sessions.clear();
+});
+
 test('rolls back a failed insert and recovers a failed promotion', async () => {
   const failedOperation = crypto.randomUUID();
   await db.prepare(`CREATE TRIGGER test_attachment_insert_fail
@@ -553,7 +819,7 @@ test('rolls back a failed insert and recovers a failed promotion', async () => {
     .bind(failedOperation).first(), null);
   assert.equal(await db.prepare('SELECT event_id FROM operations WHERE operation_id = ?')
     .bind(failedOperation).first(), null);
-  assert.equal(await r2.head(`quarantine/ticket/${ticket}/${failedOperation}`), null);
+  assert.deepEqual((await r2.list({ prefix: `quarantine/ticket/${ticket}/${failedOperation}` })).objects, []);
 
   const retriedUpload = await upload('agent', 'ticket', ticket, {
     filename: 'insert-fail.txt', operation: failedOperation,
@@ -675,4 +941,311 @@ test('supports catalog request attachments with the request approval audience', 
   const requesterPrivate = await sign('requester', 'request', request,
     managerPrivate.data.attachment.id);
   assert.equal(requesterPrivate.response.status, 404);
+});
+
+// A ticket of their own, so the tests below do not reach the file limit above.
+const cleanupTicket = 'c0000000-0000-4000-8000-000000000009';
+test('cleanup tests start with their own ticket', async () => {
+  const columns = (await db.prepare("SELECT name FROM pragma_table_info('tickets')").all()).results
+    .map((row) => row.name).filter((name) => name !== 'number');
+  const values = columns.map((name) => (name === 'id' ? '?' : name));
+  await db.prepare(`INSERT INTO tickets(${columns.join(',')}) SELECT ${values.join(',')} FROM tickets WHERE id=?`)
+    .bind(cleanupTicket, ticket).run();
+});
+
+test('a quarantine file whose record and cleanup both fail stays queued', async () => {
+  const operation = crypto.randomUUID();
+  const remove = env.ATTACHMENTS;
+  let key;
+  await db.prepare(`CREATE TRIGGER test_attachment_queue_fail
+    BEFORE INSERT ON attachments WHEN NEW.filename = 'queue-fail.txt'
+    BEGIN SELECT RAISE(ABORT, 'test'); END`).run();
+  env.ATTACHMENTS = {
+    get: (...args) => remove.get(...args),
+    put(name, ...args) { key = name; return remove.put(name, ...args); },
+    async delete() { throw new Error('simulated cleanup failure'); },
+  };
+  try {
+    const failed = await uploadResult('agent', 'ticket', cleanupTicket, { filename: 'queue-fail.txt', operation });
+    assert.equal(failed.error.status, 500);
+  } finally {
+    env.ATTACHMENTS = remove;
+    await db.prepare('DROP TRIGGER test_attachment_queue_fail').run();
+  }
+  assert.ok(await r2.head(key));
+  assert.ok(key.startsWith(`quarantine/ticket/${cleanupTicket}/${operation}/`));
+  assert.ok(await db.prepare('SELECT 1 FROM retention_files WHERE object_key=?').bind(key).first());
+
+  // Sending the same operation again never reuses the queued object, so the
+  // cleanup of the first attempt cannot take the bytes of the second.
+  const retried = await upload('agent', 'ticket', cleanupTicket, {
+    filename: 'queue-fail.txt', operation,
+    inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+  });
+  assert.equal(retried.data.attachment.status, 'pending');
+  const { staging_key: staged } = await db.prepare('SELECT staging_key FROM attachments WHERE id=?')
+    .bind(operation).first();
+  assert.notEqual(staged, key);
+  assert.ok(await r2.head(staged));
+  await db.prepare('DELETE FROM retention_files WHERE object_key=?').bind(key).run();
+  await r2.delete(key);
+});
+
+test('a promotion that fails keeps its file only when it was recorded', async () => {
+  for (const mode of ['failed', 'unreadable', 'answer lost']) {
+    const pending = await upload('agent', 'ticket', cleanupTicket, {
+      filename: 'promotion.txt',
+      inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+    });
+    const id = pending.data.attachment.id;
+    const ctx = await contextFor('agent', {
+      method: 'POST', path: `/api/v1/tickets/${cleanupTicket}/attachments/${id}/inspect`,
+      headers: { 'idempotency-key': crypto.randomUUID() },
+    });
+    const real = ctx.db;
+    let failing = false;
+    const wrap = (sql, bound) => ({
+      raw: bound,
+      bind(...args) { return wrap(sql, bound.bind(...args)); },
+      async run(...args) {
+        if (failing && mode === 'unreadable') throw new Error('simulated read failure');
+        if (sql.includes("UPDATE attachments SET status = 'approved'")) {
+          failing = true;
+          if (mode === 'answer lost') await bound.run(...args);
+          throw new Error('simulated update failure');
+        }
+        return bound.run(...args);
+      },
+      first: (...args) => bound.first(...args),
+      all: (...args) => bound.all(...args),
+    });
+    ctx.db = {
+      prepare(sql) { return wrap(sql, real.prepare(sql)); },
+      batch(statements) { return real.batch(statements.map((statement) => statement.raw ?? statement)); },
+    };
+    await assert.rejects(attachments.attachmentInspect(ctx, env, 'ticket', cleanupTicket, id,
+      { inspector: { name: 'clean', async inspect() { return { outcome: 'clean' }; } } }), /simulated update/);
+    const files = (await r2.list({ prefix: `approved/ticket/${cleanupTicket}/${id}/` })).objects.map((object) => object.key);
+    const queued = (await db.prepare('SELECT object_key FROM retention_files WHERE instr(object_key,?)=1')
+      .bind(`approved/ticket/${cleanupTicket}/${id}/`).all()).results.map((row) => row.object_key);
+    assert.equal(files.length, mode === 'failed' ? 0 : 1, mode);
+    assert.deepEqual(queued, mode === 'unreadable' ? files : [], mode);
+    const row = await db.prepare('SELECT status,object_key FROM attachments WHERE id=?').bind(id).first();
+    assert.deepEqual(row, mode === 'answer lost'
+      ? { status: 'approved', object_key: files[0] } : { status: 'pending', object_key: null }, mode);
+  }
+});
+
+test('nothing is stored when the key cannot be registered first', async () => {
+  const puts = [];
+  const original = env.ATTACHMENTS;
+  await db.prepare(`CREATE TRIGGER test_reserve_fail BEFORE INSERT ON retention_files
+    BEGIN SELECT RAISE(ABORT, 'test'); END`).run();
+  env.ATTACHMENTS = { put: async (name) => { puts.push(name); }, get: async () => null, delete: async () => {} };
+  try {
+    const failed = await uploadResult('agent', 'ticket', cleanupTicket, { filename: 'unreserved.txt' });
+    assert.equal(failed.error.status, 500);
+  } finally {
+    env.ATTACHMENTS = original;
+    await db.prepare('DROP TRIGGER test_reserve_fail').run();
+  }
+  assert.deepEqual(puts, []);
+});
+
+test('a repeated request whose answer cannot be read back does not leave its own file', async () => {
+  const operation = crypto.randomUUID();
+  const first = await upload('agent', 'ticket', cleanupTicket, { filename: 'twice.txt', operation });
+  assert.equal(first.response.status, 201);
+  const kept = (await db.prepare('SELECT staging_key FROM attachments WHERE id=?').bind(operation).first()).staging_key;
+  // The early replay check misses, as it does when both requests run at once.
+  const ctx = await contextFor('agent', {
+    method: 'POST', path: `/api/v1/tickets/${cleanupTicket}/attachments?filename=twice.txt&visibility=public`,
+    headers: { 'content-type': 'text/plain', 'idempotency-key': operation }, body: new TextEncoder().encode('attachment body'),
+  });
+  const real = ctx.db;
+  let missed = false;
+  let written;
+  const wrap = (sql, bound) => ({
+    raw: bound,
+    bind(...args) { return wrap(sql, bound.bind(...args)); },
+    run: (...args) => bound.run(...args),
+    async first(...args) {
+      if (!missed && /SELECT request_hash FROM operations/.test(sql)) { missed = true; return null; }
+      if (written && /a\.staging_key/.test(sql)) throw new Error('simulated read failure');
+      return bound.first(...args);
+    },
+    all: (...args) => bound.all(...args),
+  });
+  ctx.db = {
+    prepare(sql) { return wrap(sql, real.prepare(sql)); },
+    batch(statements) { return real.batch(statements.map((statement) => statement.raw ?? statement)); },
+  };
+  const bucket = {
+    get: (...args) => r2.get(...args), delete: (...args) => r2.delete(...args),
+    put(name, ...args) { written = name; return r2.put(name, ...args); },
+  };
+  await assert.rejects(attachments.attachmentUpload(ctx, { ...env, ATTACHMENTS: bucket }, 'ticket', cleanupTicket),
+    /simulated read failure/);
+  assert.ok(written && written !== kept);
+  assert.equal(await r2.head(written), null);
+  assert.ok(await r2.head(kept));
+});
+
+test('a key that the cleanup already took can no longer be recorded', async () => {
+  const real = env.ATTACHMENTS;
+  const written = [];
+  // As when the clock jumps while the object is being written.
+  env.ATTACHMENTS = {
+    get: (...args) => real.get(...args), delete: (...args) => real.delete(...args),
+    async put(name, ...args) {
+      const object = await real.put(name, ...args);
+      written.push(name);
+      if (taken === 'claimed') {
+        await db.prepare('UPDATE retention_files SET claim=? WHERE object_key=?').bind('scan', name).run();
+      } else await db.prepare('DELETE FROM retention_files WHERE object_key=?').bind(name).run();
+      return object;
+    },
+  };
+  let taken;
+  try {
+    for (taken of ['claimed', 'removed']) {
+      const operation = crypto.randomUUID();
+      const failed = await uploadResult('agent', 'ticket', cleanupTicket, { filename: 'late.txt', operation });
+      assert.equal(failed.error?.status ?? failed.response?.status, 409, taken);
+      assert.equal(await db.prepare('SELECT 1 FROM attachments WHERE id=?').bind(operation).first(), null);
+    }
+    env.ATTACHMENTS = real;
+    const pending = await upload('agent', 'ticket', cleanupTicket, {
+      filename: 'late.txt', inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+    });
+    const id = pending.data.attachment.id;
+    env.ATTACHMENTS = { get: (...args) => real.get(...args), delete: (...args) => real.delete(...args),
+      async put(name, ...args) {
+        written.push(name);
+        await db.prepare('DELETE FROM retention_files WHERE object_key=?').bind(name).run();
+        return real.put(name, ...args);
+      } };
+    const late = await inspect('agent', 'ticket', cleanupTicket, id,
+      { inspector: { name: 'clean', async inspect() { return { outcome: 'clean' }; } } });
+    assert.equal(late.data.attachment.status, 'pending');
+  } finally {
+    env.ATTACHMENTS = real;
+  }
+  assert.equal(written.length, 3);
+  for (const name of written) {
+    assert.equal(await r2.head(name), null, name);
+    assert.equal(await db.prepare('SELECT 1 FROM retention_files WHERE object_key=?').bind(name).first(), null);
+  }
+});
+
+test('a cleanup that ends late does not drop the key of an object written again', async () => {
+  const { reserveFile, settleFile, processQueuedFiles } = attachments;
+  const due = new Date(Date.now() + 2 * 86400000).toISOString();
+  const tables = new Set(['attachments', 'policy_versions']);
+  const queued = (key) => db.prepare('SELECT 1 FROM retention_files WHERE object_key=?').bind(key).first();
+  // The scan ends before any statement of the upload's own cleanup, or after all of them.
+  for (let step = 0; step < 4; step += 1) {
+    const key = `quarantine/ticket/${cleanupTicket}/late-cleanup-${step}`;
+    await reserveFile({ db }, key);
+    let inR2;
+    const deletedByScan = new Promise((resolve) => { inR2 = resolve; });
+    let finish;
+    const gate = new Promise((resolve) => { finish = resolve; });
+    const scan = processQueuedFiles({ db }, { async delete(name) {
+      await r2.delete(name);
+      if (name === key) { inR2(); await gate; }
+    } }, tables, due);
+    await deletedByScan;
+    // The upload ends now: its object arrives and its own deletion fails.
+    await r2.put(key, 'late');
+    let statements = 0;
+    const hold = async () => {
+      if (statements === step) { finish(); await scan; }
+      statements += 1;
+    };
+    const wrap = (bound) => ({
+      bind: (...args) => wrap(bound.bind(...args)),
+      async first(...args) { await hold(); return bound.first(...args); },
+      async run(...args) { await hold(); return bound.run(...args); },
+    });
+    await settleFile({ db: { prepare: (sql) => wrap(db.prepare(sql)) } },
+      { async delete() { throw new Error('simulated cleanup failure'); } }, key);
+    finish();
+    await scan;
+    assert.ok(await r2.head(key), String(step));
+    assert.ok(await queued(key), String(step));
+    await processQueuedFiles({ db }, r2, tables, due);
+    assert.equal(await r2.head(key), null);
+    assert.equal(await queued(key), null);
+  }
+});
+
+test('an attachment deleted during its inspection answers as not found', async () => {
+  for (const outcome of ['clean', 'rejected', 'unavailable']) {
+    const pending = await upload('agent', 'ticket', cleanupTicket, {
+      filename: 'gone.txt', inspector: { name: 'offline', async inspect() { return { outcome: 'unavailable' }; } },
+    });
+    const id = pending.data.attachment.id;
+    const ctx = await contextFor('agent', {
+      method: 'POST', path: `/api/v1/tickets/${cleanupTicket}/attachments/${id}/inspect`,
+      headers: { 'idempotency-key': crypto.randomUUID() },
+    });
+    await assert.rejects(attachments.attachmentInspect(ctx, env, 'ticket', cleanupTicket, id, {
+      inspector: { name: 'slow', async inspect() {
+        await db.batch([
+          db.prepare(`INSERT INTO retention_expired(table_name,row_key)
+            SELECT 'attachments',CAST(rowid AS TEXT) FROM attachments WHERE id=?`).bind(id),
+          db.prepare('DELETE FROM attachments WHERE id=?').bind(id),
+          db.prepare("DELETE FROM retention_expired WHERE table_name='attachments'"),
+        ]);
+        return { outcome };
+      } },
+    }), (error) => error.status === 404, outcome);
+    assert.equal((await r2.list({ prefix: `approved/ticket/${cleanupTicket}/${id}/` })).objects.length, 0);
+  }
+});
+
+test('an attachment deleted right after it was recorded answers as not found', async () => {
+  const operation = crypto.randomUUID();
+  const ctx = await contextFor('agent', {
+    method: 'POST',
+    path: `/api/v1/tickets/${cleanupTicket}/attachments?filename=short.txt&visibility=public`,
+    headers: { 'content-type': 'text/plain', 'idempotency-key': operation },
+    body: new TextEncoder().encode('attachment body'),
+  });
+  const session = ctx.db;
+  let recorded = 0;
+  ctx.db = {
+    prepare: (sql) => session.prepare(sql),
+    async batch(statements) {
+      const results = await session.batch(statements);
+      if (await db.prepare('SELECT 1 FROM attachments WHERE id=?').bind(operation).first()) {
+        recorded += 1;
+        await db.batch([
+          db.prepare(`INSERT INTO retention_expired(table_name,row_key)
+            SELECT 'attachments',CAST(rowid AS TEXT) FROM attachments WHERE id=?`).bind(operation),
+          db.prepare('DELETE FROM attachments WHERE id=?').bind(operation),
+          db.prepare("DELETE FROM retention_expired WHERE table_name='attachments'"),
+        ]);
+      }
+      return results;
+    },
+  };
+  await assert.rejects(attachments.attachmentUpload(ctx, env, 'ticket', cleanupTicket, {}),
+    (error) => error.status === 404);
+  assert.equal(recorded, 1);
+});
+
+test('an upload repeated after its attachment expired answers as not found', async () => {
+  const operation = crypto.randomUUID();
+  const first = await upload('agent', 'ticket', cleanupTicket, { filename: 'expired.txt', operation });
+  assert.equal(first.response.status, 201);
+  await db.batch([
+    db.prepare(`INSERT INTO retention_expired(table_name,row_key)
+      SELECT 'attachments',CAST(rowid AS TEXT) FROM attachments WHERE id=?`).bind(operation),
+    db.prepare('DELETE FROM attachments WHERE id=?').bind(operation),
+    db.prepare("DELETE FROM retention_expired WHERE table_name='attachments'"),
+  ]);
+  const again = await uploadResult('agent', 'ticket', cleanupTicket, { filename: 'expired.txt', operation });
+  assert.equal(again.error?.status, 404);
 });

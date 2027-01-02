@@ -16,7 +16,9 @@ const publishedArticles=(includeLong=false)=>`SELECT a.id,k.version,k.title,k.bo
     (SELECT max(h.version) FROM policy_reply_stops h WHERE h.article_id=a.id) AS stopped,
     EXISTS (SELECT 1 FROM article_drafts draft JOIN article_reviews r ON r.draft_id=draft.id
       WHERE draft.article_id=a.id AND draft.author_id<>r.reviewer_id AND r.decision='approve'
-        AND r.published_version=k.version) AS reviewed
+        AND r.published_version=k.version)
+      OR EXISTS (SELECT 1 FROM article_version_checks c WHERE c.article_id=a.id AND c.version=k.version
+        AND c.reviewed=1) AS reviewed
   FROM articles a JOIN article_versions k ON k.article_id=a.id AND k.version=a.published_version
   WHERE k.visibility='company' ${includeLong?'':'AND length(k.body)<=1200'} AND a.id IN
     (SELECT json_extract(value,'$.id') FROM json_each(?))`;

@@ -389,7 +389,7 @@ export function ticketReplyForm(ticket, context) {
   const draft = context.draft ?? {};
   const memo = staff && draft.visibility === 'private';
   const canMove = staff && ticket.can_manage && !['resolved', 'closed'].includes(ticket.status);
-  const requester = ticket.requester ? `${t('依頼者')}（${ticket.requester}）` : t('依頼者');
+  const requester = ticket.requester ? `${t('依頼者')}（${t(ticket.requester)}）` : t('依頼者');
   return `<form id="reply" class="form-stack reply-form"${staff && draft.assistId ? ` data-assist-id="${e(draft.assistId)}"` : ''}>
       ${staff ? `<fieldset class="reply-mode" aria-label="${e(t('投稿の種類'))}">
         <label><input type="radio" name="visibility" value="public" ${memo ? '' : 'checked'}>${e(t('公開返信'))}</label>
@@ -568,7 +568,7 @@ export function ticketActionBar(ticket, user, context = {}) {
     ticket.assist_followup.respondedAt === ticket.resolved_at;
   const terminal = ['resolved', 'closed'].includes(ticket.status);
   const assignee = ticket.assignee
-    ? `<span class="actionbar-assignee">${personAvatar(ticket.assignee)}${e(ticket.assignee)}</span>`
+    ? `<span class="actionbar-assignee">${personAvatar(ticket.assignee)}${e(t(ticket.assignee))}</span>`
     : `<span class="actionbar-assignee muted">${icon('user')}${e(t('未割当'))}</span>`;
   const currentState = ticket.incident_state ?? ticket.status;
   // The server refuses every write while an auditor grant is active.
@@ -623,16 +623,16 @@ export function ticketInformation(ticket, user, context = {}) {
   const merged = isMerged(ticket);
   const managing = staff && ticket.can_manage && !merged && !context.auditor;
   const absence = staff && ticket.assignee_absence
-    ? `<small class="muted assignee-away">${e(t('不在'))} 〜${time(ticket.assignee_absence.until)} · ${e(t('代理担当'))}: ${e(ticket.assignee_absence.standIn)}</small>`
+    ? `<small class="muted assignee-away">${e(t('不在'))} 〜${time(ticket.assignee_absence.until)} · ${e(t('代理担当'))}: ${e(t(ticket.assignee_absence.standIn))}</small>`
     : '';
   const rows = [];
   if (staff && !managing) rows.push(`<dt>${e(t('担当グループ'))}</dt><dd>${e(ticket.group_name)}</dd>`);
   const assigneeName = ticket.assignee
-    ? `<span class="ticket-assignee">${personAvatar(ticket.assignee)}<span>${e(ticket.assignee)}</span></span>`
+    ? `<span class="ticket-assignee">${personAvatar(ticket.assignee)}<span>${e(t(ticket.assignee))}</span></span>`
     : e(t('未割り当て'));
   if (!managing || absence) rows.push(`<dt>${e(t('担当者'))}</dt><dd>${managing ? '' : assigneeName}${absence}</dd>`);
   if (!managing) {
-    rows.push(`<dt>${e(t('依頼者'))}</dt><dd>${e(ticket.requester)}</dd>`);
+    rows.push(`<dt>${e(t('依頼者'))}</dt><dd>${e(t(ticket.requester))}</dd>`);
     rows.push(`<dt>${e(t('優先度'))}</dt><dd>P${e(ticket.priority)}</dd>`);
   }
   if (ticket.labels?.length || (staff && !merged)) rows.push(`<dt>${e(t('ラベル'))}</dt><dd class="detail-labels">${labelChips(ticket.labels)}
@@ -746,7 +746,7 @@ function fulfillmentSection(ticket, user) {
           ? `<a href="#tickets?id=${e(task.id)}" data-open="${e(task.id)}">${e(task.title)}</a>`
           : e(task.title)}</span>
         ${badge(task.status)} ${taskDue(task.due_on, task.status)}
-        ${staff ? `<small class="muted">${e(task.group ?? '')}${task.assignee ? ` · ${e(task.assignee)}` : ` · ${e(t('未割り当て'))}`}${task.check && task.check !== 'none' ? ` · ${e(t(taskChecks[task.check]))}` : ''}</small>` : ''}
+        ${staff ? `<small class="muted">${e(task.group ?? '')}${task.assignee ? ` · ${e(t(task.assignee))}` : ` · ${e(t('未割り当て'))}`}${task.check && task.check !== 'none' ? ` · ${e(t(taskChecks[task.check]))}` : ''}</small>` : ''}
       </li>`).join('')}</ol></section>`);
   }
   if (staff && info.task) {
@@ -860,7 +860,7 @@ function overviewSection(ticket, user) {
         ${teamsNotice(ticket)}
         ${completionNote(ticket,user?.incident_intake)}
         ${mergeNotice(ticket)}
-        <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(ticket.requester)} · ${time(ticket.created_at)}${agoNote(ticket.created_at)}</p>
+        <p class="body-text">${e(ticket.description)}</p><p class="muted">${e(t(ticket.requester))} · ${time(ticket.created_at)}${agoNote(ticket.created_at)}</p>
       </section>`;
 }
 
@@ -904,8 +904,8 @@ export function ticketPanel(ticket, replies, truncated, user, context = {}) {
 
 /** An agent's name in the assignee list (plain text), marked while they are away. */
 export const agentLabel = (person) => person.absent_until
-  ? `${person.name}（${t('不在')} 〜${new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' }).format(new Date(person.absent_until))}）`
-  : person.name;
+  ? `${t(person.name)}（${t('不在')} 〜${new Intl.DateTimeFormat(locale(), { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Tokyo' }).format(new Date(person.absent_until))}）`
+  : t(person.name);
 
 export function ticketManageForm(ticket, groups, agents) {
   const groupNames = Object.fromEntries(groups.map((group) => [group.id, group.name]));

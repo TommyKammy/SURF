@@ -14,7 +14,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `正本` | SURF で作り、SURF の値を正しいとする業務データ。設定（SLA、自動化、テンプレート、通知の設定など）を含む。承認の判断や統合の記録など業務上の記録も含む。 |
 | `ほかから受け取った写し` | 値の正しさを SURF の外（ログイン基盤、会社の設定、外部の送り手、Intune など）が決めるもの。 |
 | `作り直せるもの` | コードに作り直す処理があるか、その場の計算で同じ値になるものだけ。 |
-| `それ以外` | 監査、履歴・実行の記録、送信予定と送信の控え（`delivery_messages`、`delivery_events`、`delivery_sink`、各 `*_mail` など）、ジョブの待ち行列、回数制限、セッション、ロック、適用済みの移行、模擬の相手先（`surf_mock_*`、模擬チャットなど）、`surf_restore_pending`、`surf_company`。 |
+| `それ以外` | 監査、履歴・実行の記録、送信予定と送信の控え（`delivery_messages`、`delivery_events`、`delivery_sink`、各 `*_mail` など）、ジョブの待ち行列、回数制限、セッション、ロック、適用済みの移行、模擬の相手先（`surf_mock_*`、模擬チャットなど）、`surf_restore_pending`、`surf_company`、保持削除の内部状態（`retention_state` など）。 |
 
 - セッション・ロック・利用枠・OIDC の一時状態は「作り直せるもの」ではなく「それ以外」です。
 - `catalog_managers`・`ci_change_activity`・`ticket_sla`・`ticket_sla_scan_cursors`・`surf_intune_runs`・`monthly_reports` は、実際に作り直す処理があるかをコードで確認し、「作り直せるもの」は `policy_clauses`・`ticket_sla_due`・`surf_intune_results` だけにしました。
@@ -85,7 +85,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 
 ## 表3 会社DBの全テーブル
 
-並びはテーブル名順です。`surf_restore_pending` は復元 CLI が実行時に作るため、通常の起動直後の `sqlite_master` には出ません。
+並びはテーブル名順です。`surf_restore_pending` は復元 CLI が実行時に作るため、通常の起動直後の `sqlite_master` には出ません。権限の控えを適用すると、同じ batch で `surf_restore_pending` を消して `retention_state.restore_pending=1` にします。
 
 | テーブル | 分類 | データの種類 | 内容・備考 |
 |---|---|---|---|
@@ -94,6 +94,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `agent_absences` | 正本 | 不在・当番 | 不在の登録（対象者・代理担当・期間・理由・振替有無・状態・版）。 |
 | `article_drafts` | 正本 | ナレッジ記事・下書き・評価 | 記事の下書き（本文・公開範囲・下書き状態・レビュー担当・版）。 |
 | `article_reviews` | 正本 | ナレッジ記事・下書き・評価 | 記事下書きのレビュー判断（承認・差戻し、下書き版、公開範囲、イベントID）。 |
+| `article_version_checks` | それ以外 | — | 履歴: 下書きを消した後も、公開した版に残す確認の結果（別の人が承認したか、確認した規程の版とハッシュ）。本文と氏名は持たない。 |
 | `article_versions` | 正本 | ナレッジ記事・下書き・評価 | 公開された記事の版（題名・分類・本文・公開範囲・作成者）。 |
 | `articles` | 正本 | ナレッジ記事・下書き・評価 | 記事の現在版と公開版のポインタ。 |
 | `asset_contracts` | 正本 | 資産台帳・機器・契約・棚卸し | 資産の契約（保証・サポート・リースの名称・窓口・満了日・版）。 |
@@ -216,7 +217,12 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `report_mailings` | それ以外 | — | 送信の控え: 月次レポートを模擬送信した宛先・件名・本文・送信時刻。 |
 | `report_recipients` | 正本 | 満足度調査・月次レポート | 月次レポートの宛先設定（利用者・有効・版・更新者）。 |
 | `restore_reports` | それ以外 | — | 実行の記録: バックアップ・復元の検証結果（対象・ハッシュ・件数・ACL・検索・履歴・チェック）。 |
+| `retention_checks` | それ以外 | — | 一時の状態: 保持削除の一括処理で期限と件数を確かめる表。処理の最後に空にする。 |
 | `retention_ends` | それ以外 | — | 一時の状態: 保持期間の終了日を記録する台帳（表名・対象ID・終了日時）。 |
+| `retention_erased` | それ以外 | — | 履歴: 保持期間を過ぎて氏名などを消した利用者の記録（利用者ID・消去日時）。 |
+| `retention_expired` | それ以外 | — | 一時の状態: 保持削除の一括処理の中だけで使う削除対象の行一覧。処理の最後に空にする。 |
+| `retention_files` | それ以外 | — | ジョブの待ち行列: R2 から削除する添付・規程原本のキー（書き込み中の予約を含む）と試行回数。 |
+| `retention_state` | それ以外 | — | 一時の状態: 時計停止の記録・走査の続き位置・最後の削除と失敗の時刻・復元後の保持削除の保留（`restore_pending`）を持つ 1 行。 |
 | `saas_license_assignments` | 正本 | SaaS ライセンス | SaaS ライセンスの席の割当・解除（利用者・割当者・解除理由・日時・版）。 |
 | `saas_licenses` | 正本 | SaaS ライセンス | SaaS ライセンス台帳（名称・ベンダー・グループ・席数・費用・更新日・版）。 |
 | `sla_calendar_revisions` | 正本 | 対応期限（SLA） | SLA の営業日・勤務時間・休日・通知猶予・エスカレーション設定の版。 |
@@ -288,7 +294,7 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `surf_request_drafts` | 正本 | 外部受付（起票候補・申請下書き） | 外部申請下書きの受付レコード（参照・品目・版・グループ・宛先・期限・状態・版）。値は SURF の規約と設定で決まり、回答本文は `surf_draft_payloads` が写しとして持つ。提出で `catalog_requests` になる。 |
 | `surf_request_read_holds` | 正本 | 外部参照の対応と閲覧保留 | 外部照会の保留状態（申請・依頼者・版）。部署異動や承認取消で現行の解除を取り消す。 |
 | `surf_request_read_releases` | 正本 | 外部参照の対応と閲覧保留 | 外部照会の保留解除の判断記録（申請・クライアント・閲覧者・範囲・認可版・イベントID）。 |
-| `surf_restore_pending` | それ以外 | — | 一時の状態: 復元後に権限の控えを適用するまで起動を止める復元待ちのマーカー。 |
+| `surf_restore_pending` | それ以外 | — | 一時の状態: 復元後に権限の控えを適用するまで起動を止める復元待ちのマーカー。適用で消し、`retention_state.restore_pending` に引き継ぐ。 |
 | `surf_routing_resets` | それ以外 | — | 履歴: ディレクトリ変更で承認待ち申請を差し戻し・再経路にした記録。 |
 | `surf_scheduled_runs` | それ以外 | — | 実行の記録: 定時の処理のタスクごとの最後に成功した時刻と使った鍵の期限。監視の状態照会が読む。 |
 | `surf_scim_gates` | それ以外 | — | 一時の状態: SCIM 更新・削除の同一トランザクション内の排他制御行。 |
@@ -317,18 +323,18 @@ SURF が扱う業務データ、外部から受け取るデータ、会社DBの�
 | `ticket_surveys` | 正本 | 満足度調査・月次レポート | 満足度調査の回答（チケット・評価・コメント・回答時刻・担当情報）。 |
 | `ticket_tasks` | 正本 | 完了タスクのひな形と作業項目 | 申請から生まれた完了タスク（親チケット・申請・ひな形項目・作業項目・期限・確認種別・担当者・状態）。 |
 | `tickets` | 正本 | チケット・会話・添付 | チケットの現在状態（番号・依頼者・題名・本文・分類・優先度・状態・担当・版）。 |
-| `users` | 正本 | 利用者・部署・所属 | 利用者の現在状態（ID・ログイン元/固有ID・氏名・メール・役割・部署・有効・役職・上長・言語・版）。混在テーブルで、連携会社では氏名・メール・部署・役職・上長・在籍が会社のログイン基盤の写しになる（表2参照）。定時の処理用の `system-scheduler` 行（氏名「定時の処理」、役割 requester、無効、発行元 surf-system、固有ID scheduler）は、会社に `SURF_SCHEDULER` を設定して初めて起動した時に一度だけ置き、画面の利用者候補や変更対象にしない。 |
+| `users` | 正本 | 利用者・部署・所属 | 利用者の現在状態（ID・ログイン元/固有ID・氏名・メール・役割・部署・有効・役職・上長・言語・版）。混在テーブルで、連携会社では氏名・メール・部署・役職・上長・在籍が会社のログイン基盤の写しになる（表2参照）。定時の処理用の `system-scheduler` 行（氏名「定時の処理」、役割 requester、無効、発行元 surf-system、固有ID scheduler）は、会社に `SURF_SCHEDULER` を設定して初めて起動した時に一度だけ置き、画面の利用者候補や変更対象にしない。保持期間を過ぎて無効な行は保持削除で氏名を「削除済みの利用者」にし、`email`・`job_title`・`department`・`manager_id` を NULL、`issuer` を `urn:surf:deleted`、`subject` を自分の ID にして `role` は変えない。ここで `system-scheduler` と `surf-assist` は除外し、残っている参照がなければ行を消す。消去後の再有効化・復元はトリガーで拒否する。 |
 
 ## 会社DB以外の保存先
 
 | 保存先 | 内容 | 分類・扱い |
 |---|---|---|
-| R2 `ATTACHMENTS` の `quarantine/{target_type}/{target_id}/{attachment_id}` | 添付のアップロード直後の隔離オブジェクト。 | 検査前の一時オブジェクト。メタデータは `attachments`。 |
-| R2 `ATTACHMENTS` の `approved/{target_type}/{target_id}/{attachment_id}` | 検査合格後の添付実体。 | `attachments` が正本として参照する実体。 |
-| R2 `ATTACHMENTS` の `policies/{policy_version_id}` | 規程の原本ファイル。 | `policy_versions` がハッシュ・サイズと本文を持つ正本の原本。 |
+| R2 `ATTACHMENTS` の `quarantine/{target_type}/{target_id}/{attachment_id}/{試行ごとのID}` | 添付のアップロード直後の隔離オブジェクト。 | 検査前の一時オブジェクト。メタデータは `attachments`。 |
+| R2 `ATTACHMENTS` の `approved/{target_type}/{target_id}/{attachment_id}/{試行ごとのID}` | 検査合格後の添付実体。 | `attachments` が正本として参照する実体。期限切れで行を消した時は `retention_files` に積み、参照が残る間は消さない。 |
+| R2 `ATTACHMENTS` の `policies/{policy_version_id}` | 規程の原本ファイル。 | `policy_versions` がハッシュ・サイズと本文を持つ正本の原本。期限切れで行を消した時は `retention_files` に積み、参照が残る間は消さない。 |
 | 会社設定の起動時写し | `surf_app_contacts`、`surf_notice_templates`、`surf_catalog_owner_policy`、`surf_reply_policy`、`surf_entra_bindings`。 | ほかから受け取った写し。起動設定が正本で、再起動のたびに作る。`surf_company` は会社の実行時識別情報で「それ以外」。 |
 | ローカル永続化とバックアップ | `.local` 等の Miniflare 永続化、`local/backup.mjs` の `manifest.json`・`data/` の D1/R2 コピー・状態ファイル、`local/restore.mjs` の復元先と `surf-restore-pending.json`・`restore-report.json`。 | バックアップは写し、復元結果は実行の記録。復元先の `restore_reports` と `surf_restore_pending` は「それ以外」。 |
-| 権限の控え（`local/restore-access.mjs`） | `surf-restore-access` 形式の計画・適用。利用者・所属・委任・監査人取消・AI 承認・SCIM 資源・保留解除などの状態を運び、セッションやパスワードは含めない。 | 元データの権限状態の控え。適用時にログイン表を消す。 |
+| 権限の控え（`local/restore-access.mjs`） | `surf-restore-access` 形式の計画・適用。利用者・所属・委任・監査人取消・AI 承認・SCIM 資源・保留解除などの状態を運び、セッションやパスワードは含めない。 | 元データの権限状態の控え。適用時にログイン表を消し、`retention_state.restore_pending=1` を立てる。復元先の起動時に保持削除を1回実行する。 |
 | 自動の権限の控え（`local/access-ledger-export.mjs`） | 稼働中の SURF が `auto-<時刻>.json` として一定間隔で書き出す `surf-restore-access` 形式の控え。既定の置き場所は会社なしの開発で `.local/ledgers/auto`、会社別で `.local/companies/<ID>/ledgers/auto`、`SURF_PERSIST` 指定時はそのパスの後に `-ledgers` を付けたフォルダ。 | 元データの権限状態の自動の控え。手動の控えと同じく適用でき、稼働中の SURF が残す数を整理する。 |
 | 集計転送の履歴 `history.sqlite` | `local/summary-transfer.mjs` が出力先に作る別 SQLite。表は `binding`（接続先の範囲）と `attempts`（送信結果・再試行時刻・件数・相関ID）。 | 会社DBの表ではない。監査・実行の記録であり、再送制御に使う。 |
 | ブラウザの `localStorage` | テーマ、UI の言語キャッシュ、New Ticket のローカル下書き、Teams 返信の控え。 | サーバーの正本ではない。消えると未送信の画面下書き等は失われる。記事下書きはサーバーの `article_drafts` と別。 |

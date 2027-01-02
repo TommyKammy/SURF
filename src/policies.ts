@@ -12,6 +12,7 @@ import { recordExport } from './export-audit.js';
 import { POLICY_JSON_BODY_LIMIT } from './input-limits.js';
 import { commit, committed, replayed, rows, statement, type Context, type Value } from './store.js';
 import { auditorGrantFor } from './governance.js';
+import { FILE_RESERVED, reserveFile, settleFile } from './retention-delete.js';
 
 export const clauseNumberPattern = /^[1-9]\d{0,5}$/;
 
@@ -168,10 +169,12 @@ async function submitVersion(ctx: Context, bucket: R2Bucket) {
     AND (? IS NULL OR EXISTS (SELECT 1 FROM support_groups WHERE id=? AND active=1))
     AND NOT EXISTS (SELECT 1 FROM policy_withdrawals WHERE code=?)
     AND ${previous ? `EXISTS (SELECT 1 FROM policy_versions v JOIN policy_decisions d ON d.version_id=v.id
-      WHERE v.id=? AND v.code=? AND ${latest})` : 'NOT EXISTS (SELECT 1 FROM policy_versions WHERE code=?)'}`;
-  const gateArgs = [reviewer,ctx.actor.id,department,department,group,group,code,...(previous ? [previous] : []),code];
-  await bucket.put(key,bytes,{sha256:sha});
+      WHERE v.id=? AND v.code=? AND ${latest})` : 'NOT EXISTS (SELECT 1 FROM policy_versions WHERE code=?)'}
+    AND ${FILE_RESERVED}`;
+  const gateArgs = [reviewer,ctx.actor.id,department,department,group,group,code,...(previous ? [previous] : []),code,key];
+  await reserveFile(ctx,key);
   try {
+    await bucket.put(key,bytes,{sha256:sha});
     const result = await commit(ctx,{
       action,target:id,input,gate,gateArgs,
       detail:"json_object('sha256',?,'body_sha256',?)",detailArgs:[sha,bodySha],
@@ -181,13 +184,11 @@ async function submitVersion(ctx: Context, bucket: R2Bucket) {
         SELECT ?,?,(SELECT coalesce(max(revision),0)+1 FROM policy_versions WHERE code=?),
           ${args.slice(3).map(()=>'?').join(',')},? WHERE ${committed}`,...args,now,event)],
     });
-    if (result.replay) await bucket.delete(key);
     return json(result);
-  } catch (error) {
-    // A failed receipt read may follow a successful commit. Delete only
-    // this attempt's unique object, after checking for its committed row.
-    if (!await statement(ctx,'SELECT 1 FROM policy_versions WHERE id=?',id).first()) await bucket.delete(key);
-    throw error;
+  } finally {
+    // A failed receipt read may follow a successful commit, so this checks for
+    // the committed row before it deletes this attempt's own object.
+    await settleFile(ctx,bucket,key);
   }
 }
 
