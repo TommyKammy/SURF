@@ -91,7 +91,8 @@ test('scheduled successor flags a coverage gap without prematurely ending old wo
 test('review-linked knowledge expires after the inclusive last day; the old reply grant cannot silently revive',async t=>{
   const {api,open,db,change,articles,id}=await setup(t,setupReplySafety);
   await open();
-  const current=await change({expires:day(0)});
+  // A recent start keeps the yearly review out of the way of the expiry date.
+  const current=await change({effective:day(-10),expires:day(0)});
   await repair(api,id);
   await api('admin',settings,{version:2,provider:'local',articles:[{...articles[0],version:2},articles[1]]},'PUT');
   const data=await api('admin',focus(current));

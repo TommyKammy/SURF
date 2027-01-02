@@ -126,7 +126,7 @@ export function requestsPage(requests, mode, user, truncated) {
     `<nav class="tabs" aria-label="${e(t('申請の表示'))}">${tabs.map(([value,label]) =>
       `<a href="#requests?mode=${value}" ${mode === value ? 'aria-current="page"' : ''}>${e(t(label))}</a>`).join('')}</nav>
     <section class="card">${requests.length ? `<ul class="request-list">${requests.map((request) => `<li><a href="#request/${e(request.id)}?from=${e(mode)}">
-      <span><strong>${e(request.title)}</strong><small>${e(request.requester_name)} · ${time(request.updated_at)}</small></span>
+      <span><strong>${e(request.title)}</strong><small>${e(t(request.requester_name))} · ${time(request.updated_at)}</small></span>
       ${statusBadge(request.state)} ${icon('chevron')}</a></li>`).join('')}</ul>` : empty(mode === 'approval' ? t('現在の承認依頼はありません。') : t('該当する申請はありません。'))}
       ${truncated ? `<p class="muted limit">${e(t('最新の100件を表示しています。'))}</p>` : ''}</section>`;
 }
@@ -149,7 +149,7 @@ export function requestsList(requests, mode, user, truncated, selectedId = '', c
         return `<button type="button" class="row operation-row${selected ? ' active' : ''}" data-open="${e(request.id)}" aria-controls="item-detail" aria-expanded="${selected}">
           <span class="normal" aria-hidden="true">◇</span>
           <span class="operation-info"><strong>${e(request.title)}</strong>${stateChip(request.state)}
-            <small><span class="mono">${e(request.id)}</span> · ${e(request.requester_name)} · ${time(request.updated_at)}</small></span>
+            <small><span class="mono">${e(request.id)}</span> · ${e(t(request.requester_name))} · ${time(request.updated_at)}</small></span>
         </button>${request.mail ? `<a class="button secondary" href="#request/${e(request.id)}?mail=${e(request.mail)}">模擬メールから決裁</a>` : ''}`;
       }).join('') : empty(mode === 'approval' ? t('現在の承認依頼はありません。') : t('該当する申請はありません。'))}
       ${truncated ? `<p class="muted limit">${e(t(mode==='routing'?'古い順に100件を表示しています。':'最新の100件を表示しています。'))}</p>` : ''}
@@ -203,7 +203,7 @@ function requestBody(request, history) {
   return `<div class="detail-flow">
       ${routingPanel(request)}
       ${readReviewPanel(request.readReview)}
-      ${request.submitted_by ? `<p>申請者　${e(request.requester_name)}　代理提出者　${e(request.submitted_by)}</p>` : ''}
+      ${request.submitted_by ? `<p>申請者　${e(t(request.requester_name))}　代理提出者　${e(t(request.submitted_by))}</p>` : ''}
       ${request.approver_change_needed ? `<p class="muted" role="status">${e(t('いまの承認者は、この申請の別の段階の判断か申請に関わっているため、承認できません。管理者が承認者を変更するか、申請者が取り消して申請し直すと進みます。'))}</p>` : ''}
       ${request.mail ? '<p>模擬メールからの決裁です。申請内容を確認して判断を確定してください。</p>' : ''}
       <section class="card padded">
@@ -243,12 +243,12 @@ function requestBody(request, history) {
 export function requestPage(request, history, from) {
   const tab = ['all','approval','routing'].includes(from) ? '?mode=' + from : '';
   return `<a class="back" href="#requests${tab}">‹ ${e(t('サービス申請'))}</a>` +
-    header(e(request.title), `${e(request.requester_name)} · ${e(t('申請内容'))} v${e(request.content_version)}`, statusBadge(request.state)) +
+    header(e(request.title), `${e(t(request.requester_name))} · ${e(t('申請内容'))} v${e(request.content_version)}`, statusBadge(request.state)) +
     `<div class="detail-grid">${requestBody(request, history)}</div>`;
 }
 
 export function requestPanel(request, history) {
-  return `<p class="detail-meta">${e(request.requester_name)} · ${e(t('申請内容'))} v${e(request.content_version)}</p>
+  return `<p class="detail-meta">${e(t(request.requester_name))} · ${e(t('申請内容'))} v${e(request.content_version)}</p>
     <div class="detail-stack">${requestBody(request, history)}</div>`;
 }
 

@@ -14,12 +14,19 @@ import {
   actorSource, activeActor, commit, committed, statement,
   type Context, type Value,
 } from './store.js';
+import {
+  pendingRetentionFiles, processQueuedFiles, runBusinessDeletion,
+} from './retention-delete.js';
 
-import type { Company } from './company.js';
+import type { Company, RetentionConfig } from './company.js';
+
+export { RETENTION_DELETE_LIMITS } from './retention-delete.js';
+export { RETENTION_EDGES, WITHOUT_ROWID_KEYS } from './retention-graph.js';
 
 export const DAY_MS = 86_400_000;
 export const CLOCK_SKIP_DAYS = 35;
 export const TEMPORARY_DELETE_LIMIT = 500;
+const TEMPORARY_OVERDUE_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const RETENTION_KINDS = [
   'ticket', 'request', 'change', 'knowledge', 'asset', 'settings',
@@ -45,9 +52,10 @@ export interface TableRetention {
 export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.freeze({
   absence_handovers: { kind: 'user', follow: 'agent_absences' },
   access_events: { kind: 'audit', follow: 'occurred_at' },
-  agent_absences: { kind: 'user', follow: 'coalesce(cancelled_at, ends_at)' },
+  agent_absences: { kind: 'user', follow: 'coalesce(cancelled_at, ends_at)。担当の返却が済むまで数えない' },
   article_drafts: { kind: 'draft', follow: 'updated_at' },
   article_reviews: { kind: 'draft', follow: 'article_drafts' },
+  article_version_checks: { kind: 'knowledge', follow: 'article_versions' },
   article_versions: { kind: 'knowledge', follow: 'retention_ends（公開を終えた日）。公開中の版は数えない' },
   articles: { kind: 'current', follow: null },
   asset_contracts: { kind: 'asset', follow: 'expires_on の日の終わり（日本時間）' },
@@ -73,12 +81,12 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   assist_routing_policies: { kind: 'settings', follow: '次の版の created_at' },
   assist_shadow_cases: { kind: 'ticket', follow: 'tickets' },
   assist_watch_cases: { kind: 'ticket', follow: 'tickets' },
-  assist_watch_reviews: { kind: 'settings', follow: '次の版の reviewed_at' },
+  assist_watch_reviews: { kind: 'settings', follow: 'assist_watch_stops' },
   assist_watch_signals: { kind: 'ticket', follow: 'tickets' },
-  assist_watch_stops: { kind: 'settings', follow: '次の版の stopped_at' },
+  assist_watch_stops: { kind: 'settings', follow: '次の版の stopped_at（未確認の停止と最新の停止は残す）' },
   attachments: { kind: 'ticket', follow: 'tickets/catalog_requests' },
   automation_cursors: { kind: 'system', follow: null },
-  automation_draft: { kind: 'draft', follow: 'updated_at' },
+  automation_draft: { kind: 'current', follow: null },
   automation_revisions: { kind: 'settings', follow: '次の版の published_at' },
   automation_run_results: { kind: 'ticket', follow: 'automation_runs' },
   automation_runs: { kind: 'ticket', follow: 'tickets' },
@@ -94,7 +102,7 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   catalog_requests: { kind: 'request', follow: '却下・取消の updated_at。承認済みはチケットと同じ' },
   catalog_revisions: { kind: 'settings', follow: '次の版の created_at' },
   catalog_submissions: { kind: 'request', follow: 'catalog_requests' },
-  catalog_user_handovers: { kind: 'user', follow: 'occurred_at' },
+  catalog_user_handovers: { kind: 'user', follow: 'occurred_at（承認経路が前任者を指す間は、最新の引き継ぎを残す）' },
   change_approvals: { kind: 'change', follow: 'changes' },
   change_assets: { kind: 'change', follow: 'changes' },
   change_backouts: { kind: 'change', follow: 'changes' },
@@ -120,24 +128,24 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   feedback: { kind: 'knowledge', follow: 'article_versions' },
   fulfillment_templates: { kind: 'settings', follow: '次の版の created_at' },
   governance_access_events: { kind: 'audit', follow: 'occurred_at' },
-  governance_auditor_grants: { kind: 'audit', follow: 'created_at' },
-  governance_auditor_revocations: { kind: 'audit', follow: 'created_at' },
+  governance_auditor_grants: { kind: 'audit', follow: '取消日時または expires_at（古い付与の終わりの最大値。有効な付与は残す）' },
+  governance_auditor_revocations: { kind: 'audit', follow: 'governance_auditor_grants' },
   governance_restore_checks: { kind: 'audit', follow: 'checked_at' },
   governance_retention_policies: { kind: 'current', follow: null },
-  governance_review_completions: { kind: 'audit', follow: 'completed_at' },
-  governance_review_decisions: { kind: 'audit', follow: 'decided_at' },
-  governance_review_events: { kind: 'audit', follow: 'occurred_at' },
-  governance_review_subjects: { kind: 'audit', follow: 'created_at' },
-  governance_reviews: { kind: 'audit', follow: 'created_at' },
+  governance_review_completions: { kind: 'audit', follow: 'governance_reviews' },
+  governance_review_decisions: { kind: 'audit', follow: 'governance_reviews' },
+  governance_review_events: { kind: 'audit', follow: 'governance_reviews' },
+  governance_review_subjects: { kind: 'audit', follow: 'governance_reviews' },
+  governance_reviews: { kind: 'audit', follow: '完了・取消の日（completed_at / 取消 updated_at）。未完了は数えない' },
   inbox_reads: { kind: 'record', follow: 'read_at（元のデータがある間は数えない）' },
   integration_ai_preferences: { kind: 'user', follow: 'users' },
   integration_ai_queries: { kind: 'record', follow: 'created_at' },
   integration_conflicts: { kind: 'record', follow: 'resolved_at（解決したものだけ）' },
-  integration_connections: { kind: 'settings', follow: 'retention_ends（無効にした日）' },
+  integration_connections: { kind: 'current', follow: null },
   integration_external_ids: { kind: 'settings', follow: 'retention_ends（無効にした日）' },
   integration_idp_assertions: { kind: 'temporary', follow: 'expires_at' },
   integration_idp_sessions: { kind: 'temporary', follow: 'expires_at' },
-  integration_inbound_messages: { kind: 'ticket', follow: 'tickets/catalog_requests' },
+  integration_inbound_messages: { kind: 'ticket', follow: 'tickets/catalog_requests（どれもない受信は created_at）' },
   integration_job_events: { kind: 'record', follow: 'integration_jobs' },
   integration_jobs: { kind: 'record', follow: 'updated_at（成功・失敗で終わったものだけ）' },
   integration_sync_runs: { kind: 'record', follow: 'finished_at' },
@@ -170,13 +178,18 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   report_mailings: { kind: 'record', follow: 'sent_at（月次レポートがある間は数えない）' },
   report_recipients: { kind: 'settings', follow: 'retention_ends（無効にした日）' },
   restore_reports: { kind: 'audit', follow: 'generated_at' },
+  retention_checks: { kind: 'system', follow: null },
   retention_ends: { kind: 'system', follow: null },
+  retention_erased: { kind: 'system', follow: null },
+  retention_expired: { kind: 'system', follow: null },
+  retention_files: { kind: 'system', follow: null },
+  retention_state: { kind: 'system', follow: null },
   saas_license_assignments: { kind: 'asset', follow: 'saas_licenses' },
   saas_licenses: { kind: 'asset', follow: 'retention_ends（無効にした日）' },
   sla_calendar_revisions: { kind: 'settings', follow: '次の版の created_at' },
   sla_calendar_state: { kind: 'current', follow: null },
-  sla_category_routes: { kind: 'settings', follow: 'retention_ends（無効にした日）' },
-  sla_policies: { kind: 'settings', follow: 'retention_ends（無効にした日）' },
+  sla_category_routes: { kind: 'current', follow: null },
+  sla_policies: { kind: 'current', follow: null },
   support_groups: { kind: 'settings', follow: 'retention_ends（無効にした日）' },
   support_proposal_events: { kind: 'ticket', follow: 'tickets' },
   support_proposal_runs: { kind: 'ticket', follow: 'tickets' },
@@ -200,7 +213,7 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   surf_counts: { kind: 'asset', follow: 'closed（終わった棚卸しだけ）' },
   surf_device_attempts: { kind: 'ticket', follow: 'surf_device_jobs' },
   surf_device_jobs: { kind: 'ticket', follow: 'tickets' },
-  surf_df_drafts: { kind: 'settings', follow: 'retention_ends（無効にした日）' },
+  surf_df_drafts: { kind: 'settings', follow: 'retention_ends（無効にした日。無効のまま編集した時は最後の編集日）' },
   surf_df_jobs: { kind: 'ticket', follow: 'tickets' },
   surf_df_publications: { kind: 'settings', follow: '次の版を公開した操作の日時' },
   surf_draft_access: { kind: 'audit', follow: 'occurred_at' },
@@ -217,7 +230,7 @@ export const TABLE_RETENTION: Readonly<Record<string, TableRetention>> = Object.
   surf_incidents: { kind: 'ticket', follow: 'tickets' },
   surf_inspections: { kind: 'asset', follow: 'surf_count_items' },
   surf_intune_results: { kind: 'asset', follow: 'surf_intune_runs' },
-  surf_intune_runs: { kind: 'record', follow: 'collected' },
+  surf_intune_runs: { kind: 'record', follow: 'collected（最新の照合は残す）' },
   surf_ledger_exports: { kind: 'system', follow: null },
   surf_loan_moves: { kind: 'asset', follow: 'surf_loans' },
   surf_loans: { kind: 'asset', follow: 'tickets' },
@@ -314,9 +327,14 @@ export function effectiveRetentionPolicy(
   };
 }
 
-interface SqlPart { sql: string; args: Value[] }
+interface SqlPart { sql: string; args: Value[]; tables?: string[] }
 export interface RetentionQuery { sql: string; args: Value[] }
-export interface ExpiredRoot { table: string; id: string; ended_at: string }
+export interface ExpiredRoot {
+  table: string;
+  id: string;
+  ended_at: string;
+  row_key?: string;
+}
 
 function isoOf(value: string | number | Date) {
   const ms = value instanceof Date ? value.getTime()
@@ -371,48 +389,66 @@ function ticketCtes() {
     )`;
 }
 
-function versionPart(
-  table: string, timeColumn: string, keyColumn = 'version',
-  idExpr = `CAST(v.${keyColumn} AS TEXT)`,
-): SqlPart {
+function versionedPart(table: string, options: {
+  timeColumn: string;
+  keyColumn?: string;
+  idExpr?: string;
+  partition?: readonly string[];
+  keep?: readonly string[];
+}): SqlPart {
+  const keyColumn = options.keyColumn ?? 'version';
+  const idExpr = options.idExpr ?? `CAST(v.${keyColumn} AS TEXT)`;
+  const partition = options.partition ?? [];
+  const same = (left: string, right: string) => partition.length
+    ? partition.map((column) => `${left}.${column} IS ${right}.${column}`).join(' AND ') + ' AND '
+    : '';
   return {
-    sql: `SELECT '${table}' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
+    sql: `SELECT '${table}' AS table_name, e.id AS id, e.ended_at AS ended_at,
+        e.row_key AS row_key FROM (
       SELECT ${idExpr} AS id,
-        (SELECT n.${timeColumn} FROM ${table} n
-          WHERE n.${keyColumn}=(SELECT min(x.${keyColumn}) FROM ${table} x
-            WHERE x.${keyColumn}>v.${keyColumn})) AS ended_at
-      FROM ${table} v
+        (SELECT n.${options.timeColumn} FROM ${table} n
+          WHERE ${same('n', 'v')}n.${keyColumn}=(SELECT min(x.${keyColumn}) FROM ${table} x
+            WHERE ${same('x', 'v')}x.${keyColumn}>v.${keyColumn})) AS ended_at,
+        CAST(v.rowid AS TEXT) AS row_key
+      FROM ${table} v${options.keep?.length ? ' WHERE NOT (' + options.keep.join(' OR ') + ')' : ''}
     ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
     args: [],
+    tables: [table],
   };
 }
 
 function activePart(table: string, idExpr: string, targetExpr: string, inactive: string): SqlPart {
   return {
-    sql: `SELECT '${table}' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-      SELECT ${idExpr} AS id, re.ended_at AS ended_at
+    sql: `SELECT '${table}' AS table_name, e.id AS id, e.ended_at AS ended_at,
+        e.row_key AS row_key FROM (
+      SELECT ${idExpr} AS id, re.ended_at AS ended_at, CAST(t.rowid AS TEXT) AS row_key
       FROM ${table} t JOIN retention_ends re
         ON re.table_name='${table}' AND re.target_id=${targetExpr}
       WHERE ${inactive}
     ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
     args: [],
+    tables: [table],
   };
 }
 
 function timePart(table: string, timeColumn: string, idExpr = 'id'): SqlPart {
   return {
-    sql: `SELECT '${table}' AS table_name, ${idExpr} AS id, ${timeColumn} AS ended_at
-      FROM ${table} WHERE ${timeColumn} <= ?`,
+    sql: `SELECT '${table}' AS table_name, ${idExpr} AS id, t.${timeColumn} AS ended_at,
+        CAST(t.rowid AS TEXT) AS row_key
+      FROM ${table} t WHERE t.${timeColumn} <= ?`,
     args: [],
+    tables: [table],
   };
 }
 
 function secondsPart(table: string, timeColumn: string, idExpr = 'id'): SqlPart {
   return {
     sql: `SELECT '${table}' AS table_name, ${idExpr} AS id,
-        strftime('%Y-%m-%dT%H:%M:%fZ',${timeColumn},'unixepoch') AS ended_at
-      FROM ${table} WHERE ${timeColumn} * 1000 <= ?`,
+        strftime('%Y-%m-%dT%H:%M:%fZ',${timeColumn},'unixepoch') AS ended_at,
+        CAST(t.rowid AS TEXT) AS row_key
+      FROM ${table} t WHERE ${timeColumn} * 1000 <= ?`,
     args: [],
+    tables: [table],
   };
 }
 
@@ -467,6 +503,50 @@ export const OPERATION_REFERENCES: ReadonlyArray<readonly [string, string]> = [
   ['surf_ticket_links', 'event_id'],
 ];
 
+// Operation references that are not declared foreign keys.
+export const EXTRA_OPERATION_REFERENCES: ReadonlyArray<readonly [string, string]> = [
+  ['automation_revisions', 'event_id'],
+  ['delivery_work_jobs', 'result_event_id'],
+  ['monthly_reports', 'event_id'],
+  ['ticket_schedule_runs', 'event_id'],
+  ['ticket_surveys', 'event_id'],
+];
+
+type ReferencedTable = 'users' | 'support_groups' | 'ticket_labels';
+
+// Ids kept in JSON or in columns without a foreign key. Every text value of the
+// JSON counts, so a new field cannot be missed; at worst a row stays longer.
+const SETTING_REFERENCES: ReadonlyArray<{
+  table: string; column: string; json?: true; parents: readonly ReferencedTable[];
+}> = [
+  { table: 'automation_draft', column: 'rules', json: true, parents: ['users', 'support_groups', 'ticket_labels'] },
+  { table: 'automation_revisions', column: 'rules', json: true, parents: ['users', 'support_groups', 'ticket_labels'] },
+  { table: 'automation_run_results', column: 'group_id', parents: ['support_groups'] },
+  { table: 'automation_run_results', column: 'assignee_id', parents: ['users'] },
+  { table: 'assist_routing_policies', column: 'routes', json: true, parents: ['support_groups'] },
+  { table: 'catalog_designer_drafts', column: 'workflow_json', json: true, parents: ['users', 'support_groups'] },
+  { table: 'catalog_requests', column: 'route_json', json: true, parents: ['users', 'support_groups'] },
+  { table: 'catalog_revisions', column: 'workflow_json', json: true, parents: ['users', 'support_groups'] },
+  { table: 'fulfillment_templates', column: 'template_json', json: true, parents: ['users', 'support_groups'] },
+  { table: 'oncall_rotations', column: 'member_ids', json: true, parents: ['users'] },
+  { table: 'surf_catalog_owner_policy', column: 'owners', json: true, parents: ['users'] },
+  { table: 'surf_df_drafts', column: 'draft', json: true, parents: ['users', 'support_groups'] },
+  { table: 'surf_df_jobs', column: 'group_id', parents: ['support_groups'] },
+  { table: 'surf_df_jobs', column: 'requester', parents: ['users'] },
+  { table: 'surf_df_publications', column: 'definition', json: true, parents: ['users', 'support_groups'] },
+  { table: 'surf_intune_results', column: 'holder', parents: ['users'] },
+  { table: 'surf_reply_policy', column: 'approvers', json: true, parents: ['users'] },
+];
+
+/** SQL condition: no remaining row names the id. One condition per source, as D1 limits compound SELECTs. */
+export function notNamedInSettings(parent: ReferencedTable, id: string, tables: ReadonlySet<string> | undefined) {
+  return balancedJoin(SETTING_REFERENCES
+    .filter((ref) => ref.parents.includes(parent) && (tables ? tables.has(ref.table) : !ref.table.startsWith('surf_')))
+    .map((ref) => `${id} NOT IN (${ref.json
+      ? `SELECT j.atom FROM ${ref.table} s, json_tree(s.${ref.column}) j WHERE j.type='text'`
+      : `SELECT s.${ref.column} FROM ${ref.table} s WHERE s.${ref.column} IS NOT NULL`})`), 'AND');
+}
+
 const COMPANY_OPTIONAL_TABLES = new Set([
   'surf_certificates', 'surf_channel_messages', 'surf_contract_attempts',
   'surf_count_items', 'surf_counts', 'surf_device_attempts', 'surf_device_jobs',
@@ -492,14 +572,22 @@ function balancedJoin(parts: string[], operator: string): string {
 
 function operationReferenceExclusions(tables: ReadonlySet<string> | undefined) {
   const clauses: string[] = [];
-  for (const [table, column] of OPERATION_REFERENCES) {
+  for (const [table, column] of [...OPERATION_REFERENCES, ...EXTRA_OPERATION_REFERENCES]) {
     if (tables && !tables.has(table)) continue;
     if (!tables && COMPANY_OPTIONAL_TABLES.has(table)) continue;
     const kind = TABLE_RETENTION[table]?.kind;
     if (!kind || ['audit', 'temporary', 'system', 'current'].includes(kind)) continue;
     clauses.push(`NOT EXISTS (SELECT 1 FROM ${table} ref WHERE ref.${column}=o.event_id)`);
   }
-  return clauses.length ? ' AND ' + balancedJoin(clauses, 'AND') : '';
+  // Who submitted a request, how a ticket was received and whether an asset used
+  // to be a device are read from these operations by target, and decide what is
+  // allowed. They stay as long as the row they are about.
+  clauses.push(`NOT (o.action='ticket.create' AND EXISTS (SELECT 1 FROM tickets ref WHERE ref.id=o.target_id))`);
+  clauses.push(`NOT (o.action='catalog.submit' AND (EXISTS (SELECT 1 FROM catalog_requests ref WHERE ref.id=o.target_id)
+    ${tables?.has('surf_manager_queue') ? 'OR EXISTS (SELECT 1 FROM surf_manager_queue ref WHERE ref.id=o.target_id)' : ''}))`);
+  clauses.push(`NOT (o.action='asset.update' AND json_extract(o.detail,'$.changes.category.from') IS 'device'
+    AND EXISTS (SELECT 1 FROM assets ref WHERE ref.id=o.target_id))`);
+  return ' AND ' + balancedJoin(clauses, 'AND');
 }
 
 function temporaryRootParts(cutoffMs: number, tables: ReadonlySet<string> | undefined): SqlPart[] {
@@ -586,96 +674,226 @@ function temporaryRootParts(cutoffMs: number, tables: ReadonlySet<string> | unde
 
 export function rootParts(
   kind: RetentionKind, cutoff: string,
-  options: { tables?: ReadonlySet<string> } = {},
+  options: {
+    tables?: ReadonlySet<string>;
+    retainedPolicyVersionIds?: readonly string[];
+  } = {},
 ): SqlPart[] {
   const tables = options.tables;
   const cutoffIso = isoOf(cutoff);
   const cutoffMs = Date.parse(cutoffIso);
   const raw: SqlPart[] = [];
-  const add = (part: { sql: string }, args: Value[] = [cutoffIso]) => raw.push({ sql: part.sql, args });
-  const addMs = (part: { sql: string }, args: Value[] = [cutoffMs]) => raw.push({ sql: part.sql, args });
+  const add = (part: { sql: string; tables?: string[]; args?: Value[] }, args: Value[] = [cutoffIso]) =>
+    raw.push({ sql: part.sql, args, ...(part.tables ? { tables: part.tables } : {}) });
+  const addMs = (part: { sql: string; tables?: string[]; args?: Value[] }, args: Value[] = [cutoffMs]) =>
+    raw.push({ sql: part.sql, args, ...(part.tables ? { tables: part.tables } : {}) });
+  const articleEndsCte = `WITH version_ends AS (
+    SELECT av.article_id, av.version, av.rowid AS rk, a.published_version, a.current_version,
+      CASE WHEN a.published_version IS NULL THEN
+             CASE WHEN re.ended_at IS NULL THEN av.created_at
+                  WHEN re.ended_at < av.created_at THEN av.created_at
+                  ELSE re.ended_at END
+           ELSE re.ended_at END AS ended_at
+    FROM article_versions av
+    JOIN articles a ON a.id=av.article_id
+    LEFT JOIN retention_ends re ON re.table_name='article_versions'
+      AND re.target_id=av.article_id || ':' || av.version
+  )`;
 
   if (kind === 'ticket') {
     add({
+      tables: ['tickets'],
       sql: `${ticketCtes()}
-        SELECT 'tickets' AS table_name, t.id AS id, te.ended_at AS ended_at
+        SELECT 'tickets' AS table_name, t.id AS id, te.ended_at AS ended_at,
+          CAST(t.rowid AS TEXT) AS row_key
         FROM tickets t JOIN ticket_ends te ON te.root=t.id
         WHERE te.ended_at IS NOT NULL AND te.ended_at <= ?`,
     });
+    // Received messages that led to no ticket, reply or request. A question
+    // whose suggestions have an outcome goes with that outcome.
+    add({
+      tables: ['integration_inbound_messages'],
+      sql: `SELECT 'integration_inbound_messages' AS table_name, m.id AS id, m.created_at AS ended_at,
+          CAST(m.rowid AS TEXT) AS row_key
+        FROM integration_inbound_messages m
+        WHERE m.ticket_id IS NULL AND m.reply_id IS NULL AND m.catalog_request_id IS NULL AND m.created_at <= ?
+          AND NOT (m.status='suggested' AND EXISTS (SELECT 1 FROM integration_inbound_messages o
+            WHERE o.source=m.source AND o.in_reply_to=m.id AND o.kind='action'
+              AND o.status IN ('ticket_created','deflected')))`,
+    });
   } else if (kind === 'request') {
     raw.push({
+      tables: ['catalog_requests'],
       sql: `${ticketCtes()}
         SELECT 'catalog_requests' AS table_name, r.id AS id,
-          CASE WHEN r.state IN ('rejected','cancelled') THEN r.updated_at ELSE te.ended_at END AS ended_at
+          CASE WHEN r.state IN ('rejected','cancelled') THEN r.updated_at ELSE te.ended_at END AS ended_at,
+          CAST(r.rowid AS TEXT) AS row_key
         FROM catalog_requests r LEFT JOIN ticket_ends te ON te.root=r.ticket_id
         WHERE ((r.state IN ('rejected','cancelled') AND r.updated_at <= ?)
           OR (r.state='approved' AND te.ended_at IS NOT NULL AND te.ended_at <= ?))`,
       args: [cutoffIso, cutoffIso],
     });
+    // A request cancelled before it got a manager exists only in this queue.
+    if (tables?.has('surf_manager_queue')) {
+      add({
+        tables: ['surf_manager_queue'],
+        sql: `SELECT 'surf_manager_queue' AS table_name, q.id AS id, q.updated_at AS ended_at,
+            CAST(q.rowid AS TEXT) AS row_key
+          FROM surf_manager_queue q WHERE q.state='cancelled' AND q.updated_at <= ?
+            AND NOT EXISTS (SELECT 1 FROM catalog_requests r WHERE r.id=q.id)`,
+      });
+    }
   } else if (kind === 'change') {
     add({
-      sql: `SELECT 'changes' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT id, CASE WHEN state IN ('completed','failed','rolled_back','reviewed')
-          THEN finished_at ELSE updated_at END AS ended_at
+      tables: ['changes'],
+      sql: `SELECT 'changes' AS table_name, e.id AS id, e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key FROM (
+        SELECT id, rowid AS rk,
+          CASE WHEN state IN ('completed','failed','rolled_back','reviewed')
+            THEN finished_at ELSE updated_at END AS ended_at
         FROM changes WHERE state IN ('completed','failed','rolled_back','reviewed','cancelled','rejected')
       ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
     });
     add({
-      sql: `SELECT 'outages' AS table_name, id AS id, resolved_at AS ended_at
+      tables: ['outages'],
+      sql: `SELECT 'outages' AS table_name, id AS id, resolved_at AS ended_at,
+          CAST(rowid AS TEXT) AS row_key
         FROM outages WHERE status='resolved' AND resolved_at IS NOT NULL AND resolved_at <= ?`,
     });
   } else if (kind === 'knowledge') {
     add({
-      sql: `SELECT 'article_versions' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT av.article_id || ':' || av.version AS id,
-          CASE WHEN a.published_version IS NULL THEN
-                 CASE WHEN re.ended_at IS NULL THEN av.created_at
-                      WHEN re.ended_at < av.created_at THEN av.created_at
-                      ELSE re.ended_at END
-               ELSE re.ended_at END AS ended_at
-        FROM article_versions av
-        JOIN articles a ON a.id=av.article_id
-        LEFT JOIN retention_ends re ON re.table_name='article_versions'
-          AND re.target_id=av.article_id || ':' || av.version
-        WHERE av.version IS NOT a.published_version
-      ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
-    });
+      tables: ['article_versions'],
+      sql: `${articleEndsCte}
+        SELECT 'article_versions' AS table_name,
+          e.article_id || ':' || e.version AS id,
+          e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key
+        FROM version_ends e
+        WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?
+          AND e.version IS NOT e.published_version
+          AND (e.version IS NOT e.current_version OR (
+            e.published_version IS NULL
+            AND NOT EXISTS (SELECT 1 FROM version_ends x
+              WHERE x.article_id=e.article_id AND x.ended_at > ?)
+          ))`,
+    }, [cutoffIso, cutoffIso]);
     add({
-      sql: `SELECT 'policy_versions' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT v.id,
-          CASE WHEN EXISTS (SELECT 1 FROM policy_withdrawals w WHERE w.version_id=v.id)
-                 THEN (SELECT w.withdrawn_at FROM policy_withdrawals w WHERE w.version_id=v.id)
-               WHEN (SELECT d.outcome FROM policy_decisions d WHERE d.version_id=v.id) IN ('returned','cancelled')
-                 THEN (SELECT d.decided_at FROM policy_decisions d WHERE d.version_id=v.id)
-               WHEN (SELECT d.outcome FROM policy_decisions d WHERE d.version_id=v.id)='approved' THEN
-                 CASE WHEN v.expires IS NULL THEN (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision)
-                      WHEN (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision) IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ',v.expires || 'T00:00:00','+1 day','-9 hours')
-                      WHEN strftime('%Y-%m-%dT%H:%M:%fZ',v.expires || 'T00:00:00','+1 day','-9 hours') < (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision) THEN strftime('%Y-%m-%dT%H:%M:%fZ',v.expires || 'T00:00:00','+1 day','-9 hours')
-                      ELSE (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision) END
-               ELSE NULL END AS ended_at
-        FROM policy_versions v
-      ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
+      tables: ['articles'],
+      sql: `${articleEndsCte}
+        SELECT 'articles' AS table_name, a.id AS id, max(e.ended_at) AS ended_at,
+          CAST(a.rowid AS TEXT) AS row_key
+        FROM articles a JOIN version_ends e ON e.article_id=a.id
+        WHERE a.published_version IS NULL
+        GROUP BY a.id
+        HAVING max(e.ended_at) IS NOT NULL AND max(e.ended_at) <= ?`,
     });
+    const retainedPolicyIds = options.retainedPolicyVersionIds === undefined
+      ? null : [...options.retainedPolicyVersionIds];
+    const ledgerPolicyBlocker = (alias: string) => retainedPolicyIds === null ? '' :
+      `AND (${alias}.id IN (SELECT value FROM json_each(?))
+        OR ${alias}.ended_at IS NULL OR ${alias}.ended_at > ?)`;
+    // An article cites clauses of the edition it was written from. A row missing
+    // from the ledger was deleted after its citing articles had gone.
+    const linkedPolicy = retainedPolicyIds !== null ? '' : `
+          AND e.id NOT IN (
+            SELECT json_extract(x.value,'$.id') FROM article_versions k JOIN json_each(k.policy_links) x
+              WHERE k.policy_links<>'[]' AND json_extract(x.value,'$.id') IS NOT NULL
+            UNION SELECT json_extract(x.value,'$.id') FROM article_drafts d JOIN json_each(d.policy_links) x
+              WHERE d.policy_links<>'[]' AND json_extract(x.value,'$.id') IS NOT NULL
+          )`;
+    const policyArgs: Value[] = [cutoffIso, cutoffIso];
+    if (retainedPolicyIds !== null) {
+      policyArgs.push(JSON.stringify(retainedPolicyIds), cutoffIso,
+        JSON.stringify(retainedPolicyIds), cutoffIso);
+    }
+    add({
+      tables: ['policy_versions'],
+      sql: `WITH policy_base AS (
+        SELECT v.id, v.code, v.revision, v.rowid AS rk, v.expires,
+          (SELECT d.outcome FROM policy_decisions d WHERE d.version_id=v.id) AS outcome,
+          (SELECT w.withdrawn_at FROM policy_withdrawals w WHERE w.code=v.code) AS withdrawn_at
+        FROM policy_versions v
+      ),
+      policy_own AS (
+        SELECT v.id, v.code, v.revision, v.rk, v.expires, v.outcome, v.withdrawn_at,
+          CASE
+            WHEN v.outcome IN ('returned','cancelled')
+              THEN (SELECT d.decided_at FROM policy_decisions d WHERE d.version_id=v.id)
+            WHEN v.outcome='approved' THEN
+              CASE WHEN v.expires IS NULL THEN (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision)
+                   WHEN (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision) IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ',v.expires || 'T00:00:00','+1 day','-9 hours')
+                   WHEN strftime('%Y-%m-%dT%H:%M:%fZ',v.expires || 'T00:00:00','+1 day','-9 hours') < (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision) THEN strftime('%Y-%m-%dT%H:%M:%fZ',v.expires || 'T00:00:00','+1 day','-9 hours')
+                   ELSE (SELECT min(strftime('%Y-%m-%dT%H:%M:%fZ',n.effective || 'T00:00:00','-9 hours')) FROM policy_versions n JOIN policy_decisions nd ON nd.version_id=n.id AND nd.outcome='approved' WHERE n.code=v.code AND n.revision>v.revision) END
+            ELSE NULL
+          END AS own_end
+        FROM policy_base v
+      ),
+      policy_ends AS (
+        SELECT id, code, revision, rk, expires, outcome, withdrawn_at,
+          CASE
+            WHEN withdrawn_at IS NULL THEN own_end
+            WHEN own_end IS NULL THEN withdrawn_at
+            WHEN withdrawn_at < own_end THEN withdrawn_at
+            ELSE own_end
+          END AS ended_at
+        FROM policy_own
+      )
+      SELECT 'policy_versions' AS table_name, e.id AS id, e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key
+        FROM policy_ends e
+        WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?
+          AND (
+            e.revision < (SELECT max(x.revision) FROM policy_ends x WHERE x.code=e.code)
+            OR NOT EXISTS (
+              SELECT 1 FROM policy_ends x
+              WHERE x.code=e.code AND x.revision <> e.revision
+                AND (x.ended_at IS NULL OR x.ended_at > ?)
+            )
+          )
+          AND (e.outcome IS NOT 'approved' OR NOT EXISTS (
+            SELECT 1 FROM policy_ends older
+            WHERE older.code=e.code AND older.revision < e.revision
+              AND older.outcome='approved'
+              AND NOT EXISTS (SELECT 1 FROM policy_withdrawals ow WHERE ow.code=older.code)
+              AND (older.expires IS NULL OR older.expires >= date('now','+9 hours'))
+              ${ledgerPolicyBlocker('older')}
+          ))
+          AND NOT EXISTS (
+            SELECT 1 FROM policy_withdrawals w
+            WHERE w.version_id=e.id
+              AND EXISTS (
+                SELECT 1 FROM policy_ends other
+                WHERE other.code=e.code AND other.id<>e.id
+                  ${ledgerPolicyBlocker('other')}
+              )
+          )${linkedPolicy}`,
+    }, policyArgs);
   } else if (kind === 'asset') {
     add({
-      sql: `SELECT 'assets' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT a.id, re.ended_at AS ended_at
+      tables: ['assets'],
+      sql: `SELECT 'assets' AS table_name, e.id AS id, e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key FROM (
+        SELECT a.id, a.rowid AS rk, re.ended_at AS ended_at
         FROM assets a JOIN retention_ends re
           ON re.table_name='assets' AND re.target_id=a.id
         WHERE a.status='retired'
       ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
     });
     add({
-      sql: `SELECT 'asset_contracts' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT id,
+      tables: ['asset_contracts'],
+      sql: `SELECT 'asset_contracts' AS table_name, e.id AS id, e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key FROM (
+        SELECT id, rowid AS rk,
           CASE WHEN expires_on GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'
                THEN strftime('%Y-%m-%dT%H:%M:%fZ',expires_on || 'T00:00:00','+1 day','-9 hours') ELSE expires_on END AS ended_at
         FROM asset_contracts
       ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
     });
     add({
-      sql: `SELECT 'saas_licenses' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT l.id, re.ended_at AS ended_at
+      tables: ['saas_licenses'],
+      sql: `SELECT 'saas_licenses' AS table_name, e.id AS id, e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key FROM (
+        SELECT l.id, l.rowid AS rk, re.ended_at AS ended_at
         FROM saas_licenses l JOIN retention_ends re
           ON re.table_name='saas_licenses' AND re.target_id=l.id
         WHERE l.active=0
@@ -683,52 +901,76 @@ export function rootParts(
     });
     if (tables?.has('surf_counts')) {
       add({
-        sql: `SELECT 'surf_counts' AS table_name, id AS id, closed AS ended_at
+        tables: ['surf_counts'],
+        sql: `SELECT 'surf_counts' AS table_name, id AS id, closed AS ended_at,
+            CAST(rowid AS TEXT) AS row_key
           FROM surf_counts WHERE closed IS NOT NULL AND closed <= ?`,
       });
     }
   } else if (kind === 'settings') {
-    for (const [table, timeColumn, keyColumn] of [
-      ['assist_external_approvals', 'created_at', 'version'],
-      ['assist_modes', 'created_at', 'version'],
-      ['assist_reply_policies', 'created_at', 'version'],
-      ['assist_routing_policies', 'created_at', 'version'],
-      ['automation_revisions', 'published_at', 'revision'],
-      ['sla_calendar_revisions', 'created_at', 'revision'],
-      ['assist_watch_stops', 'stopped_at', 'version'],
-      ['assist_watch_reviews', 'reviewed_at', 'version'],
-    ] as const) {
-      add(versionPart(table, timeColumn, keyColumn));
-    }
-    add({
-      sql: `SELECT 'external_stops' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT CAST(v.version AS TEXT) AS id,
-          (SELECT n.created_at FROM external_stops n
-            WHERE n.version=(SELECT min(x.version) FROM external_stops x
-              WHERE x.kind=v.kind AND x.target=v.target AND x.version>v.version)) AS ended_at
-        FROM external_stops v
-      ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
-    });
-    add({
-      sql: `SELECT 'catalog_revisions' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT v.item_id || ':' || v.revision AS id,
-          (SELECT n.created_at FROM catalog_revisions n
-            WHERE n.item_id=v.item_id AND n.revision=(SELECT min(r.revision)
-              FROM catalog_revisions r WHERE r.item_id=v.item_id AND r.revision>v.revision)) AS ended_at
-        FROM catalog_revisions v
-      ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
-    });
-    add({
-      sql: `SELECT 'fulfillment_templates' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT v.item_id || ':' || v.revision AS id,
-          (SELECT n.created_at FROM fulfillment_templates n
-            WHERE n.item_id=v.item_id AND n.revision=(SELECT min(r.revision)
-              FROM fulfillment_templates r WHERE r.item_id=v.item_id AND r.revision>v.revision)) AS ended_at
-        FROM fulfillment_templates v
-      ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
-    });
     for (const part of [
-      activePart('support_groups', 't.id', 't.id', 't.active=0'),
+      versionedPart('assist_external_approvals', {
+        timeColumn: 'created_at', partition: ['provider'],
+        keep: [`v.version=(SELECT max(x.version) FROM assist_external_approvals x WHERE x.provider=v.provider)`],
+      }),
+      versionedPart('assist_modes', {
+        timeColumn: 'created_at',
+        keep: [
+          `v.version=(SELECT max(x.version) FROM assist_modes x)`,
+          `v.scopes IS NOT NULL AND v.version=(SELECT max(x.version) FROM assist_modes x WHERE x.scopes IS NOT NULL)`,
+        ],
+      }),
+      versionedPart('assist_reply_policies', {
+        timeColumn: 'created_at',
+        keep: [`v.version=(SELECT max(x.version) FROM assist_reply_policies x)`],
+      }),
+      versionedPart('assist_routing_policies', {
+        timeColumn: 'created_at',
+        keep: [`v.version=(SELECT max(x.version) FROM assist_routing_policies x)`],
+      }),
+      versionedPart('automation_revisions', {
+        timeColumn: 'published_at', keyColumn: 'revision',
+        keep: [
+          `v.revision=(SELECT max(x.revision) FROM automation_revisions x)`,
+          `v.revision=(SELECT current_revision FROM automation_state WHERE id=1)`,
+        ],
+      }),
+      versionedPart('sla_calendar_revisions', {
+        timeColumn: 'created_at', keyColumn: 'revision',
+        keep: [
+          `v.revision=(SELECT max(x.revision) FROM sla_calendar_revisions x)`,
+          `v.revision=(SELECT current_revision FROM sla_calendar_state WHERE id=1)`,
+        ],
+      }),
+      versionedPart('assist_watch_stops', {
+        timeColumn: 'stopped_at',
+        keep: [
+          `v.version=(SELECT max(x.version) FROM assist_watch_stops x)`,
+          `NOT EXISTS (SELECT 1 FROM assist_watch_reviews r WHERE r.version=v.version)`,
+        ],
+      }),
+      versionedPart('external_stops', {
+        timeColumn: 'created_at', partition: ['kind', 'target'],
+      }),
+      versionedPart('catalog_revisions', {
+        timeColumn: 'created_at', keyColumn: 'revision', partition: ['item_id'],
+        idExpr: `v.item_id || ':' || v.revision`,
+        keep: [`v.revision=(SELECT current_revision FROM catalog_items WHERE item_id=v.item_id)`],
+      }),
+      versionedPart('fulfillment_templates', {
+        timeColumn: 'created_at', keyColumn: 'revision', partition: ['item_id'],
+        idExpr: `v.item_id || ':' || v.revision`,
+      }),
+      {
+        tables: ['catalog_approval_delegations'],
+        sql: `SELECT 'catalog_approval_delegations' AS table_name, id AS id,
+            coalesce(cancelled_at, ends_at) AS ended_at, CAST(rowid AS TEXT) AS row_key
+          FROM catalog_approval_delegations
+          WHERE coalesce(cancelled_at, ends_at) <= ?`,
+      },
+    ]) add(part);
+    for (const part of [
+      activePart('support_groups', 't.id', 't.id', `t.active=0 AND ${notNamedInSettings('support_groups', 't.id', tables)}`),
       activePart('reply_templates', 't.id', 't.id', 't.active=0'),
       activePart('ticket_schedules', 't.id', 't.id', 't.active=0'),
       activePart('delivery_destinations', "t.user_id || ':' || t.channel",
@@ -736,59 +978,147 @@ export function rootParts(
       activePart('report_recipients', 't.user_id', 't.user_id', 't.active=0'),
       activePart('oncall_rotations', 't.group_id', 't.group_id', 't.active=0'),
       activePart('support_proposal_templates', 't.id', 't.id', 't.active=0'),
-      activePart('sla_category_routes', 't.category', 't.category', 't.active=0'),
-      activePart('sla_policies', 'CAST(t.priority AS TEXT)', 'CAST(t.priority AS TEXT)', 't.active=0'),
-      activePart('integration_connections', 't.source', 't.source', "t.status='disabled'"),
       activePart('integration_external_ids', "t.source || ':' || t.resource_type || ':' || t.external_id",
         "t.source || ':' || t.resource_type || ':' || t.external_id", 't.active=0'),
     ]) add(part);
-    add({
-      sql: `SELECT re.table_name AS table_name, re.target_id AS id, re.ended_at AS ended_at
-        FROM retention_ends re WHERE re.table_name IN
-          ('surf_df_drafts','surf_df_publications','surf_mock_accounts','surf_mock_apps')
-          AND re.ended_at <= ?`,
-    });
-    add({
-      sql: `SELECT 'ticket_labels' AS table_name, l.id AS id, l.created_at AS ended_at
-        FROM ticket_labels l WHERE l.created_at <= ?
-          AND NOT EXISTS (SELECT 1 FROM ticket_label_links x WHERE x.label_id=l.id)`,
-    });
+    if (tables?.has('surf_df_drafts')) {
+      add({
+        tables: ['surf_df_drafts'],
+        sql: `SELECT 'surf_df_drafts' AS table_name, re.target_id AS id, re.ended_at AS ended_at,
+            CAST(d.rowid AS TEXT) AS row_key
+          FROM retention_ends re JOIN surf_df_drafts d ON d.id=re.target_id
+          WHERE re.table_name='surf_df_drafts' AND d.enabled=0 AND re.ended_at <= ?`,
+      });
+    }
+    // The disabled row and its last ticket stop an older open job from issuing again.
+    if (tables?.has('surf_mock_accounts')) {
+      add({
+        tables: ['surf_mock_accounts'],
+        sql: `SELECT 'surf_mock_accounts' AS table_name, re.target_id AS id, re.ended_at AS ended_at,
+            CAST(m.rowid AS TEXT) AS row_key
+          FROM retention_ends re JOIN surf_mock_accounts m ON m.external_id=re.target_id
+          WHERE re.table_name='surf_mock_accounts' AND m.active=0 AND re.ended_at <= ?
+            ${tables.has('surf_contract_jobs') ? `AND NOT EXISTS (SELECT 1 FROM surf_contract_jobs j
+              WHERE j.external_id=m.external_id AND j.status<>'verified')` : ''}`,
+      });
+    }
+    if (tables?.has('surf_mock_apps')) {
+      add({
+        tables: ['surf_mock_apps'],
+        sql: `SELECT 'surf_mock_apps' AS table_name, re.target_id AS id, re.ended_at AS ended_at,
+            CAST(a.rowid AS TEXT) AS row_key
+          FROM retention_ends re JOIN surf_mock_apps a ON a.app_id=re.target_id
+          WHERE re.table_name='surf_mock_apps' AND a.enabled=0 AND re.ended_at <= ?`,
+      });
+    }
+    if (tables?.has('surf_df_publications') && tables?.has('surf_df_drafts')) {
+      add({
+        tables: ['surf_df_publications'],
+        sql: `SELECT 'surf_df_publications' AS table_name, re.target_id AS id, re.ended_at AS ended_at,
+            CAST(p.rowid AS TEXT) AS row_key
+          FROM retention_ends re JOIN surf_df_publications p ON p.id || ':' || p.revision = re.target_id
+          WHERE re.table_name='surf_df_publications' AND re.ended_at <= ?
+            AND p.revision < (SELECT max(x.revision) FROM surf_df_publications x WHERE x.id=p.id)
+            AND NOT EXISTS (SELECT 1 FROM surf_df_drafts d WHERE d.id=p.id AND d.published=p.revision)`,
+      });
+    }
+    if (tables?.has('ticket_labels')) {
+      add({
+        tables: ['ticket_labels'],
+        sql: `SELECT 'ticket_labels' AS table_name, l.id AS id, l.created_at AS ended_at,
+            CAST(l.rowid AS TEXT) AS row_key
+          FROM ticket_labels l WHERE l.created_at <= ?
+            AND NOT EXISTS (SELECT 1 FROM ticket_label_links x WHERE x.label_id=l.id)
+            AND ${notNamedInSettings('ticket_labels', 'l.id', tables)}`,
+      });
+    }
   } else if (kind === 'draft') {
     add(timePart('article_drafts', 'updated_at', 'id'));
     add(timePart('catalog_designer_drafts', 'updated_at', 'item_id'));
-    add(timePart('automation_draft', 'updated_at', 'id'));
-    add(timePart('monthly_reports', 'generated_at', 'month'));
+    // The scheduled run still looks at the month due now (the previous month from
+    // the 1st 09:00 JST, which is 00:00 UTC), and would fix and mail it again.
+    add({
+      tables: ['monthly_reports'],
+      sql: `SELECT 'monthly_reports' AS table_name, t.month AS id, t.generated_at AS ended_at,
+          CAST(t.rowid AS TEXT) AS row_key
+        FROM monthly_reports t WHERE t.generated_at <= ?
+          AND t.month < strftime('%Y-%m','now','start of month','-1 month')`,
+    });
     if (tables?.has('surf_request_drafts')) add(timePart('surf_request_drafts', 'updated_at', 'id'));
     if (tables?.has('surf_incident_proposals')) {
       add({
-        sql: `SELECT 'surf_incident_proposals' AS table_name, id AS id, updated_at AS ended_at
+        tables: ['surf_incident_proposals'],
+        sql: `SELECT 'surf_incident_proposals' AS table_name, id AS id, updated_at AS ended_at,
+            CAST(rowid AS TEXT) AS row_key
           FROM surf_incident_proposals WHERE state <> 'pending' AND updated_at <= ?`,
       });
     }
   } else if (kind === 'user') {
     add({
-      sql: `SELECT 'users' AS table_name, e.id AS id, e.ended_at AS ended_at FROM (
-        SELECT u.id, re.ended_at AS ended_at
+      tables: ['users'],
+      sql: `SELECT 'users' AS table_name, e.id AS id, e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key FROM (
+        SELECT u.id, u.rowid AS rk, re.ended_at AS ended_at
         FROM users u JOIN retention_ends re
           ON re.table_name='users' AND re.target_id=u.id
-        WHERE u.active=0 AND u.id <> 'system-scheduler'
+        WHERE u.active=0 AND u.id NOT IN ('system-scheduler','surf-assist')
       ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
+    });
+    add({
+      tables: ['agent_absences'],
+      sql: `SELECT 'agent_absences' AS table_name, id AS id,
+          coalesce(cancelled_at, ends_at) AS ended_at, CAST(rowid AS TEXT) AS row_key
+        FROM agent_absences WHERE coalesce(cancelled_at, ends_at) <= ?
+          AND (handed_over_at IS NULL OR returned_at IS NOT NULL)`,
+    });
+    // A route that names someone who left is resolved through the newest
+    // handover, so that row stays as long as a route names the person.
+    add({
+      tables: ['catalog_user_handovers'],
+      sql: `SELECT 'catalog_user_handovers' AS table_name,
+          h.old_user_id || ':' || h.successor_id || ':' || h.occurred_at AS id,
+          h.occurred_at AS ended_at, CAST(h.rowid AS TEXT) AS row_key
+        FROM catalog_user_handovers h WHERE h.occurred_at <= ?
+          AND (EXISTS (SELECT 1 FROM catalog_user_handovers n WHERE n.old_user_id=h.old_user_id
+              AND (n.occurred_at>h.occurred_at OR (n.occurred_at=h.occurred_at AND n.rowid>h.rowid)))
+            OR (${notNamedInSettings('users', 'h.old_user_id', tables)}))`,
     });
   } else if (kind === 'audit') {
     add({
-      sql: `SELECT 'operations' AS table_name, o.event_id AS id, o.occurred_at AS ended_at
+      tables: ['operations'],
+      sql: `SELECT 'operations' AS table_name, o.event_id AS id, o.occurred_at AS ended_at,
+          CAST(o.rowid AS TEXT) AS row_key
         FROM operations o WHERE o.occurred_at <= ?${operationReferenceExclusions(tables)}`,
+    });
+    add({
+      tables: ['governance_auditor_grants'],
+      sql: `WITH grant_ends AS (
+        SELECT g.id, g.user_id, g.granted_at, g.rowid AS rk,
+          coalesce((SELECT r.revoked_at FROM governance_auditor_revocations r
+            WHERE r.grant_id=g.id), g.expires_at) AS own_end
+        FROM governance_auditor_grants g
+      )
+      SELECT 'governance_auditor_grants' AS table_name, e.id AS id, e.ended_at AS ended_at,
+          CAST(e.rk AS TEXT) AS row_key FROM (
+        SELECT g.id, g.rk,
+          max(g.own_end, coalesce((SELECT max(o.own_end) FROM grant_ends o
+            WHERE o.user_id=g.user_id AND (o.granted_at<g.granted_at
+              OR (o.granted_at=g.granted_at AND o.id<g.id))), g.own_end)) AS ended_at
+        FROM grant_ends g
+      ) e WHERE e.ended_at IS NOT NULL AND e.ended_at <= ?`,
+    });
+    add({
+      tables: ['governance_reviews'],
+      sql: `SELECT 'governance_reviews' AS table_name, id AS id,
+          CASE WHEN status='completed' THEN completed_at ELSE updated_at END AS ended_at,
+          CAST(rowid AS TEXT) AS row_key
+        FROM governance_reviews
+        WHERE status IN ('completed','cancelled')
+          AND CASE WHEN status='completed' THEN completed_at ELSE updated_at END <= ?`,
     });
     for (const [table, timeColumn, idExpr] of [
       ['access_events', 'occurred_at', 'correlation_id'],
       ['governance_access_events', 'occurred_at', 'id'],
-      ['governance_auditor_grants', 'created_at', 'id'],
-      ['governance_auditor_revocations', 'created_at', 'id'],
-      ['governance_reviews', 'created_at', 'id'],
-      ['governance_review_subjects', 'created_at', 'id'],
-      ['governance_review_decisions', 'decided_at', 'id'],
-      ['governance_review_events', 'occurred_at', 'id'],
-      ['governance_review_completions', 'completed_at', 'id'],
       ['governance_restore_checks', 'checked_at', 'id'],
       ['restore_reports', 'generated_at', 'id'],
       ['asset_history', 'occurred_at', 'id'],
@@ -824,58 +1154,76 @@ export function rootParts(
     // record day. Children (job events, attempts, sink copies, dispatches and
     // mail decisions) follow their parent row and are not separate roots.
     add({
-      sql: `SELECT 'integration_conflicts' AS table_name, id AS id, resolved_at AS ended_at
+      tables: ['integration_conflicts'],
+      sql: `SELECT 'integration_conflicts' AS table_name, id AS id, resolved_at AS ended_at,
+          CAST(rowid AS TEXT) AS row_key
         FROM integration_conflicts WHERE state='resolved' AND resolved_at IS NOT NULL AND resolved_at <= ?`,
     });
     add({
-      sql: `SELECT 'integration_jobs' AS table_name, id AS id, updated_at AS ended_at
+      tables: ['integration_jobs'],
+      sql: `SELECT 'integration_jobs' AS table_name, id AS id, updated_at AS ended_at,
+          CAST(rowid AS TEXT) AS row_key
         FROM integration_jobs WHERE state IN ('succeeded','failed') AND updated_at <= ?`,
     });
     add(timePart('integration_sync_runs', 'finished_at'));
     add(timePart('integration_test_runs', 'finished_at'));
     add({
-      sql: `SELECT 'delivery_events' AS table_name, e.id AS id, e.created_at AS ended_at
+      tables: ['delivery_events'],
+      sql: `SELECT 'delivery_events' AS table_name, e.id AS id, e.created_at AS ended_at,
+          CAST(e.rowid AS TEXT) AS row_key
         FROM delivery_events e
         WHERE e.created_at <= ? AND NOT ${targetExists('e.aggregate_type', 'e.aggregate_id')}`,
     });
     add({
+      tables: ['delivery_messages'],
       sql: `SELECT 'delivery_messages' AS table_name, m.id AS id,
-          CASE WHEN m.status='delivered' THEN COALESCE(m.delivered_at,m.updated_at) ELSE m.updated_at END AS ended_at
+          CASE WHEN m.status='delivered' THEN COALESCE(m.delivered_at,m.updated_at) ELSE m.updated_at END AS ended_at,
+          CAST(m.rowid AS TEXT) AS row_key
         FROM delivery_messages m
         WHERE m.status IN ('delivered','failed')
           AND CASE WHEN m.status='delivered' THEN COALESCE(m.delivered_at,m.updated_at) ELSE m.updated_at END <= ?
           AND NOT ${targetExists('m.target_type', 'm.target_id')}`,
     });
     add({
-      sql: `SELECT 'report_mailings' AS table_name, r.month || ':' || r.user_id AS id, r.sent_at AS ended_at
+      tables: ['report_mailings'],
+      sql: `SELECT 'report_mailings' AS table_name, r.month || ':' || r.user_id AS id, r.sent_at AS ended_at,
+          CAST(r.rowid AS TEXT) AS row_key
         FROM report_mailings r
         WHERE r.sent_at <= ?
           AND NOT EXISTS (SELECT 1 FROM monthly_reports m WHERE m.month=r.month)`,
     });
     add({
+      tables: ['inbox_reads'],
       sql: `SELECT 'inbox_reads' AS table_name, r.user_id || ':' || r.target_type || ':' || r.target_id AS id,
-          r.read_at AS ended_at
+          r.read_at AS ended_at, CAST(r.rowid AS TEXT) AS row_key
         FROM inbox_reads r
-        WHERE r.read_at <= ? AND NOT ${targetExists('r.target_type', 'r.target_id')}`,
+        WHERE r.read_at <= ? AND NOT ${targetExists('r.target_type', 'r.target_id')}
+          ${tables?.has('surf_manager_queue') ? `AND NOT (r.target_type='catalog_request'
+            AND EXISTS (SELECT 1 FROM surf_manager_queue q WHERE q.id=r.target_id))` : ''}`,
     });
     add({
+      tables: ['policy_review_reads'],
       sql: `SELECT 'policy_review_reads' AS table_name,
-          r.user_id || ':' || r.version_id || ':' || r.seq AS id, r.read_at AS ended_at
+          r.user_id || ':' || r.version_id || ':' || r.seq AS id, r.read_at AS ended_at,
+          json_array(r.user_id, r.version_id, r.seq, r.event_key) AS row_key
         FROM policy_review_reads r
         WHERE r.read_at <= ?
           AND NOT EXISTS (SELECT 1 FROM policy_versions v WHERE v.id=r.version_id)`,
     });
     add({
+      tables: ['chat_threads'],
       sql: `SELECT 'chat_threads' AS table_name,
-          t.source || ':' || t.user_id || ':' || t.thread_key AS id, t.created_at AS ended_at
+          t.source || ':' || t.user_id || ':' || t.thread_key AS id, t.created_at AS ended_at,
+          CAST(t.rowid AS TEXT) AS row_key
         FROM chat_threads t
         WHERE t.created_at <= ? AND NOT ${targetExists('t.target_type', 't.target_id')}`,
     });
     if (tables?.has('surf_expiry_mail')) {
       add({
+        tables: ['surf_expiry_mail'],
         sql: `SELECT 'surf_expiry_mail' AS table_name,
             m.contract_id || ':' || m.version || ':' || m.recipient || ':' || m.group_id AS id,
-            m.sent_at AS ended_at
+            m.sent_at AS ended_at, CAST(m.rowid AS TEXT) AS row_key
           FROM surf_expiry_mail m
           WHERE m.sent_at <= ?
             AND NOT EXISTS (SELECT 1 FROM asset_contracts c WHERE c.id=m.contract_id)`,
@@ -883,9 +1231,10 @@ export function rootParts(
     }
     if (tables?.has('surf_count_mail')) {
       add({
+        tables: ['surf_count_mail'],
         sql: `SELECT 'surf_count_mail' AS table_name,
             m.campaign || ':' || m.asset || ':' || m.revision || ':' || m.kind AS id,
-            m.sent AS ended_at
+            m.sent AS ended_at, CAST(m.rowid AS TEXT) AS row_key
           FROM surf_count_mail m
           WHERE m.sent <= ?
             AND NOT EXISTS (SELECT 1 FROM surf_count_items i
@@ -894,14 +1243,21 @@ export function rootParts(
     }
     if (tables?.has('surf_intune_runs')) {
       add({
-        sql: `SELECT 'surf_intune_runs' AS table_name, day AS id, collected AS ended_at
-          FROM surf_intune_runs WHERE collected <= ?`,
+        tables: ['surf_intune_runs'],
+        sql: `SELECT 'surf_intune_runs' AS table_name, day AS id, collected AS ended_at,
+            CAST(rowid AS TEXT) AS row_key
+          FROM surf_intune_runs WHERE collected <= ?
+            AND day < (SELECT max(x.day) FROM surf_intune_runs x)`,
       });
     }
     if (tables?.has('surf_entra_runs')) {
       add({
-        sql: `SELECT 'surf_entra_runs' AS table_name, CAST(revision AS TEXT) AS id, applied_at AS ended_at
-          FROM surf_entra_runs WHERE applied_at <= ?`,
+        tables: ['surf_entra_runs'],
+        sql: `SELECT 'surf_entra_runs' AS table_name, CAST(revision AS TEXT) AS id,
+            applied_at AS ended_at, CAST(rowid AS TEXT) AS row_key
+          FROM surf_entra_runs
+          WHERE applied_at <= ?
+            AND revision < (SELECT max(x.revision) FROM surf_entra_runs x)`,
       });
     }
   } else if (kind === 'temporary') {
@@ -912,9 +1268,19 @@ export function rootParts(
 
 export function expiredRootsQueries(
   kind: RetentionKind, cutoff: string,
-  options: { tables?: ReadonlySet<string> } = {},
+  options: {
+    tables?: ReadonlySet<string>;
+    retainedPolicyVersionIds?: readonly string[];
+  } = {},
 ): RetentionQuery[] {
   return rootParts(kind, cutoff, options).map((part) => ({ sql: part.sql, args: part.args }));
+}
+
+export function rootPartsWithTables(
+  kind: RetentionKind, cutoff: string,
+  options: { tables?: ReadonlySet<string> } = {},
+): Array<{ sql: string; args: Value[]; tables?: string[] }> {
+  return rootParts(kind, cutoff, options);
 }
 
 export async function existingTables(db: D1DatabaseSession): Promise<Set<string>> {
@@ -927,9 +1293,10 @@ export async function existingTables(db: D1DatabaseSession): Promise<Set<string>
 export async function expiredRoots(
   db: D1DatabaseSession, kind: RetentionKind, cutoff: string,
   tables?: ReadonlySet<string>,
+  options: { retainedPolicyVersionIds?: readonly string[] } = {},
 ): Promise<ExpiredRoot[]> {
   const available = tables ?? await existingTables(db);
-  const queries = expiredRootsQueries(kind, cutoff, { tables: available });
+  const queries = expiredRootsQueries(kind, cutoff, { tables: available, ...options });
   const results = queries.length
     ? await db.batch<ExpiredRoot & { table_name?: string }>(queries.map((query) =>
       db.prepare(query.sql).bind(...query.args)))
@@ -938,10 +1305,13 @@ export async function expiredRoots(
     table: String(row.table_name ?? row.table ?? ''),
     id: String(row.id),
     ended_at: String(row.ended_at),
+    ...(row.row_key === undefined ? {} : { row_key: String(row.row_key) }),
   }))).sort((left, right) =>
     left.ended_at < right.ended_at ? -1 : left.ended_at > right.ended_at ? 1
       : left.table < right.table ? -1 : left.table > right.table ? 1
-        : left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+        : left.id < right.id ? -1 : left.id > right.id ? 1
+          : (left.row_key ?? '') < (right.row_key ?? '') ? -1
+            : (left.row_key ?? '') > (right.row_key ?? '') ? 1 : 0);
 }
 
 interface TempDeleteSource {
@@ -979,23 +1349,27 @@ function tempDeleteSources(tables: ReadonlySet<string>, nowMs: number): TempDele
       WHERE expires_at * 1000 <= ? ORDER BY token LIMIT ${limit}`,
     targetArgs: [nowMs],
   });
-  if (tables.has('integration_idp_sessions')) {
-    sources.push({
-      table: 'integration_idp_sessions', keyColumn: 'token_hash',
-      targetSql: `SELECT token_hash FROM integration_idp_sessions
-        WHERE expires_at * 1000 <= ? ORDER BY token_hash LIMIT ${limit}`,
-      targetArgs: [nowMs],
-    });
-  }
+  const idpSubset = `SELECT token_hash FROM integration_idp_sessions
+    WHERE expires_at * 1000 <= ? ORDER BY token_hash LIMIT ${limit}`;
+  // Only assertions whose sessions all go in this batch. They are listed before
+  // the sessions, so the count and the deletion see the same rows; the batch
+  // checks the foreign key at its end (see temporaryDeleteStatements).
   if (tables.has('integration_idp_assertions')) {
     sources.push({
       table: 'integration_idp_assertions', keyColumn: 'id',
       targetSql: `SELECT a.id FROM integration_idp_assertions a
         WHERE a.expires_at * 1000 <= ?
-          AND NOT EXISTS (SELECT 1 FROM integration_idp_sessions s
-            WHERE s.assertion_id=a.id AND s.expires_at * 1000 > ?)
+          AND NOT EXISTS (SELECT 1 FROM integration_idp_sessions s WHERE s.assertion_id=a.id
+            AND s.token_hash NOT IN (${idpSubset}))
         ORDER BY a.id LIMIT ${limit}`,
       targetArgs: [nowMs, nowMs],
+    });
+  }
+  if (tables.has('integration_idp_sessions')) {
+    sources.push({
+      table: 'integration_idp_sessions', keyColumn: 'token_hash',
+      targetSql: idpSubset,
+      targetArgs: [nowMs],
     });
   }
   if (tables.has('surf_oidc_states')) {
@@ -1035,10 +1409,61 @@ function tempDeleteSources(tables: ReadonlySet<string>, nowMs: number): TempDele
   return sources;
 }
 
+function temporaryDeleteStatements(ctx: Context, sources: TempDeleteSource[], event: string) {
+  return [
+    statement(ctx, 'PRAGMA defer_foreign_keys = on'),
+    ...sources.map((source) => statement(ctx, `DELETE FROM ${source.table}
+      WHERE ${source.keyColumn} IN (${source.targetSql}) AND ${committed}`, ...source.targetArgs, event)),
+  ];
+}
+
 export function temporaryCountedQuery(
   tables: ReadonlySet<string>, nowMs: number,
 ): RetentionQuery {
   return countFromParts(temporaryRootParts(nowMs, tables));
+}
+
+async function deleteTemporaryBatch(
+  ctx: Context, tables: ReadonlySet<string>, nowMs: number, nowIso: string, day: string,
+): Promise<number> {
+  const sources = tempDeleteSources(tables, nowMs);
+  if (!sources.length) return 0;
+  const terms = sources.map((source) =>
+    `(SELECT count(*) FROM (${source.targetSql}))`);
+  const deletedSql = terms.length ? terms.map((term) => `(${term})`).join(' + ') : '0';
+  const deletedArgs: Value[] = [];
+  for (const source of sources) deletedArgs.push(...source.targetArgs);
+  const counted = await statement(ctx, `SELECT (${deletedSql}) AS n`, ...deletedArgs)
+    .first<{ n: number }>();
+  if (Number(counted?.n ?? 0) <= 0) return 0;
+  const batchId = crypto.randomUUID();
+  const result = await commit(ctx, {
+    operationId: `retention.delete:${batchId}`,
+    receiptInBatch: true,
+    action: 'retention.delete',
+    target: 'retention:delete',
+    input: [day, batchId, 'temporary', sources.length],
+    now: nowIso,
+    gate: `SELECT 1 FROM ${actorSource(ctx)} WHERE ${activeActor} AND u.role='admin'`,
+    gateArgs: [ctx.actor.id],
+    detail: `json_object('temporary', ${deletedSql})`,
+    detailArgs: deletedArgs,
+    write: (event) => [
+      ...temporaryDeleteStatements(ctx, sources, event),
+      statement(ctx, `UPDATE retention_state SET last_deleted_at=?, updated_at=?
+        WHERE singleton=1 AND ${committed}`, nowIso, nowIso, event),
+    ],
+  });
+  const stored = await statement(ctx, `SELECT detail FROM operations
+    WHERE actor_id=? AND operation_id=?`, ctx.actor.id, result.operationId)
+    .first<{ detail: string }>();
+  if (!stored) throw new Error('保持削除の一時データの記録を読み取れませんでした。');
+  try {
+    const parsed = JSON.parse(stored.detail) as { temporary?: unknown };
+    return Number(parsed.temporary ?? 0);
+  } catch {
+    throw new Error('保持削除の一時データの記録を読み取れませんでした。');
+  }
 }
 
 function jstDayBounds(ms: number) {
@@ -1060,8 +1485,79 @@ async function scanOptions(ctx: Context) {
   return { manual: body.automatic !== true };
 }
 
+function validRetentionDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+interface RetentionClock {
+  previous: { occurred_at: string } | null;
+  clockSkipped: boolean;
+  blockedAt: string | null;
+  stateChange: 'none' | 'set' | 'clear';
+  clockBlocked: boolean;
+  confirmedClear: boolean;
+}
+
+async function retentionClock(
+  ctx: Context, nowMs: number, day: string, retentionConfig: RetentionConfig | undefined,
+): Promise<RetentionClock> {
+  const previous = await statement(ctx, `SELECT occurred_at FROM operations
+    WHERE action='retention.run' AND occurred_at <= ?
+    ORDER BY occurred_at DESC LIMIT 1`, new Date(nowMs).toISOString())
+    .first<{ occurred_at: string }>();
+  const stateRow = await statement(ctx, `SELECT clock_blocked_at, clock_confirmed_at
+    FROM retention_state WHERE singleton=1`)
+    .first<{ clock_blocked_at: string | null; clock_confirmed_at: string | null }>();
+  const confirmedAt = typeof stateRow?.clock_confirmed_at === 'string'
+    && Number.isFinite(Date.parse(stateRow.clock_confirmed_at))
+    && Date.parse(stateRow.clock_confirmed_at) <= nowMs
+    ? stateRow.clock_confirmed_at : null;
+  const clockBase = [previous?.occurred_at ?? null, confirmedAt]
+    .filter((value): value is string => Boolean(value))
+    .sort().at(-1) ?? null;
+  const clockSkipped = Boolean(clockBase
+    && nowMs - Date.parse(clockBase) >= CLOCK_SKIP_DAYS * DAY_MS);
+
+  let blockedAt = stateRow?.clock_blocked_at ?? null;
+  let stateChange: 'none' | 'set' | 'clear' = 'none';
+  let clockBlocked = false;
+  let confirmedClear = false;
+  const confirmedValue = retentionConfig?.clockConfirmed;
+  const confirmed = validRetentionDate(confirmedValue) ? confirmedValue : null;
+  let clearedByConfirmation = false;
+  if (blockedAt) {
+    const blockedMs = Date.parse(blockedAt);
+    if (Number.isFinite(blockedMs) && blockedMs > nowMs) {
+      blockedAt = null;
+      stateChange = 'clear';
+    } else {
+      const blockedDay = Number.isFinite(blockedMs) ? jstDayBounds(blockedMs).day : day;
+      if (confirmed && confirmed >= blockedDay && confirmed <= day) {
+        blockedAt = null;
+        stateChange = 'clear';
+        clearedByConfirmation = true;
+        confirmedClear = true;
+      } else {
+        clockBlocked = true;
+      }
+    }
+  }
+  if (!clockBlocked && !blockedAt && clockSkipped && !clearedByConfirmation) {
+    if (!(confirmed && confirmed >= day && confirmed <= day)) {
+      blockedAt = new Date(nowMs).toISOString();
+      stateChange = 'set';
+      clockBlocked = true;
+    } else {
+      confirmedClear = true;
+    }
+  }
+  return { previous, clockSkipped, blockedAt, stateChange, clockBlocked, confirmedClear };
+}
+
 export async function retentionScan(
-  ctx: Context, options: { now?: number | string | Date } = {},
+  ctx: Context, options: { now?: number | string | Date; bucket?: R2Bucket } = {},
 ) {
   if (ctx.actor.role !== 'admin') forbidden();
   await scanOptions(ctx);
@@ -1071,27 +1567,40 @@ export async function retentionScan(
   if (!Number.isFinite(nowMs)) throw new Error('Invalid retention time');
   const nowIso = new Date(nowMs).toISOString();
   const { day, start, end } = jstDayBounds(nowMs);
+  const retentionConfig = ctx.company?.retention;
+  const deleteEnabled = retentionConfig?.delete === true;
+
+  const skippedResponse = async (clockSkipped: boolean) => {
+    let deletionState: 'off' | 'clock_blocked' | 'ran' = 'off';
+    if (deleteEnabled) {
+      const state = await statement(ctx, `SELECT clock_blocked_at FROM retention_state WHERE singleton=1`)
+        .first<{ clock_blocked_at: string | null }>();
+      deletionState = state?.clock_blocked_at ? 'clock_blocked' : 'ran';
+    }
+    return json({
+      operationId: null, targetId: 'retention:scan', replay: false,
+      evaluatedAt: nowIso, day, skipped: true, clockSkipped, counts: {},
+      deletion: {
+        state: deletionState, deleted: {}, held: 0, failed: 0,
+        files: { deleted: 0, pending: await pendingRetentionFiles(ctx, nowIso) },
+      },
+    });
+  };
 
   const done = await statement(ctx, `SELECT occurred_at FROM operations
     WHERE action='retention.run' AND occurred_at >= ? AND occurred_at < ? AND occurred_at <= ?
     ORDER BY occurred_at DESC LIMIT 1`, start, end, nowIso).first<{ occurred_at: string }>();
-  if (done) {
-    return json({
-      operationId: null, targetId: 'retention:scan', replay: false,
-      evaluatedAt: nowIso, day, skipped: true, clockSkipped: false, counts: {},
-    });
-  }
-  const previous = await statement(ctx, `SELECT occurred_at FROM operations
-    WHERE action='retention.run' AND occurred_at <= ?
-    ORDER BY occurred_at DESC LIMIT 1`, nowIso)
-    .first<{ occurred_at: string }>();
-  const clockSkipped = Boolean(previous
-    && nowMs - Date.parse(previous.occurred_at) >= CLOCK_SKIP_DAYS * DAY_MS);
+  if (done) return skippedResponse(false);
+  const clock = await retentionClock(ctx, nowMs, day, retentionConfig);
+  const { previous, clockSkipped, clockBlocked } = clock;
+  let blockedAt = clock.blockedAt;
+  const stateChange = clock.stateChange;
 
   const policyRows = (await statement(ctx, `SELECT id,label,retention_days,disposition,
     tables_json,basis,legal_status FROM governance_retention_policies ORDER BY id`)
     .all<RetentionPolicyRow>()).results ?? [];
   const tables = await existingTables(ctx.db);
+  const cutoffs: Partial<Record<RetentionKind, string>> = {};
 
   const countStatements: D1PreparedStatement[] = [];
   const countKinds: RetentionKind[] = [];
@@ -1104,6 +1613,7 @@ export async function retentionScan(
     } else {
       const { days } = effectiveRetentionPolicy(row, ctx.company);
       const cutoff = new Date(nowMs - days * DAY_MS).toISOString();
+      cutoffs[kind] = cutoff;
       const count = countFromParts(rootParts(kind, cutoff, { tables }));
       countStatements.push(statement(ctx, `SELECT ? AS kind, n FROM (${count.sql})`, kind, ...count.args));
     }
@@ -1152,9 +1662,21 @@ export async function retentionScan(
       gateArgs: [ctx.actor.id, start, end, nowIso],
       detail: detailSql,
       detailArgs,
-      write: (event) => deleteSources.map((source) =>
-        statement(ctx, `DELETE FROM ${source.table} WHERE ${source.keyColumn} IN (${source.targetSql}) AND ${committed}`,
-          ...source.targetArgs, event)),
+      write: (event) => [
+        ...temporaryDeleteStatements(ctx, deleteSources, event),
+        ...(stateChange === 'set'
+          ? [statement(ctx, `UPDATE retention_state SET clock_blocked_at=?, updated_at=?
+              WHERE singleton=1 AND ${committed}`, blockedAt, nowIso, event)]
+          : stateChange === 'clear'
+            ? [statement(ctx, `UPDATE retention_state SET clock_blocked_at=NULL,
+                clock_confirmed_at=CASE WHEN ? THEN ? ELSE clock_confirmed_at END, updated_at=?
+                WHERE singleton=1 AND ${committed}`,
+              Number(clock.confirmedClear), nowIso, nowIso, event)]
+            : clock.confirmedClear
+              ? [statement(ctx, `UPDATE retention_state SET clock_confirmed_at=?, updated_at=?
+                  WHERE singleton=1 AND ${committed}`, nowIso, nowIso, event)]
+              : []),
+      ],
     });
   } catch (error) {
     if (error instanceof HttpError && error.status === 409) {
@@ -1162,12 +1684,7 @@ export async function retentionScan(
         WHERE action='retention.run' AND occurred_at >= ? AND occurred_at < ?
           AND occurred_at <= ? LIMIT 1`,
         start, end, nowIso).first();
-      if (exists) {
-        return json({
-          operationId: null, targetId: 'retention:scan', replay: false,
-          evaluatedAt: nowIso, day, skipped: true, clockSkipped: false, counts: {},
-        });
-      }
+      if (exists) return skippedResponse(false);
     }
     throw error;
   }
@@ -1184,6 +1701,53 @@ export async function retentionScan(
       deleted: Number(entry.deleted ?? 0),
     };
   }
+
+  // The scan removes a fixed number of temporary rows per table. Rows that have
+  // been expired for a week go on the same day, so none reaches the 30-day cap.
+  if (!clockSkipped) {
+    const overdueMs = nowMs - TEMPORARY_OVERDUE_MS;
+    for (;;) {
+      const removed = await deleteTemporaryBatch(ctx, tables, overdueMs, nowIso, day);
+      if (removed === 0) break;
+      const entry = perKind.temporary;
+      if (entry) entry.deleted += removed;
+    }
+  }
+
+  let deletion: {
+    state: 'off' | 'first_run' | 'clock_blocked' | 'ran';
+    deleted: Record<string, number>;
+    held: number;
+    failed: number;
+    files: { deleted: number; pending: number };
+  };
+  if (!deleteEnabled) {
+    // Files that no row names are leftovers of failed uploads, not business data.
+    // A wrong clock cannot harm here: a claimed key can no longer be recorded.
+    deletion = {
+      state: 'off', deleted: {}, held: 0, failed: 0,
+      files: await processQueuedFiles(ctx, options.bucket, tables, nowIso),
+    };
+  } else if (clockBlocked) {
+    deletion = {
+      state: 'clock_blocked', deleted: {}, held: 0, failed: 0,
+      files: { deleted: 0, pending: await pendingRetentionFiles(ctx, nowIso) },
+    };
+  } else if (!previous) {
+    deletion = {
+      state: 'first_run', deleted: {}, held: 0, failed: 0,
+      files: { deleted: 0, pending: await pendingRetentionFiles(ctx, nowIso) },
+    };
+  } else {
+    const outcome = await runBusinessDeletion(ctx, {
+      nowMs, nowIso, day, tables, cutoffs, bucket: options.bucket,
+    });
+    deletion = {
+      state: 'ran', deleted: outcome.deleted, held: outcome.held,
+      failed: outcome.failed, files: outcome.files,
+    };
+  }
+
   return json({
     operationId: result.operationId,
     targetId: result.targetId,
@@ -1193,5 +1757,220 @@ export async function retentionScan(
     skipped: false,
     clockSkipped,
     counts: perKind,
+    deletion,
   });
+}
+
+
+export interface RestoreRetentionResult {
+  skipped: boolean;
+  cleared: boolean;
+  rounds: number;
+  deleted: Record<string, number>;
+  files: { deleted: number; pending: number };
+}
+
+/** The cutoffs up to which rows were deleted, or null when the record is not readable. */
+export function readDeletedCutoffs(raw: string | null | undefined) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw ?? ''); } catch { parsed = null; }
+  const entries = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? Object.entries(parsed) : null;
+  // The access ledger accepts the same kinds and format (local/restore-access.mjs).
+  if (!entries || entries.some(([kind, at]) => kind === 'temporary'
+      || !RETENTION_KINDS.includes(kind as RetentionKind)
+      || typeof at !== 'string' || !/^\d{4}-/.test(at) || !Number.isFinite(Date.parse(at))
+      || new Date(at).toISOString() !== at)) return null;
+  return Object.fromEntries(entries) as Partial<Record<RetentionKind, string>>;
+}
+
+function parseDeletedCutoffs(raw: string | undefined, nowIso: string) {
+  const cutoffs = readDeletedCutoffs(raw);
+  if (!cutoffs || Object.values(cutoffs).some((at) => at > nowIso)) {
+    throw new Error('復元後の保持削除で、以前に削除した期限の記録（retention_state.deleted_cutoffs）を読み取れません。権限の控えの適用をやり直してください。');
+  }
+  return cutoffs;
+}
+
+/**
+ * Internal startup step after an authority-ledger apply. It performs the
+ * restored retention deletion without the daily limits and without an HTTP
+ * entrypoint, using the existing internal actor and the same deletion SQL as
+ * the daily scan. The caller stops startup when this throws.
+ */
+export async function runRestoreRetentionDeletion(input: {
+  db: D1DatabaseSession;
+  company: Company;
+  bucket?: R2Bucket;
+  now?: number;
+}): Promise<RestoreRetentionResult> {
+  const { db, company, bucket } = input;
+  const nowMs = input.now === undefined ? Date.now() : input.now;
+  if (!Number.isFinite(nowMs)) throw new Error('Invalid retention time');
+  const nowIso = new Date(nowMs).toISOString();
+  const { day } = jstDayBounds(nowMs);
+  const empty: RestoreRetentionResult = {
+    skipped: true, cleared: false, rounds: 0, deleted: {},
+    files: { deleted: 0, pending: 0 },
+  };
+  const stateExists = await db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='retention_state'",
+  ).first();
+  if (!stateExists) return empty;
+  const stateRow = await db.prepare(
+    'SELECT restore_pending, clock_blocked_at FROM retention_state WHERE singleton=1',
+  ).first<{ restore_pending: number; clock_blocked_at: string | null }>();
+  if (!stateRow || Number(stateRow.restore_pending) !== 1) return empty;
+  if (company.retention?.delete !== true) {
+    let pending = 0;
+    try {
+      pending = await pendingRetentionFiles({ db } as Context);
+    } catch { /* the restored schema may still be before the migration */ }
+    return { ...empty, skipped: false, files: { deleted: 0, pending } };
+  }
+
+  // Without the recorded cutoffs, data deleted under a shorter period could
+  // stay and the pass would still finish. Any read or format error stops here.
+  const recordedCutoffs = parseDeletedCutoffs((await db.prepare(
+    'SELECT deleted_cutoffs FROM retention_state WHERE singleton=1',
+  ).first<{ deleted_cutoffs: string }>())?.deleted_cutoffs, nowIso);
+
+  // Pick an existing internal actor: the protected scheduler row when present,
+  // otherwise an existing active administrator with a short-lived internal
+  // session that is removed before returning.
+  const scheduler = await db.prepare(`SELECT authz_version FROM users
+    WHERE id = 'system-scheduler'`).first<{ authz_version: number }>();
+  const companyRow = await db.prepare(
+    'SELECT company, run FROM surf_company WHERE singleton=1',
+  ).first<{ company: string; run: string | null }>();
+  const effectiveCompany: Company = company.run === undefined && companyRow
+    ? { ...company, run: companyRow.run ?? '' } : company;
+  let actor: Context['actor'];
+  let ctx: Context;
+  let temporarySession: string | null = null;
+  const request = new Request('http://127.0.0.1/internal/retention-restore', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'idempotency-key': crypto.randomUUID(),
+    },
+    body: '{}',
+  });
+  const makeContext = (actorValue: Context['actor'], session: string, schedulerCtx?: { expiresAt: number }): Context => ({
+    db,
+    actor: actorValue,
+    request,
+    correlation: crypto.randomUUID(),
+    session,
+    company: effectiveCompany,
+    ...(schedulerCtx ? { scheduler: schedulerCtx } : {}),
+  });
+  if (scheduler && companyRow && companyRow.company === company.id && companyRow.run === effectiveCompany.run) {
+    actor = {
+      id: 'system-scheduler',
+      role: 'admin',
+      name: '定時の処理',
+      department: null,
+      authz_version: Number(scheduler.authz_version),
+    };
+    ctx = makeContext(actor, `scheduler:${crypto.randomUUID()}`, {
+      expiresAt: nowMs + 24 * 60 * 60 * 1000,
+    });
+  } else {
+    const admin = await db.prepare(`SELECT id, role, name, department, authz_version
+      FROM users WHERE role='admin' AND active=1 ORDER BY id LIMIT 1`)
+      .first<Context['actor']>();
+    if (!admin) {
+      throw new Error('復元後の保持削除を実行できる有効な管理者が見つかりません。');
+    }
+    temporarySession = crypto.randomUUID();
+    await db.prepare(`INSERT INTO local_sessions(token,user_id,expires_at)
+      VALUES (?,?,?)`).bind(temporarySession, admin.id, 4_102_444_800).run();
+    actor = {
+      id: admin.id,
+      role: admin.role,
+      name: admin.name,
+      department: admin.department,
+      authz_version: Number(admin.authz_version),
+    };
+    ctx = makeContext(actor, temporarySession);
+  }
+
+  let rounds = 0;
+  let deleted: Record<string, number> = {};
+  let files = { deleted: 0, pending: 0 };
+  try {
+    const clock = await retentionClock(ctx, nowMs, day, company.retention);
+    if (clock.stateChange === 'set') {
+      await statement(ctx, `UPDATE retention_state SET clock_blocked_at=?, updated_at=?
+        WHERE singleton=1`, clock.blockedAt, nowIso).run();
+    }
+    // A confirmation clears clock_blocked_at only with restore_pending in the
+    // final success update, so a failed restart can retry with the same day.
+    if (clock.clockBlocked) {
+      const blockedMs = clock.blockedAt ? Date.parse(clock.blockedAt) : nowMs;
+      const blockedDay = Number.isFinite(blockedMs) ? jstDayBounds(blockedMs).day : day;
+      throw new Error(`復元後の保持削除は時計のずれで止まっています。時計を正しい日時に合わせ、会社設定 SURF_RETENTION の clockConfirmed に ${blockedDay} から ${day} までの日付（確認した日）を指定して起動し直してください。`);
+    }
+
+    await statement(ctx, `UPDATE retention_state SET scan_cursor=NULL WHERE singleton=1`).run();
+    const policyRows = (await statement(ctx, `SELECT id,label,retention_days,disposition,
+      tables_json,basis,legal_status FROM governance_retention_policies ORDER BY id`)
+      .all<RetentionPolicyRow>()).results ?? [];
+    const tables = await existingTables(db);
+    const cutoffs: Partial<Record<RetentionKind, string>> = {};
+    for (const kind of RETENTION_KINDS) {
+      if (kind === 'temporary') continue;
+      const row = policyRows.find((item) => item.id === kind);
+      if (!row) continue;
+      const { days } = effectiveRetentionPolicy(row, company);
+      const configured = new Date(nowMs - days * DAY_MS).toISOString();
+      const restored = recordedCutoffs[kind];
+      cutoffs[kind] = restored && restored > configured ? restored : configured;
+    }
+    let temporaryDeleted = 0;
+    for (;;) {
+      const deletedTemporary = await deleteTemporaryBatch(
+        ctx, tables, nowMs, nowIso, day);
+      if (deletedTemporary === 0) break;
+      temporaryDeleted += deletedTemporary;
+    }
+    if (temporaryDeleted > 0) deleted.temporary = temporaryDeleted;
+    // No upload of the backup's time is still running, so its keys need no delay.
+    await statement(ctx, 'UPDATE retention_files SET queued_at=? WHERE queued_at>?', nowIso, nowIso).run();
+    let previousPending = await pendingRetentionFiles(ctx, nowIso);
+    let failed = 0;
+    for (;;) {
+      const outcome = await runBusinessDeletion(ctx, {
+        nowMs, nowIso, day, tables, cutoffs, bucket, ignoreDailyLimits: true,
+      });
+      rounds += 1;
+      for (const [kind, count] of Object.entries(outcome.deleted)) {
+        deleted[kind] = (deleted[kind] ?? 0) + count;
+      }
+      files = { deleted: files.deleted + outcome.files.deleted, pending: outcome.files.pending };
+      failed += outcome.failed;
+      const changed = Object.values(outcome.deleted).some((count) => count > 0)
+        || outcome.files.deleted > 0
+        || outcome.files.pending < previousPending;
+      previousPending = outcome.files.pending;
+      if (!changed) break;
+    }
+    if (files.pending > 0) {
+      throw new Error(`復元後の保持削除で R2 の添付・規程原本を削除できませんでした（残り ${files.pending} 件）。R2 の保存先を確認し、起動し直してください。`);
+    }
+    if (failed > 0) {
+      throw new Error('復元後の保持削除に失敗した処理があります。起動ログと retention_state を確認して起動し直してください。');
+    }
+    await statement(ctx, `UPDATE retention_state
+      SET restore_pending=0, clock_blocked_at=NULL,
+        clock_confirmed_at=CASE WHEN ? THEN ? ELSE clock_confirmed_at END,
+        scan_cursor=NULL, updated_at=?
+      WHERE singleton=1`, Number(clock.confirmedClear), nowIso, nowIso).run();
+    return { skipped: false, cleared: true, rounds, deleted, files };
+  } finally {
+    if (temporarySession) {
+      await db.prepare('DELETE FROM local_sessions WHERE token=?').bind(temporarySession).run().catch(() => {});
+    }
+  }
 }

@@ -418,6 +418,83 @@ test('restore access ledger validation rejects malformed top-level fields', asyn
       message: '控えに asset_relations の表がありません。',
       details: { table: 'asset_relations' },
     },
+    {
+      name: 'null retention',
+      value: signed((raw) => { raw.retention = null; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの保持削除の形式が不正です。',
+    },
+    {
+      name: 'array retention',
+      value: signed((raw) => { raw.retention = []; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの保持削除の形式が不正です。',
+    },
+    {
+      name: 'extra retention key',
+      value: signed((raw) => { raw.retention = { deleted_cutoffs: {}, extra: true }; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの保持削除の形式が不正です。',
+    },
+    {
+      name: 'non-object deleted cutoffs',
+      value: signed((raw) => { raw.retention = { deleted_cutoffs: [] }; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの deleted_cutoffs の形式が不正です。',
+    },
+    {
+      name: 'deleted cutoff for an unknown kind',
+      value: signed((raw) => {
+        raw.retention = { deleted_cutoffs: { temporary: '2026-01-01T00:00:00.000Z' } };
+      }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの deleted_cutoffs の値が不正です。',
+      details: { kind: 'temporary' },
+    },
+    {
+      name: 'deleted cutoff with a date-only value',
+      value: signed((raw) => {
+        raw.retention = { deleted_cutoffs: { ticket: '2026-01-01' } };
+      }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの deleted_cutoffs の値が不正です。',
+      details: { kind: 'ticket' },
+    },
+    {
+      name: 'deleted cutoff that is not a real calendar instant',
+      value: signed((raw) => {
+        raw.retention = { deleted_cutoffs: { ticket: '2026-02-30T00:00:00.000Z' } };
+      }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの deleted_cutoffs の値が不正です。',
+      details: { kind: 'ticket' },
+    },
+    ...[null, 5].map((value) => ({
+      name: `deleted cutoffs given as ${value}`,
+      value: signed((raw) => { raw.retention = { deleted_cutoffs: value }; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの deleted_cutoffs の形式が不正です。',
+    })),
+    ...['+010000-01-01T00:00:00.000Z', '2026-13-01T00:00:00.000Z',
+      ['2026-01-01T00:00:00.000Z']].map((value) => ({
+      name: `deleted cutoff given as ${JSON.stringify(value)}`,
+      value: signed((raw) => { raw.retention = { deleted_cutoffs: { ticket: value } }; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの deleted_cutoffs の値が不正です。',
+      details: { kind: 'ticket' },
+    })),
+    {
+      name: 'end dates without deleted cutoffs',
+      value: signed((raw) => { raw.retention = { ended: [] }; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの保持削除の形式が不正です。',
+    },
+    {
+      name: 'end dates that are not a list',
+      value: signed((raw) => { raw.retention = { deleted_cutoffs: {}, ended: {} }; }),
+      code: 'LEDGER_FORMAT',
+      message: '控えの終わりの日の形式が不正です。',
+    },
   ];
   for (const item of cases) {
     await t.test(item.name, () => {
@@ -433,6 +510,23 @@ test('restore access ledger validation rejects malformed top-level fields', asyn
       );
     });
   }
+});
+
+test('restore access ledger keeps old ledgers readable and accepts valid deleted cutoffs', () => {
+  const old = makeEmptyLedger();
+  assert.equal(validateLedger(resignLedger(old)).retention, undefined);
+  const withRetention = makeEmptyLedger();
+  withRetention.retention = {
+    deleted_cutoffs: {
+      audit: '2026-01-02T03:04:05.678Z',
+      ticket: '2026-01-01T00:00:00.000Z',
+    },
+  };
+  const accepted = validateLedger(resignLedger(withRetention));
+  assert.deepEqual(accepted.retention.deleted_cutoffs, {
+    audit: '2026-01-02T03:04:05.678Z',
+    ticket: '2026-01-01T00:00:00.000Z',
+  });
 });
 
 test('readLedgerFile rejects a missing ledger without creating a file', async () => {
@@ -751,6 +845,12 @@ test('restore access planning guards reject mismatches without changing restored
         ('ghost',1,'agent','IT',NULL,'urn:test:issuer','sub-ghost','2026-01-01T00:00:00.000Z',1)`),
     ]);
   });
+  const attachmentSource = await createVariant('attachment-without-parent', async ({ db }) => {
+    await db.batch([
+      db.prepare('CREATE TABLE attachments (id TEXT PRIMARY KEY)'),
+      db.prepare("INSERT INTO attachments (id) VALUES ('file-unknown')"),
+    ]);
+  });
   const noAssistModesSource = await createVariant('no-assist-modes', async ({ db }) => {
     await db.prepare('DROP TABLE assist_modes').run();
   });
@@ -852,6 +952,27 @@ test('restore access planning guards reject mismatches without changing restored
       check: (plan) => {
         assert.equal(plan.counts.assist_paused, 1);
       },
+    },
+    {
+      name: 'a grant of a person missing from the restored data is not revoked',
+      data: () => fixture.data,
+      tree: () => fixture.directory,
+      ledger: () => signedLedger(fixture.ledger, (raw) => {
+        raw.tables.governance_auditor_grants.rows = [];
+      }),
+      check: (plan) => {
+        assert.deepEqual(plan.target_ids.auditor_revocations_added, []);
+      },
+    },
+    {
+      name: 'a missing attachment whose parent cannot be read is not taken as expired',
+      data: () => attachmentSource.data,
+      tree: () => attachmentSource.directory,
+      ledger: () => signedLedger(fixture.ledger, (raw) => {
+        raw.retention = { deleted_cutoffs: { ticket: '2026-01-01T00:00:00.000Z' } };
+        raw.remaining_ids.retained.attachments = { present: true, columns: ['id'], rows: [] };
+      }),
+      error: { code: 'RESTORE_ACCESS_RETAINED_DATA_MISSING' },
     },
     {
       name: 'clear keeps an omitted optional manager field out of unresolved references',

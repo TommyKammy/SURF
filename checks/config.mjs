@@ -222,6 +222,7 @@ export default {
       { path: "src/request-drafts.ts", reason: "申請下書きの業務処理" },
       { path: "src/request-read-holds.ts", reason: "申請閲覧の保留の業務処理" },
       { path: "src/retention.ts", reason: "データ保持期限の削除処理" },
+      { path: "src/retention-delete.ts", reason: "データ保持期限の削除処理（接続グラフの探索、削除の一括実行、R2 の後片付け）" },
       { path: "src/schedules.ts", reason: "定期起票の業務処理" },
       { path: "src/scim.ts", reason: "SCIM の業務処理" },
       { path: "src/store.ts", reason: "業務処理の共通書き込みと再実行の記録" },

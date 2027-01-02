@@ -4,6 +4,7 @@ import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
+import { digestJson } from '../local/backup-common.mjs';
 import { withPersistence } from '../local/backup-snapshot.mjs';
 import {
   RESTORE_FORMAT, RESTORE_PENDING_FILE, RESTORE_PENDING_FORMAT,
@@ -41,6 +42,9 @@ const SCHEMA = [
   'CREATE TABLE governance_auditor_revocations (id TEXT, grant_id TEXT, user_id TEXT, revoked_by TEXT, revoked_at TEXT)',
   'CREATE TABLE assist_external_approvals (version INTEGER, provider TEXT, endpoint TEXT, model TEXT, scope TEXT, created_at TEXT)',
   'CREATE TABLE assist_modes (version INTEGER, mode TEXT)',
+  'CREATE TABLE delivery_destinations (user_id TEXT, channel TEXT, active INTEGER)',
+  'CREATE TABLE integration_connections (source TEXT PRIMARY KEY, status TEXT)',
+  'CREATE TABLE integration_external_ids (source TEXT, resource_type TEXT, external_id TEXT, active INTEGER)',
   'CREATE TABLE external_stops (version INTEGER, kind TEXT, target TEXT, stopped INTEGER, created_at TEXT)',
   'CREATE TABLE policy_versions (id TEXT PRIMARY KEY, code TEXT, revision INTEGER)',
   'CREATE TABLE policy_withdrawals (code TEXT, version_id TEXT, actor_id TEXT, withdrawn_at TEXT)',
@@ -202,17 +206,31 @@ async function expectVerifyError(error, problems) {
 
 async function runCase(item) {
   const { directory, data } = await cloneFixture();
-  if (item.mutate) {
-    await withPersistence(data, {}, async ({ db }) => {
-      await item.mutate(db);
-    });
+  let ledger = fixtureLedger;
+  if (item.ledger) {
+    const { sha256, ...raw } = structuredClone(fixtureLedger);
+    item.ledger(raw);
+    ledger = { ...raw, sha256: digestJson(raw) };
+  }
+  await withPersistence(data, {}, async ({ db }) => {
+    if (item.mutate) await item.mutate(db);
+    if (item.ledger) {
+      await db.prepare('UPDATE operations SET detail=? WHERE event_id=?').bind(
+        JSON.stringify({ ledger_sha256: ledger.sha256, backup_id: BACKUP_ID }), APPLIED_EVENT,
+      ).run();
+    }
+  });
+  if (!item.problems) {
+    const result = await applyAccessApply({ data, ledger, actor: 'admin', confirm: PLAN_SHA256 });
+    assert.equal(result.ok, true);
+    return;
   }
   const beforeDigest = await treeDigest(directory);
   let error = null;
   try {
     await applyAccessApply({
       data,
-      ledger: fixtureLedger,
+      ledger,
       actor: item.actor ?? 'admin',
       confirm: PLAN_SHA256,
     });
@@ -459,6 +477,16 @@ const CASES = [
     problems: [{ code: 'scim_user_deleted_at', id: 'scim-2' }],
   },
   {
+    name: 'an outside id of an erased person remains',
+    mutate: async (db) => db.batch([
+      db.prepare('CREATE TABLE surf_entra_bindings (external_id TEXT PRIMARY KEY, user_id TEXT NOT NULL)'),
+      db.prepare("INSERT INTO surf_entra_bindings VALUES ('ext-gone','user-gone'),('ext-admin','admin')"),
+      db.prepare(`INSERT INTO users (id,issuer,subject,role,active)
+        VALUES ('user-gone','urn:surf:deleted','user-gone','requester',0)`),
+    ]),
+    problems: [{ code: 'personal_row_erased', table: 'surf_entra_bindings', user_id: 'user-gone' }],
+  },
+  {
     name: 'SCIM group absent from the ledger remains',
     mutate: (db) => db.prepare("INSERT INTO surf_scim_groups (id) VALUES ('scim-group-2')").run(),
     problems: [{ code: 'scim_group', id: 'scim-group-2' }],
@@ -487,6 +515,73 @@ const CASES = [
     name: 'login row remains in a login table',
     mutate: (db) => db.prepare("INSERT INTO local_sessions (token,user_id) VALUES ('session-token','bob')").run(),
     problems: [{ code: 'login_rows', tables: { local_sessions: 1 } }],
+  },
+  {
+    name: 'an auditor grant missing from the ledger is still in force',
+    mutate: (db) => db.prepare(`INSERT INTO governance_auditor_grants (id,user_id)
+      VALUES ('g2','carol')`).run(),
+    problems: [{ code: 'auditor_revocation', grant_id: 'g2' }],
+  },
+  {
+    name: 'a delivery destination missing from the ledger is still active',
+    mutate: (db) => db.prepare("INSERT INTO delivery_destinations VALUES ('bob','email',1)").run(),
+    problems: [{ code: 'delivery_destination', user_id: 'bob', channel: 'email' }],
+  },
+  {
+    name: 'a connection missing from the ledger is still available',
+    mutate: (db) => db.prepare("INSERT INTO integration_connections VALUES ('hr','available')").run(),
+    problems: [{ code: 'integration_connection', source: 'hr' }],
+  },
+  {
+    name: 'an external id missing from the ledger is still active',
+    mutate: (db) => db.prepare("INSERT INTO integration_external_ids VALUES ('hr','user','x-1',1)").run(),
+    problems: [{
+      code: 'integration_external_id', source: 'hr', resource_type: 'user', external_id: 'x-1',
+    }],
+  },
+  {
+    name: 'a ledger that cannot tell which auditor grants were deleted',
+    ledger: (raw) => {
+      delete raw.tables.governance_auditor_grants;
+      raw.retention = { deleted_cutoffs: { audit: '2026-01-01T00:00:00.000Z' } };
+    },
+    problems: [{ code: 'auditor_grants_unknown' }],
+  },
+  {
+    name: 'a synchronized copy of an erased person missing from the ledger',
+    ledger: (raw) => {
+      raw.tables.users.rows.find((row) => row.id === 'bob').issuer = 'urn:surf:deleted';
+      raw.tables.surf_scim_users.rows = raw.tables.surf_scim_users.rows
+        .filter((row) => row.id !== 'scim-2');
+    },
+    mutate: (db) => db.prepare("UPDATE users SET issuer='urn:surf:deleted' WHERE id='bob'").run(),
+    problems: [{ code: 'scim_user_erased', id: 'scim-2' }],
+  },
+  {
+    name: 'a synchronized copy of a person who was not erased is accepted',
+    ledger: (raw) => {
+      raw.tables.surf_scim_users.rows = raw.tables.surf_scim_users.rows
+        .filter((row) => row.id !== 'scim-2');
+    },
+  },
+  {
+    name: 'a grant of a person who is not in the restored data is accepted',
+    mutate: (db) => db.prepare(`INSERT INTO governance_auditor_grants (id,user_id)
+      VALUES ('g2','ghost-user')`).run(),
+  },
+  {
+    name: 'a ledger with deleted audit records and the grants is accepted',
+    ledger: (raw) => {
+      raw.retention = { deleted_cutoffs: { audit: '2026-01-01T00:00:00.000Z' } };
+    },
+  },
+  {
+    name: 'a ledger made before the newer tables were recorded is accepted',
+    ledger: (raw) => {
+      for (const table of ['governance_auditor_grants', 'delivery_destinations',
+        'integration_connections', 'integration_external_ids']) delete raw.tables[table];
+      delete raw.retention;
+    },
   },
 ];
 

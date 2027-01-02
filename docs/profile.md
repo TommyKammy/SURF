@@ -45,10 +45,10 @@
 
 | 対象 | 保持期間 | 削除方法 |
 |---|---|---|
-| 業務データ（自由記述、添付、索引を含む） | docs/data-retention.md「決まった値」「種類ごとの数え方」「例外」を参照 | 同文書「削除コマンド」「DB の外のもの」を参照 |
-| 監査 | docs/data-retention.md「決まった値」「種類ごとの数え方」「例外」を参照 | 同文書「削除コマンド」「DB の外のもの」を参照 |
-| 動作ログ | docs/data-retention.md「DB の外のもの」を参照 | 同文書「DB の外のもの」を参照 |
-| バックアップ | docs/data-retention.md「決まった値」「DB の外のもの」を参照 | 同文書「削除コマンド」を参照 |
+| 業務データ（自由記述、添付、索引を含む） | docs/data-retention.md「決まった値」「種類ごとの数え方」「例外」を参照。既定は種類ごとに1825日（推奨値）、一時データは30日固定 | 同文書「削除の動き」「削除コマンド」「DB の外のもの」を参照。`SURF_RETENTION.delete:true` と定時処理で毎日削除し、R2 は `retention_files` から消す |
+| 監査 | docs/data-retention.md「決まった値」「種類ごとの数え方」「例外」を参照。既定は1825日、短縮する場合は組織の承認を記録する | 同文書「削除の動き」「削除コマンド」「DB の外のもの」を参照 |
+| 動作ログ | docs/data-retention.md「DB の外のもの」を参照。推奨30日、保存先は組織が決める | 同文書「DB の外のもの」を参照。SURF のコマンドでは消さず、保存先で30日を上限にローテーションする |
+| バックアップ | docs/data-retention.md「決まった値」「DB の外のもの」を参照。削除コマンドの既定は30日、保存先と期間は組織が決める | 同文書「削除コマンド」を参照。最新の壊れていない1つは残す |
 
 **入口**（C-02a）
 
@@ -99,7 +99,7 @@
 
 | 対象 | 製品が用意したもの（場所） | 推奨値と、変える方法 |
 |---|---|---|
-| 保持期間と削除 | docs/data-retention.md（既定値、`SURF_RETENTION`、削除コマンド） | 既定値は同文書「決まった値」。会社ごとに `SURF_RETENTION` で変える |
+| 保持期間と削除 | docs/data-retention.md（既定値、`SURF_RETENTION`、削除の方式、削除コマンド、R2、復元後の削除） | 推奨値は同文書「決まった値」（業務・監査は1825日、一時データは30日固定）。会社ごとに `SURF_RETENTION` で変え、`delete:true` で自動削除を有効にする。バックアップ・動作ログの保存期間は組織が決める（コマンド既定30日） |
 | 復元の目標時間、バックアップ、取消と削除の記録の書き出し | docs/environments.md、README.md「ローカルデータのバックアップと復元」、docs/data-retention.md、docs/export-audit.md | 復元の目標時間は docs/environments.md の宣言（4時間以内）。バックアップの保存先と頻度は導入組織が決める。取消と削除の記録は15分以内ごとに書き出す（4章） |
 | 企業IdP、使える人の割り当て、取消が効くまでの時間 | docs/environments.md、local/oidc-sso.md、local/scim-v2.md | docs/environments.md の宣言に従う。割り当てと取消の運用は導入組織が決める |
 | 本番の秘密の一覧と、作成、登録、更新、失効の手順 | docs/secrets.md、docs/monitoring.md、local/company.md、README.md | 鍵の発行・入れ替え・停止は各文書の手順。秘密の保存場所と担当は導入組織が決める |
@@ -115,7 +115,7 @@
 
 | 方針 | 選べる値（自社だけで使うアプリでは、依頼された値） | 推奨値 | 変える場所（導入するときの設定か、画面）と、試験の場所 |
 |---|---|---|---|
-| 保持期間 | 30〜36500日の整数（種類ごと） | docs/data-retention.md「決まった値」 | 会社の `SURF_RETENTION`（docs/data-retention.md「会社ごとの期間（SURF_RETENTION）」）。試験: test/retention.test.mjs |
+| 保持期間 | 30〜36500日の整数（種類ごと。一時データは30日固定、監査を1825日未満にする場合は承認を記録） | docs/data-retention.md「決まった値」 | 会社の `SURF_RETENTION`（docs/data-retention.md「会社ごとの期間（SURF_RETENTION）」）。試験: test/retention.test.mjs |
 | 外部AIの利用 | 利用しない / 管理者が承認した送信先・モデル・目的・項目の範囲 | 初期設定は無効（README.md「外部送信と再確認」） | 管理者の「AI 運用」→「外部AI」。会社別の構成では外部AIを使えない。試験: test/assist-external-approval.test.mjs |
 | 1つに固定した方針 | 導入の手引きの場所：docs/environments.md（環境とログイン）、docs/data-ownership.md（正本と受け取り元）、docs/entrypoints.md（入口と権限）、docs/denied-request-targets.md、docs/export-audit.md、docs/external-api.md | | 試験の場所：test/environment.test.mjs、test/data-ownership.test.mjs、test/entrypoints.test.mjs、test/denied-request-targets.test.mjs、test/access-audit.test.mjs |
 

@@ -171,6 +171,18 @@ test('a later absence hands over once at its start, even with concurrent scans, 
   assert.equal((await raw('field-b', `absences/${absenceId}/cancel`, { body: {} })).body.code, 'ABSENCE_ENDED');
   assert.deepEqual(await Promise.all(tickets.map(assignee)), ['field-a', 'field-b', 'field-b']);
 
+  // A restore cancels an absence by its state alone. The scan still returns the
+  // tickets at once, without waiting for the planned end.
+  const waiting = await ticket('fieldops', 'field-b');
+  const restored = await call('admin', 'absences', {
+    body: { userId: 'field-b', standInId: 'field-c', startsAt: iso(-HOUR), endsAt: iso(3 * DAY), handover: true },
+  });
+  assert.equal(await assignee(waiting), 'field-c');
+  await app.db.prepare(`UPDATE agent_absences SET state='cancelled',cancelled_at=?,cancelled_by='admin',
+    cancel_event_id=event_id WHERE id=?`).bind(iso(0), restored.targetId).run();
+  await scan();
+  assert.equal(await assignee(waiting), 'field-b');
+
   // Without handover nothing moves, but notices still reach the stand-in.
   const kept = await ticket('fieldops', 'field-c');
   const plain = await call('field-c', 'absences', { body: { standInId: 'field-a', startsAt: iso(-HOUR), endsAt: iso(DAY) } });

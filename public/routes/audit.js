@@ -63,7 +63,7 @@ function externalReturnRows(items) {
       ? t(purposeLabels[row.purpose] ?? row.purpose)
       : t('記録なし');
     const viewer = row.viewer_id
-      ? [row.viewer_name, row.viewer_id].filter(Boolean).join(' / ')
+      ? [t(row.viewer_name), row.viewer_id].filter(Boolean).join(' / ')
       : '—';
     return `<tr>
       <td data-label="${e(t('日時'))}">${time(row.occurred_at)}</td>
@@ -221,7 +221,7 @@ export async function render() {
       <a href="#audit">${e(t('クリア'))}</a></form>` +
     externalReturnsSection(params) +
     `<section class="card padded list audit-list">${events.length ? events.map((event) => `<button type="button" class="row operation-row${event.event_id === id ? ' active' : ''}" data-open="${e(event.event_id)}" data-row-id="${e(event.event_id)}">
-      <span class="normal" aria-hidden="true">◇</span><span class="operation-info"><strong>${e(t(actions[event.action] ?? event.action))}</strong><span class="operation-state">${time(event.occurred_at)}</span><small>${e(event.actor)} · ${e(event.target_id)}</small></span></button>`).join('') : empty(t('記録された操作がありません。'))}</section>`;
+      <span class="normal" aria-hidden="true">◇</span><span class="operation-info"><strong>${e(t(actions[event.action] ?? event.action))}</strong><span class="operation-state">${time(event.occurred_at)}</span><small>${e(t(event.actor))} · ${e(event.target_id)}</small></span></button>`).join('') : empty(t('記録された操作がありません。'))}</section>`;
   if (id) {
     const event = events.find((entry) => entry.event_id === id);
     if (event) {

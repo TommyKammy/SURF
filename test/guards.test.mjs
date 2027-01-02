@@ -142,6 +142,34 @@ test('IDs do not depend on line numbers', () => {
   assert.deepEqual(second, first);
 });
 
+test('stop follows the built bundle to its source, except for conditions of the web entry', () => {
+  const dir = sample();
+  writeFile(dir, 'local/operator.mjs', [
+    'import { cleanup } from "../dist/index.js";',
+    'export function run(ok) {',
+    '  if (!ok) throw new Error("stop");',
+    '  return cleanup(ok);',
+    '}',
+    '',
+  ].join('\n'));
+  writeFile(dir, 'dist/index.js', 'export function cleanup(a) { if (!a) throw new Error("built"); }\n');
+  writeFile(dir, 'src/index.ts', [
+    'import { cleanup, served } from "./work.js";',
+    'export { cleanup };',
+    'export default { fetch: (value: boolean) => served(value) };',
+    '',
+  ].join('\n'));
+  writeFile(dir, 'src/work.ts', [
+    'export function cleanup(left: boolean) { if (left) throw new Error("left"); }',
+    'export function served(web: boolean) { if (web) throw new Error("web"); }',
+    '',
+  ].join('\n'));
+  const collected = collectAll(dir, emptyConfig());
+  assert.deepEqual(collected.problems, []);
+  assert.deepEqual(collected.locations.filter((l) => l.kind === 'stop').map((l) => `${l.file} ${l.text}`).sort(),
+    ['local/operator.mjs !ok', 'src/work.ts left']);
+});
+
 test('an unused exception fails collection', () => {
   const dir = sample();
   const config = { ...emptyConfig(), except: [{ id: 'authz:not-present', reason: 'test' }] };

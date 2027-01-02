@@ -761,6 +761,9 @@ export async function userUpdate(ctx: Context, id: string) {
   };
   const prior = await replayed(ctx, 'user.update', input, legacyInput);
   if (prior) return replayResult(prior);
+  if (String(current.issuer) === 'urn:surf:deleted') {
+    throw new HttpError(409, 'USER_ERASED', '削除済みの利用者は変更・再有効化できません。');
+  }
   if (managerInput.present) {
     changes.manager_id = managerValue === null ? null
       : String((await managerRecord(ctx, managerValue, id)).id);
@@ -970,6 +973,9 @@ export async function userUpdate(ctx: Context, id: string) {
     },
     });
   } catch (err) {
+    if (databaseError(err, 'USER_ERASED')) {
+      throw new HttpError(409, 'USER_ERASED', '削除済みの利用者は変更・再有効化できません。');
+    }
     if (databaseError(err, 'LAST_ADMIN')) {
       throw new HttpError(409, 'LAST_ADMIN', '有効な管理者を1名以上残してください。');
     }
@@ -1023,6 +1029,9 @@ export async function userIdentityUpdate(ctx: Context, id: string) {
   if (prior) return response(prior);
   const current = await userRecord(ctx, id);
   if (!current) missing();
+  if (String(current.issuer) === 'urn:surf:deleted') {
+    throw new HttpError(409, 'USER_ERASED', '削除済みの利用者は変更・再有効化できません。');
+  }
   const status = userIdentityStatus(ctx.company, current.issuer);
   if (status !== 'unlinked' && !reason) {
     invalid('ログインの紐付けを変更する理由を入力してください。');
@@ -1070,6 +1079,9 @@ export async function userIdentityUpdate(ctx: Context, id: string) {
       ],
     });
   } catch (err) {
+    if (String(err).includes('USER_ERASED')) {
+      throw new HttpError(409, 'USER_ERASED', '削除済みの利用者は変更・再有効化できません。');
+    }
     if (String(err).includes('UNIQUE constraint failed') &&
         (String(err).includes('users.issuer') || String(err).includes('users.subject'))) {
       throw new HttpError(409, 'IDENTITY_TAKEN', 'この固有IDは別の利用者に設定されています。');

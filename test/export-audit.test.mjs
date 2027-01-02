@@ -528,7 +528,9 @@ test('denied or broken exports keep access_events and add no success audit row',
   const beforeDownload = Number((await one(s,
     "SELECT count(*) AS n FROM operations WHERE action = 'attachment.download'")).n);
   const bucket = await s.mf.getR2Bucket('ATTACHMENTS');
-  await bucket.put(`approved/ticket/${ticket}/${attachment.id}`, Buffer.from('tampered attachment'));
+  const { object_key: approvedKey } = await one(s,
+    'SELECT object_key FROM attachments WHERE id = ?', attachment.id);
+  await bucket.put(approvedKey, Buffer.from('tampered attachment'));
   await denied(await download(s, agent, issue.url).then(({ response }) => response),
     409, 'ATTACHMENT_CORRUPTED');
   assert.equal(Number((await one(s,

@@ -172,6 +172,10 @@ export async function commit(ctx: Context, command: {
   action: string;
   target: string;
   input: unknown;
+  /** Deterministic operation id for internal batches that write more than once. */
+  operationId?: string;
+  /** Read the operation receipt in the same batch instead of a follow-up query. */
+  receiptInBatch?: boolean;
   gate: string;
   gateArgs: Value[];
   detail?: string;
@@ -181,7 +185,9 @@ export async function commit(ctx: Context, command: {
   write: (event: string, now: string) => D1PreparedStatement[];
 }) {
   const httpOperation = operationId(ctx);
-  const operation = command.inboundKey ? 'inbound-' + await requestHash('inbound',command.inboundKey) : httpOperation;
+  const operation = command.inboundKey
+    ? 'inbound-' + await requestHash('inbound',command.inboundKey)
+    : command.operationId ?? httpOperation;
   const hash = await requestHash(command.action, command.input);
   const event = crypto.randomUUID();
   const now = command.now ?? new Date().toISOString();
@@ -199,17 +205,24 @@ export async function commit(ctx: Context, command: {
   // this request valid using only the trigger bump from its own save.
   const actorState = statement(ctx, `SELECT role, active, authz_version, department
     FROM users WHERE id = ? AND ${committed}`, ctx.actor.id, event);
+  const receiptQuery = statement(ctx, `SELECT operation_id, target_id, request_hash, event_id FROM operations
+    WHERE actor_id = ? AND operation_id = ?`, ctx.actor.id, operation);
   const results = await ctx.db.batch<{
     role: string; active: number; authz_version: number; department: string | null;
-  }>([audit, ...command.write(event, now), actorState]);
-  const own = results[results.length - 1]?.results[0];
+    operation_id?: string; target_id?: string; request_hash?: string; event_id?: string;
+  }>([audit, ...command.write(event, now), actorState, ...(command.receiptInBatch ? [receiptQuery] : [])]);
+  const own = results[results.length - (command.receiptInBatch ? 2 : 1)]?.results[0];
   if (own && Number(own.active) === 1 && own.role === ctx.actor.role) {
     ctx.actor.authz_version = Number(own.authz_version);
     ctx.actor.department = own.department;
   }
-  const receipt = await statement(ctx, `SELECT operation_id, target_id, request_hash, event_id FROM operations
-    WHERE actor_id = ? AND operation_id = ?`, ctx.actor.id, operation)
-    .first<{ operation_id: string; target_id: string; request_hash: string; event_id: string }>();
+  const receipt = command.receiptInBatch
+    ? results[results.length - 1]?.results[0] as {
+      operation_id: string; target_id: string; request_hash: string; event_id: string;
+    } | undefined
+    : await statement(ctx, `SELECT operation_id, target_id, request_hash, event_id FROM operations
+      WHERE actor_id = ? AND operation_id = ?`, ctx.actor.id, operation)
+      .first<{ operation_id: string; target_id: string; request_hash: string; event_id: string }>();
   if (!receipt || receipt.request_hash !== hash) return conflict();
   return { operationId: receipt.operation_id, targetId: receipt.target_id, replay: receipt.event_id !== event };
 }

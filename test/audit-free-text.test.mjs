@@ -1196,8 +1196,8 @@ test('operations writes never add free-text keys (static)', async () => {
     stagingKey standInId start started startedAt startsAt state status step stepIndex stepKey steps
     subjectCount subjectId suggestionId summaryHash supervisorId tagChanged tagsChanged target targetId
     targetNumber targetType tasks ticketId ticketNumber titleChanged to total transition type unchanged
-    unknownAssignee unknownGroup update updateId updated urgency userId verdict version viewer visibility
-    warnings withheld workTicketId workflowDigest workflowRevision workflowState yearEndClosure
+    unknownAssignee unknownGroup update updateId updated urgency user userId verdict version viewer visibility
+    erasedUsers erasedUserRows temporary warnings withheld workTicketId workflowDigest workflowRevision workflowState yearEndClosure
   `.trim().split(/\s+/));
   const seenKnown = new Set();
   // Literal exceptions are keyed by file, action (when static), key and reason.
@@ -1223,6 +1223,11 @@ test('operations writes never add free-text keys (static)', async () => {
       file: 'src/retention.ts', action: 'retention.run',
       pattern: 'detail: detailSql, detailArgs: detailArgs',
       reason: 'fixed retention kinds with counted/deleted numbers only; covered by test/retention-lifecycle.test.mjs',
+    },
+    {
+      file: 'src/retention-delete.ts', action: 'retention.delete',
+      pattern: 'detail: detail, detailArgs: detailArgs',
+      reason: 'fixed retention kind counts and files count only; covered by test/retention-delete.test.mjs',
     },
     {
       file: 'src/directory.ts', action: 'user.create',

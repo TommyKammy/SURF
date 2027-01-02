@@ -245,17 +245,34 @@ export function renderAuditorGrant(grant) {
 
 export function renderRetentionReport(retention) {
   const policies = retention?.policies ?? [];
-  return `<section class="page-block" data-governance-retention>
+  const mode = retention?.deletion_mode
+    ?? 'daily_temporary';
+  const modeText = {
+    daily: '期限切れのデータを毎日削除します。',
+    daily_temporary: '一時データだけを毎日削除します。ほかのデータは件数だけを表示します。',
+    clock_blocked: '時計のずれで、一時データ以外の自動削除を止めています。時計と clockConfirmed の確認をしてください。',
+  }[mode];
+  const latestDeletedAt = retention?.latest_deleted_at ?? null;
+  const latestDeletedCount = retention?.latest_deleted_count ?? null;
+  const lastFailedAt = retention?.last_failed_at ?? null;
+  const pendingFiles = Number(retention?.pending_files ?? 0);
+  const problems = [];
+  if (lastFailedAt) problems.push(`${t('最後の削除で失敗')}: ${time(lastFailedAt)}`);
+  if (pendingFiles > 0) problems.push(`${t('R2 の削除待ち')}: ${pendingFiles}${t('件')}`);
+  const problemLine = problems.length
+    ? `<p class="operation-state needs-attention">${esc(problems.join(' · '))}</p>` : '';
+  return `<section class="page-block" data-governance-retention data-deletion-mode="${esc(mode)}">
     <div class="page-heading"><div><h2>${esc(t('保持条件'))}</h2>
-      <p>${esc(t('期限を過ぎたデータの自動削除はまだ動きません。件数だけを表示しています。'))}</p>
-      <p class="muted">${esc(t('一時データは、期限切れのものを毎日削除します。'))}</p></div></div>
+      <p>${esc(t(modeText))}</p>
+      <p class="muted">${esc(t('最後に削除'))}: ${latestDeletedAt ? time(latestDeletedAt) : '—'} · ${latestDeletedCount === null ? esc(t('未計測')) : `${Number(latestDeletedCount)}${esc(t('件'))}`}</p>
+      ${problemLine}</div></div>
     <section class="card padded list">
       ${policies.length ? policies.map((policy) => `<div class="row" data-retention-kind="${esc(policy.kind ?? policy.id)}">
         <span class="operation-info"><strong>${esc(t(policy.label))}</strong>
           <span class="operation-state">${Number(policy.retention_days)}${esc(t('日'))} · ${esc(policy.source === 'company' ? t('会社の設定') : t('既定'))}${policy.source === 'company' ? ` (${esc(t('既定'))} ${Number(policy.default_days)}${esc(t('日'))})` : ''}</span>
           <small>${esc(t('数え始める日'))}: ${esc(t(policy.start_rule ?? ''))}</small>
-          <small>${esc(t('期限切れ'))}: ${policy.expired_count === null || policy.expired_count === undefined ? esc(t('未計測')) : `${Number(policy.expired_count)}${esc(t('件'))}`} · ${esc(t('最後に数えた日'))}: ${policy.last_counted_at ? time(policy.last_counted_at) : '—'}</small>
-          ${policy.automatic_deletion ? `<small>${esc(t('一時データは毎日の保持処理で削除されます。'))}</small>` : ''}
+          <small>${esc(t('期限切れ'))}: ${policy.expired_count === null || policy.expired_count === undefined ? esc(t('未計測')) : `${Number(policy.expired_count)}${esc(t('件'))}`} · ${esc(t('最後に数えた日'))}: ${policy.last_counted_at ? time(policy.last_counted_at) : '—'} · ${esc(t('削除済み'))}: ${policy.deleted_count === null || policy.deleted_count === undefined ? esc(t('未計測')) : `${Number(policy.deleted_count)}${esc(t('件'))}`}</small>
+          ${policy.automatic_deletion ? `<small>${esc(t('毎日の保持処理で削除されます。'))}</small>` : `<small>${esc(t('件数だけを表示します。'))}</small>`}
         </span>
       </div>`).join('') : `<p class="muted">${esc(t('保持方針がありません。'))}</p>`}
     </section>

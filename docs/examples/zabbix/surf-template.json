@@ -99,7 +99,7 @@
               {
                 "type": "JAVASCRIPT",
                 "parameters": [
-                  "var data;\ntry {\n  data = JSON.parse(value);\n} catch (e) {\n  throw new Error(\"invalid monitoring status json\");\n}\nif (!data || typeof data !== \"object\" || Array.isArray(data)) throw new Error(\"invalid monitoring status\");\nif (data.schemaVersion !== 1 || typeof data.now !== \"string\") throw new Error(\"invalid monitoring status\");\nvar nowMs = Date.parse(data.now);\nif (!isFinite(nowMs)) throw new Error(\"invalid monitoring status\");\nvar keys = [\"scheduled\", \"monitorKeyExpiresAt\", \"errors\", \"deliveries\", \"workJobs\", \"integrations\", \"accessLedger\"];\nfor (var i = 0; i < keys.length; i++) {\n  if (!Object.prototype.hasOwnProperty.call(data, keys[i])) throw new Error(\"invalid monitoring status\");\n}\nif (!data.scheduled || typeof data.scheduled !== \"object\" || !data.scheduled.tasks || typeof data.scheduled.tasks !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.errors || typeof data.errors !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.deliveries || typeof data.deliveries !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.workJobs || typeof data.workJobs !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.integrations || typeof data.integrations !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.accessLedger || typeof data.accessLedger !== \"object\" || Array.isArray(data.accessLedger)) throw new Error(\"invalid monitoring status\");\nvar accessLedgerRaw = data.accessLedger.lastExportedAt;\nif (accessLedgerRaw !== null && (typeof accessLedgerRaw !== \"string\" || !isFinite(Date.parse(accessLedgerRaw)))) throw new Error(\"invalid monitoring status\");\nvar accessLedgerNever = accessLedgerRaw === null;\nvar elapsed = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Date.parse(raw);\n  return isFinite(at) ? (nowMs - at) / 1000 : 0;\n};\nvar remaining = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Number(raw);\n  return isFinite(at) ? (at - nowMs) / 1000 : 0;\n};\nvar never = [];\nvar tasks = data.scheduled.tasks;\nvar names = Object.keys(tasks);\nfor (var j = 0; j < names.length; j++) {\n  var task = tasks[names[j]];\n  if (!task || typeof task !== \"object\") throw new Error(\"invalid monitoring status\");\n  var raw = task.lastSucceededAt;\n  if (raw === null || raw === undefined) never.push(names[j]);\n  task.lastSucceededAt = elapsed(raw);\n}\ndata.neverSucceededTasks = never;\ndata.scheduled.keyExpiresAt = remaining(data.scheduled.keyExpiresAt);\ndata.monitorKeyExpiresAt = remaining(data.monitorKeyExpiresAt);\ndata.deliveries.oldestDueAt = elapsed(data.deliveries.oldestDueAt);\ndata.workJobs.oldestDueAt = elapsed(data.workJobs.oldestDueAt);\ndata.integrations.oldestWaitingAt = elapsed(data.integrations.oldestWaitingAt);\ndata.accessLedger.lastExportedAt = elapsed(accessLedgerRaw);\ndata.accessLedgerNever = accessLedgerNever ? 1 : 0;\nreturn JSON.stringify(data);"
+                  "var data;\ntry {\n  data = JSON.parse(value);\n} catch (e) {\n  throw new Error(\"invalid monitoring status json\");\n}\nif (!data || typeof data !== \"object\" || Array.isArray(data)) throw new Error(\"invalid monitoring status\");\nif (data.schemaVersion !== 1 || typeof data.now !== \"string\") throw new Error(\"invalid monitoring status\");\nvar nowMs = Date.parse(data.now);\nif (!isFinite(nowMs)) throw new Error(\"invalid monitoring status\");\nvar keys = [\"scheduled\", \"monitorKeyExpiresAt\", \"errors\", \"deliveries\", \"workJobs\", \"integrations\", \"accessLedger\", \"retention\"];\nfor (var i = 0; i < keys.length; i++) {\n  if (!Object.prototype.hasOwnProperty.call(data, keys[i])) throw new Error(\"invalid monitoring status\");\n}\nif (!data.scheduled || typeof data.scheduled !== \"object\" || !data.scheduled.tasks || typeof data.scheduled.tasks !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.errors || typeof data.errors !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.deliveries || typeof data.deliveries !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.workJobs || typeof data.workJobs !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.integrations || typeof data.integrations !== \"object\") throw new Error(\"invalid monitoring status\");\nif (!data.accessLedger || typeof data.accessLedger !== \"object\" || Array.isArray(data.accessLedger)) throw new Error(\"invalid monitoring status\");\nif (!data.retention || typeof data.retention !== \"object\" || Array.isArray(data.retention)) throw new Error(\"invalid monitoring status\");\nvar retention = data.retention;\nif ([\"off\", \"on\", \"clock_blocked\"].indexOf(retention.deletion) < 0) throw new Error(\"invalid monitoring status\");\nvar retentionDates = [\"clockBlockedAt\", \"lastDeletedAt\", \"lastFailedAt\", \"oldestPendingFileAt\"];\nfor (var k = 0; k < retentionDates.length; k++) {\n  var retentionDate = retention[retentionDates[k]];\n  if (retentionDate !== null && (typeof retentionDate !== \"string\" || !isFinite(Date.parse(retentionDate)))) throw new Error(\"invalid monitoring status\");\n}\nif (!Number.isInteger(retention.pendingFiles) || retention.pendingFiles < 0 || typeof retention.restorePending !== \"boolean\") throw new Error(\"invalid monitoring status\");\nvar accessLedgerRaw = data.accessLedger.lastExportedAt;\nif (accessLedgerRaw !== null && (typeof accessLedgerRaw !== \"string\" || !isFinite(Date.parse(accessLedgerRaw)))) throw new Error(\"invalid monitoring status\");\nvar accessLedgerNever = accessLedgerRaw === null;\nvar elapsed = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Date.parse(raw);\n  return isFinite(at) ? (nowMs - at) / 1000 : 0;\n};\nvar remaining = function (raw) {\n  if (raw === null || raw === undefined) return 0;\n  var at = Number(raw);\n  return isFinite(at) ? (at - nowMs) / 1000 : 0;\n};\nvar never = [];\nvar tasks = data.scheduled.tasks;\nvar names = Object.keys(tasks);\nfor (var j = 0; j < names.length; j++) {\n  var task = tasks[names[j]];\n  if (!task || typeof task !== \"object\") throw new Error(\"invalid monitoring status\");\n  var raw = task.lastSucceededAt;\n  if (raw === null || raw === undefined) never.push(names[j]);\n  task.lastSucceededAt = elapsed(raw);\n}\ndata.neverSucceededTasks = never;\ndata.scheduled.keyExpiresAt = remaining(data.scheduled.keyExpiresAt);\ndata.monitorKeyExpiresAt = remaining(data.monitorKeyExpiresAt);\ndata.deliveries.oldestDueAt = elapsed(data.deliveries.oldestDueAt);\ndata.workJobs.oldestDueAt = elapsed(data.workJobs.oldestDueAt);\ndata.integrations.oldestWaitingAt = elapsed(data.integrations.oldestWaitingAt);\ndata.accessLedger.lastExportedAt = elapsed(accessLedgerRaw);\ndata.accessLedgerNever = accessLedgerNever ? 1 : 0;\nvar retentionClockBlockedRaw = retention.clockBlockedAt;\nvar retentionLastDeletedRaw = retention.lastDeletedAt;\nvar retentionLastFailedRaw = retention.lastFailedAt;\nvar retentionOldestPendingRaw = retention.oldestPendingFileAt;\nretention.clockBlockedAt = elapsed(retentionClockBlockedRaw);\nretention.lastDeletedAt = elapsed(retentionLastDeletedRaw);\nretention.lastFailedAt = elapsed(retentionLastFailedRaw);\nretention.oldestPendingFileAt = elapsed(retentionOldestPendingRaw);\nretention.restorePending = retention.restorePending ? 1 : 0;\nretention.clockBlocked = retention.deletion === \"clock_blocked\" ? 1 : 0;\nretention.failed = retention.deletion !== \"off\" && retentionLastFailedRaw !== null ? 1 : 0;\nreturn JSON.stringify(data);"
                 ]
               }
             ],
@@ -913,6 +913,231 @@
             "master_item": {
               "key": "surf.status"
             }
+          },
+          {
+            "uuid": "c05faaa611c94e42aa29de24d196f60e",
+            "name": "保持データ削除の方式",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.deletion",
+            "history": "1d",
+            "value_type": "TEXT",
+            "trends": "0",
+            "description": "retention.deletion（off / on / clock_blocked）。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.retention.deletion"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "f1d61958a2f24fc89c482551fc238582",
+            "name": "時計停止からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.clock_blocked_at_elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "retention.clockBlockedAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.retention.clockBlockedAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "774cac9ea2ae43838d6f69a029478adc",
+            "name": "最後の削除からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.last_deleted_at_elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "retention.lastDeletedAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.retention.lastDeletedAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "3cbaa2117d0643b3bcc490013c2d96f5",
+            "name": "最後の削除失敗からの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.last_failed_at_elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "retention.lastFailedAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.retention.lastFailedAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "4196e516bf7e423ba957912ef3495db1",
+            "name": "R2 削除待ちのファイル数",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.pending_files",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "retention.pendingFiles。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.retention.pendingFiles"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            },
+            "triggers": [
+              {
+                "uuid": "90d74daaa7564b6aa219bc8cf6192663",
+                "expression": "last(/SURF Monitoring/surf.status.retention.clock_blocked)>0 or last(/SURF Monitoring/surf.status.retention.failed)>0 or (last(/SURF Monitoring/surf.status.retention.pending_files)>0 and last(/SURF Monitoring/surf.status.retention.oldest_pending_file_at_elapsed)>={$SURF.RETENTION.PENDING.MAX.AGE}) or nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=1",
+                "recovery_mode": "RECOVERY_EXPRESSION",
+                "recovery_expression": "max(/SURF Monitoring/surf.status.retention.clock_blocked,{$SURF.RECOVERY.PERIOD})=0 and max(/SURF Monitoring/surf.status.retention.failed,{$SURF.RECOVERY.PERIOD})=0 and (max(/SURF Monitoring/surf.status.retention.pending_files,{$SURF.RECOVERY.PERIOD})=0 or max(/SURF Monitoring/surf.status.retention.oldest_pending_file_at_elapsed,{$SURF.RECOVERY.PERIOD})<{$SURF.RETENTION.PENDING.MAX.AGE}) and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.OBSERVATION.GAP})=0",
+                "name": "保持データの自動削除",
+                "priority": "WARNING",
+                "description": "docs/monitoring.md「保持データの自動削除」\n時計のずれで削除が止まっているか、最後の削除の処理での失敗があるか、R2 の削除待ちファイルが {$SURF.RETENTION.PENDING.MAX.AGE} 秒以上前から残っています。",
+                "dependencies": [
+                  {
+                    "name": "停止・DBの異常",
+                    "expression": "max(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0 and count(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD},\"eq\",0)>={$SURF.SERVICE.FAILURES} or nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=1",
+                    "recovery_expression": "min(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.health,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.NODATA})=0"
+                  },
+                  {
+                    "name": "監視の状態取得失敗",
+                    "expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=1 and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0",
+                    "recovery_expression": "nodata(/SURF Monitoring/surf.status.schema_version,{$SURF.MONITOR.ACCESS.NODATA})=0 and min(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD})=1 and count(/SURF Monitoring/surf.status.schema_version,{$SURF.RECOVERY.PERIOD},\"eq\",1)>={$SURF.RECOVERY.CHECKS} and last(/SURF Monitoring/surf.health)=1 and nodata(/SURF Monitoring/surf.health,{$SURF.SERVICE.PERIOD})=0"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "uuid": "49f58a86a2cc4061a745430a4c450a3e",
+            "name": "最も古い R2 削除待ちの経過",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.oldest_pending_file_at_elapsed",
+            "history": "1d",
+            "value_type": "FLOAT",
+            "trends": "0",
+            "units": "s",
+            "description": "retention.oldestPendingFileAt と応答の now の差（経過秒）。null は 0。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.retention.oldestPendingFileAt"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "77d4c729c21e44faa38ab8dd1d3ebdf7",
+            "name": "復元後の保持削除の保留",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.restore_pending",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "retention.restorePending（true は 1）。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JSONPATH",
+                "parameters": [
+                  "$.retention.restorePending"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "d8acbc3414d1414ca265469ca8077ee8",
+            "name": "時計ずれによる削除停止",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.clock_blocked",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "retention.deletion が clock_blocked なら 1。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JAVASCRIPT",
+                "parameters": [
+                  "var data = JSON.parse(value);\nreturn data.retention && data.retention.clockBlocked ? 1 : 0;"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
+          },
+          {
+            "uuid": "7d2c21f6bff94133866e2395756295b8",
+            "name": "最後の削除の処理での失敗",
+            "type": "DEPENDENT",
+            "key": "surf.status.retention.failed",
+            "history": "1d",
+            "value_type": "UNSIGNED",
+            "trends": "0",
+            "description": "削除が有効で、retention.lastFailedAt が残っていれば 1。一巡を終えて失敗がなくなると null に戻る。",
+            "delay": "0",
+            "preprocessing": [
+              {
+                "type": "JAVASCRIPT",
+                "parameters": [
+                  "var data = JSON.parse(value);\nreturn data.retention && data.retention.failed ? 1 : 0;"
+                ]
+              }
+            ],
+            "master_item": {
+              "key": "surf.status"
+            }
           }
         ],
         "macros": [
@@ -1031,6 +1256,11 @@
             "macro": "{$SURF.KEY.WARN}",
             "value": "1209600",
             "description": "keyWarnMs（秒）: 鍵の残りがこの値以下で異常。"
+          },
+          {
+            "macro": "{$SURF.RETENTION.PENDING.MAX.AGE}",
+            "value": "259200",
+            "description": "retentionPendingFileMs（秒）: R2 の削除待ちファイルを残してよい時間。"
           }
         ]
       }

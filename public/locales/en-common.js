@@ -1,6 +1,7 @@
 // English vocabulary shared by several business screens. Loaded by ui.js only
 // after an English session leaves the home screen.
 export default {
+  '削除済みの利用者':'Deleted user',
   '移管・引継ぎ':'Transfer or handover',
   'チケットの関連付け':'Ticket linked',
   'チケットの関連解除':'Ticket unlinked',

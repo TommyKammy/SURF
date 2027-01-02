@@ -101,7 +101,8 @@ async function change(ctx:Context,kind:string) {
     if (draft.id!==id || draft.revision!==revision) return conflict();
   } else if (kind==='restore' && from) {
     const revisions = (await history(ctx,id)).map(item => item.definition);
-    if (revisions.length!==published) return conflict();
+    // Retention deletion removes old revisions, so the history may have gaps.
+    if (revisions.at(-1)?.revision!==published || !revisions.some(item => item.revision===from)) return conflict();
     draft = restoreAutomationDraft(revisions,from,{id,revision});
   } else if (!row?.enabled) return conflict();
 

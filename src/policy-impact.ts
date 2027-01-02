@@ -126,9 +126,11 @@ export function findingsFor(all:Change[],article:{title:string;body:string;check
   return findings;
 }
 
-export const checkedSources=`(SELECT accepted.sources FROM article_drafts prior JOIN policy_impact_drafts accepted ON accepted.draft_id=prior.id
+// The second source remains after the draft itself was deleted.
+export const checkedSources=`coalesce((SELECT accepted.sources FROM article_drafts prior JOIN policy_impact_drafts accepted ON accepted.draft_id=prior.id
         JOIN article_reviews r ON r.draft_id=prior.id AND r.decision='approve'
-        WHERE prior.article_id=a.id AND r.published_version=k.version LIMIT 1)`;
+        WHERE prior.article_id=a.id AND r.published_version=k.version LIMIT 1),
+        (SELECT c.sources FROM article_version_checks c WHERE c.article_id=a.id AND c.version=k.version))`;
 
 export async function impactChanges(ctx:Context) {
   let after='',skipped=0;

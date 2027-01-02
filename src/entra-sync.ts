@@ -1,8 +1,8 @@
-import { conflict, field, forbidden, integer, invalid, json, jsonInput, missing } from './http.js';
+import { conflict, field, forbidden, HttpError, integer, invalid, json, jsonInput, missing } from './http.js';
 import { activeActor, commit, committed, replayed, rows, statement, type Context } from './store.js';
 import { digest } from './integrations/shared.js';
 
-type Person = {id:string; role:string; active:number; manager_id:string|null; department:string|null; version:number};
+type Person = {id:string; role:string; active:number; manager_id:string|null; department:string|null; version:number; issuer:string};
 const action='directory.entra.sync';
 
 function normalize(input:unknown) {
@@ -48,7 +48,7 @@ export async function entraSync(ctx:Context) {
   }
   const last=await statement(ctx,'SELECT COALESCE(MAX(revision),0) latest FROM surf_entra_runs').first<number>('latest');
   if (revision<=(last??0)) conflict();
-  const people=await rows<Person>(statement(ctx,'SELECT id,role,active,manager_id,department,version FROM users ORDER BY id'));
+  const people=await rows<Person>(statement(ctx,'SELECT id,role,active,manager_id,department,version,issuer FROM users ORDER BY id'));
   const after=new Map(people.map(p=>[p.id,{...p}]));
   const bound=await rows<{external_id:string;user_id:string}>(statement(ctx,'SELECT * FROM surf_entra_bindings'));
   if (bound.some(b=>links.get(b.external_id)!==b.user_id)) invalid('外部IDの対応表に変更があります。');
@@ -56,6 +56,9 @@ export async function entraSync(ctx:Context) {
   const imports=entries.map(entry=>{
     const user=after.get(links.get(entry.externalId)??'');
     if (!user || user.role==='admin' || user.id==='surf-assist') return invalid('対象外の利用者です。');
+    if (user.issuer === 'urn:surf:deleted') {
+      throw new HttpError(409, 'USER_ERASED', '削除済みの利用者は同期で復帰・変更できません。');
+    }
     if (!user.active && entry.active) invalid('無効な利用者の復帰は管理者が確認してください。');
     user.active=Number(entry.active);
     user.department=entry.department;
@@ -108,7 +111,8 @@ export async function entraSync(ctx:Context) {
       const writes=[statement(ctx,`INSERT INTO surf_entra_runs SELECT ?,?,?,? WHERE ${committed}`,
         revision,event,JSON.stringify(summary),at,event)];
       for (const [external,local] of links) {
-        if (after.has(local) && !bound.some(b=>b.external_id===external))
+        // An erased person must not gain a link again: it would keep the row forever.
+        if (after.has(local) && after.get(local)!.issuer !== 'urn:surf:deleted' && !bound.some(b=>b.external_id===external))
           writes.push(statement(ctx,`INSERT INTO surf_entra_bindings SELECT ?,? WHERE ${committed}`,external,local,event));
       }
       for (const title of new Set(changed.map(p=>p.department))) if (title) {

@@ -937,6 +937,10 @@ test('monitor rules, sample, template and startup ledger settings agree', async 
     workJobs: { oldestDueAt: null, dueCount: 0, attention: 0 },
     integrations: { oldestWaitingAt: null, waitingCount: 0, attention: 0 },
     accessLedger: { lastExportedAt },
+    retention: {
+      deletion: 'off', clockBlockedAt: null, lastDeletedAt: null, lastFailedAt: null,
+      pendingFiles: 0, oldestPendingFileAt: null, restorePending: false,
+    },
   });
   let state = createInitialState({ url: 'http://127.0.0.1:8794', company: 'alpha' });
   let minute = 0;

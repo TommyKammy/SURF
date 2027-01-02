@@ -26,7 +26,7 @@ export function panel(person) {
 export function assignment(person, asset) {
   const release = Boolean(asset);
   return `<form id="user-assignment" class="form-stack" data-user="${e(person.id)}">
-    <div class="profile-summary"><strong>${e(person.name)}</strong><small>${e(person.email || person.id)}</small></div>
+    <div class="profile-summary"><strong>${e(t(person.name))}</strong><small>${e(person.email || person.id)}</small></div>
     ${release ? `<input type="hidden" name="asset" value="${e(asset.id)}" data-version="${asset.version}">
       ${summary(asset)}<p>${e(t('利用者の紐付けを解除します。資産の状態と履歴は残ります。'))}</p>`
       : `<label>${e(t('未割り当ての資産を検索'))}<span class="search-field">${icon('search')}

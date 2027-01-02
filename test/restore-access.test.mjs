@@ -15,7 +15,7 @@ import { withDataCopy, withPersistence } from '../local/backup-snapshot.mjs';
 import { splitSqlStatements } from '../local/sql-statements.mjs';
 import {
   ACCESS_LEDGER_FORMAT, ACCESS_LEDGER_VERSION, DELETE_TABLE_POLICY,
-  DELETED_ROW_TABLES, applyAccessApply, exportAccessLedger, planAccessApply,
+  DELETED_ROW_TABLES, applyAccessApply, buildAccessLedger, exportAccessLedger, planAccessApply,
 } from '../local/restore-access.mjs';
 import {
   applyAuditAccess, planAuditAccess, recover, seal, unseal,
@@ -604,6 +604,222 @@ test('normal restore applies authority revocations and deleted data before start
   } finally {
     await site.close();
   }
+});
+
+test('restore revokes active grants and stops destinations and connections missing from the ledger', async () => {
+  const { data } = await copyTarget(normal, 'deleted-state-snapshots');
+  let grant;
+  const baselineLedger = await withPersistence(data, {}, async ({ db }) => {
+    grant = await db.prepare(`SELECT g.id,g.user_id,g.expires_at
+      FROM governance_auditor_grants g
+      WHERE g.user_id='platform-agent'
+        AND NOT EXISTS (SELECT 1 FROM governance_auditor_revocations r WHERE r.grant_id=g.id)
+      LIMIT 1`).first();
+    return buildAccessLedger(db, { company: null, now: Date.now() });
+  });
+  assert.ok(grant);
+  const grantRows = baselineLedger.tables.governance_auditor_grants.rows;
+  const recordedGrant = grantRows.find((row) => row.id === grant.id);
+  assert.deepEqual(recordedGrant, {
+    id: grant.id, user_id: 'platform-agent', expires_at: grant.expires_at, effective: 1,
+  });
+  assert.deepEqual(Object.keys(recordedGrant).sort(), ['effective', 'expires_at', 'id', 'user_id']);
+  assert.equal(JSON.stringify(recordedGrant).includes('LEAK-AUDITOR-MARKER'), false);
+
+  const at = '2026-12-01T00:00:00.000Z';
+  await withPersistence(data, {}, async ({ db }) => {
+    const event = await db.prepare('SELECT event_id FROM operations LIMIT 1').first('event_id');
+    await db.batch([
+      db.prepare(`INSERT INTO agent_absences(id,user_id,stand_in_id,starts_at,ends_at,created_by,created_at,updated_at,event_id)
+        VALUES ('absence-1','agent','platform-agent',?,'2999-01-01T00:00:00.000Z','agent',?,?,?)`)
+        .bind(at, at, at, event),
+      db.prepare(`INSERT INTO report_recipients(user_id,updated_by,created_at,updated_at)
+        VALUES ('requester','admin',?,?)`).bind(at, at),
+      db.prepare(`INSERT INTO integration_external_ids
+        (source,resource_type,external_id,local_id,checksum,active,created_at,updated_at)
+        VALUES ('email','user','rt-deleted-ext','requester','x',1,?,?)`).bind(at, at),
+    ]);
+  });
+  const cutoff = '2026-12-20T00:00:00.000Z';
+  const ledger = await writeLedger(normal.ledgerPath, join(normal.dir, 'ledgers'),
+    'deleted-state-snapshots.json', (raw) => {
+      raw.retention = { deleted_cutoffs: { audit: cutoff, settings: cutoff, user: cutoff } };
+      raw.tables.governance_auditor_grants.rows =
+        raw.tables.governance_auditor_grants.rows.filter((row) => row.id !== grant.id);
+      raw.tables.governance_auditor_revocations.rows =
+        raw.tables.governance_auditor_revocations.rows.filter((row) => row.grant_id !== grant.id);
+      raw.tables.catalog_approval_delegations.rows =
+        raw.tables.catalog_approval_delegations.rows.filter((row) => row.id !== normal.delegationId);
+      raw.tables.agent_absences.rows = [];
+      raw.tables.report_recipients.rows =
+        raw.tables.report_recipients.rows.filter((row) => row.user_id !== 'requester');
+      raw.tables.delivery_destinations.rows =
+        raw.tables.delivery_destinations.rows
+          .filter((row) => !(row.user_id === 'requester' && row.channel === 'email'));
+      const connection = raw.tables.integration_connections.rows.find((row) => row.source === 'email');
+      if (connection) connection.status = 'disabled';
+      else raw.tables.integration_connections.rows.push({ source: 'email', status: 'disabled' });
+      raw.tables.integration_external_ids.rows =
+        raw.tables.integration_external_ids.rows.filter((row) =>
+          !(row.source === 'email' && row.resource_type === 'user' &&
+            row.external_id === 'rt-deleted-ext'));
+    });
+  const { plan, applied } = await applyPlan({ data, ledger, actor: 'admin' });
+  assert.ok(plan.target_ids.auditor_revocations_added.includes(grant.id));
+  assert.ok(plan.target_ids.delegations_cancelled.includes(normal.delegationId));
+  assert.ok(plan.target_ids.absences_cancelled.includes('absence-1'));
+  assert.ok(plan.target_ids.report_recipients_stopped.includes('requester'));
+  assert.ok(plan.target_ids.delivery_destinations_stopped.some((row) =>
+    row.user_id === 'requester' && row.channel === 'email'));
+  assert.ok(plan.target_ids.integration_connections_disabled.includes('email'));
+  assert.ok(plan.target_ids.integration_external_ids_disabled.some((row) =>
+    row.source === 'email' && row.resource_type === 'user' && row.external_id === 'rt-deleted-ext'));
+  assert.equal(applied.ok, true);
+  await withDataCopy(data, {}, async ({ db }) => {
+    const one = (sql, ...args) => db.prepare(sql).bind(...args).first();
+    // Rows retention had removed keep an end inside the deleted period.
+    assert.equal((await one('SELECT revoked_at FROM governance_auditor_revocations WHERE grant_id=?',
+      grant.id)).revoked_at, cutoff);
+    assert.ok((await one('SELECT cancelled_at FROM catalog_approval_delegations WHERE id=?',
+      normal.delegationId)).cancelled_at <= cutoff);
+    assert.equal((await one("SELECT cancelled_at FROM agent_absences WHERE id='absence-1'")).cancelled_at, cutoff);
+    const endOf = async (table, id) => (await one(
+      'SELECT ended_at FROM retention_ends WHERE table_name=? AND target_id=?', table, id))?.ended_at;
+    assert.equal(await endOf('report_recipients', 'requester'), cutoff);
+    assert.equal(await endOf('delivery_destinations', 'requester:email'), cutoff);
+    assert.equal(await endOf('integration_external_ids', 'email:user:rt-deleted-ext'), cutoff);
+    // The ledger still carries this row as disabled, so it was not removed.
+    assert.ok(await endOf('integration_connections', 'email') > cutoff);
+    assert.equal((await one('SELECT state FROM catalog_approval_delegations WHERE id=?',
+      normal.delegationId)).state, 'cancelled');
+    assert.equal((await one("SELECT state FROM agent_absences WHERE id='absence-1'")).state, 'cancelled');
+    assert.equal(Number((await one("SELECT active FROM report_recipients WHERE user_id='requester'")).active), 0);
+    assert.equal(Number((await one(`SELECT active FROM delivery_destinations
+      WHERE user_id='requester' AND channel='email'`)).active), 0);
+    assert.equal((await one("SELECT status FROM integration_connections WHERE source='email'")).status, 'disabled');
+    assert.equal(Number((await one(`SELECT active FROM integration_external_ids
+      WHERE source='email' AND resource_type='user' AND external_id='rt-deleted-ext'`)).active), 0);
+  });
+
+  // An old ledger without the active-grant snapshot is rejected when audit
+  // retention cutoffs exist, because the active grants cannot be determined.
+  const oldWithCutoff = await writeLedger(normal.ledgerPath,
+    join(normal.dir, 'ledgers'), 'old-no-active-grants-cutoff.json', (raw) => {
+      delete raw.tables.governance_auditor_grants;
+      raw.retention = {
+        deleted_cutoffs: { audit: new Date(Date.now() - 2 * 86400000).toISOString() },
+      };
+    });
+  const oldData = await copyTarget(normal, 'old-ledger-active-grants-cutoff');
+  await assert.rejects(
+    planAccessApply({ data: oldData.data, ledger: oldWithCutoff, actor: 'admin' }),
+    (error) => error.code === 'RESTORE_ACCESS_LEDGER_OLD',
+  );
+  const oldWithoutCutoff = await writeLedger(normal.ledgerPath,
+    join(normal.dir, 'ledgers'), 'old-no-active-grants.json', (raw) => {
+      delete raw.tables.governance_auditor_grants;
+      raw.retention = { deleted_cutoffs: {} };
+    });
+  const legacyData = await copyTarget(normal, 'old-ledger-active-grants');
+  const legacyPlan = await planAccessApply({
+    data: legacyData.data, ledger: oldWithoutCutoff, actor: 'admin',
+  });
+  assert.match(legacyPlan.plan_sha256, /^[a-f0-9]{64}$/);
+});
+
+test('restore keeps state revocations, narrowing, disabled groups and removed SCIM/read grants with cutoffs', async () => {
+  const { data } = await copyTarget(normal, 'scenario-cutoffs-all-kinds');
+  const disabledGroup = 'rt-cutoff-group';
+  await withPersistence(data, {}, async ({ db }) => {
+    await db.prepare(`INSERT INTO support_groups(id,name,active,successor_id)
+      VALUES (?,?,1,NULL)`).bind(disabledGroup, 'cutoff disabled group').run();
+  });
+  const ledger = await writeLedger(normal.ledgerPath, join(normal.dir, 'ledgers'),
+    'cutoffs-all-kinds.json', (raw) => {
+      raw.retention = {
+        deleted_cutoffs: Object.fromEntries([
+          'ticket', 'request', 'change', 'knowledge', 'asset',
+          'settings', 'draft', 'user', 'audit', 'record',
+        ].map((kind) => [kind, '2999-01-01T00:00:00.000Z'])),
+      };
+    });
+  const { plan, applied } = await applyPlan({ data, ledger, actor: 'admin' });
+  assert.ok(plan.counts.articles_unpublished >= 1);
+  assert.ok(plan.counts.external_approvals_changed >= 1);
+  assert.ok(plan.counts.groups_updated >= 1);
+  assert.ok(plan.target_ids.changed_groups.includes(disabledGroup));
+  assert.ok(plan.target_ids.memberships_removed.some((row) =>
+    row.user_id === normal.changeUserId && row.group_id === 'platform'));
+  assert.equal(applied.ok, true);
+  await withDataCopy(data, {}, async ({ db }) => {
+    const one = (sql, ...args) => db.prepare(sql).bind(...args).first();
+    assert.equal((await one('SELECT published_version FROM articles WHERE id=?',
+      normal.articleId)).published_version, null);
+    assert.equal((await one(`SELECT scope FROM assist_external_approvals
+      WHERE provider='openai' ORDER BY version DESC LIMIT 1`)).scope, '{}');
+    assert.equal(Number((await one('SELECT active FROM support_groups WHERE id=?',
+      disabledGroup)).active), 0);
+    assert.equal(Boolean(await one(`SELECT 1 FROM memberships
+      WHERE user_id=? AND group_id='platform'`, normal.changeUserId)), false);
+  });
+});
+
+test('restore keeps SCIM membership and read releases removed even with all retention cutoffs present', async () => {
+  const { data } = await copyTarget(company, 'scenario-cutoffs-scim');
+  const groupId = company.scimGroupId;
+  const scimUser = 'rt-cutoff-scim-user';
+  const readRequest = 'rt-cutoff-read-request';
+  const at = '2026-12-01T00:00:00.000Z';
+  await withPersistence(data, {
+    d1Name: 'surf-local', r2Bucket: 'surf-attachments-local',
+  }, async ({ db }) => {
+    const event = await db.prepare('SELECT event_id FROM operations LIMIT 1').first('event_id');
+    await db.batch([
+      db.prepare(`INSERT INTO surf_scim_users
+        (id,user_id,user_name,external_id,created_at,updated_at,deleted_at)
+        VALUES (?,'requester',?,NULL,?,?,NULL)`).bind(scimUser, scimUser, at, at),
+      db.prepare('INSERT INTO surf_scim_group_members(group_id,scim_user_id) VALUES (?,?)')
+        .bind(groupId, scimUser),
+      db.prepare(`INSERT INTO surf_request_read_holds(request_id,requester_id,version)
+        VALUES (?, 'requester', 1)`).bind(readRequest),
+      db.prepare(`INSERT INTO surf_request_read_releases
+        (request_id,client,source,viewer,coverage,authz,event_id)
+        VALUES (?,'desk','monitor','requester','group',1,?)`).bind(readRequest, event),
+    ]);
+  });
+  const ledger = join(company.dir, 'cutoff-scim-ledger.json');
+  const raw = structuredClone(company.ledger);
+  delete raw.sha256;
+  raw.retention = {
+    deleted_cutoffs: Object.fromEntries([
+      'ticket', 'request', 'change', 'knowledge', 'asset',
+      'settings', 'draft', 'user', 'audit', 'record',
+    ].map((kind) => [kind, '2999-01-01T00:00:00.000Z'])),
+  };
+  if (!raw.tables.surf_scim_groups.rows.some((row) => row.id === groupId)) {
+    raw.tables.surf_scim_groups.rows.push({ id: groupId });
+  }
+  if (!raw.tables.surf_scim_users.rows.some((row) => row.id === scimUser)) {
+    raw.tables.surf_scim_users.rows.push({
+      id: scimUser, user_id: 'requester', deleted_at: null, external_id: null,
+    });
+  }
+  raw.sha256 = digestJson(raw);
+  await writeFile(ledger, JSON.stringify(raw, null, 2) + '\n');
+  const options = { data, ledger, actor: 'admin', company: 'alpha' };
+  const plan = await planAccessApply(options);
+  assert.ok(plan.counts.scim_group_members_removed >= 1);
+  assert.ok(plan.counts.read_releases_removed >= 1);
+  await applyAccessApply({ ...options, confirm: plan.plan_sha256 });
+  await withDataCopy(data, {
+    d1Name: 'surf-local', r2Bucket: 'surf-attachments-local',
+  }, async ({ db }) => {
+    assert.equal(Boolean(await db.prepare(`SELECT 1 FROM surf_scim_group_members
+      WHERE group_id=? AND scim_user_id=?`).bind(groupId, scimUser).first()), false);
+    assert.ok(await db.prepare('SELECT 1 FROM surf_scim_groups WHERE id=?').bind(groupId).first());
+    assert.equal(Boolean(await db.prepare(
+      'SELECT 1 FROM surf_request_read_releases WHERE request_id=?').bind(readRequest).first()), false);
+  });
 });
 
 test('company restore keeps run null, applies revocations from the encrypted audit ledger and resumes', async () => {
@@ -1382,10 +1598,16 @@ test('restore access accepts an older ledger without identity columns and report
   }
 });
 
-test('restore access refuses a link held by a user absent from the ledger without changing data', async (t) => {
+test('restore access refuses a link held by a protected account absent from the ledger without changing data', async (t) => {
   const fixture = await buildIdentityFixture(t);
+  const held = { id: 'surf-assist', issuer: 'urn:surf:local', subject: 'surf-assist' };
+  await withPersistence(fixture.data, {}, async ({ db }) => db.prepare(
+    "INSERT INTO users(id,issuer,subject,name,role,active) VALUES (?,?,?,'assist','requester',0)")
+    .bind(held.id, held.issuer, held.subject).run());
   const conflictLedger = await writeLedger(fixture.ledgerPath, join(fixture.dir, 'ledgers'), 'conflict.json', (raw) => {
-    raw.tables.users.rows = raw.tables.users.rows.filter(row => row.id !== 'requester');
+    raw.tables.users.rows = raw.tables.users.rows.filter(row => row.id !== held.id);
+    Object.assign(raw.tables.users.rows.find(row => row.id === 'agent'),
+      { issuer: held.issuer, subject: held.subject });
   });
   const before = await targetFingerprint(fixture.data);
   await assert.rejects(

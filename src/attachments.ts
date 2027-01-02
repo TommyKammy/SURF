@@ -17,6 +17,7 @@
 import { conflict, forbidden, HttpError, invalid, json, missing, uuid } from './http.js';
 import { recordExport } from './export-audit.js';
 import { requestAccessSql } from './request-access.js';
+import { FILE_RESERVED, reserveFile, settleFile } from './retention-delete.js';
 import {
   activeActor, commit, committed, rows, staffTicket, statement, visibleTicket,
   type Context, type Value,
@@ -155,12 +156,10 @@ async function resolveTarget(ctx: Context, type: AttachmentTargetType, id: strin
   return target;
 }
 
-function stagingKey(type: AttachmentTargetType, targetId: string, attachmentId: string) {
-  return `${ATTACHMENT_QUARANTINE_PREFIX}${type}/${targetId}/${attachmentId}`;
-}
-
-function approvedKey(type: AttachmentTargetType, targetId: string, attachmentId: string) {
-  return `${ATTACHMENT_APPROVED_PREFIX}${type}/${targetId}/${attachmentId}`;
+// Each attempt writes an object of its own. Cleaning up one attempt can then
+// never remove the bytes another attempt recorded.
+function attemptKey(prefix: string, type: AttachmentTargetType, targetId: string, attachmentId: string) {
+  return `${prefix}${type}/${targetId}/${attachmentId}/${crypto.randomUUID()}`;
 }
 
 function policyView() {
@@ -423,6 +422,11 @@ async function markRejected(
   reason, hash, byteSize, row.content_type, scanner, at, row.id).run();
 }
 
+/** The row after an inspection. Retention may have deleted it in the meantime. */
+async function inspectedAttachment(ctx: Context, row: AttachmentRow) {
+  return await attachmentById(ctx, row.target_type, row.target_id, row.id) ?? missing();
+}
+
 async function runInspection(
   ctx: Context, env: AttachmentEnv, row: AttachmentRow, bytes: Uint8Array,
   inspector: AttachmentInspector, now: number,
@@ -434,7 +438,7 @@ async function runInspection(
   const scanner = cleanReason(inspector.name, 'local-adapter');
   if (hash !== row.sha256 || inspected.byteLength !== row.byte_size) {
     await markRejected(ctx, row, 'staging_hash_mismatch', scanner, hash, inspected.byteLength, at);
-    return (await attachmentById(ctx, row.target_type, row.target_id, row.id))!;
+    return inspectedAttachment(ctx, row);
   }
 
   let result: AttachmentInspectionResult;
@@ -451,7 +455,8 @@ async function runInspection(
   }
 
   if (result.outcome === 'clean') {
-    const key = approvedKey(row.target_type, row.target_id, row.id);
+    const key = attemptKey(ATTACHMENT_APPROVED_PREFIX, row.target_type, row.target_id, row.id);
+    await reserveFile(ctx, key);
     try {
       // The checksum makes R2 reject a promotion if the bytes differ from the
       // bytes that were just inspected.
@@ -465,15 +470,21 @@ async function runInspection(
         },
       });
     } catch {
+      await settleFile(ctx, env.ATTACHMENTS, key);
       await markPending(ctx, row, 'promotion_failed', scanner, hash, inspected.byteLength, at);
-      return (await attachmentById(ctx, row.target_type, row.target_id, row.id))!;
+      return inspectedAttachment(ctx, row);
     }
-    await statement(ctx, `UPDATE attachments SET status = 'approved', object_key = ?,
+    try {
+      await statement(ctx, `UPDATE attachments SET status = 'approved', object_key = ?,
       hold_reason = NULL, rejection_reason = NULL, inspected_sha256 = ?, inspected_size = ?,
       inspected_type = ?, scanner = ?, inspection_attempts = inspection_attempts + 1,
       inspected_at = ?, promoted_at = ?, version = version + 1
-      WHERE id = ? AND status = 'pending'`,
-    key, row.sha256, row.byte_size, row.content_type, scanner, at, at, row.id).run();
+      WHERE id = ? AND status = 'pending' AND ${FILE_RESERVED}`,
+    key, row.sha256, row.byte_size, row.content_type, scanner, at, at, row.id, key).run();
+    } finally {
+      // Also when the answer was lost: only a recorded object stays.
+      await settleFile(ctx, env.ATTACHMENTS, key);
+    }
   } else if (result.outcome === 'rejected') {
     await markRejected(ctx, row, cleanReason(result.reason, 'inspection_rejected'),
       scanner, hash, inspected.byteLength, at);
@@ -481,7 +492,7 @@ async function runInspection(
     const hold = result.reason === 'inspector_error' ? 'scanner_error' : 'scanner_unavailable';
     await markPending(ctx, row, hold, scanner, hash, inspected.byteLength, at);
   }
-  return (await attachmentById(ctx, row.target_type, row.target_id, row.id))!;
+  return inspectedAttachment(ctx, row);
 }
 
 export async function attachmentList(
@@ -520,7 +531,7 @@ export async function attachmentUpload(
   const bytes = await readBody(ctx.request);
   const hash = await sha256Hex(bytes);
   const id = operation;
-  const key = stagingKey(type, targetId, id);
+  const key = attemptKey(ATTACHMENT_QUARANTINE_PREFIX, type, targetId, id);
   const input = [type, targetId, metadata.filename, metadata.contentType, bytes.byteLength,
     hash, metadata.visibility];
 
@@ -535,25 +546,24 @@ export async function attachmentUpload(
       return conflict();
     }
     const row = await attachmentById(ctx, type, targetId, id);
-    if (!row) {
-      throw new HttpError(500, 'ATTACHMENT_RECORD_MISSING', '添付の記録が見つかりません。');
-    }
+    // Retention may have deleted it since.
+    if (!row) return missing();
     return json({
       operationId: id, targetId: id, replay: true,
       attachment: publicAttachment(row), policy: policyView(),
     });
   }
 
-  await env.ATTACHMENTS.put(key, bytes, {
-    sha256: hash,
-    httpMetadata: { contentType: metadata.contentType },
-    customMetadata: { attachment_id: id, sha256: hash, uploader: ctx.actor.id },
-  });
-
-  const gate = uploadGate(type);
-  const gateArgs = uploadGateArgs(ctx, targetId, metadata.visibility, bytes.byteLength);
+  const gate = `${uploadGate(type)} AND ${FILE_RESERVED}`;
+  const gateArgs = [...uploadGateArgs(ctx, targetId, metadata.visibility, bytes.byteLength), key];
   let result;
+  await reserveFile(ctx, key);
   try {
+    await env.ATTACHMENTS.put(key, bytes, {
+      sha256: hash,
+      httpMetadata: { contentType: metadata.contentType },
+      customMetadata: { attachment_id: id, sha256: hash, uploader: ctx.actor.id },
+    });
     result = await commit(ctx, {
       action: 'attachment.upload', target: id,
       input,
@@ -570,15 +580,13 @@ export async function attachmentUpload(
       id, type, targetId, ctx.actor.id, metadata.filename, metadata.contentType,
       bytes.byteLength, hash, metadata.visibility, key, now, ...gateArgs, event)],
     });
-  } catch (error) {
-    const existing = await statement(ctx, 'SELECT id FROM attachments WHERE id = ?', id)
-      .first<{ id: string }>();
-    if (!existing) await env.ATTACHMENTS.delete(key).catch(() => {});
-    throw error;
+  } finally {
+    // A failed or repeated request did not record this object.
+    await settleFile(ctx, env.ATTACHMENTS, key);
   }
 
   let row = await attachmentById(ctx, type, targetId, id);
-  if (!row) throw new HttpError(500, 'ATTACHMENT_RECORD_MISSING', '添付の記録を作成できませんでした。');
+  if (!row) return missing();
   if (row.status === 'pending') {
     row = await runInspection(ctx, env, row, bytes,
       options.inspector ?? syntheticAttachmentInspector, options.now ?? Date.now());

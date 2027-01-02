@@ -158,7 +158,9 @@ export function createProject(root) {
       if (typeof spec === "string" && /^(@\/|~\/?|#|\/)/.test(spec)) lost?.(fromFile, spec);
       return null;
     }
-    const base = normalize(join(dirname(fromFile), spec)).split(sep).join("/");
+    let base = normalize(join(dirname(fromFile), spec)).split(sep).join("/");
+    // The bundle is built from this entry. Read the source, not the output.
+    if (base === "dist/index.js" && fileSet.has("src/index.ts")) base = "src/index.ts";
     const stem = base.replace(/\.[mc]?jsx?$/, "");
     const candidates = [
       base,
@@ -216,7 +218,7 @@ export function createProject(root) {
   }
 
   /** Follow declarations reachable from entry files through imports. */
-  function reach(entries, lost = () => {}, { skip = new Set() } = {}) {
+  function reach(entries, lost = () => {}, { skip = new Set(), exportLists = true } = {}) {
     const seen = new Set();
     const scannedModules = new Set();
     const scanImports = (m) => {
@@ -300,7 +302,9 @@ export function createProject(root) {
     for (const file of entries) {
       if (!fileSet.has(file)) continue;
       const m = moduleOf(file);
-      scan(m, m.program.body);
+      // `export { name }` offers a function to another program; it is not a use here.
+      scan(m, exportLists ? m.program.body : m.program.body.filter((stmt) =>
+        !(stmt.type === "ExportNamedDeclaration" && !stmt.declaration)));
     }
     return seen;
   }

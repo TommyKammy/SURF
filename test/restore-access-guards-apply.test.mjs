@@ -514,7 +514,7 @@ test('post-apply verification rejects users and groups missing from the ledger',
   });
 });
 
-test('apply leaves an unrecorded manager value untouched for a restored-only user', async () => {
+test('apply anonymizes a restored-only user absent from a newer identity-tracking ledger', async () => {
   const variant = await createVariant('manager-removal', async ({ data }) => {
     await withPersistence(data, {}, async ({ db }) => {
       await db.batch([
@@ -540,12 +540,17 @@ test('apply leaves an unrecorded manager value untouched for a restored-only use
   assert.equal(applied.ok, true);
   await withDataCopy(variant.data, {}, async ({ db }) => {
     const user = await db.prepare(
-      "SELECT active,manager_id FROM users WHERE id='new-user'").first();
-    assert.equal(user.active, 0);
-    assert.equal(user.manager_id, 'admin');
+      "SELECT active,manager_id,department,issuer,subject,version FROM users WHERE id='new-user'").first();
+    assert.deepEqual(user, {
+      active: 0, manager_id: null, department: null,
+      issuer: 'urn:surf:deleted', subject: 'new-user', version: 2,
+    });
     const managers = await db.prepare(
       "SELECT count(*) AS n FROM catalog_managers WHERE user_id='new-user'").first();
     assert.equal(managers.n, 0);
+    const ended = await db.prepare(
+      "SELECT ended_at FROM retention_ends WHERE table_name='users' AND target_id='new-user'").first();
+    assert.equal(ended?.ended_at, '1970-01-01T00:00:00.000Z');
   });
 });
 

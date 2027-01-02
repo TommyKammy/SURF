@@ -97,7 +97,7 @@ function select(name, label, entries, selected, valueKey, labelKey) {
 export function slices(report) {
   return [
     ...(report.byAssignee ?? []).map((row) => ({
-      kind: 'assignee', id: 'assignee:' + (row.assignee_id ?? ''), label: row.assignee_name ?? t('未割当'), row,
+      kind: 'assignee', id: 'assignee:' + (row.assignee_id ?? ''), label: row.assignee_name ? t(row.assignee_name) : t('未割当'), row,
       filter: row.assignee_id ? { assigneeId: row.assignee_id } : {},
     })),
     ...(report.byGroup ?? []).map((row) => ({

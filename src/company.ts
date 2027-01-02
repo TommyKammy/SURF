@@ -41,10 +41,12 @@ export interface MonitorConfig {
 }
 
 export interface RetentionConfig {
-  days: Partial<Record<
+  days?: Partial<Record<
     'ticket' | 'request' | 'change' | 'knowledge' | 'asset' | 'settings' | 'draft' | 'user' | 'audit' | 'record',
     number
   >>;
+  delete?: boolean;
+  clockConfirmed?: string;
 }
 
 export interface OktaProvisioningConfig {

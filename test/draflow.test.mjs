@@ -28,6 +28,28 @@ function transition(draft,event,value) {
   return {...draft,event,operation:'transition',wait:undefined,arguments:{state:{value}}};
 }
 
+test('a remaining revision can be restored after an older one was deleted',async t=>{
+  const s = await setup(t);
+  const {draft} = await s.read();
+  const {id} = draft;
+  for (const [version,body] of ['一つ目','二つ目','三つ目'].entries()) {
+    await s.publish(notice(version ? (await s.read(id)).draft : draft,body),version);
+  }
+  await s.db.batch([
+    s.sql("INSERT INTO retention_expired(table_name,row_key) SELECT 'surf_df_publications',CAST(rowid AS TEXT) FROM surf_df_publications WHERE id=? AND revision=1",id),
+    s.sql('DELETE FROM surf_df_publications WHERE id=? AND revision=1',id),
+    s.sql('DELETE FROM retention_expired'),
+  ]);
+  assert.equal((await s.send('restore',{id,version:3,from:1})).status,409);
+  await ok(await s.send('restore',{id,version:3,from:2}));
+  const restored = await s.read(id);
+  assert.equal(restored.restoredFrom,2);
+  assert.equal(restored.draft.revision,4);
+  assert.equal(restored.draft.arguments.body.value,'二つ目');
+  await s.publish(restored.draft,4);
+  assert.deepEqual((await s.read(id)).published.map(p=>p.definition.revision),[2,3,4]);
+});
+
 test('only administrators can publish pinned definitions, CAS, replay, restore and pause',async t=>{
   const s = await setup(t);
   for (const actor of [s.agent,s.owner]) {

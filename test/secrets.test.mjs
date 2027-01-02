@@ -1272,6 +1272,8 @@ const NON_SECRET_COMPANY_FIELDS = new Map([
   ['monitor.keys.expiresAt', '監視の鍵の有効期限'],
   ['retention', '保持期間の設定'],
   ['retention.days', '保持期間の日数'],
+  ['retention.delete', '保持データの自動削除を有効にする指定'],
+  ['retention.clockConfirmed', '保持削除を再開する時計確認の日付'],
   ['oktaProvisioning', 'Okta連携の設定（トークンは apiToken を別に確認）'],
   ['oktaProvisioning.baseUrl', 'Oktaの接続先URL'],
   ['oktaProvisioning.contractorGroupId', 'Oktaの委託者グループID'],

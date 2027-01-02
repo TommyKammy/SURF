@@ -47,6 +47,16 @@ test('preview, replay, stale revisions, no-op resync and stale directory protect
   assert.equal(await s.db.prepare("SELECT COUNT(*) n FROM departments WHERE title='開発'").first('n'),1);
 });
 
+test('a later sync does not link an erased person again',async t=>{
+  const s=await setup(t);
+  await s.db.prepare(`UPDATE users SET name='削除済みの利用者',email=NULL,job_title=NULL,department=NULL,manager_id=NULL,active=0,issuer='urn:surf:deleted',subject=id
+    WHERE id='platform-agent'`).run();
+  await s.apply(batch());
+  const bound=(await s.db.prepare('SELECT user_id FROM surf_entra_bindings').all()).results.map(row=>row.user_id);
+  assert.ok(bound.includes('requester'));
+  assert.ok(!bound.includes('platform-agent'));
+});
+
 test('a transfer revokes stale decisions, attachments and queued delivery and keeps the original receipt',async t=>{
   const s=await setup(t);
   const path=await s.send();

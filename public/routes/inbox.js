@@ -126,14 +126,14 @@ function section(title, body) {
 }
 
 function props(item) {
-  const owner = item.owner ? `<dt>${e(t('実施担当'))}</dt><dd>${e(item.owner.name)}</dd>` : '';
-  const approver = item.approver ? `<dt>${e(t('承認者'))}</dt><dd>${e(item.approver.name)}</dd>` : '';
-  const delegated = item.delegatedFrom ? `<dt>${e(t('代理元'))}</dt><dd>${e(item.delegatedFrom.name)}</dd>` : '';
+  const owner = item.owner ? `<dt>${e(t('実施担当'))}</dt><dd>${e(t(item.owner.name))}</dd>` : '';
+  const approver = item.approver ? `<dt>${e(t('承認者'))}</dt><dd>${e(t(item.approver.name))}</dd>` : '';
+  const delegated = item.delegatedFrom ? `<dt>${e(t('代理元'))}</dt><dd>${e(t(item.delegatedFrom.name))}</dd>` : '';
   const step = item.stepTitle ? `<dt>${e(t('承認段階'))}</dt><dd>${e(item.stepTitle)}</dd>` : '';
-  const reviewer = item.reviewer ? `<dt>${e(t('事後レビュー'))}</dt><dd>${e(item.reviewer.name)}</dd>` : '';
-  const assignee = item.assignee ? `<dt>${e(t('担当者'))}</dt><dd>${e(item.assignee.name)}</dd>` : '';
+  const reviewer = item.reviewer ? `<dt>${e(t('事後レビュー'))}</dt><dd>${e(t(item.reviewer.name))}</dd>` : '';
+  const assignee = item.assignee ? `<dt>${e(t('担当者'))}</dt><dd>${e(t(item.assignee.name))}</dd>` : '';
   const group = item.group ? `<dt>${e(t('担当グループ'))}</dt><dd>${e(item.group.name)}</dd>` : '';
-  const requester = item.requester ? `<dt>${e(t('依頼者'))}</dt><dd>${e(item.requester.name)}</dd>` : '';
+  const requester = item.requester ? `<dt>${e(t('依頼者'))}</dt><dd>${e(t(item.requester.name))}</dd>` : '';
   const ticket = item.ticket
     ? `<dt>${e(t('起点チケット'))}</dt><dd><a href="#ticket/${e(item.ticket.id)}">${e((item.ticket.kind === 'request' ? 'REQ-' : 'INC-') + String(item.ticket.number).padStart(4, '0'))} ${e(item.ticket.title)}</a></dd>`
     : '';

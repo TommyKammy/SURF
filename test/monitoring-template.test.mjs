@@ -8,6 +8,8 @@ import { ALERT_KINDS, TASK_NAMES, THRESHOLDS } from '../local/monitor-rules.mjs'
 const templateUrl = new URL('../docs/examples/zabbix/surf-template.json', import.meta.url);
 const docsUrl = new URL('../docs/monitoring.md', import.meta.url);
 const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
 const BASE = Date.parse('2026-12-27T00:00:00.000Z');
 const iso = (ms) => new Date(ms).toISOString();
 const taskKey = (task) => task.replaceAll('-', '_');
@@ -22,6 +24,7 @@ const HEADINGS = {
   'work-jobs': '承認済み作業の滞留',
   integrations: '外部連携の滞留・失敗',
   'access-ledger': '権限の控えの書き出し',
+  retention: '保持データの自動削除',
   'scheduler-key': '定時の鍵の期限',
   'monitor-key': '監視の鍵の期限',
 };
@@ -33,6 +36,7 @@ const THRESHOLD_MACROS = {
   scheduledMaxAgeMs: '{$SURF.SCHEDULED.MAX.AGE}',
   accessLedgerMaxAgeMs: '{$SURF.ACCESS.LEDGER.MAX.AGE}',
   accessLedgerAheadMs: '{$SURF.ACCESS.LEDGER.AHEAD}',
+  retentionPendingFileMs: '{$SURF.RETENTION.PENDING.MAX.AGE}',
   errorsThreshold: '{$SURF.ERRORS.THRESHOLD}',
   deliveriesOverdueMs: '{$SURF.DELIVERIES.OVERDUE}',
   deliveriesFailedThreshold: '{$SURF.DELIVERIES.FAILED.THRESHOLD}',
@@ -217,6 +221,11 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
     workJobs: { oldestDueAt: null, dueCount: 0, attention: 0, ...(patch.workJobs ?? {}) },
     integrations: { oldestWaitingAt: null, waitingCount: 0, attention: 0, ...(patch.integrations ?? {}) },
     accessLedger: { lastExportedAt: iso(nowMs), ...(patch.accessLedger ?? {}) },
+    retention: {
+      deletion: 'off', clockBlockedAt: null, lastDeletedAt: null, lastFailedAt: null,
+      pendingFiles: 0, oldestPendingFileAt: null, restorePending: false,
+      ...(patch.retention ?? {}),
+    },
   });
 
   // Boundary: 1ms before threshold vs exactly threshold for elapsed seconds.
@@ -274,6 +283,40 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
   assert.equal(transform(oldTimestamps).deliveries.oldestDueAt, 900);
   assert.equal(transform(oldTimestamps).workJobs.oldestDueAt, 900);
   assert.equal(transform(oldTimestamps).integrations.oldestWaitingAt, 900);
+
+  // Retention values: timestamps become elapsed seconds, booleans become 0/1,
+  // and a failure counts until the server clears lastFailedAt.
+  const retentionConverted = transform(statusAt(BASE, {
+    retention: {
+      deletion: 'clock_blocked',
+      clockBlockedAt: iso(BASE - 60_000),
+      lastDeletedAt: iso(BASE - THRESHOLDS.retentionPendingFileMs),
+      lastFailedAt: iso(BASE - 30_000),
+      pendingFiles: 2,
+      oldestPendingFileAt: iso(BASE - THRESHOLDS.retentionPendingFileMs),
+      restorePending: true,
+    },
+  }));
+  assert.equal(retentionConverted.retention.deletion, 'clock_blocked');
+  assert.equal(retentionConverted.retention.clockBlockedAt, 60);
+  assert.equal(retentionConverted.retention.oldestPendingFileAt, THRESHOLDS.retentionPendingFileMs / 1000);
+  assert.equal(retentionConverted.retention.restorePending, 1);
+  assert.equal(retentionConverted.retention.clockBlocked, 1);
+  assert.equal(retentionConverted.retention.failed, 1);
+  assert.equal(runDerivedScript('surf.status.retention.clock_blocked', JSON.stringify(retentionConverted)), 1);
+  assert.equal(runDerivedScript('surf.status.retention.failed', JSON.stringify(retentionConverted)), 1);
+  const retentionNormal = transform(statusAt(BASE, {
+    retention: { deletion: 'on', lastDeletedAt: iso(BASE - MINUTE), lastFailedAt: null },
+  }));
+  assert.equal(retentionNormal.retention.failed, 0);
+  assert.equal(runDerivedScript('surf.status.retention.failed', JSON.stringify(retentionNormal)), 0);
+  assert.equal(transform(statusAt(BASE, {
+    retention: { deletion: 'on', lastDeletedAt: iso(BASE - MINUTE), lastFailedAt: iso(BASE - HOUR) },
+  })).retention.failed, 1);
+  const sameRun = { lastDeletedAt: iso(BASE - MINUTE), lastFailedAt: iso(BASE - MINUTE) };
+  assert.equal(transform(statusAt(BASE, { retention: { deletion: 'on', ...sameRun } })).retention.failed, 1);
+  assert.equal(transform(statusAt(BASE, { retention: { deletion: 'off', ...sameRun } })).retention.failed, 0);
+  assert.throws(() => transformStatus(JSON.stringify({ ...statusAt(BASE), retention: { deletion: 'bad' } })));
 
   // Key remaining seconds: warn/urgent boundaries and expired.
   const warnSeconds = THRESHOLDS.keyWarnMs / 1000;
@@ -358,9 +401,9 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
     }
   }
 
-  // Exactly ten triggers for ALERT_KINDS, Japanese names and docs headings.
+  // Exactly eleven triggers for ALERT_KINDS, Japanese names and docs headings.
   assert.deepEqual([...ALERT_KINDS].sort(), Object.keys(HEADINGS).sort());
-  assert.equal(triggers.length, 10);
+  assert.equal(triggers.length, 11);
   const triggerByName = new Map(triggers.map((trigger) => [trigger.name, trigger]));
   for (const kind of ALERT_KINDS) {
     const heading = HEADINGS[kind];
@@ -378,7 +421,8 @@ test('Zabbix template JSON covers every live status field, macros match THRESHOL
   }
   for (const name of [
     HEADINGS.scheduled, HEADINGS.errors, HEADINGS.deliveries, HEADINGS['work-jobs'],
-    HEADINGS.integrations, HEADINGS['access-ledger'], HEADINGS['scheduler-key'], HEADINGS['monitor-key'],
+    HEADINGS.integrations, HEADINGS['access-ledger'], HEADINGS.retention,
+    HEADINGS['scheduler-key'], HEADINGS['monitor-key'],
   ]) {
     const trigger = triggerByName.get(name);
     assert.ok(trigger.dependencies.some((dep) => dep.name === HEADINGS['monitor-access']),
